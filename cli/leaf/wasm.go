@@ -49,7 +49,8 @@ func getWasmEngine() (*wasmEngine, error) {
 		}
 
 		ctx := context.Background()
-		cfg := wazero.NewRuntimeConfig()
+		const wasmMemoryLimitPages uint32 = 8192 // 512 MiB linear-memory ceiling for untrusted inputs
+		cfg := wazero.NewRuntimeConfig().WithMemoryLimitPages(wasmMemoryLimitPages)
 		if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
 			dir := filepath.Join(cacheDir, "interleaf", "wazero-v1")
 			if cache, err := wazero.NewCompilationCacheWithDir(dir); err == nil {

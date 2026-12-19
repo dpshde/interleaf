@@ -246,12 +246,14 @@ enum ReNode {
 
 const MAX_BRACE_QUANTIFIER: usize = 64;
 const MAX_REGEX_STATES: usize = 4096;
+const MAX_REGEX_DEPTH: usize = 64;
 
 impl SimpleRegex {
     pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
         let chars: Vec<char> = pattern.chars().collect();
         let mut pos = 0;
-        let node = Self::parse_alt(&chars, &mut pos)?;
+        let mut total_states = 0usize;
+        let (node, _) = Self::parse_alt(&chars, &mut pos, 0, &mut total_states)?;
         if pos < chars.len() {
             return Err(format!("Unexpected '{}' in regex", chars[pos]));
         }
@@ -272,25 +274,60 @@ impl SimpleRegex {
         })
     }
 
-    fn parse_alt(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
-        let mut branches = vec![Self::parse_seq(chars, pos)?];
+    fn charge_regex_states(total_states: &mut usize, delta: usize) -> Result<(), String> {
+        *total_states = total_states.saturating_add(delta);
+        if *total_states > MAX_REGEX_STATES {
+            return Err(format!(
+                "Regex complexity exceeds limit ({MAX_REGEX_STATES} states)"
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_alt(
+        chars: &[char],
+        pos: &mut usize,
+        depth: usize,
+        total_states: &mut usize,
+    ) -> Result<(ReNode, usize), String> {
+        let (first, first_cost) = Self::parse_seq(chars, pos, depth, total_states)?;
+        let mut branches = vec![first];
+        let mut cost = first_cost;
         while *pos < chars.len() && chars[*pos] == '|' {
             *pos += 1;
-            branches.push(Self::parse_seq(chars, pos)?);
+            let (branch, branch_cost) = Self::parse_seq(chars, pos, depth, total_states)?;
+            Self::charge_regex_states(total_states, 1)?;
+            cost = cost.saturating_add(branch_cost).saturating_add(1);
+            branches.push(branch);
         }
         if branches.len() == 1 {
-            Ok(branches.remove(0))
+            Ok((branches.remove(0), cost))
         } else {
-            Ok(ReNode::Alt(branches))
+            Ok((ReNode::Alt(branches), cost))
         }
     }
 
-    fn parse_seq(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
+    fn parse_seq(
+        chars: &[char],
+        pos: &mut usize,
+        depth: usize,
+        total_states: &mut usize,
+    ) -> Result<(ReNode, usize), String> {
         let mut items = Vec::new();
+        let mut seq_cost = 0usize;
         while *pos < chars.len() && !matches!(chars[*pos], ')' | '|') {
-            let mut atom = Self::parse_atom(chars, pos)?;
+            let (mut atom, mut atom_cost) = Self::parse_atom(chars, pos, depth, total_states)?;
+            let mut quant_depth = 0usize;
             loop {
                 if *pos < chars.len() && matches!(chars[*pos], '*' | '+' | '?') {
+                    quant_depth += 1;
+                    if depth + quant_depth > MAX_REGEX_DEPTH {
+                        return Err(format!(
+                            "Regex nesting depth exceeds limit ({MAX_REGEX_DEPTH})"
+                        ));
+                    }
+                    Self::charge_regex_states(total_states, 1)?;
+                    atom_cost = atom_cost.saturating_add(1);
                     let q = chars[*pos];
                     *pos += 1;
                     // Optional non-greedy suffix (e.g. `*?`, `+?`, `??`) — NFA checks match existence
@@ -312,6 +349,23 @@ impl SimpleRegex {
                                 "Regex quantifier exceeds limit (max {MAX_BRACE_QUANTIFIER})"
                             ));
                         }
+                        quant_depth += 1;
+                        if depth + quant_depth > MAX_REGEX_DEPTH {
+                            return Err(format!(
+                                "Regex nesting depth exceeds limit ({MAX_REGEX_DEPTH})"
+                            ));
+                        }
+                        let new_cost = match max_opt {
+                            Some(0) => 1usize,
+                            Some(max_n) => atom_cost
+                                .saturating_mul(max_n)
+                                .saturating_add(max_n - min_n),
+                            None => atom_cost
+                                .saturating_mul(min_n + 1)
+                                .saturating_add(1),
+                        };
+                        Self::charge_regex_states(total_states, new_cost.saturating_sub(atom_cost))?;
+                        atom_cost = new_cost;
                         *pos = next_pos;
                         if *pos < chars.len() && chars[*pos] == '?' {
                             *pos += 1;
@@ -344,14 +398,16 @@ impl SimpleRegex {
                     break;
                 }
             }
+            seq_cost = seq_cost.saturating_add(atom_cost);
             items.push(atom);
         }
         if items.is_empty() {
-            Ok(ReNode::Empty)
+            Self::charge_regex_states(total_states, 1)?;
+            Ok((ReNode::Empty, 1))
         } else if items.len() == 1 {
-            Ok(items.remove(0))
+            Ok((items.remove(0), seq_cost))
         } else {
-            Ok(ReNode::Seq(items))
+            Ok((ReNode::Seq(items), seq_cost))
         }
     }
 
@@ -399,14 +455,24 @@ impl SimpleRegex {
         Ok(Some((min_n, max_opt, p)))
     }
 
-    fn parse_atom(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
+    fn parse_atom(
+        chars: &[char],
+        pos: &mut usize,
+        depth: usize,
+        total_states: &mut usize,
+    ) -> Result<(ReNode, usize), String> {
         match chars[*pos] {
             '(' => {
+                if depth >= MAX_REGEX_DEPTH {
+                    return Err(format!(
+                        "Regex nesting depth exceeds limit ({MAX_REGEX_DEPTH})"
+                    ));
+                }
                 *pos += 1;
                 if *pos + 1 < chars.len() && chars[*pos] == '?' && chars[*pos + 1] == ':' {
                     *pos += 2;
                 }
-                let inner = Self::parse_alt(chars, pos)?;
+                let inner = Self::parse_alt(chars, pos, depth + 1, total_states)?;
                 if *pos >= chars.len() || chars[*pos] != ')' {
                     return Err("Unclosed '(' in regex".into());
                 }
@@ -453,7 +519,8 @@ impl SimpleRegex {
                     return Err("Unclosed '[' in regex".into());
                 }
                 *pos += 1;
-                Ok(ReNode::Atom(CharMatcher::Class { negated, items }))
+                Self::charge_regex_states(total_states, 1)?;
+                Ok((ReNode::Atom(CharMatcher::Class { negated, items }), 1))
             }
             '\\' => {
                 *pos += 1;
@@ -462,36 +529,42 @@ impl SimpleRegex {
                 }
                 let esc = chars[*pos];
                 *pos += 1;
-                match esc {
-                    'd' => Ok(ReNode::Atom(CharMatcher::Digit)),
-                    'D' => Ok(ReNode::Atom(CharMatcher::NonDigit)),
-                    'w' => Ok(ReNode::Atom(CharMatcher::Word)),
-                    'W' => Ok(ReNode::Atom(CharMatcher::NonWord)),
-                    's' => Ok(ReNode::Atom(CharMatcher::Space)),
-                    'S' => Ok(ReNode::Atom(CharMatcher::NonSpace)),
-                    'b' => Ok(ReNode::WordBoundary),
-                    'B' => Ok(ReNode::NotWordBoundary),
-                    'n' => Ok(ReNode::Atom(CharMatcher::Literal('\n'))),
-                    't' => Ok(ReNode::Atom(CharMatcher::Literal('\t'))),
-                    c => Ok(ReNode::Atom(CharMatcher::Literal(c))),
-                }
+                Self::charge_regex_states(total_states, 1)?;
+                let node = match esc {
+                    'd' => ReNode::Atom(CharMatcher::Digit),
+                    'D' => ReNode::Atom(CharMatcher::NonDigit),
+                    'w' => ReNode::Atom(CharMatcher::Word),
+                    'W' => ReNode::Atom(CharMatcher::NonWord),
+                    's' => ReNode::Atom(CharMatcher::Space),
+                    'S' => ReNode::Atom(CharMatcher::NonSpace),
+                    'b' => ReNode::WordBoundary,
+                    'B' => ReNode::NotWordBoundary,
+                    'n' => ReNode::Atom(CharMatcher::Literal('\n')),
+                    't' => ReNode::Atom(CharMatcher::Literal('\t')),
+                    c => ReNode::Atom(CharMatcher::Literal(c)),
+                };
+                Ok((node, 1))
             }
             '.' => {
                 *pos += 1;
-                Ok(ReNode::Atom(CharMatcher::Any))
+                Self::charge_regex_states(total_states, 1)?;
+                Ok((ReNode::Atom(CharMatcher::Any), 1))
             }
             '^' => {
                 *pos += 1;
-                Ok(ReNode::StartAnchor)
+                Self::charge_regex_states(total_states, 1)?;
+                Ok((ReNode::StartAnchor, 1))
             }
             '$' => {
                 *pos += 1;
-                Ok(ReNode::EndAnchor)
+                Self::charge_regex_states(total_states, 1)?;
+                Ok((ReNode::EndAnchor, 1))
             }
             '*' | '+' | '?' => Err(format!("Unexpected quantifier '{}' in regex", chars[*pos])),
             c => {
                 *pos += 1;
-                Ok(ReNode::Atom(CharMatcher::Literal(c)))
+                Self::charge_regex_states(total_states, 1)?;
+                Ok((ReNode::Atom(CharMatcher::Literal(c)), 1))
             }
         }
     }
@@ -644,41 +717,44 @@ impl SimpleRegex {
         out: &mut Vec<usize>,
         visited: &mut [bool],
     ) {
-        if id >= self.states.len() || visited[id] {
-            return;
-        }
-        visited[id] = true;
-        match self.states[id] {
-            NfaState::Jump(t) => self.add_state(t, pos, chars, is_word, out, visited),
-            NfaState::Split(a, b) => {
-                self.add_state(a, pos, chars, is_word, out, visited);
-                self.add_state(b, pos, chars, is_word, out, visited);
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            if cur >= self.states.len() || visited[cur] {
+                continue;
             }
-            NfaState::StartAnchor(t) => {
-                if pos == 0 {
-                    self.add_state(t, pos, chars, is_word, out, visited);
+            visited[cur] = true;
+            match self.states[cur] {
+                NfaState::Jump(t) => stack.push(t),
+                NfaState::Split(a, b) => {
+                    stack.push(b);
+                    stack.push(a);
                 }
-            }
-            NfaState::EndAnchor(t) => {
-                if pos == chars.len() {
-                    self.add_state(t, pos, chars, is_word, out, visited);
+                NfaState::StartAnchor(t) => {
+                    if pos == 0 {
+                        stack.push(t);
+                    }
                 }
-            }
-            NfaState::WordBoundary(t) => {
-                let left_w = pos > 0 && is_word(chars[pos - 1]);
-                let right_w = pos < chars.len() && is_word(chars[pos]);
-                if left_w != right_w {
-                    self.add_state(t, pos, chars, is_word, out, visited);
+                NfaState::EndAnchor(t) => {
+                    if pos == chars.len() {
+                        stack.push(t);
+                    }
                 }
-            }
-            NfaState::NotWordBoundary(t) => {
-                let left_w = pos > 0 && is_word(chars[pos - 1]);
-                let right_w = pos < chars.len() && is_word(chars[pos]);
-                if left_w == right_w {
-                    self.add_state(t, pos, chars, is_word, out, visited);
+                NfaState::WordBoundary(t) => {
+                    let left_w = pos > 0 && is_word(chars[pos - 1]);
+                    let right_w = pos < chars.len() && is_word(chars[pos]);
+                    if left_w != right_w {
+                        stack.push(t);
+                    }
                 }
+                NfaState::NotWordBoundary(t) => {
+                    let left_w = pos > 0 && is_word(chars[pos - 1]);
+                    let right_w = pos < chars.len() && is_word(chars[pos]);
+                    if left_w == right_w {
+                        stack.push(t);
+                    }
+                }
+                NfaState::Char(_, _) | NfaState::Match => out.push(cur),
             }
-            NfaState::Char(_, _) | NfaState::Match => out.push(id),
         }
     }
 }
@@ -1251,6 +1327,9 @@ fn build_arrow_ast(lhs: Option<RhsValue>, arrow: ArrowKind, rhs: Option<RhsValue
     })
 }
 
+const MAX_WHERE_DEPTH: usize = 64;
+const MAX_WHERE_NODES: usize = 512;
+
 pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
@@ -1258,28 +1337,42 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
     }
     let toks = tokenize_expr(trimmed)?;
     let mut pos = 0;
+    let mut nodes = 0usize;
 
-    fn parse_or(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
-        let mut left = parse_and(t, p)?;
+    fn bump_nodes(nodes: &mut usize) -> Result<(), String> {
+        *nodes += 1;
+        if *nodes > MAX_WHERE_NODES {
+            return Err(format!(
+                "Where expression complexity exceeds limit ({MAX_WHERE_NODES} clauses)"
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_or(t: &[Token], p: &mut usize, depth: usize, nodes: &mut usize) -> Result<WhereAst, String> {
+        let mut left = parse_and(t, p, depth, nodes)?;
         while matches!(t.get(*p), Some(Token::Or)) {
             *p += 1;
-            let right = parse_and(t, p)?;
+            bump_nodes(nodes)?;
+            let right = parse_and(t, p, depth, nodes)?;
             left = WhereAst::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
     }
 
-    fn parse_and(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
-        let mut left = parse_unary(t, p)?;
+    fn parse_and(t: &[Token], p: &mut usize, depth: usize, nodes: &mut usize) -> Result<WhereAst, String> {
+        let mut left = parse_unary(t, p, depth, nodes)?;
         loop {
             if matches!(t.get(*p), Some(Token::And)) {
                 *p += 1;
-                let right = parse_unary(t, p)?;
+                bump_nodes(nodes)?;
+                let right = parse_unary(t, p, depth, nodes)?;
                 left = WhereAst::And(Box::new(left), Box::new(right));
             } else if matches!(t.get(*p), Some(Token::Contains))
                 || (matches!(t.get(*p), Some(Token::Not)) && matches!(t.get(*p + 1), Some(Token::Contains)))
             {
-                let right = parse_unary(t, p)?;
+                bump_nodes(nodes)?;
+                let right = parse_unary(t, p, depth, nodes)?;
                 left = WhereAst::And(Box::new(left), Box::new(right));
             } else {
                 break;
@@ -1461,10 +1554,16 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         }
     }
 
-    fn parse_unary(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
+    fn parse_unary(t: &[Token], p: &mut usize, depth: usize, nodes: &mut usize) -> Result<WhereAst, String> {
+        bump_nodes(nodes)?;
         if matches!(t.get(*p), Some(Token::Not)) {
+            if depth >= MAX_WHERE_DEPTH {
+                return Err(format!(
+                    "Where expression nesting depth exceeds limit ({MAX_WHERE_DEPTH})"
+                ));
+            }
             *p += 1;
-            return Ok(WhereAst::Not(Box::new(parse_unary(t, p)?)));
+            return Ok(WhereAst::Not(Box::new(parse_unary(t, p, depth + 1, nodes)?)));
         }
         // Prefix `contains "..."` / `contains /.../` predicate (defaults LHS to `text`)
         if matches!(t.get(*p), Some(Token::Contains)) {
@@ -1499,8 +1598,13 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
                 let rhs = parse_arrow_rhs(t, p, arrow)?;
                 return build_arrow_ast(Some(lhs), arrow, rhs);
             }
+            if depth >= MAX_WHERE_DEPTH {
+                return Err(format!(
+                    "Where expression nesting depth exceeds limit ({MAX_WHERE_DEPTH})"
+                ));
+            }
             *p += 1;
-            let inner = parse_or(t, p)?;
+            let inner = parse_or(t, p, depth + 1, nodes)?;
             if !matches!(t.get(*p), Some(Token::RParen)) {
                 return Err("Missing closing ')'".into());
             }
@@ -1638,7 +1742,7 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         Ok(WhereAst::Cmp { field, op, rhs })
     }
 
-    let ast = parse_or(&toks, &mut pos)?;
+    let ast = parse_or(&toks, &mut pos, 0, &mut nodes)?;
     if pos < toks.len() {
         return Err(format!("Unexpected trailing tokens at position {pos}"));
     }

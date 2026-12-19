@@ -18,7 +18,7 @@ use crate::parser::{
     canonical_mark_style, format_document, parse_document, parsed_document_from_json,
     validate_where_expr, ActorKind, Artifact,
 };
-use crate::query::{evaluate_query, parse_top_level_query, parse_where_ast};
+use crate::query::{evaluate_query, parse_top_level_query, parse_where_ast, SimpleRegex};
 use crate::refs::{
     classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
     parse_ref, parse_ref_canonical, ref_in_scope, ref_overlaps, BOOKS,
@@ -55,6 +55,72 @@ impl Rng {
     fn coin(&mut self, num: usize, den: usize) -> bool {
         self.usize(den) < num
     }
+}
+
+/// Deterministic delta-debugging shrinker (zero external deps, only invoked on failure paths).
+/// Reduces any failing UTF-8 input by lines and Unicode scalar chunks to a minimal reproducer
+/// ready to pin into Layer 4 (`vectors/v0.1.json`).
+fn shrink_str(input: &str, still_fails: impl Fn(&str) -> bool) -> String {
+    let mut best = input.to_string();
+    if best.contains('\n') {
+        let mut lines: Vec<String> = best.split_inclusive('\n').map(str::to_string).collect();
+        let mut n = 2usize;
+        while lines.len() >= 2 {
+            let chunk = lines.len().div_ceil(n);
+            let mut reduced = false;
+            let mut i = 0usize;
+            while i < lines.len() {
+                let end = (i + chunk).min(lines.len());
+                let mut cand = String::new();
+                for (j, l) in lines.iter().enumerate() {
+                    if j < i || j >= end {
+                        cand.push_str(l);
+                    }
+                }
+                if still_fails(&cand) {
+                    best = cand;
+                    lines = best.split_inclusive('\n').map(str::to_string).collect();
+                    n = n.saturating_sub(1).max(2);
+                    reduced = true;
+                    break;
+                }
+                i = end;
+            }
+            if !reduced {
+                if n >= lines.len() {
+                    break;
+                }
+                n = (n * 2).min(lines.len());
+            }
+        }
+    }
+
+    let mut chars: Vec<char> = best.chars().collect();
+    let mut n = 2usize;
+    while !chars.is_empty() {
+        let chunk = chars.len().div_ceil(n);
+        let mut reduced = false;
+        let mut i = 0usize;
+        while i < chars.len() {
+            let end = (i + chunk).min(chars.len());
+            let cand: String = chars[..i].iter().chain(&chars[end..]).collect();
+            if still_fails(&cand) {
+                chars = cand.chars().collect();
+                best = cand;
+                n = n.saturating_sub(1).max(2);
+                reduced = true;
+                break;
+            }
+            i = end;
+        }
+        if !reduced {
+            if n >= chars.len() {
+                break;
+            }
+            n = (n * 2).min(chars.len());
+        }
+    }
+    best
 }
 
 // =============================================================================
@@ -442,7 +508,17 @@ fn law_fuzz_leaf_formatter_idempotence_and_json_roundtrip() {
         // Law: format_document is strictly idempotent: fmt(fmt(x)) == fmt(x).
         let fmt1 = format_document(&doc);
         let fmt2 = format_document(&fmt1);
-        assert_eq!(fmt1, fmt2, "formatter not idempotent on case {case_id}:\n--- doc ---\n{doc}\n--- fmt1 ---\n{fmt1}\n--- fmt2 ---\n{fmt2}");
+        if fmt1 != fmt2 {
+            let minimal = shrink_str(&doc, |c| {
+                let a = format_document(c);
+                format_document(&a) != a
+            });
+            panic!(
+                "formatter not idempotent on case {case_id}:\n--- minimal ({} B -> {} B) ---\n{minimal:?}\n--- fmt1 ---\n{fmt1}\n--- fmt2 ---\n{fmt2}",
+                doc.len(),
+                minimal.len()
+            );
+        }
 
         // Law: formatted output parses cleanly into valid JSON and diffing never panics.
         let parsed_fmt = parse_document(&fmt1);
@@ -483,15 +559,25 @@ fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
         // 1. Parser + JSON round-trip totality
         let parsed = parse_document(&s);
         let json = parsed.to_json();
-        assert!(
-            parse_json(&json).is_ok(),
-            "to_json produced invalid JSON on adversarial case {case_id}: {s:?}"
-        );
+        if parse_json(&json).is_err() {
+            let minimal = shrink_str(&s, |c| parse_json(&parse_document(c).to_json()).is_err());
+            panic!(
+                "to_json produced invalid JSON on adversarial case {case_id}: orig={s:?} minimal={minimal:?}"
+            );
+        }
 
         // 2. Formatter totality + idempotence even on adversarial garbage
         let f1 = format_document(&s);
         let f2 = format_document(&f1);
-        assert_eq!(f1, f2, "formatter not idempotent on adversarial case {case_id}: {s:?}");
+        if f1 != f2 {
+            let minimal = shrink_str(&s, |c| {
+                let a = format_document(c);
+                format_document(&a) != a
+            });
+            panic!(
+                "formatter not idempotent on adversarial case {case_id}: orig={s:?} minimal={minimal:?}"
+            );
+        }
 
         // 3. Refs & inline refs totality
         let _ = parse_ref(&s);
@@ -614,4 +700,75 @@ fn law_fuzz_three_way_merge_and_scoped_splice_conservation() {
         "3-way merge dropped shared ROM.8.1:\n{}",
         merged.merged
     );
+}
+
+#[test]
+fn bounded_depth_and_complexity_guards_reject_adversarial_inputs() {
+    // 1. JSON nesting depth guard (arrays & objects)
+    let deep_arr = format!("{}{}", "[".repeat(500), "]".repeat(500));
+    let err_arr = parse_json(&deep_arr).expect_err("deep JSON array must fail cleanly");
+    assert!(err_arr.contains("depth"), "unexpected JSON array error: {err_arr}");
+
+    let deep_obj = format!("{{\"a\":{}}}", "{\"a\":".repeat(500) + "0" + &"}".repeat(500));
+    let err_obj = parse_json(&deep_obj).expect_err("deep JSON object must fail cleanly");
+    assert!(err_obj.contains("depth"), "unexpected JSON object error: {err_obj}");
+
+    let ok_arr = format!("{}{}", "[".repeat(64), "]".repeat(64));
+    assert!(parse_json(&ok_arr).is_ok(), "moderate JSON nesting (64) must remain valid");
+
+    // 2. Where-expression paren depth, unary `not` depth, and clause-count bounds
+    let deep_where = format!("{}book = GEN{}", "(".repeat(200), ")".repeat(200));
+    let err_where = parse_where_ast(&deep_where).expect_err("deep where parens must fail cleanly");
+    assert!(err_where.contains("depth"), "unexpected where depth error: {err_where}");
+
+    let deep_not = format!("{}book = GEN", "not ".repeat(200));
+    let err_not = parse_where_ast(&deep_not).expect_err("deep where `not` chain must fail cleanly");
+    assert!(err_not.contains("depth"), "unexpected where `not` error: {err_not}");
+
+    let long_and = format!("{}book = GEN", "book = GEN and ".repeat(600));
+    let err_and = parse_where_ast(&long_and).expect_err("excessive where clause chain must fail cleanly");
+    assert!(err_and.contains("complexity"), "unexpected where complexity error: {err_and}");
+
+    let ok_where = format!("{}book = GEN{}", "(".repeat(16), ")".repeat(16));
+    assert!(parse_where_ast(&ok_where).is_ok(), "moderate where nesting (16) must remain valid");
+
+    // Reachable end-to-end via `.leaf` rule parsing -> clean E016 diagnostic, zero panic/trap
+    let leaf_rule = format!("by human:dylan\nrule \"r\"\n  where {deep_where}\n  mark gold\n");
+    let doc = parse_document(&leaf_rule);
+    assert!(
+        doc.diagnostics.iter().any(|d| d.code == "E016"),
+        "deep rule where expression must emit E016 diagnostic"
+    );
+
+    // 3. Regex paren depth, postfix quantifier depth, and nested brace-quantifier AST bomb
+    let deep_re = format!("{}a{}", "(".repeat(200), ")".repeat(200));
+    let err_re = SimpleRegex::compile(&deep_re, "").expect_err("deep regex parens must fail cleanly");
+    assert!(err_re.contains("depth"), "unexpected regex depth error: {err_re}");
+
+    let deep_quant = format!("a{}", "?".repeat(200));
+    let err_q = SimpleRegex::compile(&deep_quant, "").expect_err("deep postfix quantifiers must fail cleanly");
+    assert!(err_q.contains("depth"), "unexpected regex quantifier depth error: {err_q}");
+
+    // 32-byte exponential AST bomb: 64^4 = 16,777,216 nodes without parse-time budget guard.
+    let bomb = "((((a{64}){64}){64}){64})";
+    let err_bomb = SimpleRegex::compile(bomb, "").expect_err("nested brace bomb must fail before AST cloning");
+    assert!(err_bomb.contains("complexity"), "unexpected regex bomb error: {err_bomb}");
+
+    // Legitimate nested regex & long epsilon-chain NFA matching remain accurate (iterative add_state)
+    let ok_re = SimpleRegex::compile("((a|b){4}){4}", "").expect("valid nested regex");
+    assert!(ok_re.is_match("abababababababab"));
+    assert!(!ok_re.is_match("abab"));
+
+    let eps_chain = format!("{}z", "(?:|)".repeat(300));
+    let eps_re = SimpleRegex::compile(&eps_chain, "").expect("valid epsilon chain");
+    assert!(eps_re.is_match("z"));
+    assert!(!eps_re.is_match("y"));
+}
+
+#[test]
+fn counterexample_shrinker_minimizes_failing_inputs() {
+    let noisy = "by human:dylan\n@GEN.1.1\n  mark gold #ok\n@ROM.8.1\n  note: חֶסֶד prefix xref↔boom suffix 📖\n@REV.22.21\n  mark blue\n";
+    let shrunk = shrink_str(noisy, |cand| cand.contains("xref↔"));
+    assert_eq!(shrunk, "xref↔");
+    assert!(shrunk.len() < noisy.len() / 10);
 }

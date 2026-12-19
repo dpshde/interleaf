@@ -56,15 +56,18 @@ pub fn parse_json(s: &str) -> Result<JsonVal, String> {
     JsonParser::new(s).parse_val()
 }
 
+const MAX_JSON_DEPTH: usize = 128;
+
 struct JsonParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(s: &'a str) -> Self {
-        Self { src: s, bytes: s.as_bytes(), pos: 0 }
+        Self { src: s, bytes: s.as_bytes(), pos: 0, depth: 0 }
     }
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
@@ -207,6 +210,15 @@ impl<'a> JsonParser<'a> {
         Ok(JsonVal::Num(n))
     }
     fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeds limit ({MAX_JSON_DEPTH})"));
+        }
+        self.depth += 1;
+        let res = self.parse_arr_inner();
+        self.depth -= 1;
+        res
+    }
+    fn parse_arr_inner(&mut self) -> Result<JsonVal, String> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -225,6 +237,15 @@ impl<'a> JsonParser<'a> {
         }
     }
     fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeds limit ({MAX_JSON_DEPTH})"));
+        }
+        self.depth += 1;
+        let res = self.parse_obj_inner();
+        self.depth -= 1;
+        res
+    }
+    fn parse_obj_inner(&mut self) -> Result<JsonVal, String> {
         self.pos += 1; // '{'
         let mut pairs = Vec::new();
         self.skip_ws();

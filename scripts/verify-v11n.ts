@@ -37,11 +37,13 @@ assert(fs.existsSync(srcWasmPath), "Missing src/core/interleaf_wasm.wasm (run bu
 assert(fs.existsSync(pkgWasmPath), "Missing packages/interleaf/interleaf_wasm.wasm (run bun run build:wasm)");
 assert(fs.existsSync(cliWasmGzPath), "Missing cli/leaf/interleaf_wasm.wasm.gz (run bun run build:wasm)");
 
-const srcWasmHash = crypto.createHash("sha256").update(fs.readFileSync(srcWasmPath)).digest("hex");
+const srcWasmBytes = fs.readFileSync(srcWasmPath);
+const srcWasmHash = crypto.createHash("sha256").update(srcWasmBytes).digest("hex");
 const pkgWasmHash = crypto.createHash("sha256").update(fs.readFileSync(pkgWasmPath)).digest("hex");
+const cliWasmGzBytes = fs.readFileSync(cliWasmGzPath);
 const cliWasmHash = crypto
   .createHash("sha256")
-  .update(zlib.gunzipSync(fs.readFileSync(cliWasmGzPath)))
+  .update(zlib.gunzipSync(cliWasmGzBytes))
   .digest("hex");
 assert(
   srcWasmHash === pkgWasmHash,
@@ -50,6 +52,33 @@ assert(
 assert(
   srcWasmHash === cliWasmHash,
   `Embedded CLI WASM hash (${cliWasmHash.slice(0, 12)}) does not match src/core/interleaf_wasm.wasm (${srcWasmHash.slice(0, 12)})`,
+);
+
+// 2b. WASM binary contract & ADR 0003 gzip size-budget guard (zero external tools).
+const wasmModule = new WebAssembly.Module(srcWasmBytes);
+const wasmImports = WebAssembly.Module.imports(wasmModule);
+assert(
+  wasmImports.length === 0,
+  `interleaf_wasm.wasm must have zero host imports (found ${wasmImports.map((i) => `${i.module}.${i.name}`).join(", ")})`,
+);
+const wasmExportKinds = new Map(
+  WebAssembly.Module.exports(wasmModule).map((e) => [e.name, e.kind]),
+);
+for (const [name, kind] of [
+  ["memory", "memory"],
+  ["alloc", "function"],
+  ["dealloc", "function"],
+  ["last_result_len", "function"],
+] as const) {
+  assert(
+    wasmExportKinds.get(name) === kind,
+    `interleaf_wasm.wasm missing required ABI export '${name}' (${kind})`,
+  );
+}
+const MAX_WASM_GZ_BYTES = 1_200_000; // ADR 0003 revisit trigger (1.2 MB gz)
+assert(
+  cliWasmGzBytes.length <= MAX_WASM_GZ_BYTES,
+  `cli/leaf/interleaf_wasm.wasm.gz (${cliWasmGzBytes.length} B) exceeds ADR 0003 ceiling (${MAX_WASM_GZ_BYTES} B)`,
 );
 
 // 3. No duplicated 85-book canon tables or reference regex parsers in TS or Swift.
