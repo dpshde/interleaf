@@ -405,6 +405,17 @@ enum InterleafFFI {
         return str.withCString { takeString(interleaf_apply_mutation($0)) }
     }
 
+    @discardableResult
+    static func registerLayer(key: String, source: String) -> Bool {
+        let raw = "\(key)\n\(source)"
+        return raw.withCString { takeString(interleaf_register_layer($0)) } == "1"
+    }
+
+    static func queryLayer(_ payload: [String: Any]) -> String {
+        guard let str = encodeJSON(payload) else { return "" }
+        return str.withCString { takeString(interleaf_query_layer($0)) }
+    }
+
     // MARK: - Workspace Combine, Import & Export
 
     static func combineDocuments(

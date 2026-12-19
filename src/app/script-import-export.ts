@@ -45,7 +45,7 @@ import {
   activeHumanActor,
   type AppCmd,
   type AppHandlerMap,
-  findFirstChapterInDoc,
+  findFirstChapterInSource,
   I,
   icon,
   initialStreamFor,
@@ -345,11 +345,12 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const nextPrimaryEnabled = isSolo ? false : $.model.primaryEnabled;
 
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
-    const jumpChap = isSolo ? findFirstChapterInDoc(parseDocument(normalized), currentBook) : null;
+    const jumpChap = isSolo ? findFirstChapterInSource(normalized, currentBook) : null;
     const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
     const patch = {
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
+      rawWindowStart: 0,
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
       ...CLEAR_IMPORT_STATE,
       openPanel: "none" as const,
@@ -529,6 +530,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       const patch = {
         primaryEnabled: true,
         layers: nextLayers,
+        rawWindowStart: 0,
         ...(closePanel ? { openPanel: "none" as const, libraryOpen: false } : {}),
       };
       return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
@@ -537,11 +539,12 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     if (!target) return $.model;
     const nextLayers = $.model.layers.map((l) => ({ ...l, enabled: l.id === id }));
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
-    const jumpChap = findFirstChapterInDoc(parseDocument(target.source), currentBook);
+    const jumpChap = findFirstChapterInSource(target.source, currentBook);
     const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
     const patch = {
       primaryEnabled: false,
       layers: nextLayers,
+      rawWindowStart: 0,
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
       ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
     };
@@ -554,9 +557,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   TogglePrimaryOverlay: ($) => {
     if ($.model.primaryEnabled) {
       if (!$.model.layers.some((l) => l.enabled)) return $.model;
-      return $.evolve({ primaryEnabled: false });
+      return $.evolve({ primaryEnabled: false, rawWindowStart: 0 });
     }
-    return $.evolve({ primaryEnabled: true });
+    return $.evolve({ primaryEnabled: true, rawWindowStart: 0 });
   },
   ToggleLayer: ($, { id, closePanel }) => {
     const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
@@ -565,6 +568,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const patch = {
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
+      rawWindowStart: 0,
       ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
     };
     return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
@@ -582,6 +586,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     return commitSourceChange($, {
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
+      rawWindowStart: 0,
       mergeConfig: nextMerge,
       ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
     });
@@ -1069,14 +1074,16 @@ export function renderLeafSwitcherBar(
   const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
   const activeCount = (effectivePrimary ? 1 : 0) + enabledLayers.length;
   const isPrimarySolo = enabledLayers.length === 0;
+  if (!opts.inRaw && isPrimarySolo) return null;
+  const isCrowded = model.layers.length >= 4;
 
   return h.div
-    .class("leaf-switcher-bar", opts.inRaw && "is-raw")
+    .class("leaf-switcher-bar", opts.inRaw && "is-raw", isCrowded && "is-crowded")
     .attr("role", "region")
     .attr("aria-label", "Active .leaf files")
     .children(
       h.div
-        .class("leaf-toggle-chips")
+        .class("leaf-toggle-chips", isCrowded && "is-scroll-rail")
         .attr("role", "group")
         .attr("aria-label", "Toggle .leaf files in view")
         .children(
@@ -1131,8 +1138,19 @@ export function renderLeafSwitcherBar(
               .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
               .children("Edit study.leaf"),
           )
-        : !opts.inRaw && activeCount > 1
-          ? h.span.class("leaf-switcher-status").children(`Merged (${activeCount})`)
+        : !opts.inRaw
+          ? h.div.class("leaf-switcher-right").children(
+              activeCount > 1
+                ? h.span.class("leaf-switcher-status").children(`Merged (${activeCount})`)
+                : null,
+              h.button
+                .class("leaf-dismiss-btn")
+                .attr("type", "button")
+                .attr("aria-label", "Close external views and return to My notes")
+                .attr("title", "Close external views and return to personal study.leaf")
+                .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
+                .children(icon(h, I.close, 12)),
+            )
           : null,
     );
 }

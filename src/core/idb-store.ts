@@ -82,12 +82,19 @@ interface RemoteSnapshotRecord {
 }
 
 const enc = new TextEncoder();
+const hashCacheByText = new Map<string, string>();
+const knownPersistedBlobHashes = new Set<string>();
 
 /**
  * Computes a deterministic content hash (SHA-1 hex via Web Crypto when available,
  * falling back to 64-bit FNV-1a + length for non-secure local contexts).
+ * Memoized by string identity so unchanged multi-megabyte commentary `.leaf` layers
+ * never re-encode or re-hash on chapter scrolls or personal note edits.
  */
 export async function contentHash(text: string): Promise<string> {
+  const cached = hashCacheByText.get(text);
+  if (cached !== undefined) return cached;
+  let result: string | null = null;
   if (globalThis.crypto?.subtle?.digest) {
     try {
       const bytes = enc.encode(text);
@@ -99,19 +106,27 @@ export async function contentHash(text: string): Promise<string> {
       for (let i = 0; i < arr.length; i++) {
         hex += arr[i].toString(16).padStart(2, "0");
       }
-      return hex;
+      result = hex;
     } catch {
       // Fall through to deterministic pure-JS hash below
     }
   }
-  let h1 = 0x811c9dc5;
-  let h2 = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ ((c << 7) | (i & 0xff)), 0x01000193) >>> 0;
+  if (result === null) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ ((c << 7) | (i & 0xff)), 0x01000193) >>> 0;
+    }
+    result = `fnv-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${text.length}`;
   }
-  return `fnv-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${text.length}`;
+  if (hashCacheByText.size >= 64) {
+    const oldest = hashCacheByText.keys().next().value;
+    if (oldest !== undefined) hashCacheByText.delete(oldest);
+  }
+  hashCacheByText.set(text, result);
+  return result;
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -344,15 +359,19 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
       }
     }
 
-    // Upsert referenced blobs and prune unreferenced blobs when we own the full commit set
+    // Upsert only blobs not already persisted in this session, and prune unreferenced blobs
     for (const [hash, text] of neededBlobs) {
-      blobStore.put({ hash, text } satisfies BlobRecord);
+      if (!knownPersistedBlobHashes.has(hash)) {
+        blobStore.put({ hash, text } satisfies BlobRecord);
+        knownPersistedBlobHashes.add(hash);
+      }
     }
     if (payload.commits) {
       const existingKeys = (await idbRequest(blobStore.getAllKeys())) as string[];
       for (const key of existingKeys) {
         if (!neededBlobs.has(key)) {
           blobStore.delete(key);
+          knownPersistedBlobHashes.delete(key);
         }
       }
     }

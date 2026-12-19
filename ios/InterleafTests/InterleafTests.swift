@@ -2210,6 +2210,63 @@ by human:dylan
         store.openPanel = .none
         store.flushPendingSheetAction()
         XCTAssertEqual(store.openPanel, .library)
+
+        // Large-layer optimization: zero-copy firstChapterInSource & visibleChapters-scoped workspace
+        XCTAssertEqual(LeafMutations.firstChapterInSource(source: catenaText, currentBook: "ROM"), "MAT.5")
+        XCTAssertNil(LeafMutations.firstChapterInSource(source: catenaText, currentBook: "MAT"))
+
+        let prose = String(repeating: "Calvin expounds the mercy of God in Christ with clarity and pastoral care. ", count: 14)
+        var bigLines: [String] = [
+            "title \"Calvin Stress Test\"",
+            "v11n eng",
+            "by source:calvin",
+            "",
+            "@GEN.1.1",
+            "  note:",
+            "    Genesis creation entry. \(prose)",
+            "",
+        ]
+        for i in 1...420 {
+            let v = ((i - 1) % 38) + 1
+            bigLines.append("@ROM.8.\(v)")
+            bigLines.append("  note:")
+            bigLines.append("    Romans entry \(i): \(prose)")
+            bigLines.append("")
+        }
+        bigLines.append("@REV.22.21")
+        bigLines.append("  note:")
+        bigLines.append("    Revelation benediction.")
+        let bigSource = bigLines.joined(separator: "\n") + "\n"
+        XCTAssertGreaterThan(bigSource.utf8.count, 400_000)
+
+        let extracted = LeafMutations.extractChaptersForWorkspace(source: bigSource, chapters: ["GEN.1", "REV.22"])
+        XCTAssertTrue(extracted.contains("@GEN.1.1"))
+        XCTAssertTrue(extracted.contains("@REV.22.21"))
+        XCTAssertFalse(extracted.contains("@ROM.8.1"))
+
+        store.currentChapter = "ROM.8"
+        store.visibleChapters = ["ROM.8"]
+        store.openLibraryLeaf(filename: "calvin-stress.leaf", label: "Calvin Stress Test", source: bigSource)
+        let romNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+            if case .note(let n) = a { return n } else { return nil }
+        }
+        XCTAssertEqual(romNotes.count, 420, "Large active layer must scope workspace indexing to visibleChapters")
+        XCTAssertTrue(romNotes.allSatisfy { $0.ref.hasPrefix("ROM.8.") })
+
+        // Navigating to Genesis dynamically re-slices the large layer to GEN.1
+        store.visibleChapters = ["GEN.1"]
+        let genNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+            if case .note(let n) = a { return n } else { return nil }
+        }
+        XCTAssertEqual(genNotes.count, 1)
+        XCTAssertEqual(genNotes[0].ref, "GEN.1.1")
+
+        // Restore clean personal-solo state so persisted test layers never bleed into later tests
+        for layer in store.layers {
+            store.removeLayer(layer.id)
+        }
+        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+        XCTAssertTrue(store.isPrimarySolo)
     }
 
     @MainActor

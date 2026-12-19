@@ -51,7 +51,8 @@ import {
   type OverlayLayer,
   persistCmd,
   persistSourceCmds,
-  RAW_HIGHLIGHT_CHAR_LIMIT,
+  RAW_WINDOW_CHAR_THRESHOLD,
+  RAW_WINDOW_LINE_SIZE,
   RawTopRef,
   renderIntelliSensePopover,
   renderTextWithAtRefs,
@@ -73,6 +74,7 @@ import {
   lineStartOffset,
   resolveChapterSliceLineMap,
   scopeDraftKey,
+  sliceTextWindow,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
   trackUserDateRemoval,
@@ -223,7 +225,7 @@ function buildScriptCompleteContext(
   currentChapter: string,
   activeActor: string,
 ): ScriptCompleteContext {
-  const ws = getDerivedWorkspace(source, layers, translation);
+  const ws = getDerivedWorkspace(source, layers, translation, true, [currentChapter]);
   return { currentChapter, tags: ws.allTags, plans: ws.allPlans, activeActor };
 }
 
@@ -274,6 +276,7 @@ type ScriptCoreMsgTag =
   | "ToggleGuideShowAll"
   | "SetScriptTab"
   | "SetScriptScope"
+  | "SetRawWindowStart"
   | "EditorInput"
   | "EditorCursorMoved"
   | "EditorFocusChanged"
@@ -524,7 +527,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   StepGuideSuggestion: ($, { delta }) => {
     const tools = getStudyTools();
     if (!tools) return $.model;
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
+    const ws = getDerivedWorkspace(
+      $.model.source,
+      $.model.layers,
+      $.model.translation,
+      $.model.primaryEnabled,
+      $.model.visibleChapters,
+    );
     const todayIso = new Date().toISOString().slice(0, 10);
     const state = computeScriptDrawerState($.model, ws, todayIso, tools);
     const origToSliceLine =
@@ -584,18 +593,22 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetScriptScope: ($, { scope }) => {
+    const isPrimarySolo = isPrimarySoloRaw($.model);
     const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const effectiveScope = scope === "view" && !viewQuery ? ("all" as const) : scope;
+    const jumpBottom = isPrimarySolo && $.model.orderMode === "recent";
     const activeText =
-      effectiveScope === "all"
-        ? $.model.source
-        : extractScopedScript($.model.source, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
-    const jumpBottom = $.model.orderMode === "recent";
+      !jumpBottom
+        ? ""
+        : effectiveScope === "all"
+          ? $.model.source
+          : extractScopedScript($.model.source, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
     return $.evolve({
       scriptScope: effectiveScope,
       ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
       openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
+      rawWindowStart: 0,
       editorCursor: jumpBottom ? activeText.length : 0,
       editorCursors: [],
       multiBatchNotice: null,
@@ -608,6 +621,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
     );
   },
+  SetRawWindowStart: ($, { line }) =>
+    $.evolve({
+      rawWindowStart: Math.max(0, Math.floor(line)),
+      rawRefHover: null,
+      rawUrlHover: null,
+    }).run(HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop())),
   EditorInput: ($, { value, cursor }) => {
     if (!isPrimarySoloRaw($.model)) return $.model;
     resetRawEscape();
@@ -967,6 +986,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!isPrimarySoloRaw($.model)) {
       const nextPatch = {
         orderMode: mode,
+        rawWindowStart: 0,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
         ...(fromOmni ? { viewMode: "raw" as const } : {}),
       };
@@ -1327,8 +1347,13 @@ function renderRawEditorBody(
         )
       : fullGuideLines;
   const guideKey = guideLines.size > 0 ? Array.from(guideLines).sort((a, b) => a - b).join(",") : "";
-  const isLargePlain = activeEditorText.length > RAW_HIGHLIGHT_CHAR_LIMIT;
-  const tokenLines = isLargePlain ? [] : getCachedScriptTokens(activeEditorText, tools);
+  const isWindowedReadOnly = state.isReadOnly && activeEditorText.length > RAW_WINDOW_CHAR_THRESHOLD;
+  const textWindow = isWindowedReadOnly
+    ? sliceTextWindow(activeEditorText, model.rawWindowStart, RAW_WINDOW_LINE_SIZE)
+    : null;
+  const tokenLines = textWindow
+    ? getCachedScriptTokens(textWindow.text, tools, textWindow.initialNoteState)
+    : getCachedScriptTokens(activeEditorText, tools);
   // Only show syntax hits for finished lines (never flag the line the user is actively typing on)
   const visibleGuided = (
     origToSliceLine !== null
@@ -1345,7 +1370,7 @@ function renderRawEditorBody(
   const isItems = editorIntelliSense.items.slice(0, INTELLISENSE_MAX_ITEMS);
   const activeIsIndex = isItems.length > 0 ? Math.min(model.editorCompleteIndex, isItems.length - 1) : 0;
   const caretAnchorPos =
-    isItems.length > 0
+    !isWindowedReadOnly && isItems.length > 0
       ? (() => {
           const cur = Math.max(0, Math.min(model.editorCursor, activeEditorText.length));
           const lineStart = cur > 0 ? activeEditorText.lastIndexOf("\n", cur - 1) + 1 : 0;
@@ -1365,11 +1390,29 @@ function renderRawEditorBody(
   const findCount = findResult?.matches.length ?? 0;
   const findActiveIdx =
     findCount > 0 ? (((model.findActiveIndex % findCount) + findCount) % findCount) : 0;
-  const lineMatchesByLine =
-    findResult && findResult.matches.length > 0
-      ? buildLineMatchMap(activeEditorText, findResult.matches, findActiveIdx)
+  const lineMatchesByLine = (() => {
+    if (!findResult || findResult.matches.length === 0) return null;
+    if (!textWindow) {
+      return buildLineMatchMap(activeEditorText, findResult.matches, findActiveIdx);
+    }
+    const localMatches: Array<{ readonly start: number; readonly end: number; readonly line: number; readonly col: number }> = [];
+    let localActiveIdx = -1;
+    for (let i = 0; i < findResult.matches.length; i++) {
+      const m = findResult.matches[i];
+      if (m.end <= textWindow.startOffset || m.start > textWindow.endOffset) continue;
+      if (i === findActiveIdx) localActiveIdx = localMatches.length;
+      localMatches.push({
+        start: Math.max(0, m.start - textWindow.startOffset),
+        end: Math.min(textWindow.endOffset, m.end) - textWindow.startOffset,
+        line: m.line - textWindow.startLine,
+        col: m.col,
+      });
+    }
+    return localMatches.length > 0
+      ? buildLineMatchMap(textWindow.text, localMatches, localActiveIdx)
       : null;
-  const hasMultiCursor = model.editorCursors.length > 1;
+  })();
+  const hasMultiCursor = !isWindowedReadOnly && model.editorCursors.length > 1;
   const lineCursorsByLine = hasMultiCursor
     ? buildLineCursorMap(activeEditorText, model.editorCursors)
     : null;
@@ -1378,6 +1421,52 @@ function renderRawEditorBody(
   const activeView = model.scriptScope === "view" ? activeSavedView(model) : null;
   const showViewBanner = Boolean(activeView && !model.findOpen);
   const hasTopBar = model.findOpen || hasMultiCursor || showViewBanner;
+
+  const renderWindowPager = (pos: "top" | "bottom") => {
+    if (!textWindow || textWindow.totalLines <= RAW_WINDOW_LINE_SIZE) return null;
+    const prevStart = Math.max(0, textWindow.startLine - RAW_WINDOW_LINE_SIZE);
+    const nextStart = textWindow.endLine < textWindow.totalLines ? textWindow.endLine : textWindow.startLine;
+    const lastPageStart =
+      Math.floor((textWindow.totalLines - 1) / RAW_WINDOW_LINE_SIZE) * RAW_WINDOW_LINE_SIZE;
+    const canPrev = textWindow.startLine > 0;
+    const canNext = textWindow.endLine < textWindow.totalLines;
+    return h.div
+      .key(`wp:${pos}`)
+      .class("raw-window-pager", pos === "bottom" && "is-bottom")
+      .attr("role", "navigation")
+      .attr("aria-label", "Large .leaf file lines")
+      .children(
+        h.span.class("raw-window-pager-range").children(
+          `Lines ${(textWindow.startLine + 1).toLocaleString()}–${textWindow.endLine.toLocaleString()} of ${textWindow.totalLines.toLocaleString()}`,
+        ),
+        h.div.class("raw-window-pager-btns").children(
+          h.button
+            .class("raw-window-pager-btn")
+            .attr("type", "button")
+            .attr("disabled", canPrev ? undefined : "true")
+            .on("click", Msg.SetRawWindowStart({ line: 0 }))
+            .children("First"),
+          h.button
+            .class("raw-window-pager-btn")
+            .attr("type", "button")
+            .attr("disabled", canPrev ? undefined : "true")
+            .on("click", Msg.SetRawWindowStart({ line: prevStart }))
+            .children("Prev"),
+          h.button
+            .class("raw-window-pager-btn")
+            .attr("type", "button")
+            .attr("disabled", canNext ? undefined : "true")
+            .on("click", Msg.SetRawWindowStart({ line: nextStart }))
+            .children("Next"),
+          h.button
+            .class("raw-window-pager-btn")
+            .attr("type", "button")
+            .attr("disabled", canNext ? undefined : "true")
+            .on("click", Msg.SetRawWindowStart({ line: lastPageStart }))
+            .children("Last"),
+        ),
+      );
+  };
 
   return h.div.class("script-body", model.findOpen && "has-find-open", hasTopBar && "has-top-bar").children(
     model.findOpen
@@ -1424,27 +1513,82 @@ function renderRawEditorBody(
         )
         .children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
-        h.div
+        textWindow
+          ? h.div.class("code-window-view").children(
+              renderWindowPager("top"),
+              h.div
+                .class(
+                  "code-stage is-windowed-readonly",
+                  (modActiveRef !== null || modActiveUrl !== null) && "is-ref-mod-link",
+                )
+                .on("pointermove", ({ x, y, meta, ctrl, pointerType }) => {
+                  if (pointerType === "touch") return undefined;
+                  const hit = findRawLinkAtPoint(x, y);
+                  const mod = Boolean(meta || ctrl);
+                  if (hit?.kind === "ref") {
+                    if (model.rawRefHover?.ref === hit.ref && Boolean(model.rawRefHover?.mod) === mod) {
+                      return undefined;
+                    }
+                    return Msg.SetRawRefHover({ hover: { ref: hit.ref, x, y, mod } });
+                  }
+                  if (hit?.kind === "url") {
+                    const nextUrl = mod ? hit.url : null;
+                    if (model.rawUrlHover !== nextUrl) {
+                      return Msg.SetRawUrlHover({ url: nextUrl });
+                    }
+                    return model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined;
+                  }
+                  if (model.rawRefHover !== null) return Msg.SetRawRefHover({ hover: null });
+                  if (model.rawUrlHover !== null) return Msg.SetRawUrlHover({ url: null });
+                  return undefined;
+                })
+                .on("pointerleave", () =>
+                  model.rawRefHover !== null
+                    ? Msg.SetRawRefHover({ hover: null })
+                    : model.rawUrlHover !== null
+                      ? Msg.SetRawUrlHover({ url: null })
+                      : undefined,
+                )
+                .on("click", ({ x, y, meta, ctrl, alt, shift, button }) => {
+                  if (button !== 0 || !(meta || ctrl) || alt || shift) return undefined;
+                  const hit = findRawLinkAtPoint(x, y);
+                  if (hit?.kind === "ref") return Msg.JumpToRef({ ref: hit.ref });
+                  if (hit?.kind === "url") return Msg.OpenExternalUrl({ url: hit.url });
+                  return undefined;
+                })
+                .children(
+                  lineMatchesByLine
+                    ? renderCodeHighlightLayer(
+                        h,
+                        tokenLines,
+                        "",
+                        modActiveRef,
+                        modActiveUrl,
+                        lineMatchesByLine,
+                        null,
+                      )
+                    : h.lazy(renderCodeHighlightLayer, tokenLines, "", modActiveRef, modActiveUrl),
+                ),
+              renderWindowPager("bottom"),
+            )
+          : h.div
           .class(
             "code-stage",
-            isLargePlain && "is-plain-large",
             hasMultiCursor && "has-multi-cursor",
             (modActiveRef !== null || modActiveUrl !== null) && "is-ref-mod-link",
           )
           .children(
-          isLargePlain
-            ? null
-            : lineMatchesByLine || lineCursorsByLine
-              ? renderCodeHighlightLayer(
-                  h,
-                  tokenLines,
-                  guideKey,
-                  modActiveRef,
-                  modActiveUrl,
-                  lineMatchesByLine,
-                  lineCursorsByLine,
-                )
-              : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
+          lineMatchesByLine || lineCursorsByLine
+            ? renderCodeHighlightLayer(
+                h,
+                tokenLines,
+                guideKey,
+                modActiveRef,
+                modActiveUrl,
+                lineMatchesByLine,
+                lineCursorsByLine,
+              )
+            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer", state.isReadOnly && "is-readonly")

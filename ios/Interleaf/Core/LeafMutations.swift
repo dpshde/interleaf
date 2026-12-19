@@ -309,25 +309,118 @@ enum LeafMutations {
         extractScopedScriptSlice(source: source, scopeKind: "chapter", scopeRef: chapterRef)
     }
 
+    private static let largeIndexThreshold = 200_000
+
+    private static func layerFingerprintKey(_ source: String) -> String {
+        let utf8 = source.utf8
+        let len = utf8.count
+        var h: UInt32 = 2_166_136_261
+        func sample(startOffset: Int, count: Int) {
+            guard startOffset < len else { return }
+            let startIdx = utf8.index(utf8.startIndex, offsetBy: startOffset)
+            let endIdx = utf8.index(startIdx, offsetBy: min(count, len - startOffset))
+            for b in utf8[startIdx..<endIdx] {
+                h ^= UInt32(b)
+                h = h &* 16_777_619
+            }
+        }
+        sample(startOffset: 0, count: 128)
+        sample(startOffset: len >> 1, count: 128)
+        sample(startOffset: max(0, len - 128), count: 128)
+        return "L:\(len):\(String(h, radix: 36))"
+    }
+
+    private static func ensureLayerIndexed(_ source: String) -> String? {
+        guard source.utf8.count > largeIndexThreshold else { return nil }
+        let key = layerFingerprintKey(source)
+        if InterleafFFI.queryLayer(["op": "hasLayer", "layerKey": key]) != "1" {
+            InterleafFFI.registerLayer(key: key, source: source)
+        }
+        return key
+    }
+
     static func extractScopedScriptSlice(
         source: String,
         scopeKind: String,
         scopeRef: String,
         translation: BibleTranslation = .bsb
     ) -> InterleafFFI.ScopedSliceResponse {
-        let json = InterleafFFI.applyMutation([
-            "op": "extractScopedScript",
-            "source": source,
-            "scopeKind": scopeKind,
-            "scopeRef": scopeRef,
-            "activeTranslation": translation.rawValue,
-        ])
+        let json: String
+        if scopeKind != "query", let lk = ensureLayerIndexed(source) {
+            json = InterleafFFI.queryLayer([
+                "op": "extractScoped",
+                "layerKey": lk,
+                "scopeKind": scopeKind,
+                "scopeRef": scopeRef,
+            ])
+        } else {
+            json = InterleafFFI.applyMutation([
+                "op": "extractScopedScript",
+                "source": source,
+                "scopeKind": scopeKind,
+                "scopeRef": scopeRef,
+                "activeTranslation": translation.rawValue,
+            ])
+        }
         guard let data = json.data(using: .utf8),
               let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
         else {
             return InterleafFFI.ScopedSliceResponse(text: "", lineMap: [], blockCount: 0)
         }
         return slice
+    }
+
+    /// Zero-copy fast Rust extraction of a large read-only `.leaf` layer down to ONLY the
+    /// currently visible chapters (preserving header `by`/`v11n` plus book intros, chains, and rules).
+    static func extractChaptersForWorkspace(source: String, chapters: [String]) -> String {
+        guard !chapters.isEmpty else { return "" }
+        let json: String
+        if let lk = ensureLayerIndexed(source) {
+            json = InterleafFFI.queryLayer([
+                "op": "extractScoped",
+                "layerKey": lk,
+                "scopeKind": "chapters",
+                "scopeRef": chapters.joined(separator: ","),
+                "includeHeader": true,
+                "includeChainsAndRules": true,
+            ])
+        } else {
+            json = InterleafFFI.applyMutation([
+                "op": "extractScopedScript",
+                "source": source,
+                "scopeKind": "chapters",
+                "scopeRef": chapters.joined(separator: ","),
+                "includeHeader": true,
+                "includeChainsAndRules": true,
+            ])
+        }
+        guard let data = json.data(using: .utf8),
+              let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
+        else {
+            return ""
+        }
+        return slice.text
+    }
+
+    /// Zero-copy fast Rust scan returning the first valid chapter (`BOOK.CH`) in `source` when
+    /// `currentBook` has no entries in `source`, or `nil` when `currentBook` already has content.
+    static func firstChapterInSource(source: String, currentBook: String) -> String? {
+        let raw: String
+        if let lk = ensureLayerIndexed(source) {
+            raw = InterleafFFI.queryLayer([
+                "op": "firstChapter",
+                "layerKey": lk,
+                "currentBook": currentBook,
+            ])
+        } else {
+            raw = InterleafFFI.applyMutation([
+                "op": "firstChapterInSource",
+                "source": source,
+                "currentBook": currentBook,
+            ])
+        }
+        let res = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return res.isEmpty ? nil : res
     }
 
     static func composeActiveRawScript(
@@ -337,15 +430,39 @@ enum LeafMutations {
         translation: BibleTranslation = .bsb,
         orderMode: OrderMode = .recent
     ) -> InterleafFFI.ScopedSliceResponse {
-        let json = InterleafFFI.applyMutation([
-            "op": "composeActiveRawScript",
-            "source": "",
-            "files": files.map { ["name": $0.name, "source": $0.source] },
-            "scopeKind": scopeKind,
-            "scopeRef": scopeRef,
-            "activeTranslation": translation.rawValue,
-            "order": orderMode.rawValue,
-        ])
+        if files.count == 1 && (scopeKind.isEmpty || scopeKind == "all") && files[0].source.utf8.count > largeIndexThreshold {
+            let lk = ensureLayerIndexed(files[0].source)
+            let bc = lk.flatMap { Int(InterleafFFI.queryLayer(["op": "blockCount", "layerKey": $0])) } ?? 0
+            return InterleafFFI.ScopedSliceResponse(text: files[0].source, lineMap: [], blockCount: bc)
+        }
+        let hasLarge = files.contains { $0.source.utf8.count > largeIndexThreshold }
+        let json: String
+        if hasLarge {
+            let mapped: [[String: Any]] = files.map { f in
+                if let lk = ensureLayerIndexed(f.source) {
+                    return ["name": f.name, "layerKey": lk]
+                }
+                return ["name": f.name, "source": f.source]
+            }
+            json = InterleafFFI.queryLayer([
+                "op": "composeActiveRaw",
+                "files": mapped,
+                "scopeKind": scopeKind,
+                "scopeRef": scopeRef,
+                "activeTranslation": translation.rawValue,
+                "order": orderMode.rawValue,
+            ])
+        } else {
+            json = InterleafFFI.applyMutation([
+                "op": "composeActiveRawScript",
+                "source": "",
+                "files": files.map { ["name": $0.name, "source": $0.source] },
+                "scopeKind": scopeKind,
+                "scopeRef": scopeRef,
+                "activeTranslation": translation.rawValue,
+                "order": orderMode.rawValue,
+            ])
+        }
         guard let data = json.data(using: .utf8),
               let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
         else {

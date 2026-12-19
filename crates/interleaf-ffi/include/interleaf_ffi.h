@@ -47,6 +47,8 @@ char *interleaf_suggest_script_keywords(const char *input_json);
 char *interleaf_complete_leaf(const char *input_json);
 char *interleaf_load_search_pack(const char *pack_json);
 char *interleaf_search_scripture(const char *input_json);
+char *interleaf_register_layer(const char *raw_layer);
+char *interleaf_query_layer(const char *input_json);
 
 #ifdef __cplusplus
 }

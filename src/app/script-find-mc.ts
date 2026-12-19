@@ -49,6 +49,8 @@ import {
   type Model,
   Msg,
   MultiBatchInputRef,
+  RAW_WINDOW_CHAR_THRESHOLD,
+  RAW_WINDOW_LINE_SIZE,
   ReplaceInputRef,
   resetRawEscape,
   ScriptEditorRef,
@@ -64,6 +66,7 @@ import {
   scopeDraftKey,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
+  windowStartForLine,
 } from "./script-scope";
 
 export const rawEditorHistory = new EditorHistory();
@@ -354,6 +357,20 @@ function readSelectedEditorQuery(): string | null {
   return sel.includes("\n") ? null : sel;
 }
 
+function windowPatchForFind(
+  model: Model,
+  opts: FindReplaceOptions,
+  matchIndex: number,
+): { readonly rawWindowStart?: number } {
+  if (isPrimarySoloRaw(model) || !opts.query) return {};
+  const text = getActiveEditorText(model);
+  if (text.length <= RAW_WINDOW_CHAR_THRESHOLD) return {};
+  const res = findAllMatches(text, opts);
+  if (res.matches.length === 0) return {};
+  const safeIdx = ((matchIndex % res.matches.length) + res.matches.length) % res.matches.length;
+  return { rawWindowStart: windowStartForLine(res.matches[safeIdx].line, RAW_WINDOW_LINE_SIZE) };
+}
+
 export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
   OpenScriptFind: ($, { withReplace }) => {
     const canEdit = isPrimarySoloRaw($.model);
@@ -370,12 +387,15 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     if (nextQuery.length > 0) {
       cmds.push(ScrollRawFindMatch.make({ smooth: false }));
     }
+    const nextOpts = { ...findOptionsFromModel($.model), query: nextQuery };
+    const winPatch = windowPatchForFind($.model, nextOpts, 0);
     return $.evolve({
       findOpen: true,
       findReplaceExpanded: expandReplace,
       findQuery: nextQuery,
       findActiveIndex: 0,
       findNotice: null,
+      ...winPatch,
       // Search full study.leaf when editable; preserve current scope on large read-only commentaries.
       ...(canEdit ? { scriptScope: "all" as const, chapterEditorDraft: null } : {}),
       openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
@@ -385,6 +405,13 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
   CloseScriptFind: ($) => {
     resetRawEscape();
     const activeText = getActiveEditorText($.model);
+    const isWindowedReadOnly = !isPrimarySoloRaw($.model) && activeText.length > RAW_WINDOW_CHAR_THRESHOLD;
+    if (isWindowedReadOnly) {
+      return $.evolve({
+        findOpen: false,
+        findNotice: null,
+      });
+    }
     const opts = findOptionsFromModel($.model);
     const res = opts.query ? findAllMatches(activeText, opts) : null;
     const match =
@@ -417,10 +444,13 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       : step.run(HtmlCommand.focus(FindInputRef, () => Msg.Noop()));
   },
   SetScriptFindQuery: ($, { value }) => {
+    const nextOpts = { ...findOptionsFromModel($.model), query: value };
+    const winPatch = windowPatchForFind($.model, nextOpts, 0);
     const step = $.evolve({
       findQuery: value,
       findActiveIndex: 0,
       findNotice: null,
+      ...winPatch,
     });
     return value ? step.run(ScrollRawFindMatch.make({ smooth: false })) : step;
   },
@@ -436,8 +466,11 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
         : option === "word"
           ? { findWholeWord: !$.model.findWholeWord }
           : { findUseRegex: !$.model.findUseRegex };
+    const nextOpts = findOptionsFromModel({ ...$.model, ...patch });
+    const winPatch = windowPatchForFind($.model, nextOpts, 0);
     const step = $.evolve({
       ...patch,
+      ...winPatch,
       findActiveIndex: 0,
       findNotice: null,
     });
@@ -451,7 +484,11 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const cur = ((($.model.findActiveIndex % len) + len) % len);
     const nextIdx = (((cur + delta) % len) + len) % len;
     const match = res.matches[nextIdx];
-    if (!$.model.findOpen) {
+    const isWindowedReadOnly = !isPrimarySoloRaw($.model) && text.length > RAW_WINDOW_CHAR_THRESHOLD;
+    const winPatch = isWindowedReadOnly
+      ? { rawWindowStart: windowStartForLine(match.line, RAW_WINDOW_LINE_SIZE) }
+      : {};
+    if (!$.model.findOpen && !isWindowedReadOnly) {
       return $.evolve({
         findActiveIndex: nextIdx,
         findNotice: null,
@@ -467,7 +504,8 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     return $.evolve({
       findActiveIndex: nextIdx,
       findNotice: null,
-    }).run(ScrollRawFindMatch.make({ smooth: true }));
+      ...winPatch,
+    }).run(ScrollRawFindMatch.make({ smooth: !isWindowedReadOnly }));
   },
   ReplaceScriptFindCurrent: ($) => {
     if (!isPrimarySoloRaw($.model)) return $.model;

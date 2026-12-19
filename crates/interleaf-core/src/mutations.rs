@@ -11,7 +11,7 @@ use crate::parser::{
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps};
 use crate::workspace::{combine_documents_to_source, CombineOptions, LeafSourceFile, OrderMode};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 fn split_lines_owned(source: &str) -> Vec<String> {
     source
@@ -1709,6 +1709,39 @@ fn is_block_start(line: &str) -> bool {
     low.starts_with("chain ") || low.starts_with("chain\t") || low.starts_with("rule ") || low.starts_with("rule\t")
 }
 
+fn split_lines_borrowed(source: &str) -> Vec<&str> {
+    source
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect()
+}
+
+/// Fast canonical prefix extractor for `@BOOK.CH...` anchors (e.g. `GEN.1.1-5` -> `Some("GEN")`).
+/// Returns `None` for non-canonical/prose anchors (`Romans 8:1`) so callers fall back to `parse_ref`.
+fn fast_canonical_book_code(raw_anchor: &str) -> Option<&str> {
+    let bytes = raw_anchor.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let mut end = 0usize;
+    while end < bytes.len() && end < 4 {
+        let b = bytes[end];
+        if b.is_ascii_uppercase() || b.is_ascii_digit() {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if end < 2 || end > 3 {
+        return None;
+    }
+    if end == bytes.len() || bytes[end] == b'.' {
+        Some(&raw_anchor[..end])
+    } else {
+        None
+    }
+}
+
 fn anchor_matches_chapter(raw_anchor: &str, chapter_ref: &str) -> bool {
     let mut parts = chapter_ref.split('.');
     let Some(chap_book) = parts.next() else {
@@ -1717,6 +1750,11 @@ fn anchor_matches_chapter(raw_anchor: &str, chapter_ref: &str) -> bool {
     let Some(chap_num) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
         return false;
     };
+    if let Some(fast_book) = fast_canonical_book_code(raw_anchor) {
+        if fast_book != chap_book {
+            return false;
+        }
+    }
     let Some(parsed) = parse_ref(raw_anchor) else {
         return false;
     };
@@ -1740,7 +1778,230 @@ fn anchor_matches_book(raw_anchor: &str, book_ref: &str) -> bool {
     if book_code.is_empty() {
         return false;
     }
+    if let Some(fast_book) = fast_canonical_book_code(raw_anchor) {
+        return fast_book == book_code;
+    }
     parse_ref(raw_anchor).is_some_and(|p| p.book == book_code)
+}
+
+fn anchor_matches_chapters_list(raw_anchor: &str, targets: &[(&str, u16)]) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    if let Some(fast_book) = fast_canonical_book_code(raw_anchor) {
+        if !targets.iter().any(|(b, _)| *b == fast_book) {
+            return false;
+        }
+    }
+    let Some(parsed) = parse_ref(raw_anchor) else {
+        return false;
+    };
+    // Include book-level notes (@ROM) for any visible book
+    let Some(start_ch) = parsed.chapter else {
+        return targets.iter().any(|(b, _)| *b == parsed.book);
+    };
+    let end_ch = parsed.end_chapter.unwrap_or(start_ch);
+    targets
+        .iter()
+        .any(|(b, ch)| *b == parsed.book && *ch >= start_ch && *ch <= end_ch)
+}
+
+/// Zero-copy fast scan returning the first valid chapter (`BOOK.CH`) in `source` when
+/// `current_book` has no matching blocks in `source`, or `""` when `current_book` already has entries.
+pub fn first_chapter_in_source(source: &str, current_book: &str) -> String {
+    let target_book = current_book.trim().to_ascii_uppercase();
+    let mut first_chap: Option<String> = None;
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let bytes = line.as_bytes();
+        if bytes.is_empty() || bytes[0] == b' ' || bytes[0] == b'\t' || bytes[0] == b'#' {
+            continue;
+        }
+        if bytes[0] == b'@' {
+            let after_at = &line[1..];
+            let raw_anchor = after_at.split(" #").next().unwrap_or(after_at).trim();
+            if let Some(fast_book) = fast_canonical_book_code(raw_anchor) {
+                if !target_book.is_empty() && fast_book == target_book {
+                    return String::new();
+                }
+                if first_chap.is_some() {
+                    continue;
+                }
+            }
+            if let Some(parsed) = parse_ref(raw_anchor) {
+                if !target_book.is_empty() && parsed.book == target_book {
+                    return String::new();
+                }
+                if first_chap.is_none() {
+                    first_chap = Some(format!("{}.{}", parsed.book, parsed.chapter.unwrap_or(1)));
+                }
+            }
+        } else if line.starts_with("chain ") {
+            if let Some(arrow_part) = line.split(':').nth(1) {
+                for tok in arrow_part.split("->") {
+                    let t = tok.trim().split('[').next().unwrap_or("").trim();
+                    if let Some(parsed) = parse_ref(t) {
+                        if !target_book.is_empty() && parsed.book == target_book {
+                            return String::new();
+                        }
+                        if first_chap.is_none() {
+                            first_chap = Some(format!("{}.{}", parsed.book, parsed.chapter.unwrap_or(1)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    first_chap.unwrap_or_default()
+}
+
+/// Zero-copy fast extraction for `chapter`, `book`, and `chapters` (comma-separated) scopes.
+/// Avoids cloning all lines of 40+ MB commentaries; only copies matched blocks.
+fn extract_scoped_fast(
+    source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+    include_header: bool,
+    include_chains_and_rules: bool,
+) -> ScopedScriptSlice {
+    let lines = split_lines_borrowed(source);
+    let mut i = 0usize;
+    let header_start = 0usize;
+    while i < lines.len() && !is_block_start(lines[i]) {
+        i += 1;
+    }
+    if i < lines.len() && is_block_start(lines[i]) {
+        while i > header_start && lines[i - 1].starts_with('#') {
+            i -= 1;
+        }
+    }
+
+    let is_book = scope_kind.eq_ignore_ascii_case("book");
+    let is_chapters = scope_kind.eq_ignore_ascii_case("chapters");
+    let chapter_targets: Vec<(&str, u16)> = if is_chapters {
+        scope_ref
+            .split(',')
+            .filter_map(|item| {
+                let mut it = item.trim().split('.');
+                let b = it.next()?.trim();
+                let ch = it.next()?.trim().parse::<u16>().ok()?;
+                if b.is_empty() { None } else { Some((b, ch)) }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut matched_ranges: Vec<(usize, usize)> = Vec::new();
+    while i < lines.len() {
+        let cur = lines[i];
+        if cur.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut anchor_idx: Option<usize> = None;
+        let mut is_chain_or_rule = false;
+        if cur.starts_with('@') {
+            anchor_idx = Some(i);
+        } else if cur.starts_with('#') {
+            let mut c = i;
+            while c < lines.len() && lines[c].starts_with('#') {
+                c += 1;
+            }
+            if c < lines.len() && lines[c].starts_with('@') {
+                anchor_idx = Some(c);
+            } else if c < lines.len()
+                && (lines[c].starts_with("chain ") || lines[c].starts_with("rule "))
+            {
+                is_chain_or_rule = true;
+            }
+        } else if cur.starts_with("chain ") || cur.starts_with("rule ") {
+            is_chain_or_rule = true;
+        }
+
+        i = anchor_idx.unwrap_or(start) + 1;
+        while i < lines.len() {
+            let ln = lines[i];
+            let b0 = ln.as_bytes().first().copied();
+            if let Some(b) = b0 {
+                if b != b' ' && b != b'\t' && !ln.trim().is_empty() {
+                    let is_top_bullet = anchor_idx.is_some()
+                        && b == b'-'
+                        && ln
+                            .strip_prefix('-')
+                            .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
+                    if !is_top_bullet {
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let mut end = i;
+        while end > start && lines[end - 1].trim().is_empty() {
+            end -= 1;
+        }
+
+        let matches = if let Some(a_idx) = anchor_idx {
+            let after_at = &lines[a_idx][1..];
+            let raw_anchor = after_at.split(" #").next().unwrap_or(after_at).trim();
+            if is_chapters {
+                anchor_matches_chapters_list(raw_anchor, &chapter_targets)
+            } else if is_book {
+                anchor_matches_book(raw_anchor, scope_ref)
+            } else {
+                anchor_matches_chapter(raw_anchor, scope_ref)
+            }
+        } else {
+            include_chains_and_rules && is_chain_or_rule
+        };
+
+        if matches {
+            matched_ranges.push((start, end));
+        }
+    }
+
+    if matched_ranges.is_empty() {
+        return ScopedScriptSlice {
+            text: String::new(),
+            line_map: Vec::new(),
+            block_count: 0,
+        };
+    }
+
+    let mut out = String::new();
+    let mut line_map = Vec::new();
+    if include_header {
+        let hdr = leaf_header_prefix(source);
+        if !hdr.is_empty() {
+            out.push_str(&hdr);
+            out.push_str("\n\n");
+        }
+    }
+    for (idx, &(s, e)) in matched_ranges.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+            if !include_header {
+                line_map.push(None);
+            }
+        }
+        for li in s..e {
+            out.push_str(lines[li]);
+            out.push('\n');
+            if !include_header {
+                line_map.push(Some(li + 1));
+            }
+        }
+    }
+    if out.ends_with('\n') && !include_header {
+        out.pop();
+    }
+    ScopedScriptSlice {
+        text: out,
+        line_map,
+        block_count: matched_ranges.len(),
+    }
 }
 
 fn partition_top_level_segments<F>(lines: &[String], matches_anchor: F) -> Vec<TopLevelSegment>
@@ -1956,6 +2217,9 @@ pub fn extract_scoped_script_with_corpus(
     active_tr: &str,
     corpus: Option<&CorpusIndex>,
 ) -> ScopedScriptSlice {
+    if !scope_kind.eq_ignore_ascii_case("query") {
+        return extract_scoped_fast(source, scope_kind, scope_ref, false, false);
+    }
     let lines = split_lines_owned(source);
     let segments = partition_segments_for_scope(source, &lines, scope_kind, scope_ref, active_tr, corpus);
     let matched: Vec<&TopLevelSegment> = segments.iter().filter(|s| s.matches_scope).collect();
@@ -1987,12 +2251,13 @@ pub fn extract_scoped_script_with_corpus(
 
 fn leaf_header_prefix(source: &str) -> String {
     let mut out = Vec::new();
-    for raw_line in source.replace("\r\n", "\n").split('\n') {
-        let trimmed = raw_line.trim();
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if raw_line.starts_with('@') || raw_line.starts_with("chain ") || raw_line.starts_with("rule ") {
+        if line.starts_with('@') || line.starts_with("chain ") || line.starts_with("rule ") {
             break;
         }
         let low = trimmed.to_ascii_lowercase();
@@ -2008,15 +2273,15 @@ fn leaf_header_prefix(source: &str) -> String {
 }
 
 fn strip_leaf_header_prefix(source: &str) -> String {
-    let norm = source.replace("\r\n", "\n");
-    let lines: Vec<&str> = norm.split('\n').collect();
-    let Some(start) = lines
-        .iter()
-        .position(|l| l.starts_with('@') || l.starts_with("chain ") || l.starts_with("rule "))
-    else {
-        return String::new();
-    };
-    lines[start..].join("\n").trim_end().to_string()
+    let mut byte_offset = 0usize;
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with('@') || line.starts_with("chain ") || line.starts_with("rule ") {
+            return source[byte_offset..].replace("\r\n", "\n").trim_end().to_string();
+        }
+        byte_offset += raw_line.len() + 1;
+    }
+    String::new()
 }
 
 fn count_top_level_blocks(text: &str) -> usize {
@@ -2124,6 +2389,527 @@ pub fn compose_active_raw_script_with_corpus(
         block_count: count_top_level_blocks(&body),
         text: body,
         line_map: Vec::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Indexed Large `.leaf` Layer Store (O(1) chapter/book slicing across WASM & C-FFI)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct IndexedAnchorBlock {
+    byte_start: usize,
+    byte_end: usize,
+    start_line: usize,
+    end_line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct LeafSpanIndex {
+    source: String,
+    has_cr: bool,
+    header: String,
+    first_chapter: Option<String>,
+    total_blocks: usize,
+    blocks: Vec<IndexedAnchorBlock>,
+    books_present: BTreeSet<String>,
+    book_index: BTreeMap<String, Vec<usize>>,
+    book_intro_index: BTreeMap<String, Vec<usize>>,
+    chapter_index: BTreeMap<(String, u16), Vec<usize>>,
+    extra_spans: Vec<(usize, usize)>,
+}
+
+fn parse_anchor_book_chapters(raw_anchor: &str) -> Option<(String, Option<(u16, u16)>)> {
+    let trimmed = raw_anchor.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Fast path for canonical `@BOOK.CH(.V(-V)?)` without cross-chapter dashes (99.9% of generated packs)
+    if let Some((book_tok, rest)) = trimmed.split_once('.') {
+        if let Some(canon_book) = fast_canonical_book_code(book_tok) {
+            let digits_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_end > 0 {
+                let tail = &rest[digits_end..];
+                let has_cross_chapter_dash = tail.contains('-') && tail.split_once('-').is_some_and(|(_, rhs)| rhs.contains('.'));
+                if !has_cross_chapter_dash {
+                    if let Ok(ch) = rest[..digits_end].parse::<u16>() {
+                        if ch > 0 {
+                            return Some((canon_book.to_string(), Some((ch, ch))));
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(canon_book) = fast_canonical_book_code(trimmed) {
+        return Some((canon_book.to_string(), None));
+    }
+    // Fallback for aliases, book ranges, and cross-chapter spans
+    let parsed = parse_ref(trimmed)?;
+    let ch_range = parsed.chapter.map(|c| {
+        let start = c as u16;
+        let end = parsed.end_chapter.unwrap_or(c).max(c).min(c + 150) as u16;
+        (start, end)
+    });
+    Some((parsed.book, ch_range))
+}
+
+impl LeafSpanIndex {
+    pub fn build(source: String) -> Self {
+        let header = leaf_header_prefix(&source);
+        let bytes = source.as_bytes();
+        let has_cr = bytes.contains(&b'\r');
+        let mut line_spans: Vec<(usize, usize)> = Vec::with_capacity((bytes.len() / 64).max(16));
+        let mut lstart = 0usize;
+        for (p, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                let lend = if p > lstart && bytes[p - 1] == b'\r' { p - 1 } else { p };
+                line_spans.push((lstart, lend));
+                lstart = p + 1;
+            }
+        }
+        let lend = if bytes.len() > lstart && bytes[bytes.len() - 1] == b'\r' {
+            bytes.len() - 1
+        } else {
+            bytes.len()
+        };
+        line_spans.push((lstart, lend));
+
+        let line_at = |idx: usize| -> &str {
+            let (s, e) = line_spans[idx];
+            &source[s..e]
+        };
+
+        let mut i = 0usize;
+        while i < line_spans.len() && !is_block_start(line_at(i)) {
+            i += 1;
+        }
+        if i < line_spans.len() && is_block_start(line_at(i)) {
+            while i > 0 && line_at(i - 1).starts_with('#') {
+                i -= 1;
+            }
+        }
+
+        let mut blocks: Vec<IndexedAnchorBlock> = Vec::new();
+        let mut books_present: BTreeSet<String> = BTreeSet::new();
+        let mut book_index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut book_intro_index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut chapter_index: BTreeMap<(String, u16), Vec<usize>> = BTreeMap::new();
+        let mut extra_spans: Vec<(usize, usize)> = Vec::new();
+        let mut first_chapter: Option<String> = None;
+
+        while i < line_spans.len() {
+            let cur = line_at(i);
+            if cur.trim().is_empty() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut anchor_idx: Option<usize> = None;
+            let mut is_chain_or_rule = false;
+
+            if cur.starts_with('@') {
+                anchor_idx = Some(i);
+            } else if cur.starts_with('#') {
+                let mut c = i;
+                while c < line_spans.len() && line_at(c).starts_with('#') {
+                    c += 1;
+                }
+                if c < line_spans.len() && line_at(c).starts_with('@') {
+                    anchor_idx = Some(c);
+                } else if c < line_spans.len()
+                    && (line_at(c).starts_with("chain ") || line_at(c).starts_with("rule "))
+                {
+                    is_chain_or_rule = true;
+                }
+            } else if cur.starts_with("chain ") || cur.starts_with("rule ") {
+                is_chain_or_rule = true;
+            }
+
+            i = anchor_idx.unwrap_or(start) + 1;
+            while i < line_spans.len() {
+                let ln = line_at(i);
+                let b0 = ln.as_bytes().first().copied();
+                if let Some(b) = b0 {
+                    if b != b' ' && b != b'\t' && !ln.trim().is_empty() {
+                        let is_top_bullet = anchor_idx.is_some()
+                            && b == b'-'
+                            && ln
+                                .strip_prefix('-')
+                                .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
+                        if !is_top_bullet {
+                            break;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let mut end = i;
+            while end > start && line_at(end - 1).trim().is_empty() {
+                end -= 1;
+            }
+            if end <= start {
+                continue;
+            }
+            let byte_start = line_spans[start].0;
+            let byte_end = line_spans[end - 1].1;
+
+            if let Some(a_idx) = anchor_idx {
+                let after_at = &line_at(a_idx)[1..];
+                let raw_anchor = after_at.split(" #").next().unwrap_or(after_at).trim();
+                let block_idx = blocks.len();
+                blocks.push(IndexedAnchorBlock {
+                    byte_start,
+                    byte_end,
+                    start_line: start,
+                    end_line: end,
+                });
+                if let Some((book, ch_opt)) = parse_anchor_book_chapters(raw_anchor) {
+                    books_present.insert(book.clone());
+                    book_index.entry(book.clone()).or_default().push(block_idx);
+                    if let Some((ch_s, ch_e)) = ch_opt {
+                        if first_chapter.is_none() {
+                            first_chapter = Some(format!("{book}.{ch_s}"));
+                        }
+                        for c in ch_s..=ch_e {
+                            chapter_index.entry((book.clone(), c)).or_default().push(block_idx);
+                        }
+                    } else {
+                        book_intro_index.entry(book).or_default().push(block_idx);
+                    }
+                }
+            } else if is_chain_or_rule {
+                extra_spans.push((byte_start, byte_end));
+            }
+        }
+
+        let total_blocks = blocks.len();
+        Self {
+            source,
+            has_cr,
+            header,
+            first_chapter,
+            total_blocks,
+            blocks,
+            books_present,
+            book_index,
+            book_intro_index,
+            chapter_index,
+            extra_spans,
+        }
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.total_blocks
+    }
+
+    pub fn first_chapter_for(&self, current_book: &str) -> String {
+        let target_book = current_book.trim().to_ascii_uppercase();
+        if !target_book.is_empty() && self.books_present.contains(&target_book) {
+            return String::new();
+        }
+        self.first_chapter.clone().unwrap_or_default()
+    }
+
+    fn push_span(&self, out: &mut String, byte_start: usize, byte_end: usize) {
+        let slice = &self.source[byte_start..byte_end];
+        if !self.has_cr {
+            out.push_str(slice);
+        } else {
+            for part in slice.split('\r') {
+                out.push_str(part);
+            }
+        }
+    }
+
+    pub fn extract_scoped(
+        &self,
+        scope_kind: &str,
+        scope_ref: &str,
+        include_header: bool,
+        include_chains_and_rules: bool,
+    ) -> ScopedScriptSlice {
+        let mut matched_ids: Vec<usize> = Vec::new();
+        if scope_kind.eq_ignore_ascii_case("chapters") {
+            let mut seen_books: Vec<String> = Vec::new();
+            for tok in scope_ref.split(',') {
+                let t = tok.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some((book, ch_opt)) = parse_anchor_book_chapters(t) {
+                    if let Some((ch_s, _)) = ch_opt {
+                        if let Some(ids) = self.chapter_index.get(&(book.clone(), ch_s)) {
+                            matched_ids.extend_from_slice(ids);
+                        }
+                    }
+                    if !seen_books.contains(&book) {
+                        seen_books.push(book.clone());
+                        if let Some(intros) = self.book_intro_index.get(&book) {
+                            matched_ids.extend_from_slice(intros);
+                        }
+                    }
+                }
+            }
+        } else if scope_kind.eq_ignore_ascii_case("book") {
+            let target_book = scope_ref
+                .trim()
+                .split('.')
+                .next()
+                .and_then(fast_canonical_book_code)
+                .map(str::to_string)
+                .or_else(|| parse_ref(scope_ref).map(|p| p.book));
+            if let Some(book) = target_book {
+                if let Some(ids) = self.book_index.get(&book) {
+                    matched_ids.extend_from_slice(ids);
+                }
+            }
+        } else if let Some((book, Some((ch_s, _)))) = parse_anchor_book_chapters(scope_ref) {
+            if let Some(ids) = self.chapter_index.get(&(book, ch_s)) {
+                matched_ids.extend_from_slice(ids);
+            }
+        }
+
+        matched_ids.sort_unstable();
+        matched_ids.dedup();
+
+        let include_extras = include_chains_and_rules && !self.extra_spans.is_empty();
+        if matched_ids.is_empty() && !include_extras {
+            return ScopedScriptSlice {
+                text: String::new(),
+                line_map: Vec::new(),
+                block_count: 0,
+            };
+        }
+
+        let est_bytes: usize = matched_ids
+            .iter()
+            .map(|&id| self.blocks[id].byte_end.saturating_sub(self.blocks[id].byte_start) + 2)
+            .sum::<usize>()
+            + if include_header { self.header.len() + 4 } else { 0 };
+        let mut out = String::with_capacity(est_bytes);
+        let mut line_map: Vec<Option<usize>> = Vec::new();
+
+        if include_header && !self.header.is_empty() {
+            out.push_str(&self.header);
+            out.push_str("\n\n");
+        }
+
+        let mut emitted = 0usize;
+        for &id in &matched_ids {
+            let blk = &self.blocks[id];
+            if emitted > 0 {
+                out.push_str("\n\n");
+                if !include_header {
+                    line_map.push(None);
+                }
+            }
+            self.push_span(&mut out, blk.byte_start, blk.byte_end);
+            if !include_header {
+                for ln in (blk.start_line + 1)..=blk.end_line {
+                    line_map.push(Some(ln));
+                }
+            }
+            emitted += 1;
+        }
+        if include_extras {
+            for &(bs, be) in &self.extra_spans {
+                if emitted > 0 {
+                    out.push_str("\n\n");
+                }
+                self.push_span(&mut out, bs, be);
+                emitted += 1;
+            }
+        }
+        if include_header && !out.ends_with('\n') {
+            out.push('\n');
+        }
+
+        ScopedScriptSlice {
+            text: out,
+            line_map,
+            block_count: matched_ids.len(),
+        }
+    }
+}
+
+const MAX_CACHED_LAYERS: usize = 4;
+
+#[derive(Default)]
+pub struct LayerIndexStore {
+    entries: Vec<(String, LeafSpanIndex)>,
+}
+
+impl LayerIndexStore {
+    pub fn register_raw(&mut self, raw: &str) -> bool {
+        let Some((key, source)) = raw.split_once('\n') else {
+            return false;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
+            if pos + 1 < self.entries.len() {
+                let entry = self.entries.remove(pos);
+                self.entries.push(entry);
+            }
+            return true;
+        }
+        if self.entries.len() >= MAX_CACHED_LAYERS {
+            self.entries.remove(0);
+        }
+        self.entries.push((key.to_string(), LeafSpanIndex::build(source.to_string())));
+        true
+    }
+
+    pub fn get(&self, key: &str) -> Option<&LeafSpanIndex> {
+        self.entries.iter().rev().find(|(k, _)| k == key).map(|(_, idx)| idx)
+    }
+
+    pub fn query_json(&self, req_json: &str, corpus: Option<&CorpusIndex>) -> String {
+        let Ok(val) = parse_json(req_json) else {
+            return String::new();
+        };
+        let op = val.get("op").and_then(JsonVal::as_str).unwrap_or("");
+        match op {
+            "hasLayer" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                if self.get(key).is_some() {
+                    "1".to_string()
+                } else {
+                    String::new()
+                }
+            }
+            "blockCount" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                let count = self.get(key).map(LeafSpanIndex::block_count).unwrap_or(0);
+                let mut out = String::new();
+                push_json_usize(&mut out, count);
+                out
+            }
+            "firstChapter" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                let current_book = val.get("currentBook").and_then(JsonVal::as_str).unwrap_or("");
+                self.get(key)
+                    .map(|idx| idx.first_chapter_for(current_book))
+                    .unwrap_or_default()
+            }
+            "extractScoped" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                let Some(idx) = self.get(key) else {
+                    return ScopedScriptSlice {
+                        text: String::new(),
+                        line_map: Vec::new(),
+                        block_count: 0,
+                    }
+                    .to_json();
+                };
+                let scope_kind = val.get("scopeKind").and_then(JsonVal::as_str).unwrap_or("chapter");
+                let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
+                let include_header = val.get("includeHeader").and_then(JsonVal::as_bool).unwrap_or(false);
+                let include_chains = val.get("includeChainsAndRules").and_then(JsonVal::as_bool).unwrap_or(false);
+                idx.extract_scoped(scope_kind, scope_ref, include_header, include_chains).to_json()
+            }
+            "composeActiveRaw" => {
+                let scope_kind = val.get("scopeKind").and_then(JsonVal::as_str).unwrap_or("all");
+                let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
+                let active_tr = val.get("activeTranslation").and_then(JsonVal::as_str).unwrap_or("BSB");
+                let order_mode = match val.get("order").and_then(JsonVal::as_str) {
+                    Some("canonical") => OrderMode::Canonical,
+                    Some("chronological") => OrderMode::Chronological,
+                    _ => OrderMode::Recent,
+                };
+                let is_all = scope_kind.is_empty() || scope_kind == "all";
+                let is_query = scope_kind.eq_ignore_ascii_case("query");
+                let Some(arr) = val.get("files").and_then(JsonVal::as_arr) else {
+                    return ScopedScriptSlice {
+                        text: String::new(),
+                        line_map: Vec::new(),
+                        block_count: 0,
+                    }
+                    .to_json();
+                };
+                if arr.len() == 1 && !is_all && !is_query {
+                    let item = &arr[0];
+                    if let Some(lk) = item.get("layerKey").and_then(JsonVal::as_str) {
+                        if let Some(idx) = self.get(lk) {
+                            return idx.extract_scoped(scope_kind, scope_ref, false, false).to_json();
+                        }
+                    }
+                }
+                if !is_all && !is_query {
+                    let mut scoped_files: Vec<LeafSourceFile> = Vec::new();
+                    for item in arr {
+                        let name = item
+                            .get("name")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("study.leaf")
+                            .to_string();
+                        if let Some(lk) = item.get("layerKey").and_then(JsonVal::as_str) {
+                            if let Some(idx) = self.get(lk) {
+                                let slice = idx.extract_scoped(scope_kind, scope_ref, true, true);
+                                if !slice.text.trim().is_empty() {
+                                    scoped_files.push(LeafSourceFile { name, source: slice.text });
+                                }
+                                continue;
+                            }
+                        }
+                        let src = item.get("source").and_then(JsonVal::as_str).unwrap_or("");
+                        let slice = extract_scoped_fast(src, scope_kind, scope_ref, true, true);
+                        if !slice.text.trim().is_empty() {
+                            scoped_files.push(LeafSourceFile { name, source: slice.text });
+                        }
+                    }
+                    if scoped_files.is_empty() {
+                        return ScopedScriptSlice {
+                            text: String::new(),
+                            line_map: Vec::new(),
+                            block_count: 0,
+                        }
+                        .to_json();
+                    }
+                    let opts = CombineOptions {
+                        dedupe: true,
+                        order: order_mode,
+                        ..CombineOptions::default()
+                    };
+                    let combined = combine_documents_to_source(&scoped_files, &opts).source;
+                    let body = strip_leaf_header_prefix(&combined);
+                    return ScopedScriptSlice {
+                        block_count: count_top_level_blocks(&body),
+                        text: body,
+                        line_map: Vec::new(),
+                    }
+                    .to_json();
+                }
+
+                // Fallback for `all` or `query` scope across multiple files
+                let mut files: Vec<LeafSourceFile> = Vec::new();
+                for item in arr {
+                    let name = item
+                        .get("name")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("study.leaf")
+                        .to_string();
+                    let src = if let Some(lk) = item.get("layerKey").and_then(JsonVal::as_str) {
+                        self.get(lk).map(|idx| idx.source.clone()).unwrap_or_default()
+                    } else {
+                        item.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string()
+                    };
+                    files.push(LeafSourceFile { name, source: src });
+                }
+                compose_active_raw_script_with_corpus(
+                    &files,
+                    scope_kind,
+                    scope_ref,
+                    active_tr,
+                    order_mode,
+                    corpus,
+                )
+                .to_json()
+            }
+            _ => String::new(),
+        }
     }
 }
 
@@ -2957,8 +3743,27 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 .get("activeTranslation")
                 .and_then(JsonVal::as_str)
                 .unwrap_or("BSB");
-            extract_scoped_script_with_corpus(source, scope_kind, scope_ref, active_tr, corpus)
-                .to_json()
+            let include_header = val
+                .get("includeHeader")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+            let include_chains = val
+                .get("includeChainsAndRules")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+            if include_header && !scope_kind.eq_ignore_ascii_case("query") {
+                extract_scoped_fast(source, scope_kind, scope_ref, true, include_chains).to_json()
+            } else {
+                extract_scoped_script_with_corpus(source, scope_kind, scope_ref, active_tr, corpus)
+                    .to_json()
+            }
+        }
+        "firstChapterInSource" => {
+            let current_book = val
+                .get("currentBook")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("");
+            first_chapter_in_source(source, current_book)
         }
         "composeActiveRawScript" => {
             let scope_kind = val

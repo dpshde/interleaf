@@ -11,8 +11,9 @@ use interleaf_core::{
     parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
     parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
     safe_canonicalize_document, search_error_json, serialize_document,
-    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile,
-    OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch, BOOKS,
+    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LayerIndexStore,
+    LeafSourceFile, OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch,
+    BOOKS,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
@@ -31,6 +32,11 @@ struct CachedSearchState {
 static CORPUS: OnceLock<RwLock<Option<CorpusIndex>>> = OnceLock::new();
 static SEARCH_PACK: OnceLock<Mutex<Option<SearchPack>>> = OnceLock::new();
 static SEARCH_STATE: OnceLock<Mutex<Option<CachedSearchState>>> = OnceLock::new();
+static LAYERS: OnceLock<RwLock<LayerIndexStore>> = OnceLock::new();
+
+fn layers_lock() -> &'static RwLock<LayerIndexStore> {
+    LAYERS.get_or_init(|| RwLock::new(LayerIndexStore::default()))
+}
 
 fn corpus_lock() -> &'static RwLock<Option<CorpusIndex>> {
     CORPUS.get_or_init(|| RwLock::new(None))
@@ -709,6 +715,28 @@ pub extern "C" fn interleaf_search_scripture(input_json: *const c_char) -> *mut 
         &mut st.scratch,
     );
     string_to_cptr(res.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_register_layer(raw_layer: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(raw_layer);
+    let ok = layers_lock()
+        .write()
+        .map(|mut store| store.register_raw(raw))
+        .unwrap_or(false);
+    string_to_cptr(if ok { "1".to_string() } else { String::new() })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_query_layer(input_json: *const c_char) -> *mut c_char {
+    let req = cstr_to_str(input_json);
+    let corpus_guard = corpus_lock().read().ok();
+    let corpus_ref = corpus_guard.as_ref().and_then(|g| g.as_ref());
+    let out = layers_lock()
+        .read()
+        .map(|store| store.query_json(req, corpus_ref))
+        .unwrap_or_default();
+    string_to_cptr(out)
 }
 
 #[cfg(test)]

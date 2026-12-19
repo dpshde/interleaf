@@ -164,7 +164,13 @@ function computeInlineIntelliSense(
   todayIso: string,
   tools: StudyTools | null,
 ): CompletionResult {
-  const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
+  const ws = getDerivedWorkspace(
+    model.source,
+    model.layers,
+    model.translation,
+    model.primaryEnabled,
+    model.visibleChapters,
+  );
   const me = activeHumanActor(model);
   if (tools) {
     return tools.completeInlineVerseRich(value, cursor, verseRef, model.translation, demoStudyProvider, {

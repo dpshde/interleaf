@@ -212,8 +212,9 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // Unified .leaf file toggle bar shown whenever extra .leaf files are loaded
-                    if !store.layers.isEmpty {
+                    // Unified .leaf file toggle bar shown ONLY when an external .leaf file is toggled ON
+                    // so personal note-taking stays pure and distraction-free by default.
+                    if !store.isPrimarySolo {
                         LeafFileSwitcherBar(store: store, palette: p, inRaw: false)
                             .padding(.bottom, 16)
                     }

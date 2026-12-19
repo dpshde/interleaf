@@ -11,6 +11,7 @@ import {
   SendAccountEdit,
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
+import { tokenizeScript } from "../core/highlight";
 import { hasSemanticLeafChanges, mergeDocuments, resolveCommitMessage } from "../core/workspace";
 import {
   buildVerseRange,
@@ -36,6 +37,8 @@ import {
   type Blame,
   type ChainDef,
   extractAllTags,
+  extractChaptersForWorkspace,
+  firstChapterInSource,
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
@@ -331,6 +334,7 @@ export const Model = Schema.Struct({
   filterSearch: Schema.String,
   // Script drawer autocomplete
   editorCursor: Schema.Number,
+  rawWindowStart: Schema.Number,
   editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
   editorCompleteManual: Schema.Boolean,
@@ -554,6 +558,7 @@ export const Msg = UiSchema.TaggedEnum({
   // Layer 2 Script drawer
   SetScriptTab: { tab: ScriptTab },
   SetScriptScope: { scope: ScriptScope },
+  SetRawWindowStart: { line: Schema.Number },
   EditorInput: { value: Schema.String, cursor: Schema.Number },
   EditorCursorMoved: { cursor: Schema.Number },
   EditorFocusChanged: { focused: Schema.Boolean },
@@ -1200,46 +1205,52 @@ export interface DerivedWorkspace {
   readonly queryCompleteCtx: QueryCompleteContext;
 }
 
+const LARGE_LAYER_SCOPE_THRESHOLD = 400_000;
+const MAX_COMMIT_LAYER_CHARS = 120_000;
+
+let cachedScopedLayerMap = new Map<string, string>();
+let cachedScopedLayerOwner: string | null = null;
+
+function getScopedLayerSource(
+  layerSource: string,
+  scopeKey: string,
+  scopeChapters: readonly string[],
+): string {
+  const key = `${layerSource.length}:${scopeKey}:${layerSource.slice(0, 64)}`;
+  if (cachedScopedLayerOwner === layerSource) {
+    const hit = cachedScopedLayerMap.get(key);
+    if (hit !== undefined) return hit;
+  } else {
+    cachedScopedLayerMap = new Map();
+    cachedScopedLayerOwner = layerSource;
+  }
+  const sliced = extractChaptersForWorkspace(layerSource, scopeChapters);
+  if (cachedScopedLayerMap.size >= 16) {
+    const oldest = cachedScopedLayerMap.keys().next().value;
+    if (oldest !== undefined) cachedScopedLayerMap.delete(oldest);
+  }
+  cachedScopedLayerMap.set(key, sliced);
+  return sliced;
+}
+
 let cachedWsKey: {
   source: string;
   layers: readonly OverlayLayer[];
   translation: Translation;
   primaryEnabled: boolean;
+  scopeKey: string;
   provRev: number;
 } | null = null;
 let cachedWsVal: DerivedWorkspace | null = null;
 
 /**
- * Returns the first valid chapter (`BOOK.CHAPTER`) referenced in `doc` when the user's
- * `currentBook` has no artifacts or chains in `doc`; returns `null` when `currentBook`
- * already has content (so the reader stays right where the user is).
- * Delegates all reference parsing to the single-source-of-truth Rust WASM engine.
+ * Zero-copy Rust scan returning the first valid chapter (`BOOK.CHAPTER`) referenced in `source`
+ * when the user's `currentBook` has no entries in `source`; returns `null` when `currentBook`
+ * already has content. Runs in <1 ms even on 40+ MB full commentaries.
  */
-export function findFirstChapterInDoc(doc: ParsedDocument, currentBook: string): string | null {
-  const targetBook = currentBook.trim().toUpperCase();
-  let firstChap: string | null = null;
-  const considerRef = (ref: string): boolean => {
-    const parsed = parseRef(ref);
-    if (!parsed) return false;
-    const chapKey = `${parsed.book}.${parsed.chapter ?? 1}`;
-    if (parsed.book === targetBook && LOADED_CHAPTER_SET.has(chapKey)) {
-      return true;
-    }
-    if (!firstChap && LOADED_CHAPTER_SET.has(chapKey)) {
-      firstChap = chapKey;
-    }
-    return false;
-  };
-  for (const a of doc.artifacts) {
-    const ref = a.kind === "xref" ? a.from : a.ref;
-    if (considerRef(ref)) return null;
-  }
-  for (const ch of doc.chains) {
-    for (const ref of ch.refs) {
-      if (considerRef(ref)) return null;
-    }
-  }
-  return firstChap;
+export function findFirstChapterInSource(source: string, currentBook: string): string | null {
+  const chap = firstChapterInSource(source, currentBook);
+  return chap && LOADED_CHAPTER_SET.has(chap) ? chap : null;
 }
 
 export function getDerivedWorkspace(
@@ -1247,8 +1258,15 @@ export function getDerivedWorkspace(
   layers: readonly OverlayLayer[],
   translation: Translation,
   primaryEnabled = true,
+  scopeChapters?: readonly string[],
 ): DerivedWorkspace {
   const provRev = getProviderRevision();
+  const activeLayers = layers.filter((l) => l.enabled);
+  const hasLargeActiveLayer = activeLayers.some((l) => l.source.length > LARGE_LAYER_SCOPE_THRESHOLD);
+  const effectiveScopeKey =
+    hasLargeActiveLayer && scopeChapters && scopeChapters.length > 0
+      ? scopeChapters.join(",")
+      : "";
   if (
     cachedWsVal &&
     cachedWsKey &&
@@ -1256,21 +1274,40 @@ export function getDerivedWorkspace(
     cachedWsKey.layers === layers &&
     cachedWsKey.translation === translation &&
     cachedWsKey.primaryEnabled === primaryEnabled &&
+    cachedWsKey.scopeKey === effectiveScopeKey &&
     cachedWsKey.provRev === provRev
   ) {
     return cachedWsVal;
   }
 
   const primaryDoc = parseDocument(source);
-  const activeLayers = layers.filter((l) => l.enabled);
   const effectivePrimary = primaryEnabled || activeLayers.length === 0;
-  const baseDoc =
-    effectivePrimary && activeLayers.length === 0
-      ? primaryDoc
-      : mergeDocuments([
-          ...(effectivePrimary ? [{ name: PRIMARY_FILE_NAME, source }] : []),
-          ...activeLayers.map((l) => ({ name: l.name, source: l.source })),
-        ]);
+  let baseDoc: ParsedDocument;
+  if (effectivePrimary && activeLayers.length === 0) {
+    baseDoc = primaryDoc;
+  } else {
+    const files: Array<{ readonly name: string; readonly source: string }> = [];
+    if (effectivePrimary) {
+      files.push({ name: PRIMARY_FILE_NAME, source });
+    }
+    for (const l of activeLayers) {
+      if (l.source.length > LARGE_LAYER_SCOPE_THRESHOLD && scopeChapters && scopeChapters.length > 0) {
+        const sliced = getScopedLayerSource(l.source, effectiveScopeKey, scopeChapters);
+        if (sliced.trim().length > 0) {
+          files.push({ name: l.name, source: sliced });
+        }
+      } else {
+        files.push({ name: l.name, source: l.source });
+      }
+    }
+    baseDoc = files.length > 0 ? mergeDocuments(files) : {
+      header: { title: null, v11n: "eng", by: null, date: null },
+      artifacts: [],
+      chains: [],
+      rules: [],
+      diagnostics: [],
+    };
+  }
   const doc = applyTagRules(baseDoc, translation, demoStudyProvider);
   const computedMarks = evaluateRules(doc, translation, demoStudyProvider);
   const allMarks: readonly MarkArtifact[] = [
@@ -1393,7 +1430,7 @@ export function getDerivedWorkspace(
 
   const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
 
-  cachedWsKey = { source, layers, translation, primaryEnabled, provRev };
+  cachedWsKey = { source, layers, translation, primaryEnabled, scopeKey: effectiveScopeKey, provRev };
   cachedWsVal = {
     primaryDoc,
     doc,
@@ -1418,21 +1455,24 @@ export function getDerivedWorkspace(
 }
 
 let cachedScriptTokSource = "";
-let cachedScriptTokTools: StudyTools | null = null;
+let cachedScriptTokNoteKey = "";
 let cachedScriptTokens: ReadonlyArray<readonly HighlightToken[]> = [];
 
-export const RAW_HIGHLIGHT_CHAR_LIMIT = 250_000;
+export const RAW_WINDOW_LINE_SIZE = 400;
+export const RAW_WINDOW_CHAR_THRESHOLD = 150_000;
 
-export function getCachedScriptTokens(text: string, tools: StudyTools | null): ReadonlyArray<readonly HighlightToken[]> {
-  if (text.length > RAW_HIGHLIGHT_CHAR_LIMIT) return [];
-  if (text === cachedScriptTokSource && tools === cachedScriptTokTools) {
+export function getCachedScriptTokens(
+  text: string,
+  _tools: StudyTools | null,
+  initialNoteState?: { readonly inNote: boolean; readonly noteIndent: number },
+): ReadonlyArray<readonly HighlightToken[]> {
+  const noteKey = initialNoteState?.inNote ? `1:${initialNoteState.noteIndent}` : "0";
+  if (text === cachedScriptTokSource && noteKey === cachedScriptTokNoteKey) {
     return cachedScriptTokens;
   }
   cachedScriptTokSource = text;
-  cachedScriptTokTools = tools;
-  cachedScriptTokens = tools
-    ? tools.tokenizeScript(text)
-    : text.split(/\r?\n/).map((line) => (line ? [{ kind: "plain" as const, text: line }] : []));
+  cachedScriptTokNoteKey = noteKey;
+  cachedScriptTokens = tokenizeScript(text, initialNoteState);
   return cachedScriptTokens;
 }
 
@@ -1842,11 +1882,13 @@ export function appendCommitIfChanged(
   source: string,
   layers: readonly OverlayLayer[],
 ): StudyCommit[] {
+  // Never duplicate large read-only external .leaf files (e.g. 41 MB Calvin) into personal study commit snapshots
+  const compactLayers = layers.filter((l) => l.source.length <= MAX_COMMIT_LAYER_CHARS);
   const last = commits[commits.length - 1];
   if (
     last &&
     !hasSemanticLeafChanges(last.source, source) &&
-    layersSignature(last.layers) === layersSignature(layers)
+    layersSignature(last.layers) === layersSignature(compactLayers)
   ) {
     return [...commits];
   }
@@ -1863,7 +1905,7 @@ export function appendCommitIfChanged(
     message: resolvedMessage || "Study snapshot",
     timestampSec: nowSec,
     source,
-    layers: [...layers],
+    layers: [...compactLayers],
   };
   return [...commits.slice(-99), next];
 }
@@ -1921,6 +1963,17 @@ export function blankStudyAuthorSlug(m: {
   );
 }
 
+let cachedPrimaryHeaderSource = "";
+let cachedPrimaryHeaderBy: string | null = null;
+
+function getPrimaryHeaderBy(source: string): string | null {
+  if (source !== cachedPrimaryHeaderSource) {
+    cachedPrimaryHeaderSource = source;
+    cachedPrimaryHeaderBy = parseDocument(source).header.by;
+  }
+  return cachedPrimaryHeaderBy;
+}
+
 export function activeHumanActor(m: {
   readonly authorId: string;
   readonly source: string;
@@ -1937,12 +1990,7 @@ export function activeHumanActor(m: {
   if (acctSlug) return `human:${acctSlug}`;
   const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
   if (!isSamplePreset) {
-    const headerBy = getDerivedWorkspace(
-      m.source,
-      m.layers,
-      m.translation,
-      m.primaryEnabled ?? true,
-    ).primaryDoc.header.by;
+    const headerBy = getPrimaryHeaderBy(m.source);
     if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
   }
   return "human:reader";
@@ -2122,6 +2170,7 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
+      rawWindowStart: 0,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,
       viewMode: "reader" as ViewMode,

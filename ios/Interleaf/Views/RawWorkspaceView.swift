@@ -17,75 +17,92 @@ struct LeafFileSwitcherBar: View {
         let isPrimarySolo = store.isPrimarySolo
 
         VStack(alignment: .leading, spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Button {
-                        store.togglePrimaryOverlay()
-                    } label: {
-                        HStack(spacing: 4) {
-                            if effectivePrimary {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                            }
-                            Text("My notes")
-                                .font(InterleafFonts.ui(12, weight: effectivePrimary ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(effectivePrimary ? p.accentInk : p.inkSoft)
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .background(
-                            effectivePrimary ? p.accentSoft : p.bg,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(effectivePrimary ? p.accent : p.borderStrong, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("View My notes separately") {
-                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                        }
-                    }
-
-                    ForEach(store.layers) { layer in
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
                         Button {
-                            store.toggleLayer(layer.id)
+                            store.togglePrimaryOverlay()
                         } label: {
                             HStack(spacing: 4) {
-                                if layer.enabled {
+                                if effectivePrimary {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10, weight: .bold))
                                 }
-                                Text(layer.name)
-                                    .font(InterleafFonts.mono(11.5, weight: layer.enabled ? .semibold : .medium))
+                                Text("My notes")
+                                    .font(InterleafFonts.ui(12, weight: effectivePrimary ? .semibold : .medium))
                                     .lineLimit(1)
-                                    .truncationMode(.middle)
                             }
-                            .foregroundStyle(layer.enabled ? p.accentInk : p.inkSoft)
+                            .foregroundStyle(effectivePrimary ? p.accentInk : p.inkSoft)
                             .padding(.horizontal, 9)
                             .frame(height: 28)
                             .background(
-                                layer.enabled ? p.accentSoft : p.bg,
+                                effectivePrimary ? p.accentSoft : p.bg,
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(layer.enabled ? p.accent : p.borderStrong, lineWidth: 1)
+                                    .stroke(effectivePrimary ? p.accent : p.borderStrong, lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("View \(layer.name) separately") {
-                                store.viewLeafSolo(id: layer.id)
+                            Button("View My notes separately") {
+                                store.viewLeafSolo(id: ReaderStore.primaryLeafID)
                             }
-                            Button("Remove \(layer.name)", role: .destructive) {
-                                store.removeLayer(layer.id)
+                        }
+
+                        ForEach(store.layers) { layer in
+                            Button {
+                                store.toggleLayer(layer.id)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if layer.enabled {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                    }
+                                    Text(layer.name)
+                                        .font(InterleafFonts.mono(11.5, weight: layer.enabled ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .foregroundStyle(layer.enabled ? p.accentInk : p.inkSoft)
+                                .padding(.horizontal, 9)
+                                .frame(height: 28)
+                                .background(
+                                    layer.enabled ? p.accentSoft : p.bg,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(layer.enabled ? p.accent : p.borderStrong, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("View \(layer.name) separately") {
+                                    store.viewLeafSolo(id: layer.id)
+                                }
+                                Button("Remove \(layer.name)", role: .destructive) {
+                                    store.removeLayer(layer.id)
+                                }
                             }
                         }
                     }
+                }
+
+                if !inRaw {
+                    Button {
+                        InterleafHaptics.tap()
+                        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                            .frame(width: 26, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close external views and return to My notes")
                 }
             }
 
@@ -689,7 +706,9 @@ struct RawWorkspaceView: View {
         .background(p.bg)
         .onAppear {
             syncChapterDraft(force: true)
-            jumpForOrderMode(store.orderMode)
+            if store.isPrimarySolo {
+                jumpForOrderMode(store.orderMode)
+            }
         }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
@@ -1763,6 +1782,11 @@ final class LeafEditorBridge {
         }
 
         guard tv.bounds.height > 0 else { return }
+        if end > LeafHighlighter.lazyViewportThreshold {
+            tv.scrollRangeToVisible(safe)
+            coordinator.highlightVisibleViewportIfNeeded(in: tv)
+            return
+        }
         if let tlm = tv.textLayoutManager {
             tlm.ensureLayout(for: tlm.documentRange)
             tv.layoutIfNeeded()
@@ -1817,6 +1841,13 @@ final class LeafEditorBridge {
         }
 
         guard tv.bounds.height > 0 else { return }
+
+        // Avoid full-document synchronous TextKit 2 layout on huge files (e.g. 43 MB Calvin).
+        if len > LeafHighlighter.lazyViewportThreshold {
+            tv.scrollRangeToVisible(safe)
+            coordinator.highlightVisibleViewportIfNeeded(in: tv)
+            return
+        }
 
         // Lay out the entire document (not just `targetRange`) so TextKit 2 computes exact
         // cumulative Y coordinates across all wrapped paragraphs above the match and refreshes
@@ -2876,12 +2907,17 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.delegate = context.coordinator
         context.coordinator.textView = tv
         context.coordinator.lastSyncedText = text
+        context.coordinator.highlightedUTF16.removeAll()
+        context.coordinator.highlightVisibleViewportIfNeeded(in: tv)
         bridge?.coordinator = context.coordinator
         if initialScrollToBottom {
             bridge?.pendingEdgeScroll = .bottom
         }
-        tv.onDidLayout = { [weak bridge] in
+        tv.onDidLayout = { [weak bridge, weak coord = context.coordinator, weak tv] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
+            if let coord, let tv {
+                coord.highlightVisibleViewportIfNeeded(in: tv)
+            }
         }
         tv.onCommand = { [weak coord = context.coordinator, weak tv] action in
             guard let coord, let tv else { return }
@@ -2895,8 +2931,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.textView = tv
         bridge?.coordinator = context.coordinator
-        tv.onDidLayout = { [weak bridge] in
+        tv.onDidLayout = { [weak bridge, weak coord = context.coordinator, weak tv] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
+            if let coord, let tv {
+                coord.highlightVisibleViewportIfNeeded(in: tv)
+            }
         }
         tv.onCommand = { [weak coord = context.coordinator, weak tv] action in
             guard let coord, let tv else { return }
@@ -2932,6 +2971,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let prevSelection = tv.selectedRange
             tv.text = text
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+            context.coordinator.highlightedUTF16.removeAll()
+            context.coordinator.highlightVisibleViewportIfNeeded(in: tv)
             context.coordinator.lastFindSignature = nil
             context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
@@ -2953,6 +2994,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         } else if themeChanged {
             context.coordinator.isUpdating = true
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+            context.coordinator.highlightedUTF16.removeAll()
+            context.coordinator.highlightVisibleViewportIfNeeded(in: tv)
             context.coordinator.lastFindSignature = nil
             context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
@@ -2981,7 +3024,18 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         var lastSyncedText: String = ""
         var lastConsumedInsertId: UUID?
         var lastFindSignature: FindHighlightSignature? = nil
+        var highlightedUTF16 = IndexSet()
         private var lastScrollY: CGFloat = 0
+
+        func highlightVisibleViewportIfNeeded(in tv: UITextView) {
+            guard tv.textStorage.length > LeafHighlighter.lazyViewportThreshold else { return }
+            LeafHighlighter.highlightVisibleRange(
+                in: tv,
+                palette: parent.palette,
+                fontSize: 14.5,
+                highlightedUTF16: &highlightedUTF16
+            )
+        }
 
         struct FindHighlightSignature: Equatable {
             let matches: [NSRange]
@@ -3140,6 +3194,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let tv = textView {
+                highlightVisibleViewportIfNeeded(in: tv)
+            }
             // Never trigger dock state mutations while keyboard/editing is active
             if textView?.isFirstResponder == true || parent.keyboardVisible {
                 return

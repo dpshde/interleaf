@@ -11,8 +11,9 @@ use interleaf_core::{
     parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
     parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
     safe_canonicalize_document, search_error_json, serialize_document,
-    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile,
-    OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch, BOOKS,
+    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LayerIndexStore,
+    LeafSourceFile, OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch,
+    BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -33,6 +34,7 @@ thread_local! {
     static CORPUS: RefCell<Option<CorpusIndex>> = const { RefCell::new(None) };
     static SEARCH_PACK: RefCell<Option<SearchPack>> = const { RefCell::new(None) };
     static SEARCH_STATE: RefCell<Option<CachedSearchState>> = const { RefCell::new(None) };
+    static LAYERS: RefCell<LayerIndexStore> = RefCell::new(LayerIndexStore::default());
 }
 
 #[unsafe(no_mangle)]
@@ -804,4 +806,21 @@ pub extern "C" fn wasm_search_scripture(ptr: *const u8, len: usize) -> *mut u8 {
         })
     });
     write_output(&json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_register_layer(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let ok = LAYERS.with(|l| l.borrow_mut().register_raw(raw));
+    write_output(if ok { "1" } else { "" })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_query_layer(ptr: *const u8, len: usize) -> *mut u8 {
+    let req = read_input(ptr, len);
+    let out = CORPUS.with(|c| {
+        let corpus_ref = c.borrow();
+        LAYERS.with(|l| l.borrow().query_json(req, corpus_ref.as_ref()))
+    });
+    write_output(&out)
 }

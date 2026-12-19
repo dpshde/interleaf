@@ -51,7 +51,7 @@ import {
   VERSE_BY_REF,
 } from "./demo-provider";
 import { sanitizeLayerFilename } from "./core/github-sync";
-import { parseDocument, type NoteArtifact, type ReadArtifact } from "./core/parser";
+import { type NoteArtifact, type ReadArtifact } from "./core/parser";
 import { isUnverifiedAi } from "./core/omnibox-clauses";
 import { getStudyTools } from "./study-tools-loader";
 import {
@@ -64,7 +64,7 @@ import {
   type AppUpdate,
   bookOpenIcon,
   type DockEdge,
-  findFirstChapterInDoc,
+  findFirstChapterInSource,
   getDerivedWorkspace,
   I,
   icon,
@@ -188,8 +188,8 @@ export const App = AppDef.make({
         : initialPreset.chapter);
     const layerJumpChap =
       matchedInitLayer && !urlTarget
-        ? findFirstChapterInDoc(
-            parseDocument(matchedInitLayer.source),
+        ? findFirstChapterInSource(
+            matchedInitLayer.source,
             baseChapter.split(".")[0]?.toUpperCase() || "",
           )
         : null;
@@ -317,6 +317,7 @@ export const App = AppDef.make({
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
+      rawWindowStart: 0,
       editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteManual: false,
@@ -738,7 +739,13 @@ export const App = AppDef.make({
 
   view: (h, model) => {
     const tools = getStudyTools();
-    const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
+    const ws = getDerivedWorkspace(
+      model.source,
+      model.layers,
+      model.translation,
+      model.primaryEnabled,
+      model.visibleChapters,
+    );
     const {
       doc,
       marksByVerse,
@@ -1306,9 +1313,10 @@ export const App = AppDef.make({
         : null,
 
       h.main.class("book-main").children(
-        model.layers.length > 0
+        model.layers.some((l) => l.enabled)
           ? renderLeafSwitcherBar(h, model, { inRaw: false })
-          : !model.welcomeDismissed &&
+          : model.layers.length === 0 &&
+              !model.welcomeDismissed &&
               !model.accountUserId &&
               PRESETS.some((p) => p.id === model.presetId)
             ? h.div.class("migration-ribbon").children(

@@ -39,7 +39,7 @@ pub use mutations::{
     passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
     splice_scoped_script_with_corpus, split_trailing_bracket,
     resolve_natural_date, stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
-    verify_line, ChainHop, ScopedScriptSlice, TouchEvent,
+    verify_line, ChainHop, LayerIndexStore, LeafSpanIndex, ScopedScriptSlice, TouchEvent,
 };
 pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
@@ -1994,6 +1994,43 @@ rule "Tag Romans 8 marks"
         );
         assert_eq!(empty.block_count, 0);
         assert!(empty.text.is_empty());
+
+        // 4. Zero-copy first_chapter_in_source & chapters-list extraction
+        assert_eq!(mutations::first_chapter_in_source(geneva, "ROM"), "");
+        assert_eq!(mutations::first_chapter_in_source(geneva, "GEN"), "ROM.8");
+        let multi_chap = mutations::extract_scoped_script(personal, "chapters", "ROM.8,PSA.23");
+        assert_eq!(multi_chap.block_count, 2);
+        assert!(multi_chap.text.contains("@ROM.8.1"));
+        assert!(multi_chap.text.contains("@PSA.23.1"));
+
+        // 5. Indexed LayerIndexStore: O(1) firstChapter, extractScoped, composeActiveRaw
+        let mut store = LayerIndexStore::default();
+        assert!(store.register_raw(&format!("k:geneva\n{geneva}")));
+        assert_eq!(
+            store.query_json(r#"{"op":"firstChapter","layerKey":"k:geneva","currentBook":"GEN"}"#, None),
+            "ROM.8"
+        );
+        assert_eq!(
+            store.query_json(r#"{"op":"firstChapter","layerKey":"k:geneva","currentBook":"ROM"}"#, None),
+            ""
+        );
+        let idx_chap = store.query_json(
+            r#"{"op":"extractScoped","layerKey":"k:geneva","scopeKind":"chapters","scopeRef":"ROM.8","includeHeader":true,"includeChainsAndRules":true}"#,
+            None,
+        );
+        assert!(idx_chap.contains("by source:geneva") && idx_chap.contains("Geneva commentary."));
+        let idx_merged = store.query_json(
+            &format!(
+                r#"{{"op":"composeActiveRaw","scopeKind":"chapter","scopeRef":"ROM.8","order":"canonical","files":[{{"name":"study.leaf","source":{}}},{{"name":"geneva.leaf","layerKey":"k:geneva"}}]}}"#,
+                {
+                    let mut esc = String::new();
+                    push_json_escaped(&mut esc, personal);
+                    esc
+                }
+            ),
+            None,
+        );
+        assert!(idx_merged.contains("Personal reflection.") && idx_merged.contains("Geneva commentary.") && idx_merged.contains("source:geneva"));
     }
 
     #[test]

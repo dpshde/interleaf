@@ -16,7 +16,7 @@ import {
   OrderWithWasm,
   ScrollRawToBottom,
 } from "../storage";
-import { activeSavedView, extractScopedScript, hasEmptyRefBlock } from "./script-scope";
+import { activeSavedView, extractScopedScript, hasEmptyRefBlock, isPrimarySoloRaw } from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
@@ -147,39 +147,44 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   SetViewMode: ($, { mode, scope }) => {
     resetRawEscape();
     if (mode === "raw") {
+      const isPrimarySolo = isPrimarySoloRaw($.model);
       let nextSource = $.model.source;
       const cmds: AppCmd[] = [];
       if (!getStudyTools()) {
         cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
       }
-      const parsedRaw = parseDocument($.model.source);
-      const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock($.model.source);
-      if (canAutoOrder) {
-        if (isWasmReady()) {
-          try {
-            nextSource = orderDocument($.model.source, $.model.orderMode);
-          } catch {
-            // Keep existing source if ordering fails
+      if (isPrimarySolo) {
+        const parsedRaw = parseDocument($.model.source);
+        const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock($.model.source);
+        if (canAutoOrder) {
+          if (isWasmReady()) {
+            try {
+              nextSource = orderDocument($.model.source, $.model.orderMode);
+            } catch {
+              // Keep existing source if ordering fails
+            }
+          } else {
+            cmds.push(
+              OrderWithWasm.make({
+                source: $.model.source,
+                mode: $.model.orderMode,
+                openScript: false,
+              }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+            );
           }
-        } else {
-          cmds.push(
-            OrderWithWasm.make({
-              source: $.model.source,
-              mode: $.model.orderMode,
-              openScript: false,
-            }).pipe(Command.map((res) => Msg.OrderedSource(res))),
-          );
         }
       }
       const nextScope = scope ?? $.model.scriptScope;
       const scopeChanged = nextScope !== $.model.scriptScope;
       const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
       const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
+      const jumpBottom = isPrimarySolo && $.model.orderMode === "recent";
       const activeText =
-        effectiveScope === "all"
-          ? nextSource
-          : extractScopedScript(nextSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
-      const jumpBottom = $.model.orderMode === "recent";
+        !jumpBottom
+          ? ""
+          : effectiveScope === "all"
+            ? nextSource
+            : extractScopedScript(nextSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
       if (jumpBottom) {
         cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
       }
@@ -190,6 +195,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         source: nextSource,
         chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
         editorCursor: jumpBottom ? activeText.length : 0,
+        rawWindowStart: 0,
         openPanel: "none",
         chapterPickerBook: null,
         selAnchor: null,
@@ -289,6 +295,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: null,
+      rawWindowStart: 0,
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
       navBackStack: nextBackStack,
@@ -428,7 +435,13 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
 
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
   OpenShareModal: ($, { scope: optScope, query: optQuery, forceLink }) => {
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
+    const ws = getDerivedWorkspace(
+      $.model.source,
+      $.model.layers,
+      $.model.translation,
+      $.model.primaryEnabled,
+      $.model.visibleChapters,
+    );
     // If a user tries to share without any notes (and didn't explicitly pick the Read-only link tab),
     // assume they want to share a verse or passage card from the current chapter.
     if (!forceLink && ws.allNotes.length === 0) {

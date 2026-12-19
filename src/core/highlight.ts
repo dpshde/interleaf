@@ -202,11 +202,14 @@ export function tokenizeNoteBodyLine(line: string): readonly HighlightToken[] {
   return tokens;
 }
 
-export function tokenizeScript(source: string): ReadonlyArray<readonly HighlightToken[]> {
+export function tokenizeScript(
+  source: string,
+  initialNoteState?: { readonly inNote: boolean; readonly noteIndent: number },
+): ReadonlyArray<readonly HighlightToken[]> {
   const lines = source.split(/\r?\n/);
   const result: Array<readonly HighlightToken[]> = new Array(lines.length);
-  let inNote = false;
-  let noteIndent = 0;
+  let inNote = initialNoteState?.inNote ?? false;
+  let noteIndent = initialNoteState?.noteIndent ?? 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];

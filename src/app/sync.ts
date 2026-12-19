@@ -32,7 +32,7 @@ import {
   type AppCmd,
   type AppHandlerMap,
   appendCommitIfChanged,
-  findFirstChapterInDoc,
+  findFirstChapterInSource,
   I,
   icon,
   initialStreamFor,
@@ -678,7 +678,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     const nextPrimaryEnabled = matchedPendingLayer ? false : $.model.primaryEnabled;
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
     const jumpChap = matchedPendingLayer
-      ? findFirstChapterInDoc(parseDocument(matchedPendingLayer.source), currentBook)
+      ? findFirstChapterInSource(matchedPendingLayer.source, currentBook)
       : null;
     const nextVisibleChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
     const nextCommits = commits.length > $.model.commits.length ? [...commits] : [...$.model.commits];

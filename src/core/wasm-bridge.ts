@@ -61,6 +61,8 @@ interface InterleafWasmExports {
   wasm_complete_leaf(ptr: number, len: number): number;
   wasm_load_search_pack(ptr: number, len: number): number;
   wasm_search_scripture(ptr: number, len: number): number;
+  wasm_register_layer(ptr: number, len: number): number;
+  wasm_query_layer(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -209,7 +211,9 @@ export type WasmFnName =
   | "wasm_suggest_script_keywords"
   | "wasm_complete_leaf"
   | "wasm_load_search_pack"
-  | "wasm_search_scripture";
+  | "wasm_search_scripture"
+  | "wasm_register_layer"
+  | "wasm_query_layer";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();

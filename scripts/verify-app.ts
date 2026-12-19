@@ -2601,6 +2601,15 @@ assert(
     backToPersonal.primaryEnabled && backToPersonal.layers.every((l) => !l.enabled),
     "ViewLeafSolo(__primary__) returns cleanly to solo personal study.leaf",
   );
+  const backPersonalReaderJson = JSON.stringify(App.view(backToPersonal, {}));
+  assert(
+    !backPersonalReaderJson.includes("leaf-switcher-bar"),
+    "When reading personal study.leaf solo (even with optional files downloaded), Reader hides leaf-switcher-bar so personal note-taking stays uncluttered",
+  );
+  assert(
+    soloReaderJson.includes("leaf-dismiss-btn"),
+    "When an optional external .leaf file is active in Reader, the switcher bar includes a 1-tap dismiss control back to My notes",
+  );
   const backPersonalRawJson = JSON.stringify(
     App.view({ ...backToPersonal, viewMode: "raw" as const, scriptScope: "chapter" as const }, {}),
   );
@@ -2616,6 +2625,90 @@ assert(
     !noLayersJson.includes("leaf-switcher-bar"),
     "When no extra .leaf files are loaded, Reader renders zero extra leaf-switcher-bar chrome",
   );
+
+  // Large .leaf optimization: scoped workspace + 400-line windowed syntax highlighting + Find jump
+  {
+    const longProse = "Calvin expounds on the free mercy of God in Christ with thorough clarity and pastoral comfort. ".repeat(40);
+    const bigBlocks: string[] = [
+      'title "Calvin Stress Test"',
+      "v11n eng",
+      "by source:calvin",
+      "",
+      "@GEN.1.1",
+      "  note:",
+      `    In the beginning God created heaven and earth. ${longProse}`,
+      "",
+    ];
+    for (let i = 1; i <= 115; i++) {
+      const v = ((i - 1) % 38) + 1;
+      bigBlocks.push(`@ROM.8.${v}`);
+      bigBlocks.push("  note:");
+      bigBlocks.push(`    Entry ${i}: ${longProse}`);
+      bigBlocks.push(`    Cross-check [[ISA.53.5]] and @ROM.8.28.`);
+      bigBlocks.push("");
+    }
+    bigBlocks.push("@REV.22.21");
+    bigBlocks.push("  note:");
+    bigBlocks.push("    Final benediction needle-calvin-window-target.");
+    bigBlocks.push("");
+    const bigSource = bigBlocks.join("\n");
+    assert(bigSource.length > 410_000, "Stress-test .leaf exceeds large-layer threshold (>400 KB)");
+
+    const scopedWs = getDerivedWorkspace(
+      personalStudySrc,
+      [{ id: "layer:calvin.leaf", name: "calvin.leaf", source: bigSource, enabled: true }],
+      "BSB",
+      false,
+      ["ROM.8"],
+    );
+    assert(
+      scopedWs.allNotes.length === 115 &&
+        scopedWs.allNotes.every((n) => n.ref.startsWith("ROM.8.")),
+      "Large active layer (>400 KB) scopes workspace indexing to visibleChapters instead of parsing all books",
+    );
+
+    const bigRawModel = {
+      ...soloBase,
+      primaryEnabled: false,
+      layers: [{ id: "layer:calvin.leaf", name: "calvin.leaf", source: bigSource, enabled: true }],
+      viewMode: "raw" as const,
+      scriptScope: "all" as const,
+      rawWindowStart: 0,
+    };
+    const bigRawJson = JSON.stringify(App.view(bigRawModel, {}));
+    assert(
+      bigRawJson.includes("code-window-view") &&
+        bigRawJson.includes("raw-window-pager") &&
+        bigRawJson.includes("Lines 1–400 of") &&
+        bigRawJson.includes("tok-anchor") &&
+        bigRawJson.includes("tok-kw") &&
+        bigRawJson.includes("tok-blame-source") &&
+        !bigRawJson.includes("is-plain-large"),
+      "Large read-only .leaf renders 400-line windowed viewer with full syntax highlighting and pager (no plain-text blackout)",
+    );
+
+    const pagedModel = step(bigRawModel, { _tag: "SetRawWindowStart", line: 400 }).model;
+    const pagedJson = JSON.stringify(App.view(pagedModel, {}));
+    assert(
+      pagedModel.rawWindowStart === 400 &&
+        pagedJson.includes("Lines 401–") &&
+        pagedJson.includes("tok-anchor"),
+      "SetRawWindowStart advances to the next 400-line syntax-highlighted window cleanly",
+    );
+
+    const findOpened = step(bigRawModel, { _tag: "OpenScriptFind", withReplace: false }).model;
+    const findHit = step(findOpened, {
+      _tag: "SetScriptFindQuery",
+      value: "needle-calvin-window-target",
+    }).model;
+    const findHitJson = JSON.stringify(App.view(findHit, {}));
+    assert(
+      findHit.rawWindowStart >= 400 &&
+        findHitJson.includes("needle-calvin-window-target") &&
+        findHitJson.includes("code-find-match"),
+      "Find in large windowed .leaf automatically jumps rawWindowStart to the match's window and highlights it",
+    );
+  }
 
   // VaultHydrated with pendingOpenLayer (Landing Open in Reader handoff) boots into solo view
   const hydratedSolo = step(

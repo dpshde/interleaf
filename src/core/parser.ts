@@ -392,14 +392,107 @@ export interface ChapterScriptSlice {
   readonly blockCount: number;
 }
 
+const LARGE_INDEX_THRESHOLD = 200_000;
+const indexedLayerKeys = new Map<string, string>();
+const MAX_INDEXED_LAYER_KEYS = 4;
+
+function layerFingerprintKey(source: string): string {
+  const len = source.length;
+  const mid = len >> 1;
+  let h = 2166136261 >>> 0;
+  const sample = (start: number, count: number) => {
+    const end = Math.min(len, start + count);
+    for (let i = start; i < end; i++) {
+      h ^= source.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+  };
+  sample(0, 128);
+  sample(mid, 128);
+  sample(Math.max(0, len - 128), 128);
+  return `L:${len}:${h.toString(36)}`;
+}
+
+function ensureLayerIndexed(source: string): string | null {
+  if (source.length <= LARGE_INDEX_THRESHOLD) return null;
+  const existing = indexedLayerKeys.get(source);
+  if (existing) {
+    // Verify WASM still holds this key (e.g. if evicted by >4 layers); O(1) micro-check
+    if (callWasm("wasm_query_layer", JSON.stringify({ op: "hasLayer", layerKey: existing })) === "1") {
+      return existing;
+    }
+    indexedLayerKeys.delete(source);
+  }
+  const key = layerFingerprintKey(source);
+  if (callWasm("wasm_query_layer", JSON.stringify({ op: "hasLayer", layerKey: key })) !== "1") {
+    callWasm("wasm_register_layer", `${key}\n${source}`);
+  }
+  if (indexedLayerKeys.size >= MAX_INDEXED_LAYER_KEYS) {
+    const oldest = indexedLayerKeys.keys().next().value;
+    if (oldest !== undefined) indexedLayerKeys.delete(oldest);
+  }
+  indexedLayerKeys.set(source, key);
+  return key;
+}
+
 export function extractChapterScript(source: string, chapterRef: string): ChapterScriptSlice {
-  const json = callMutation({ op: "extractScopedScript", source, scopeKind: "chapter", scopeRef: chapterRef });
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm("wasm_query_layer", JSON.stringify({ op: "extractScoped", layerKey: lk, scopeKind: "chapter", scopeRef: chapterRef }))
+    : callMutation({ op: "extractScopedScript", source, scopeKind: "chapter", scopeRef: chapterRef });
   return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
 }
 
 export function extractBookScript(source: string, bookOrChapterRef: string): ChapterScriptSlice {
-  const json = callMutation({ op: "extractScopedScript", source, scopeKind: "book", scopeRef: bookOrChapterRef });
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm("wasm_query_layer", JSON.stringify({ op: "extractScoped", layerKey: lk, scopeKind: "book", scopeRef: bookOrChapterRef }))
+    : callMutation({ op: "extractScopedScript", source, scopeKind: "book", scopeRef: bookOrChapterRef });
   return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
+}
+
+/**
+ * Zero-copy fast Rust extraction of a large read-only `.leaf` layer down to ONLY the
+ * currently visible chapters (preserving header `by`/`v11n` plus book intros, chains, and rules).
+ */
+export function extractChaptersForWorkspace(source: string, chapters: readonly string[]): string {
+  if (chapters.length === 0) return "";
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm(
+        "wasm_query_layer",
+        JSON.stringify({
+          op: "extractScoped",
+          layerKey: lk,
+          scopeKind: "chapters",
+          scopeRef: chapters.join(","),
+          includeHeader: true,
+          includeChainsAndRules: true,
+        }),
+      )
+    : callMutation({
+        op: "extractScopedScript",
+        source,
+        scopeKind: "chapters",
+        scopeRef: chapters.join(","),
+        includeHeader: true,
+        includeChainsAndRules: true,
+      });
+  return json ? ((JSON.parse(json) as ChapterScriptSlice).text ?? "") : "";
+}
+
+/**
+ * Zero-copy fast Rust scan returning the first valid chapter (`BOOK.CH`) in `source` when
+ * `currentBook` has no entries in `source`, or `null` when `currentBook` already has content.
+ */
+export function firstChapterInSource(source: string, currentBook: string): string | null {
+  const lk = ensureLayerIndexed(source);
+  const res = (
+    lk
+      ? callWasm("wasm_query_layer", JSON.stringify({ op: "firstChapter", layerKey: lk, currentBook }))
+      : callMutation({ op: "firstChapterInSource", source, currentBook })
+  ).trim();
+  return res.length > 0 ? res : null;
 }
 
 export function composeActiveRawScript(
@@ -409,6 +502,32 @@ export function composeActiveRawScript(
   activeTranslation: "BSB" | "KJV" = "BSB",
   order: "recent" | "canonical" | "chronological" = "recent",
 ): ChapterScriptSlice {
+  if (files.length === 1 && scopeKind === "all" && files[0].source.length > LARGE_INDEX_THRESHOLD) {
+    const lk = ensureLayerIndexed(files[0].source);
+    const bc = lk
+      ? Number(callWasm("wasm_query_layer", JSON.stringify({ op: "blockCount", layerKey: lk })) || "0")
+      : 0;
+    return { text: files[0].source, lineMap: [], blockCount: Number.isFinite(bc) ? bc : 0 };
+  }
+  const hasLarge = files.some((f) => f.source.length > LARGE_INDEX_THRESHOLD);
+  if (hasLarge) {
+    const mapped = files.map((f) => {
+      const lk = ensureLayerIndexed(f.source);
+      return lk ? { name: f.name, layerKey: lk } : { name: f.name, source: f.source };
+    });
+    const json = callWasm(
+      "wasm_query_layer",
+      JSON.stringify({
+        op: "composeActiveRaw",
+        files: mapped,
+        scopeKind,
+        scopeRef,
+        activeTranslation,
+        order,
+      }),
+    );
+    return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
+  }
   const json = callMutation({
     op: "composeActiveRawScript",
     source: "",

@@ -167,7 +167,13 @@ final class ReaderStore {
     var commits: [StudyCommit] = []
 
     // Reading navigation
-    var visibleChapters: [String]
+    var visibleChapters: [String] {
+        didSet {
+            if visibleChapters != oldValue && !isBatchingLayerUpdate && hasLargeActiveLayer {
+                recomputeWorkspace()
+            }
+        }
+    }
     var currentChapter: String
     var scrollToRef: String?
     var streamEpoch: Int = 0
@@ -369,6 +375,30 @@ final class ReaderStore {
         }
     }
 
+    private static let largeLayerScopeThreshold = 400_000
+    private static let maxCommitLayerBytes = 120_000
+    private static let layersPersistQueue = DispatchQueue(label: "bible.interleaf.layers-io", qos: .utility)
+
+    private var hasLargeActiveLayer: Bool {
+        layers.contains(where: { $0.enabled && $0.source.utf8.count > Self.largeLayerScopeThreshold })
+    }
+
+    @ObservationIgnored private var cachedScopedLayerSources: [String: String] = [:]
+    @ObservationIgnored private var lastPersistedLayersKey: String = ""
+
+    private func scopedLayerSource(for layer: OverlayLayer, chapters: [String]) -> String {
+        let key = "\(layer.id)|\(layer.source.utf8.count)|\(chapters.joined(separator: ","))"
+        if let hit = cachedScopedLayerSources[key] {
+            return hit
+        }
+        let sliced = LeafMutations.extractChaptersForWorkspace(source: layer.source, chapters: chapters)
+        if cachedScopedLayerSources.count >= 16 {
+            cachedScopedLayerSources.removeAll()
+        }
+        cachedScopedLayerSources[key] = sliced
+        return sliced
+    }
+
     // MARK: - Workspace Derivation
 
     func recomputeWorkspace() {
@@ -386,8 +416,17 @@ final class ReaderStore {
             if effectivePrimary {
                 files.append((Self.primaryFileName, source))
             }
-            for l in enabled { files.append((l.name, l.source)) }
-            merged = InterleafFFI.mergeDocuments(files)
+            for l in enabled {
+                if l.source.utf8.count > Self.largeLayerScopeThreshold && !visibleChapters.isEmpty {
+                    let sliced = scopedLayerSource(for: l, chapters: visibleChapters)
+                    if !sliced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        files.append((l.name, sliced))
+                    }
+                } else {
+                    files.append((l.name, l.source))
+                }
+            }
+            merged = files.isEmpty ? .empty : InterleafFFI.mergeDocuments(files)
         }
         let tagged = InterleafFFI.applyTagRules(doc: merged, verses: corpus.verses, translation: translation)
         self.mergedDoc = tagged
@@ -1471,9 +1510,11 @@ final class ReaderStore {
 
     @discardableResult
     func appendCommit(message: String) -> Bool {
+        // Never duplicate multi-megabyte read-only commentaries (e.g. 41 MB Calvin) into personal study commit snapshots
+        let compactLayers = layers.filter { $0.source.utf8.count <= Self.maxCommitLayerBytes }
         if let latest = commits.first,
            !InterleafFFI.hasSemanticLeafChanges(before: latest.source, after: source),
-           latest.layers == layers {
+           latest.layers == compactLayers {
             return false
         }
         let resolved = InterleafFFI.resolveCommitMessage(
@@ -1488,7 +1529,7 @@ final class ReaderStore {
             message: resolved,
             timestampSec: Int(Date().timeIntervalSince1970),
             source: source,
-            layers: layers
+            layers: compactLayers
         )
         commits.insert(commit, at: 0)
         if commits.count > 40 { commits = Array(commits.prefix(40)) }
@@ -1605,44 +1646,9 @@ final class ReaderStore {
         showToast("Mounted layer \(name)")
     }
 
-    /// Returns the first valid chapter (`BOOK.CHAPTER`) referenced in `doc` if the current book
-    /// has no artifacts or chains in `doc`; returns `nil` when the current book already has content.
-    private func firstChapterInDocument(_ doc: ParsedDocument, preferringBook currentBook: String) -> String? {
-        let targetBook = currentBook.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        var firstChap: String? = nil
-        func consider(_ ref: String) -> Bool {
-            guard let parsed = BibleCanon.parseRef(ref) else { return false }
-            let chapKey = "\(parsed.book).\(parsed.chapter ?? 1)"
-            if parsed.book == targetBook {
-                return true
-            }
-            if firstChap == nil {
-                firstChap = chapKey
-            }
-            return false
-        }
-        for a in doc.artifacts {
-            let ref: String
-            switch a {
-            case .mark(let m): ref = m.ref
-            case .note(let n): ref = n.ref
-            case .xref(let x): ref = x.from
-            case .read(let r): ref = r.ref
-            }
-            if consider(ref) { return nil }
-        }
-        for ch in doc.chains {
-            for ref in ch.refs {
-                if consider(ref) { return nil }
-            }
-        }
-        return firstChap
-    }
-
     private func jumpToDocumentChapterIfNeeded(_ leafSource: String) {
         let currentBook = currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? ""
-        let doc = InterleafFFI.parseDocument(leafSource)
-        guard let jumpChap = firstChapterInDocument(doc, preferringBook: currentBook),
+        guard let jumpChap = LeafMutations.firstChapterInSource(source: leafSource, currentBook: currentBook),
               jumpChap != currentChapter else { return }
         currentChapter = jumpChap
         visibleChapters = Self.initialStream(around: jumpChap)
@@ -1671,12 +1677,12 @@ final class ReaderStore {
         }
         nextLayers.append(OverlayLayer(id: "layer:\(name)", name: name, source: normalized, enabled: true))
         layers = nextLayers
-        isBatchingLayerUpdate = false
-        recomputeWorkspace()
-        persistState()
         if !overlay {
             jumpToDocumentChapterIfNeeded(normalized)
         }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
         InterleafHaptics.success()
         showToast(overlay ? "Overlaid \(name)" : "Viewing \(name)")
     }
@@ -1704,10 +1710,10 @@ final class ReaderStore {
         layers = layers.map {
             OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: $0.id == id)
         }
+        jumpToDocumentChapterIfNeeded(target.source)
         isBatchingLayerUpdate = false
         recomputeWorkspace()
         persistState()
-        jumpToDocumentChapterIfNeeded(target.source)
         InterleafHaptics.select()
     }
 
@@ -2077,9 +2083,16 @@ final class ReaderStore {
         let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
         try? source.write(to: leafURL, atomically: true, encoding: .utf8)
 
-        let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
-        if let data = try? JSONEncoder().encode(layers) {
-            try? data.write(to: layersURL, options: .atomic)
+        let layersKey = layers.map { "\($0.id):\($0.enabled ? 1 : 0):\($0.source.utf8.count):\($0.source.prefix(48))" }.joined(separator: "\n")
+        if layersKey != lastPersistedLayersKey {
+            lastPersistedLayersKey = layersKey
+            let snapshot = layers
+            let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
+            Self.layersPersistQueue.async {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: layersURL, options: .atomic)
+                }
+            }
         }
 
         persistPrefsNow()
@@ -2129,10 +2142,12 @@ final class ReaderStore {
             self.source = savedSource
         }
 
+        Self.layersPersistQueue.sync {}
         let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
         if let data = try? Data(contentsOf: layersURL),
            let decoded = try? JSONDecoder().decode([OverlayLayer].self, from: data) {
             self.layers = decoded
+            self.lastPersistedLayersKey = decoded.map { "\($0.id):\($0.enabled ? 1 : 0):\($0.source.utf8.count):\($0.source.prefix(48))" }.joined(separator: "\n")
         }
 
         let commitsURL = documentsDir.appendingPathComponent(Self.commitsFileName)

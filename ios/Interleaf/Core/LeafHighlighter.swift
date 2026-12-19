@@ -407,6 +407,11 @@ enum LeafHighlighter {
         ]
     }
 
+    /// Files above 120k UTF-16 units (e.g. Calvin Romans 1.2 MB or Full Calvin 43 MB)
+    /// highlight lazily around the visible viewport + 16 KB overscan on scroll.
+    static let lazyViewportThreshold = 120_000
+    private static let viewportOverscan = 16_000
+
     /// Applies `.leaf` syntax highlighting **in-place** on `NSTextStorage` without replacing text.
     /// Preserves cursor position, scroll offset, TextKit 2 layout, and the native undo stack.
     /// Pass `range` to incrementally re-highlight only the edited line(s) while typing.
@@ -446,9 +451,10 @@ enum LeafHighlighter {
         }
         guard clamped.length > 0 else { return }
 
-        // Separate by scale: above 250k UTF-16 units (e.g. full multi-book commentaries in All scope),
-        // apply clean base monospace styling directly so the main thread never stalls on regex spans.
-        if clamped.length > 250_000 {
+        // Separate by scale: on initial full-document load above 120k UTF-16 units,
+        // apply clean base monospace styling once; `highlightVisibleRange(in:...)` then
+        // highlights the visible viewport + overscan incrementally at 120 FPS.
+        if targetRange == nil && clamped.length > lazyViewportThreshold {
             let baseAttrs = baseSourceAttributes(palette: palette, fontSize: fontSize)
             textStorage.beginEditing()
             textStorage.setAttributes(baseAttrs, range: clamped)
@@ -519,6 +525,62 @@ enum LeafHighlighter {
             lineStart = lineEnd
         }
         textStorage.endEditing()
+    }
+
+    /// Incrementally highlights only the currently visible viewport (+ 16 KB overscan) of a large
+    /// `.leaf` document in `UITextView`, skipping ranges already recorded in `highlightedUTF16`.
+    @MainActor
+    static func highlightVisibleRange(
+        in textView: UITextView,
+        palette: ThemePalette,
+        fontSize: CGFloat = 14.5,
+        highlightedUTF16: inout IndexSet
+    ) {
+        let totalLen = textView.textStorage.length
+        guard totalLen > lazyViewportThreshold else { return }
+
+        let visStart: Int
+        let visEnd: Int
+        if textView.bounds.height > 1,
+           let topPos = textView.closestPosition(to: CGPoint(x: 0, y: max(0, textView.contentOffset.y))),
+           let botPos = textView.closestPosition(to: CGPoint(x: max(1, textView.bounds.maxX), y: max(0, textView.contentOffset.y + textView.bounds.height))) {
+            let s = textView.offset(from: textView.beginningOfDocument, to: topPos)
+            let e = textView.offset(from: textView.beginningOfDocument, to: botPos)
+            visStart = max(0, min(s, totalLen))
+            visEnd = max(visStart, min(max(e, visStart + 8_000), totalLen))
+        } else {
+            visStart = 0
+            visEnd = min(totalLen, 24_000)
+        }
+
+        let lo = max(0, visStart - viewportOverscan)
+        let hi = min(totalLen, visEnd + viewportOverscan)
+        guard hi > lo else { return }
+
+        let ns = textView.textStorage.string as NSString
+        let lineAligned = ns.lineRange(for: NSRange(location: lo, length: hi - lo))
+        let alignedLo = lineAligned.location
+        let alignedHi = min(totalLen, lineAligned.location + lineAligned.length)
+        guard alignedHi > alignedLo else { return }
+
+        let uncovered = IndexSet(integersIn: alignedLo..<alignedHi).subtracting(highlightedUTF16)
+        guard !uncovered.isEmpty else { return }
+
+        for span in uncovered.rangeView {
+            let chunkLen = min(span.count, 64_000)
+            let chunk = NSRange(location: span.lowerBound, length: chunkLen)
+            applyHighlightingInPlace(
+                to: textView.textStorage,
+                range: chunk,
+                palette: palette,
+                fontSize: fontSize
+            )
+            let covered = ns.lineRange(for: chunk)
+            let covHi = min(totalLen, covered.location + covered.length)
+            if covHi > covered.location {
+                highlightedUTF16.insert(integersIn: covered.location..<covHi)
+            }
+        }
     }
 
     private static func applyLineAttributesInPlace(

@@ -1,4 +1,5 @@
 import { BOOK_BY_CODE } from "../core/bible";
+import { getLineStartOffsets } from "../core/find-replace";
 import {
   composeActiveRawScript,
   extractBookScript,
@@ -283,6 +284,105 @@ export function resolveChapterSliceLineMap(
     }
   }
   return chapterSlice?.lineMap ?? null;
+}
+
+export interface TextWindowSlice {
+  readonly text: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly totalLines: number;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly initialNoteState: { readonly inNote: boolean; readonly noteIndent: number };
+}
+
+function lineAt(text: string, offsets: Int32Array, idx: number): string {
+  const start = offsets[idx];
+  const rawEnd = idx + 1 < offsets.length ? offsets[idx + 1] - 1 : text.length;
+  const end = rawEnd > start && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+  return text.slice(start, end);
+}
+
+function noteStateBeforeLine(
+  text: string,
+  offsets: Int32Array,
+  targetLineIdx: number,
+): { readonly inNote: boolean; readonly noteIndent: number } {
+  if (targetLineIdx <= 0) return { inNote: false, noteIndent: 0 };
+  // Walk back to the nearest column-0 non-empty line (block boundary) so slicing is O(block lines).
+  let blockStart = 0;
+  for (let i = targetLineIdx - 1; i >= 0; i--) {
+    const ln = lineAt(text, offsets, i);
+    const trimmed = ln.trim();
+    if (trimmed.length > 0 && ln.charCodeAt(0) !== 32 && ln.charCodeAt(0) !== 9) {
+      blockStart = i;
+      break;
+    }
+  }
+  let inNote = false;
+  let noteIndent = 0;
+  for (let i = blockStart; i < targetLineIdx; i++) {
+    const ln = lineAt(text, offsets, i);
+    const trimmed = ln.trim();
+    const indent = ln.length - ln.trimStart().length;
+    if (inNote) {
+      if (trimmed.length === 0) {
+        let nextIndent = 0;
+        for (let k = i + 1; k < offsets.length; k++) {
+          const nextLn = lineAt(text, offsets, k);
+          if (nextLn.trim().length > 0) {
+            nextIndent = nextLn.length - nextLn.trimStart().length;
+            break;
+          }
+        }
+        if (nextIndent <= noteIndent) inNote = false;
+      } else if (indent <= noteIndent) {
+        inNote = false;
+      }
+    }
+    if (!inNote && /^note\s*:(?:\s|$)/i.test(trimmed)) {
+      inNote = true;
+      noteIndent = indent;
+    }
+  }
+  return { inNote, noteIndent };
+}
+
+/**
+ * Zero-copy O(1) line-window slicer for large read-only `.leaf` files (e.g. 43 MB full commentaries),
+ * preserving exact multi-line `note:` syntax-highlighting context across window boundaries.
+ */
+export function sliceTextWindow(
+  text: string,
+  requestedStartLine: number,
+  maxLines: number,
+): TextWindowSlice {
+  const offsets = getLineStartOffsets(text);
+  const totalLines = offsets.length;
+  const safeMax = Math.max(1, Math.floor(maxLines));
+  const maxStart = Math.max(0, totalLines - 1);
+  const startLine = Math.max(0, Math.min(Math.floor(requestedStartLine), maxStart));
+  const endLine = Math.min(totalLines, startLine + safeMax);
+  const startOffset = offsets[startLine];
+  const rawEndOffset = endLine < totalLines ? offsets[endLine] - 1 : text.length;
+  const endOffset =
+    rawEndOffset > startOffset && text.charCodeAt(rawEndOffset - 1) === 13
+      ? rawEndOffset - 1
+      : rawEndOffset;
+  return {
+    text: text.slice(startOffset, endOffset),
+    startLine,
+    endLine,
+    totalLines,
+    startOffset,
+    endOffset,
+    initialNoteState: noteStateBeforeLine(text, offsets, startLine),
+  };
+}
+
+export function windowStartForLine(oneBasedLine: number, maxLines: number): number {
+  const safeMax = Math.max(1, Math.floor(maxLines));
+  return Math.floor(Math.max(0, Math.floor(oneBasedLine) - 1) / safeMax) * safeMax;
 }
 
 export function lineStartOffset(text: string, oneBasedLine: number): number {

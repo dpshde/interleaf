@@ -101,6 +101,38 @@ function expandRegexReplacementEscapes(raw: string): string {
   return out;
 }
 
+let cachedLineOffsetsText = "";
+let cachedLineOffsets: Int32Array = new Int32Array([0]);
+
+/**
+ * Computes (and memoizes for the active text) the 0-based UTF-16 offset of every line start.
+ * Allows O(log L) offset->line lookup and O(1) windowed line slicing even on 40+ MB `.leaf` files.
+ */
+export function getLineStartOffsets(text: string): Int32Array {
+  if (text === cachedLineOffsetsText) return cachedLineOffsets;
+  // Use native `indexOf("\n")` (SIMD memchr in JSC/V8) instead of a per-char loop.
+  let lineCount = 1;
+  let pos = 0;
+  while ((pos = text.indexOf("\n", pos)) !== -1) {
+    lineCount++;
+    pos++;
+  }
+  const offsets = new Int32Array(lineCount);
+  let idx = 1;
+  pos = 0;
+  while ((pos = text.indexOf("\n", pos)) !== -1) {
+    offsets[idx++] = pos + 1;
+    pos++;
+  }
+  cachedLineOffsetsText = text;
+  cachedLineOffsets = offsets;
+  return offsets;
+}
+
+let cachedFindText = "";
+let cachedFindKey = "";
+let cachedFindResult: FindResult | null = null;
+
 export function findAllMatches(
   text: string,
   opts: FindReplaceOptions,
@@ -109,16 +141,17 @@ export function findAllMatches(
   if (!opts.query) {
     return { matches: [], truncated: false, error: null };
   }
+  const key = `${opts.caseSensitive ? 1 : 0}:${opts.wholeWord ? 1 : 0}:${opts.useRegex ? 1 : 0}:${limit}:${opts.query}`;
+  if (cachedFindResult && cachedFindText === text && cachedFindKey === key) {
+    return cachedFindResult;
+  }
   const { regex, error } = compileFindRegex(opts);
   if (error || !regex) {
     return { matches: [], truncated: false, error };
   }
 
   // Precompute line start offsets once for O(log L) line/col mapping.
-  const lineStarts: number[] = [0];
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
-  }
+  const lineStarts = getLineStartOffsets(text);
   const locate = (offset: number): { line: number; col: number } => {
     let lo = 0;
     let hi = lineStarts.length - 1;
@@ -147,7 +180,11 @@ export function findAllMatches(
       regex.lastIndex += 1;
     }
   }
-  return { matches, truncated, error: null };
+  const result: FindResult = { matches, truncated, error: null };
+  cachedFindText = text;
+  cachedFindKey = key;
+  cachedFindResult = result;
+  return result;
 }
 
 export function replaceMatchAt(

@@ -98,6 +98,8 @@ export const RenderEngraveDeck = Command.make(
           args.source,
           args.layers as readonly OverlayLayer[],
           args.translation,
+          true,
+          [args.targetChapter],
         );
         // Hydrate Scripture verses for the target chapter/note/passage if not yet loaded
         const refsToHydrate: string[] = [args.targetChapter];

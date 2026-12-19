@@ -321,6 +321,10 @@ let flushListenerRegistered = false;
 
 function writeFastBootMirror(payload: SavedWorkspace): void {
   try {
+    const smallLayers = payload.layers?.filter((l) => l.source.length <= 100_000);
+    const totalSmallLayerChars = (smallLayers ?? []).reduce((n, l) => n + l.source.length, 0);
+    const mirrorLayers =
+      smallLayers && totalSmallLayerChars <= 200_000 ? smallLayers : undefined;
     if (payload.source.length > FAST_BOOT_MAX_CHARS) {
       // Large 50-year study lives in IndexedDB; store prefs only in localStorage so it never overflows
       const prefsOnly = {
@@ -332,9 +336,16 @@ function writeFastBootMirror(payload: SavedWorkspace): void {
       globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(prefsOnly));
       return;
     }
+    const mirrorCommits = payload.commits
+      ? payload.commits.slice(-FAST_BOOT_MAX_COMMITS).map((c) => ({
+          ...c,
+          layers: c.layers.filter((l) => l.source.length <= 100_000),
+        }))
+      : undefined;
     const mirror: SavedWorkspace = {
       ...payload,
-      commits: payload.commits ? payload.commits.slice(-FAST_BOOT_MAX_COMMITS) : undefined,
+      layers: mirrorLayers,
+      commits: mirrorCommits,
     };
     globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(mirror));
   } catch {
