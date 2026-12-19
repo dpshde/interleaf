@@ -588,6 +588,8 @@ struct RouteBibleIcon: View {
         RouteBibleMarkShape()
             .fill(.primary)
             .frame(width: size, height: size)
+            .alignmentGuide(.firstTextBaseline) { d in d.height * 0.85 }
+            .alignmentGuide(.lastTextBaseline) { d in d.height * 0.85 }
             .accessibilityHidden(true)
     }
 }

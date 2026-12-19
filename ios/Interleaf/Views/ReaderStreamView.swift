@@ -521,65 +521,67 @@ struct ReaderStreamView: View {
 
             Spacer(minLength: 6)
 
-            if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
+            HStack(alignment: .center, spacing: 10) {
+                if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
+                    Button {
+                        InterleafHaptics.tap()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            store.restoreChapterStarter(chapKey)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(p.inkFaint)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
+                }
+
+                if let rbURL = BibleCanon.routeBibleURL(for: chapKey) {
+                    Link(destination: rbURL) {
+                        RouteBibleIcon(size: 16.5)
+                            .foregroundStyle(p.inkFaint)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n)) in route.bible")
+                }
+
                 Button {
                     InterleafHaptics.tap()
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        store.restoreChapterStarter(chapKey)
-                    }
+                    store.openEngraver(chapter: chapKey)
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 13.5, weight: .medium))
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(p.inkFaint)
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
-            }
+                .accessibilityLabel("Engrave \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
 
-            if let rbURL = BibleCanon.routeBibleURL(for: chapKey) {
-                Link(destination: rbURL) {
-                    RouteBibleIcon(size: 14.5)
-                        .foregroundStyle(p.inkFaint)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n)) in route.bible")
-            }
-
-            Button {
-                InterleafHaptics.tap()
-                store.openEngraver(chapter: chapKey)
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 14.5, weight: .medium))
-                    .foregroundStyle(p.inkFaint)
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Engrave \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
-
-            Button {
-                store.markReadToday(ref: chapKey)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: chapReadToday ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: 16, weight: .medium))
-                    if chapReads.count > 0 {
-                        Text("\(chapReads.count)×")
-                            .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
-                            .monospacedDigit()
+                Button {
+                    store.markReadToday(ref: chapKey)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: chapReadToday ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 16, weight: .medium))
+                        if chapReads.count > 0 {
+                            Text("\(chapReads.count)×")
+                                .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
+                                .monospacedDigit()
+                        }
                     }
+                    .foregroundStyle(chapReadToday ? p.ok : p.inkFaint)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(chapReadToday ? p.ok : p.inkFaint)
-                .frame(height: 30)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
         }
         .id(chapKey)
         .padding(.bottom, 14)

@@ -24,7 +24,7 @@ struct RawWorkspaceView: View {
     @State private var findUseRegex: Bool = false
     @State private var findActiveIndex: Int = 0
     @State private var findNotice: String? = nil
-    @FocusState private var findFocus: FindField?
+    @State private var findFocus: FindField? = nil
     @Namespace private var rawScopeNS
     @State private var guideShowAll: Bool = false
 
@@ -63,7 +63,22 @@ struct RawWorkspaceView: View {
                             if scope == .chapter {
                                 syncChapterDraft(force: true)
                             }
-                            jumpForOrderMode(store.orderMode)
+                            if findOpen && !findQuery.isEmpty {
+                                findActiveIndex = 0
+                                findNotice = nil
+                                let nextText = scope == .all ? store.source : chapterDraft
+                                let res = ScriptFindReplaceEngine.findAll(
+                                    in: nextText,
+                                    query: findQuery,
+                                    caseSensitive: findCaseSensitive,
+                                    wholeWord: findWholeWord,
+                                    useRegex: findUseRegex
+                                )
+                                editorBridge.pendingScrollSelect = false
+                                editorBridge.pendingScrollRange = res.matches.first
+                            } else {
+                                jumpForOrderMode(store.orderMode)
+                            }
                         } label: {
                             Text(scope == .chapter ? BibleCanon.humanRefLabel(store.currentChapter) : "All")
                                 .font(InterleafFonts.ui(12.5, weight: .medium))
@@ -137,6 +152,22 @@ struct RawWorkspaceView: View {
                             if findOpen {
                                 store.rawScope = .all
                                 findNotice = nil
+                                editorBridge.resignFirstResponder()
+                                findFocus = .query
+                                if !findQuery.isEmpty {
+                                    let res = ScriptFindReplaceEngine.findAll(
+                                        in: store.source,
+                                        query: findQuery,
+                                        caseSensitive: findCaseSensitive,
+                                        wholeWord: findWholeWord,
+                                        useRegex: findUseRegex
+                                    )
+                                    if !res.matches.isEmpty {
+                                        let idx = ((findActiveIndex % res.matches.count) + res.matches.count) % res.matches.count
+                                        editorBridge.pendingScrollSelect = false
+                                        editorBridge.pendingScrollRange = res.matches[idx]
+                                    }
+                                }
                             } else {
                                 findFocus = nil
                             }
@@ -307,8 +338,7 @@ struct RawWorkspaceView: View {
                             findOpen = true
                             if withReplace { findReplaceExpanded = true }
                             findNotice = nil
-                        }
-                        DispatchQueue.main.async {
+                            editorBridge.resignFirstResponder()
                             findFocus = withReplace && !findQuery.isEmpty ? .replace : .query
                         }
                     },
@@ -393,7 +423,9 @@ struct RawWorkspaceView: View {
             },
             set: { newValue in
                 jumpedDiagLine = nil
-                store.presetId = "saved"
+                if !store.isAccountWorkspace {
+                    store.presetId = "saved"
+                }
                 if store.rawScope == .all {
                     editorBridge.lastLocalSource = newValue
                     lastSyncedSource = newValue
@@ -572,16 +604,17 @@ struct RawWorkspaceView: View {
                 : chapterLineMap
             if let sliceIdx = lineMap.firstIndex(of: targetFull) {
                 let range = Self.lineRange(forOneBasedLine: sliceIdx + 1, in: chapterDraft)
-                editorBridge.scrollToRange(range)
+                editorBridge.scrollToRange(range, select: true)
                 return
             }
             let fullRange = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
+            editorBridge.pendingScrollSelect = true
             editorBridge.pendingScrollRange = fullRange
             store.rawScope = .all
             return
         }
         let range = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
-        editorBridge.scrollToRange(range)
+        editorBridge.scrollToRange(range, select: true)
     }
 
     @ViewBuilder
@@ -780,22 +813,30 @@ struct RawWorkspaceView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     HStack(spacing: 4) {
-                        TextField("Find (e.g. human:reader)", text: $findQuery)
-                            .font(InterleafFonts.mono(13))
-                            .foregroundStyle(p.ink)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .submitLabel(.search)
-                            .focused($findFocus, equals: .query)
-                            .frame(maxWidth: .infinity)
-                            .onChange(of: findQuery) { _, _ in
-                                findActiveIndex = 0
-                                findNotice = nil
-                                scrollToFirstMatchIfNeeded(in: activeText)
-                            }
-                            .onSubmit {
+                        RawFindTextField(
+                            placeholder: "Find (e.g. human:reader)",
+                            text: $findQuery,
+                            isFocused: findFocus == .query,
+                            returnKeyType: .search,
+                            palette: p,
+                            accessibilityLabel: "Find in script",
+                            onFocusChange: { focused in
+                                if focused {
+                                    findFocus = .query
+                                } else if findFocus == .query {
+                                    findFocus = nil
+                                }
+                            },
+                            onSubmit: {
                                 stepFindMatch(delta: 1, matches: result.matches)
                             }
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 30)
+                        .onChange(of: findQuery) { _, _ in
+                            findActiveIndex = 0
+                            findNotice = nil
+                            scrollToFirstMatchIfNeeded(in: activeText)
+                        }
 
                         findOptionChip("Aa", isOn: findCaseSensitive, palette: p, label: "Match case") {
                             findCaseSensitive.toggle()
@@ -860,15 +901,25 @@ struct RawWorkspaceView: View {
 
                 if findReplaceExpanded {
                     HStack(spacing: 6) {
-                        TextField(
-                            findUseRegex ? "Replace ($1, \\n)" : "Replace (e.g. human:dylan)",
-                            text: $findReplace
+                        RawFindTextField(
+                            placeholder: findUseRegex ? "Replace ($1, \\n)" : "Replace (e.g. human:dylan)",
+                            text: $findReplace,
+                            isFocused: findFocus == .replace,
+                            returnKeyType: .done,
+                            palette: p,
+                            accessibilityLabel: "Replacement text",
+                            onFocusChange: { focused in
+                                if focused {
+                                    findFocus = .replace
+                                } else if findFocus == .replace {
+                                    findFocus = nil
+                                }
+                            },
+                            onSubmit: {
+                                replaceCurrentMatch(in: activeText, matches: result.matches, activeIdx: activeIdx)
+                            }
                         )
-                        .font(InterleafFonts.mono(13))
-                        .foregroundStyle(p.ink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .focused($findFocus, equals: .replace)
+                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 30)
                         .padding(.horizontal, 8)
                         .frame(height: 32)
                         .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -883,6 +934,8 @@ struct RawWorkspaceView: View {
                         } label: {
                             Text("Replace")
                                 .font(InterleafFonts.ui(12, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(p.ink)
                                 .padding(.horizontal, 10)
                                 .frame(height: 32)
@@ -903,6 +956,8 @@ struct RawWorkspaceView: View {
                             Text(count > 0 ? "All (\(count))" : "All")
                                 .font(InterleafFonts.ui(12, weight: .semibold))
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(p.bg)
                                 .padding(.horizontal, 10)
                                 .frame(height: 32)
@@ -926,8 +981,19 @@ struct RawWorkspaceView: View {
         .padding(.vertical, 8)
         .background(p.subtle)
         .onAppear {
-            DispatchQueue.main.async {
+            if findFocus == nil {
                 findFocus = .query
+            }
+            if !findQuery.isEmpty, !result.matches.isEmpty {
+                let target = result.matches[activeIdx]
+                if editorBridge.coordinator?.textView?.text != activeText {
+                    editorBridge.pendingScrollSelect = false
+                    editorBridge.pendingScrollRange = target
+                } else {
+                    DispatchQueue.main.async {
+                        editorBridge.scrollToRange(target, select: false)
+                    }
+                }
             }
         }
     }
@@ -974,9 +1040,10 @@ struct RawWorkspaceView: View {
         )
         if let first = res.matches.first {
             if editorBridge.coordinator?.textView?.text != activeText {
+                editorBridge.pendingScrollSelect = false
                 editorBridge.pendingScrollRange = first
             } else {
-                editorBridge.scrollToRange(first)
+                editorBridge.scrollToRange(first, select: false)
             }
         }
     }
@@ -986,11 +1053,25 @@ struct RawWorkspaceView: View {
         InterleafHaptics.tap()
         let next = ((findActiveIndex + delta) % matches.count + matches.count) % matches.count
         findActiveIndex = next
-        editorBridge.scrollToRange(matches[next])
+        editorBridge.scrollToRange(matches[next], select: false)
     }
 
-    private func applyReplacedText(_ updated: String) {
-        store.presetId = "saved"
+    private func applyReplacedText(
+        _ updated: String,
+        findMatches: [NSRange],
+        findActiveIndex nextIdx: Int,
+        scrollTo targetRange: NSRange?
+    ) {
+        if !store.isAccountWorkspace {
+            store.presetId = "saved"
+        }
+        editorBridge.applyProgrammaticReplacement(
+            updated,
+            palette: store.palette,
+            findMatches: findMatches,
+            findActiveIndex: nextIdx,
+            scrollTo: targetRange
+        )
         if store.rawScope == .all {
             store.source = updated
             syncChapterDraft(force: true)
@@ -1017,16 +1098,24 @@ struct RawWorkspaceView: View {
             wholeWord: findWholeWord,
             useRegex: findUseRegex
         ).matches
+        let nextIdx: Int
+        let scrollTarget: NSRange?
         if remaining.isEmpty {
+            nextIdx = 0
             findActiveIndex = 0
             findNotice = "Replaced last match"
-            editorBridge.pendingScrollRange = nil
+            scrollTarget = nil
         } else {
-            let nextIdx = min(activeIdx, remaining.count - 1)
+            nextIdx = activeIdx < remaining.count ? activeIdx : 0
             findActiveIndex = nextIdx
-            editorBridge.pendingScrollRange = remaining[nextIdx]
+            scrollTarget = remaining[nextIdx]
         }
-        applyReplacedText(updated)
+        applyReplacedText(
+            updated,
+            findMatches: remaining,
+            findActiveIndex: nextIdx,
+            scrollTo: scrollTarget
+        )
         InterleafHaptics.tap()
     }
 
@@ -1040,9 +1129,20 @@ struct RawWorkspaceView: View {
             useRegex: findUseRegex
         )
         guard res.error == nil, res.count > 0 else { return }
-        editorBridge.pendingScrollRange = nil
-        applyReplacedText(res.text)
+        let remaining = ScriptFindReplaceEngine.findAll(
+            in: res.text,
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        ).matches
         findActiveIndex = 0
+        applyReplacedText(
+            res.text,
+            findMatches: remaining,
+            findActiveIndex: 0,
+            scrollTo: nil
+        )
         let scopeSuffix = store.rawScope == .chapter ? " in chapter" : ""
         findNotice = "Replaced \(res.count) occurrence\(res.count == 1 ? "" : "s")\(scopeSuffix)"
         InterleafHaptics.success()
@@ -1061,15 +1161,95 @@ final class LeafEditorBridge {
     weak var coordinator: LeafSyntaxEditor.Coordinator?
     var lastLocalSource: String = ""
     var pendingScrollRange: NSRange? = nil
+    var pendingScrollSelect: Bool = false
     var pendingEdgeScroll: PendingEdgeScroll? = nil
 
     var isEditing: Bool {
         coordinator?.textView?.isFirstResponder == true
     }
 
-    func consumePendingScrollRange() -> NSRange? {
-        defer { pendingScrollRange = nil }
-        return pendingScrollRange
+    func resignFirstResponder() {
+        if let tv = coordinator?.textView, tv.isFirstResponder {
+            tv.resignFirstResponder()
+        }
+    }
+
+    func consumePendingScroll() -> (range: NSRange, select: Bool)? {
+        guard let range = pendingScrollRange else { return nil }
+        let select = pendingScrollSelect
+        pendingScrollRange = nil
+        pendingScrollSelect = false
+        return (range, select)
+    }
+
+    /// Replaces the full buffer via `UITextInput.replace(_:withText:)` so Find/Replace edits
+    /// register on UIKit's native UndoManager, preserve syntax + find highlights, and scroll cleanly.
+    func applyProgrammaticReplacement(
+        _ updated: String,
+        palette: ThemePalette,
+        findMatches: [NSRange],
+        findActiveIndex: Int,
+        scrollTo targetRange: NSRange?
+    ) {
+        pendingScrollRange = nil
+        pendingScrollSelect = false
+        guard let coordinator, let tv = coordinator.textView else {
+            if let targetRange {
+                pendingScrollRange = targetRange
+                pendingScrollSelect = false
+            }
+            return
+        }
+        let savedOffset = tv.contentOffset
+        let prevSel = tv.selectedRange
+        coordinator.isUpdating = true
+        if let fullRange = tv.textRange(from: tv.beginningOfDocument, to: tv.endOfDocument) {
+            tv.replace(fullRange, withText: updated)
+        } else {
+            tv.text = updated
+        }
+        LeafHighlighter.applyHighlightingInPlace(
+            to: tv.textStorage,
+            range: nil,
+            palette: palette,
+            fontSize: 14.5
+        )
+        coordinator.lastFindSignature = nil
+        coordinator.applyFindHighlights(
+            in: tv,
+            matches: findMatches,
+            activeIndex: findActiveIndex,
+            palette: palette
+        )
+        tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
+        let maxLen = (tv.text as NSString).length
+        tv.selectedRange = NSRange(location: min(prevSel.location, maxLen), length: 0)
+        coordinator.lastSyncedText = updated
+        coordinator.lastIsDark = palette.isDark
+        coordinator.isUpdating = false
+
+        if let targetRange {
+            scrollToRange(targetRange, select: false, animated: true)
+        } else {
+            if let tlm = tv.textLayoutManager {
+                tlm.ensureLayout(for: tlm.documentRange)
+                tv.layoutIfNeeded()
+                let usageH = tlm.usageBoundsForTextContainer.height
+                let fullContentH = max(
+                    tv.contentSize.height,
+                    usageH + tv.textContainerInset.top + tv.textContainerInset.bottom
+                )
+                if fullContentH > tv.contentSize.height + 1 {
+                    tv.contentSize = CGSize(width: tv.contentSize.width, height: fullContentH)
+                }
+                let minY = -tv.adjustedContentInset.top
+                let maxY = max(minY, fullContentH + tv.adjustedContentInset.bottom - tv.bounds.height)
+                let clampedY = max(minY, min(maxY, savedOffset.y))
+                tv.setContentOffset(CGPoint(x: savedOffset.x, y: clampedY), animated: false)
+            } else {
+                tv.setContentOffset(savedOffset, animated: false)
+            }
+        }
     }
 
     func requestScrollToBottom() {
@@ -1156,41 +1336,204 @@ final class LeafEditorBridge {
         coordinator.applyIntelliSenseInsert(item, in: tv)
     }
 
-    func scrollToRange(_ range: NSRange) {
+    func scrollToRange(_ range: NSRange, select: Bool = false, animated: Bool = true) {
         guard let coordinator, let tv = coordinator.textView else { return }
         let len = (tv.text as NSString).length
         let clampedLoc = max(0, min(range.location, len))
         let clampedLen = max(0, min(range.length, len - clampedLoc))
         let safe = NSRange(location: clampedLoc, length: clampedLen)
 
-        let wasUpdating = coordinator.isUpdating
-        coordinator.isUpdating = true
-        tv.selectedRange = safe
-        coordinator.isUpdating = wasUpdating
+        if select {
+            let wasUpdating = coordinator.isUpdating
+            coordinator.isUpdating = true
+            tv.selectedRange = safe
+            coordinator.isUpdating = wasUpdating
+        }
 
-        // Ensure TextKit 2 lays out offscreen fragments down to `safe` before measuring Y;
-        // otherwise `caretRect` returns (0,0,0,0) on long files and snaps back to line 1!
+        guard tv.bounds.height > 0 else { return }
+
+        // Lay out the entire document (not just `targetRange`) so TextKit 2 computes exact
+        // cumulative Y coordinates across all wrapped paragraphs above the match and refreshes
+        // `contentSize` before scrolling — preventing overshooting or clamping on long files.
         if let tlm = tv.textLayoutManager,
            let tcm = tlm.textContentManager,
            let startLoc = tcm.location(tcm.documentRange.location, offsetBy: safe.location) {
             let endLoc = tcm.location(startLoc, offsetBy: max(1, safe.length)) ?? startLoc
             let targetRange = NSTextRange(location: startLoc, end: endLoc) ?? NSTextRange(location: startLoc)
-            tlm.ensureLayout(for: targetRange)
+            tlm.ensureLayout(for: tlm.documentRange)
             tv.layoutIfNeeded()
-            if let frag = tlm.textLayoutFragment(for: startLoc) {
-                let fragFrame = frag.layoutFragmentFrame
-                if fragFrame.height > 0 && fragFrame.midY.isFinite && tv.bounds.height > 0 {
-                    let fragMidY = fragFrame.midY + tv.textContainerInset.top
-                    let expandedH = max(tv.contentSize.height, fragFrame.maxY + tv.textContainerInset.top + tv.textContainerInset.bottom)
-                    let minY = -tv.adjustedContentInset.top
-                    let maxY = max(minY, expandedH + tv.adjustedContentInset.bottom - tv.bounds.height)
-                    let targetY = max(minY, min(maxY, fragMidY - tv.bounds.height * 0.38))
-                    tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: true)
-                    return
+
+            var matchRect: CGRect? = nil
+            tlm.enumerateTextSegments(in: targetRange, type: .selection, options: []) { _, frame, _, _ in
+                if frame.height > 0 && frame.midY.isFinite {
+                    matchRect = frame
+                    return false
                 }
+                return true
+            }
+            if matchRect == nil, let frag = tlm.textLayoutFragment(for: startLoc) {
+                let f = frag.layoutFragmentFrame
+                if f.height > 0 && f.midY.isFinite {
+                    matchRect = f
+                }
+            }
+
+            if let rect = matchRect {
+                let usageH = tlm.usageBoundsForTextContainer.height
+                let fullContentH = max(
+                    tv.contentSize.height,
+                    usageH + tv.textContainerInset.top + tv.textContainerInset.bottom
+                )
+                if fullContentH > tv.contentSize.height + 1 {
+                    tv.contentSize = CGSize(width: tv.contentSize.width, height: fullContentH)
+                }
+                let matchMidY = rect.midY + tv.textContainerInset.top
+                let minY = -tv.adjustedContentInset.top
+                let maxY = max(minY, fullContentH + tv.adjustedContentInset.bottom - tv.bounds.height)
+                let targetY = max(minY, min(maxY, matchMidY - tv.bounds.height * 0.42))
+                tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: animated)
+                return
             }
         }
         tv.scrollRangeToVisible(safe)
+    }
+}
+
+/// Code-grade `UITextField` for the Raw Find & Replace bar: disables iOS Smart Quotes, Smart Dashes,
+/// Smart Insert/Delete, autocorrection, and spell-checking so `.leaf` syntax (`"..."`, `->`, `--`)
+/// is searched and replaced literally, and keeps the keyboard open across Return/Search presses.
+private final class LeafFindInputField: UITextField {
+    var pendingFocus = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if pendingFocus && window != nil && !isFirstResponder {
+            pendingFocus = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
+    }
+}
+
+private struct RawFindTextField: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let isFocused: Bool
+    let returnKeyType: UIReturnKeyType
+    let palette: ThemePalette
+    let accessibilityLabel: String
+    let onFocusChange: (Bool) -> Void
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> LeafFindInputField {
+        let tf = LeafFindInputField()
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.font = InterleafFonts.uiMonoFont(13, weight: .regular)
+        tf.textColor = palette.uiInk
+        tf.tintColor = palette.uiAccent
+        tf.autocorrectionType = .no
+        tf.autocapitalizationType = .none
+        tf.spellCheckingType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.smartInsertDeleteType = .no
+        tf.returnKeyType = returnKeyType
+        tf.clearButtonMode = .whileEditing
+        tf.accessibilityLabel = accessibilityLabel
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tf.text = text
+        tf.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .foregroundColor: palette.uiInkFaint,
+                .font: InterleafFonts.uiMonoFont(13, weight: .regular),
+            ]
+        )
+        tf.delegate = context.coordinator
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        if isFocused {
+            tf.pendingFocus = true
+        }
+        return tf
+    }
+
+    func updateUIView(_ tf: LeafFindInputField, context: Context) {
+        context.coordinator.parent = self
+        if tf.textColor != palette.uiInk { tf.textColor = palette.uiInk }
+        if tf.tintColor != palette.uiAccent { tf.tintColor = palette.uiAccent }
+        if tf.returnKeyType != returnKeyType { tf.returnKeyType = returnKeyType }
+        if tf.accessibilityLabel != accessibilityLabel { tf.accessibilityLabel = accessibilityLabel }
+        if context.coordinator.lastPlaceholder != placeholder || context.coordinator.lastIsDark != palette.isDark {
+            tf.attributedPlaceholder = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .foregroundColor: palette.uiInkFaint,
+                    .font: InterleafFonts.uiMonoFont(13, weight: .regular),
+                ]
+            )
+            context.coordinator.lastPlaceholder = placeholder
+            context.coordinator.lastIsDark = palette.isDark
+        }
+        if tf.markedTextRange == nil && tf.text != text {
+            tf.text = text
+        }
+        let prevFocused = context.coordinator.lastRequestedFocus
+        context.coordinator.lastRequestedFocus = isFocused
+        if isFocused && !prevFocused && !tf.isFirstResponder {
+            if tf.window != nil {
+                DispatchQueue.main.async {
+                    if tf.window != nil && !tf.isFirstResponder {
+                        tf.becomeFirstResponder()
+                    }
+                }
+            } else {
+                tf.pendingFocus = true
+            }
+        } else if !isFocused && prevFocused && tf.isFirstResponder {
+            tf.resignFirstResponder()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: RawFindTextField
+        var lastPlaceholder: String = ""
+        var lastIsDark: Bool
+        var lastRequestedFocus: Bool
+
+        init(_ parent: RawFindTextField) {
+            self.parent = parent
+            self.lastPlaceholder = parent.placeholder
+            self.lastIsDark = parent.palette.isDark
+            self.lastRequestedFocus = parent.isFocused
+        }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            let next = sender.text ?? ""
+            if parent.text != next {
+                parent.text = next
+            }
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            parent.onFocusChange(true)
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            parent.onFocusChange(false)
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onSubmit()
+            return false
+        }
     }
 }
 
@@ -1298,14 +1641,20 @@ enum ScriptFindReplaceEngine {
                 wholeWord: wholeWord,
                 useRegex: true
             ) else { return nil }
-            let slice = ns.substring(with: range)
+            let full = NSRange(location: 0, length: ns.length)
+            var matched: NSTextCheckingResult? = nil
+            regex.enumerateMatches(in: text, options: [], range: full) { m, _, stop in
+                guard let m else { return }
+                if m.range == range {
+                    matched = m
+                    stop.pointee = true
+                } else if m.range.location > range.location {
+                    stop.pointee = true
+                }
+            }
+            guard let matched else { return nil }
             let tmpl = expandRegexEscapes(replacement)
-            repString = regex.stringByReplacingMatches(
-                in: slice,
-                options: [],
-                range: NSRange(location: 0, length: (slice as NSString).length),
-                withTemplate: tmpl
-            )
+            repString = regex.replacementString(for: matched, in: text, offset: 0, template: tmpl)
         } else {
             repString = replacement
         }
@@ -2069,9 +2418,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 DispatchQueue.main.async {
                     bridge?.flushPendingEdgeScrollIfReady(animated: false)
                 }
-            } else if let pending = bridge?.consumePendingScrollRange() {
+            } else if let pending = bridge?.consumePendingScroll() {
                 DispatchQueue.main.async {
-                    bridge?.scrollToRange(pending)
+                    bridge?.scrollToRange(pending.range, select: pending.select)
                 }
             }
         } else if themeChanged {
@@ -2087,6 +2436,10 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             if bridge?.pendingEdgeScroll != nil {
                 DispatchQueue.main.async {
                     bridge?.flushPendingEdgeScrollIfReady(animated: false)
+                }
+            } else if let pending = bridge?.consumePendingScroll() {
+                DispatchQueue.main.async {
+                    bridge?.scrollToRange(pending.range, select: pending.select)
                 }
             }
         }
@@ -2129,17 +2482,38 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             lastFindSignature = sig
             guard fullLen > 0, (hadHighlights || !capped.isEmpty) else { return }
 
+            let inactiveColor = palette.isDark
+                ? UIColor(hex: 0xE2B868, alpha: 0.28)
+                : UIColor(hex: 0xF0C648, alpha: 0.36)
+            let activeColor = palette.isDark
+                ? UIColor(hex: 0xF07867, alpha: 0.44)
+                : UIColor(hex: 0xC33D29, alpha: 0.28)
+
+            // Prefer TextKit 2 rendering attributes so Find highlights NEVER mutate `NSTextStorage`
+            // or invalidate fragment layout / scroll position mid-animation on long files.
+            if let tlm = tv.textLayoutManager, let tcm = tlm.textContentManager {
+                let docStart = tcm.documentRange.location
+                tlm.removeRenderingAttribute(.backgroundColor, for: tlm.documentRange)
+                for (idx, match) in capped.enumerated() {
+                    guard match.location >= 0, match.length > 0, match.location + match.length <= fullLen else { continue }
+                    guard let startLoc = tcm.location(docStart, offsetBy: match.location),
+                          let endLoc = tcm.location(startLoc, offsetBy: match.length),
+                          let textRange = NSTextRange(location: startLoc, end: endLoc) else { continue }
+                    tlm.addRenderingAttribute(
+                        .backgroundColor,
+                        value: idx == effectiveActiveIdx ? activeColor : inactiveColor,
+                        for: textRange
+                    )
+                }
+                tv.setNeedsDisplay()
+                return
+            }
+
             let wasUpdating = isUpdating
             isUpdating = true
             tv.textStorage.beginEditing()
             tv.textStorage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: fullLen))
             if !capped.isEmpty {
-                let inactiveColor = palette.isDark
-                    ? UIColor(hex: 0xE2B868, alpha: 0.28)
-                    : UIColor(hex: 0xF0C648, alpha: 0.36)
-                let activeColor = palette.isDark
-                    ? UIColor(hex: 0xF07867, alpha: 0.44)
-                    : UIColor(hex: 0xC33D29, alpha: 0.28)
                 for (idx, match) in capped.enumerated() {
                     guard match.location >= 0, match.length > 0, match.location + match.length <= fullLen else { continue }
                     tv.textStorage.addAttribute(
@@ -2634,6 +3008,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                     palette: parent.palette,
                     fontSize: 14.5
                 )
+                if !parent.findMatches.isEmpty {
+                    lastFindSignature = nil
+                }
                 textView.typingAttributes = LeafHighlighter.baseSourceAttributes(
                     palette: parent.palette,
                     fontSize: 14.5

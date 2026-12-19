@@ -1163,6 +1163,113 @@ by human:reader
         )
         XCTAssertNotNil(bad.error)
         XCTAssertTrue(bad.matches.isEmpty)
+
+        // 5. Single-match regex replace preserves lookaround context & capture groups on full document
+        let lookMatches = ScriptFindReplaceEngine.findAll(
+            in: doc,
+            query: #"(?<=@)(ROM)\.(\d+)"#,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: true
+        )
+        XCTAssertNil(lookMatches.error)
+        XCTAssertEqual(lookMatches.matches.count, 1)
+        let singleLook = ScriptFindReplaceEngine.replaceMatch(
+            in: doc,
+            at: lookMatches.matches[0],
+            replacement: "GAL.$2",
+            query: #"(?<=@)(ROM)\.(\d+)"#,
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: true
+        )
+        XCTAssertEqual(singleLook?.contains("@GAL.8.1"), true)
+    }
+
+    @MainActor
+    func testRawFindScrollToRangeCentersMatchesInLongFile() {
+        var lines = [
+            "title \"Long Study\"",
+            "v11n eng",
+            "by human:dylan",
+            "date 2026-12-18",
+            "",
+        ]
+        for i in 1...200 {
+            let ch = ((i - 1) % 50) + 1
+            let v = ((i - 1) % 15) + 1
+            lines.append("@GEN.\(ch).\(v)")
+            lines.append("  mark gold #study [date 2026-12-01]")
+            if i == 5 || i == 100 || i == 195 {
+                lines.append("  note: [by human:reader, date 2026-12-10]")
+                lines.append("    UNIQUE_TARGET_\(i) covenant mercy and grace in passage \(i).")
+            } else {
+                lines.append("  note: [by human:dylan, date 2026-12-10]")
+                lines.append("    Regular reflection number \(i) on Genesis \(ch):\(v).")
+            }
+            lines.append("")
+        }
+        let doc = lines.joined(separator: "\n")
+        let palette = ReaderTheme.paper.palette
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let tv = LeafTextView(frame: CGRect(x: 0, y: 0, width: 402, height: 340))
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 20, right: 16)
+        tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
+        tv.text = doc
+        LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+        window.addSubview(tv)
+        window.makeKeyAndVisible()
+        tv.layoutIfNeeded()
+
+        let editor = LeafSyntaxEditor(
+            text: .constant(doc),
+            cursorUTF16: .constant(0),
+            dockHidden: .constant(false),
+            palette: palette,
+            placeholder: "",
+            keyboardVisible: true
+        )
+        let coord = editor.makeCoordinator()
+        coord.textView = tv
+        let bridge = LeafEditorBridge()
+        bridge.coordinator = coord
+
+        let matches = ScriptFindReplaceEngine.findAll(
+            in: doc,
+            query: "covenant",
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: false
+        ).matches
+        XCTAssertEqual(matches.count, 3)
+
+        for (idx, match) in matches.enumerated() {
+            bridge.scrollToRange(match, select: false, animated: true)
+            // Simulate SwiftUI calling updateUIView -> applyFindHighlights on the very next tick!
+            coord.applyFindHighlights(in: tv, matches: matches, activeIndex: idx, palette: palette)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+            tv.layoutIfNeeded()
+
+            guard let startPos = tv.position(from: tv.beginningOfDocument, offset: match.location),
+                  let endPos = tv.position(from: startPos, offset: match.length),
+                  let textRange = tv.textRange(from: startPos, to: endPos) else {
+                XCTFail("Could not resolve UITextRange for match \(idx)")
+                continue
+            }
+            let rectInTV = tv.firstRect(for: textRange)
+            let visibleY = rectInTV.midY - tv.contentOffset.y
+            XCTAssertTrue(
+                visibleY >= 24 && visibleY <= tv.bounds.height - 24,
+                "Match \(idx) should be centered inside viewport [24..\(tv.bounds.height - 24)], got visibleY=\(visibleY) (rectInTV=\(rectInTV), contentOffset=\(tv.contentOffset), contentSize=\(tv.contentSize))"
+            )
+        }
     }
 
     func testPassageSheetCollectsMarkAndRuleTags() {
