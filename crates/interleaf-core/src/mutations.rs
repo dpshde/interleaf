@@ -242,7 +242,9 @@ pub fn update_human_header_actor(source: &str, actor: &str) -> String {
         {
             break;
         }
-        if trimmed.len() >= 3 && trimmed[..2].eq_ignore_ascii_case("by") && trimmed.as_bytes()[2].is_ascii_whitespace() {
+        if trimmed.as_bytes().get(..2).is_some_and(|b| b.eq_ignore_ascii_case(b"by"))
+            && trimmed.as_bytes().get(2).is_some_and(u8::is_ascii_whitespace)
+        {
             *line = format!("by {next_actor}");
             return lines.join("\n");
         }
@@ -597,7 +599,10 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     }
 
     // Header `date <val>` auto-converts unambiguous natural dates (`date today`, `date Dec 18`).
-    if indent_len == 0 && trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("date ") {
+    if indent_len == 0
+        && trimmed.len() > 5
+        && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"date ")
+    {
         let rest = trimmed[5..].trim();
         if let Some(iso) = resolve_natural_date(rest, clean_date) {
             if iso != rest {
@@ -1940,7 +1945,7 @@ pub fn apply_diagnostic_fix_dated(
         "E007" => {
             if idx < lines.len() {
                 let trimmed = lines[idx].trim();
-                if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("v11n") {
+                if trimmed.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"v11n")) {
                     lines[idx] = "v11n eng".to_string();
                     return lines.join("\n");
                 }

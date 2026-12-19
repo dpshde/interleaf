@@ -1,9 +1,12 @@
 #![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
 
 pub mod atlas;
 pub mod bridge;
 pub mod commit_diff;
 pub mod intellisense;
+#[cfg(test)]
+mod invariants;
 pub mod json;
 pub mod mutations;
 pub mod parser;

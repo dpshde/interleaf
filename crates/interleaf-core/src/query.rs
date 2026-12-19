@@ -1700,15 +1700,14 @@ pub struct QueryResult {
 }
 
 fn match_keyword_ci(rest: &str, kw: &str) -> Option<usize> {
-    if rest.len() < kw.len() {
+    let rb = rest.as_bytes();
+    let kb = kw.as_bytes();
+    if rb.len() < kb.len() || !rb[..kb.len()].eq_ignore_ascii_case(kb) {
         return None;
     }
-    if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
-        return None;
-    }
-    let after = rest[kw.len()..].chars().next();
-    if after.is_none() || after.unwrap().is_whitespace() {
-        Some(kw.len())
+    let after = rest[kb.len()..].chars().next();
+    if after.is_none_or(char::is_whitespace) {
+        Some(kb.len())
     } else {
         None
     }

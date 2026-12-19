@@ -1062,8 +1062,7 @@ pub(super) fn parse_field_op_val_tail(clause: &str) -> Option<(String, String, &
         ("=", r)
     } else if let Some(r) = rest.strip_prefix('~') {
         ("~", r)
-    } else if rest.len() >= 2
-        && rest[..2].eq_ignore_ascii_case("in")
+    } else if rest.as_bytes().get(..2).is_some_and(|b| b.eq_ignore_ascii_case(b"in"))
         && (rest.len() == 2 || rest.as_bytes()[2].is_ascii_whitespace())
     {
         ("in", &rest[2..])

@@ -273,7 +273,9 @@ pub fn push_json_usize(out: &mut String, mut n: usize) {
         buf[i] = b'0' + (n % 10) as u8;
         n /= 10;
     }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
 }
 
 #[inline]

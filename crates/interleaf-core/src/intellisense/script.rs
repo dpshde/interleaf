@@ -1494,7 +1494,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
 
             // 15a2. `read <ref>` (`read Haggai 1`, `read Rom 8`)
             if trimmed.len() > 5
-                && trimmed[..4].eq_ignore_ascii_case("read")
+                && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"read")
                 && trimmed.as_bytes()[4].is_ascii_whitespace()
             {
                 let after_read = trimmed[4..].trim();

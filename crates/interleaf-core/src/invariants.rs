@@ -1,0 +1,617 @@
+//! Zero-dependency verification suite implementing the Old Growth verification funnel:
+//!   1. Type-Seal  -> `#![forbid(unsafe_code)]` at crate root
+//!   2. Exhaust    -> 100% Cartesian enumeration of finite state machines (blame, v11n, styles)
+//!   3. Law-Fuzz   -> Seeded deterministic xorshift64 adversarial UTF-8 & grammar generator
+//!                    verifying universal black-box laws (totality, idempotence, round-trips,
+//!                    order/scope algebra, and 3-way merge / scoped splice conservation)
+//!   4. Vector-Pin -> Any counterexample discovered graduates into `vectors/v0.1.json`.
+
+use std::cmp::Ordering;
+
+use crate::intellisense::{complete_leaf, IntelliSenseMode, IntelliSenseRequest};
+use crate::json::parse_json;
+use crate::mutations::{
+    apply_diagnostic_fix, extract_scoped_script, splice_scoped_script, stamp_statement_line_date,
+    update_human_header_actor,
+};
+use crate::parser::{
+    canonical_mark_style, format_document, parse_document, parsed_document_from_json,
+    validate_where_expr, ActorKind, Artifact,
+};
+use crate::query::{evaluate_query, parse_top_level_query, parse_where_ast};
+use crate::refs::{
+    classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
+    parse_ref, parse_ref_canonical, ref_in_scope, ref_overlaps, BOOKS,
+};
+use crate::v11n_eng::{eng_book_verse_counts, eng_max_verse};
+use crate::workspace::{has_semantic_leaf_changes, merge_leaf_for_sync};
+use crate::describe_leaf_commit;
+
+/// Minimal deterministic PRNG (zero external crates, reproducible across platforms).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed })
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn usize(&mut self, bound: usize) -> usize {
+        (self.next_u64() as usize) % bound
+    }
+
+    fn pick<'a, T>(&mut self, slice: &'a [T]) -> &'a T {
+        &slice[self.usize(slice.len())]
+    }
+
+    fn coin(&mut self, num: usize, den: usize) -> bool {
+        self.usize(den) < num
+    }
+}
+
+// =============================================================================
+// LAYER 2: EXHAUSTIVE FINITE STATE PROOFS (100% Cartesian coverage)
+// =============================================================================
+
+#[test]
+fn exhaustive_strict_blame_matrix() {
+    let actors: &[(&str, ActorKind)] = &[
+        ("human:dylan", ActorKind::Human),
+        ("source:tsk", ActorKind::Source),
+        ("ai:claude-sonnet", ActorKind::Ai),
+        ("group:elders", ActorKind::Group),
+        ("rule:grace-pass", ActorKind::Rule),
+    ];
+    let verifiers: &[Option<(&str, bool)>] = &[
+        None,
+        Some(("human:reviewer", true)),
+        Some(("source:tsk", false)),
+        Some(("ai:gemini", false)),
+        Some(("group:elders", false)),
+        Some(("rule:r1", false)),
+    ];
+
+    let mut cases_checked = 0usize;
+    for &(actor_str, ref actor_kind) in actors {
+        for &verifier in verifiers {
+            for &claims_verified in &[false, true] {
+                for &via_header in &[false, true] {
+                    cases_checked += 1;
+                    let mut meta_parts: Vec<String> = Vec::new();
+                    if !via_header {
+                        meta_parts.push(format!("by {actor_str}"));
+                    }
+                    if let Some((v_str, _)) = verifier {
+                        meta_parts.push(format!("verified {v_str} 2026-12-19"));
+                    }
+                    if claims_verified {
+                        meta_parts.push("status verified".to_string());
+                    }
+                    let header_by = if via_header { actor_str } else { "human:owner" };
+                    let bracket = if meta_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", meta_parts.join(", "))
+                    };
+                    let doc_src = format!("by {header_by}\n@ROM.8.1\n  mark gold{bracket}\n");
+                    let parsed = parse_document(&doc_src);
+                    assert_eq!(parsed.artifacts.len(), 1, "expected 1 mark for:\n{doc_src}");
+
+                    let Artifact::Mark { blame, .. } = &parsed.artifacts[0] else {
+                        panic!("expected Mark artifact");
+                    };
+                    assert_eq!(&blame.actor_kind, actor_kind);
+
+                    let has_verifier = verifier.is_some();
+                    let verifier_is_human = matches!(verifier, Some((_, true)));
+                    let has_e003 = parsed.diagnostics.iter().any(|d| d.code == "E003");
+                    let has_e005 = parsed.diagnostics.iter().any(|d| d.code == "E005");
+
+                    // Law 1 & 2: Unverified AI ALWAYS resolves to "proposed", never "verified".
+                    if *actor_kind == ActorKind::Ai && !has_verifier {
+                        assert_eq!(blame.status, "proposed", "unverified AI leaked verified:\n{doc_src}");
+                    }
+                    // Law 3: Non-AI actors ALWAYS resolve to "verified".
+                    if *actor_kind != ActorKind::Ai {
+                        assert_eq!(blame.status, "verified", "non-AI unexpectedly proposed:\n{doc_src}");
+                    }
+                    // Law 4: Human verifier ALWAYS resolves to "verified" without E003/E005.
+                    if verifier_is_human {
+                        assert_eq!(blame.status, "verified", "human-verified not verified:\n{doc_src}");
+                        assert!(!has_e003, "unexpected E003 with human verifier:\n{doc_src}");
+                        assert!(!has_e005, "unexpected E005 with human verifier:\n{doc_src}");
+                    }
+                    // Law 5 (E005): Any non-human verifier ALWAYS emits E005.
+                    if has_verifier && !verifier_is_human {
+                        assert!(has_e005, "missing E005 for non-human verifier:\n{doc_src}");
+                    } else {
+                        assert!(!has_e005, "spurious E005:\n{doc_src}");
+                    }
+                    // Law 6 (E003): Unverified AI claiming `status verified` ALWAYS emits E003.
+                    if *actor_kind == ActorKind::Ai && claims_verified && !has_verifier {
+                        assert!(has_e003, "missing E003 for AI claiming status verified:\n{doc_src}");
+                    } else {
+                        assert!(!has_e003, "spurious E003:\n{doc_src}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases_checked, 120);
+}
+
+#[test]
+fn exhaustive_v11n_books_and_style_aliases() {
+    // 1. All 85 books, all 264 aliases, all 1,406 chapters exact boundary verification.
+    let mut total_chapters = 0usize;
+    for (idx, book) in BOOKS.iter().enumerate() {
+        assert_eq!(book.order, idx, "book.order mismatch for {}", book.code);
+        assert_eq!(lookup_book(book.code).map(|b| b.order), Some(idx));
+        assert_eq!(lookup_book(&book.code.to_ascii_lowercase()).map(|b| b.order), Some(idx));
+        assert_eq!(lookup_book(book.name).map(|b| b.order), Some(idx));
+        assert_eq!(lookup_book(&format!("{}.", book.name)).map(|b| b.order), Some(idx));
+        for &alias in book.aliases {
+            assert_eq!(
+                lookup_book(alias).map(|b| b.order),
+                Some(idx),
+                "alias '{alias}' failed for {}",
+                book.code
+            );
+            assert_eq!(
+                lookup_book(&alias.to_ascii_uppercase()).map(|b| b.order),
+                Some(idx),
+                "UPPER alias '{alias}' failed for {}",
+                book.code
+            );
+        }
+
+        let counts = eng_book_verse_counts(book.code).expect("missing verse counts");
+        assert_eq!(counts.len(), book.chapters as usize);
+        assert!(eng_max_verse(book.code, 0).is_none());
+        assert!(eng_max_verse(book.code, book.chapters + 1).is_none());
+        assert!(parse_ref(&format!("{}.0.1", book.code)).is_none());
+        assert!(parse_ref(&format!("{}.{}.1", book.code, book.chapters + 1)).is_none());
+
+        for ch in 1..=book.chapters {
+            total_chapters += 1;
+            let max_v = eng_max_verse(book.code, ch).expect("valid chapter");
+            assert!(max_v >= 1);
+            let first = format!("{}.{}.1", book.code, ch);
+            let last = format!("{}.{}.{}", book.code, ch, max_v);
+            assert_eq!(parse_ref_canonical(&first).as_deref(), Some(first.as_str()));
+            assert_eq!(parse_ref_canonical(&last).as_deref(), Some(last.as_str()));
+            assert!(parse_ref(&format!("{}.{}.0", book.code, ch)).is_none());
+            assert!(parse_ref(&format!("{}.{}.{}", book.code, ch, max_v + 1)).is_none());
+        }
+    }
+    assert_eq!(BOOKS.len(), 85);
+    assert_eq!(total_chapters, 1406);
+
+    // 2. All 22 mark style aliases -> idempotence under canonical_mark_style across casings.
+    let style_aliases = [
+        "gold", "yellow", "amber", "blue", "cyan", "teal", "green", "olive", "sage",
+        "pink", "red", "rose", "crimson", "purple", "violet", "lavender", "orange", "peach",
+        "underline", "u", "ul", "under",
+    ];
+    for alias in style_aliases {
+        let variants = [
+            alias.to_string(),
+            alias.to_ascii_uppercase(),
+            format!("  {alias}  "),
+        ];
+        for v in variants {
+            let canon = canonical_mark_style(&v).expect("valid alias");
+            assert_eq!(canonical_mark_style(canon), Some(canon), "style not idempotent: {canon}");
+        }
+    }
+}
+
+// =============================================================================
+// LAYER 3: SEEDED DETERMINISTIC LAW-FUZZING (5 Universal Algebraic Laws)
+// =============================================================================
+
+fn gen_valid_ref(rng: &mut Rng) -> String {
+    let book = rng.pick(BOOKS);
+    let mode = rng.usize(5);
+    if mode == 0 {
+        return book.code.to_string();
+    }
+    let ch = (rng.usize(book.chapters as usize) + 1) as u16;
+    if mode == 1 {
+        return format!("{}.{}", book.code, ch);
+    }
+    let max_v = eng_max_verse(book.code, ch).unwrap_or(1);
+    let v1 = (rng.usize(max_v as usize) + 1) as u16;
+    match mode {
+        2 => format!("{}.{}.{}", book.code, ch, v1),
+        3 => {
+            let v2 = v1 + (rng.usize((max_v - v1 + 1) as usize) as u16);
+            if v2 == v1 {
+                format!("{}.{}.{}", book.code, ch, v1)
+            } else {
+                format!("{}.{}.{}-{}", book.code, ch, v1, v2)
+            }
+        }
+        _ => {
+            let ch2 = ch + (rng.usize((book.chapters - ch + 1).min(3) as usize) as u16);
+            if ch2 == ch {
+                format!("{}.{}.{}", book.code, ch, v1)
+            } else {
+                let max_v2 = eng_max_verse(book.code, ch2).unwrap_or(1);
+                let v2 = (rng.usize(max_v2 as usize) + 1) as u16;
+                format!("{}.{}.{}-{}.{}", book.code, ch, v1, ch2, v2)
+            }
+        }
+    }
+}
+
+#[test]
+fn law_fuzz_bcv_order_scope_and_overlap_algebra() {
+    let mut rng = Rng::new(0x1E4F_BC01_2026_0001);
+    let refs: Vec<String> = (0..300).map(|_| gen_valid_ref(&mut rng)).collect();
+
+    for r in &refs {
+        let parsed = parse_ref(r).expect("generated ref must parse");
+        // Law: canonicalization is idempotent.
+        assert_eq!(parse_ref(&parsed.canonical), Some(parsed.clone()));
+        assert_eq!(parse_ref_canonical(&parsed.canonical).as_deref(), Some(parsed.canonical.as_str()));
+        // Law: ordering is reflexive.
+        assert_eq!(compare_canonical_ref(r, r), Ordering::Equal);
+        // Law: every valid ref is in scope of itself, its book, its testament, and its section.
+        assert!(ref_in_scope(r, r), "self-scope failed for {r}");
+        let book = lookup_book(&parsed.book).unwrap();
+        assert!(ref_in_scope(r, book.code), "book-scope failed for {r}");
+        assert!(ref_in_scope(r, book.testament), "testament-scope failed for {r}");
+        assert!(ref_in_scope(r, book.section), "section-scope failed for {r}");
+    }
+
+    for _ in 0..1000 {
+        let a = rng.pick(&refs);
+        let b = rng.pick(&refs);
+        let c = rng.pick(&refs);
+
+        // Law: ordering is antisymmetric.
+        assert_eq!(
+            compare_canonical_ref(a, b),
+            compare_canonical_ref(b, a).reverse(),
+            "antisymmetry failed for ({a}, {b})"
+        );
+        // Law: ordering is transitive.
+        let ab = compare_canonical_ref(a, b);
+        let bc = compare_canonical_ref(b, c);
+        if ab != Ordering::Greater && bc != Ordering::Greater {
+            assert_ne!(
+                compare_canonical_ref(a, c),
+                Ordering::Greater,
+                "transitivity failed for ({a}, {b}, {c})"
+            );
+        }
+        // Law: overlap is symmetric.
+        assert_eq!(
+            ref_overlaps(a, b),
+            ref_overlaps(b, a),
+            "overlap symmetry failed for ({a}, {b})"
+        );
+    }
+}
+
+fn gen_structured_leaf_doc(rng: &mut Rng) -> String {
+    let actors = ["human:dylan", "Human:Dylan", "ai:claude-sonnet", "source:tsk", "group:study"];
+    let styles = ["gold", "yellow", "blue", "Teal", "red", "u", "underline", "purple"];
+    let rels = ["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"];
+    let tags = ["#grace", "#law", "#spirit", "#gospel", "#hope", "#covenant"];
+    let prose = [
+        "No condemnation in Christ — see [[ROM.5.1]]",
+        "Hebrew חֶסֶד and Greek ἀγάπη with “smart quotes”",
+        "Path [not meta] and https://route.bible/ROM.8.1#v1",
+        "Escaped \\\"quote\\\" and backslash \\\\ check",
+        "Emoji 📖 and em-dash — inside prose",
+    ];
+
+    let mut out = String::new();
+    if rng.coin(3, 4) {
+        out.push_str(&format!("title \"Study {} — ἀγάπη\"\n", rng.usize(999)));
+    }
+    if rng.coin(1, 2) {
+        out.push_str("v11n eng\n");
+    }
+    out.push_str(&format!("by {}\n", rng.pick(&actors)));
+    if rng.coin(1, 2) {
+        out.push_str("date 2026-12-19\n");
+    }
+    out.push('\n');
+
+    let block_count = 1 + rng.usize(6);
+    for _ in 0..block_count {
+        match rng.usize(8) {
+            0 => {
+                // Chain block
+                let r1 = gen_valid_ref(rng);
+                let r2 = gen_valid_ref(rng);
+                let r3 = gen_valid_ref(rng);
+                out.push_str(&format!(
+                    "chain \"Thread {}\" [rel {}]\n  {} -> {} => {}\n\n",
+                    rng.usize(99),
+                    rng.pick(&rels),
+                    r1,
+                    r2,
+                    r3
+                ));
+            }
+            1 => {
+                // Rule block
+                out.push_str(&format!(
+                    "rule \"Rule {}\"\n  where text contains \"grace\" and in NT\n  mark {} {}\n  tag {} {}\n\n",
+                    rng.usize(99),
+                    rng.pick(&styles),
+                    rng.pick(&tags),
+                    rng.pick(&tags),
+                    rng.pick(&tags)
+                ));
+            }
+            _ => {
+                // @REF block
+                let anchor = gen_valid_ref(rng);
+                if rng.coin(1, 4) {
+                    out.push_str("# Leading block comment\n");
+                }
+                out.push_str(&format!("@{anchor}\n"));
+                let stmts = 1 + rng.usize(5);
+                for _ in 0..stmts {
+                    let meta = if rng.coin(1, 3) {
+                        format!(" [by {}, date 2026-12-19]", rng.pick(&actors))
+                    } else {
+                        String::new()
+                    };
+                    match rng.usize(6) {
+                        0 => {
+                            let st = rng.pick(&styles);
+                            let t1 = rng.pick(&tags);
+                            let t2 = rng.pick(&tags);
+                            if rng.coin(1, 2) {
+                                out.push_str(&format!("  mark {st} \"quoted phrase\" {t2} {t1}{meta}\n"));
+                            } else {
+                                out.push_str(&format!("  hl {st} {t2} {t1}{meta}\n"));
+                            }
+                        }
+                        1 => {
+                            let arrow = if rng.coin(1, 2) { "->" } else { "<->" };
+                            let t1 = gen_valid_ref(rng);
+                            let t2 = gen_valid_ref(rng);
+                            let rel = rng.pick(&rels);
+                            if rng.coin(1, 2) {
+                                out.push_str(&format!("  xref {arrow} {t1}, {t2} [rel {rel}]\n"));
+                            } else {
+                                out.push_str(&format!("  {arrow} {t1} [rel {rel}]\n"));
+                            }
+                        }
+                        2 => {
+                            let t1 = rng.pick(&tags);
+                            let p1 = rng.pick(&prose);
+                            let p2 = rng.pick(&prose);
+                            out.push_str(&format!("  note: {t1}{meta}\n    {p1}\n\n    {p2}\n"));
+                        }
+                        3 => {
+                            // Legacy inline note auto-converted by formatter
+                            let t1 = rng.pick(&tags);
+                            out.push_str(&format!("  note \"Legacy inline note — [[JHN.3.16]]\" {t1}{meta}\n"));
+                        }
+                        4 => {
+                            // Shorthand bullet note
+                            let p1 = rng.pick(&prose);
+                            out.push_str(&format!("  - {p1}\n    - nested bullet\n"));
+                        }
+                        _ => {
+                            out.push_str(&format!(
+                                "  read 2026-12-18, 2026-12-19 [plan \"Bible in a Year\", tr bsb]\n"
+                            ));
+                        }
+                    }
+                }
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn law_fuzz_leaf_formatter_idempotence_and_json_roundtrip() {
+    let mut rng = Rng::new(0x1E4F_F047_2026_0002);
+    for case_id in 0..400 {
+        let doc = gen_structured_leaf_doc(&mut rng);
+        let parsed = parse_document(&doc);
+
+        // Law: to_json() ALWAYS emits valid JSON that round-trips through parsed_document_from_json.
+        let json = parsed.to_json();
+        let val = parse_json(&json)
+            .unwrap_or_else(|e| panic!("invalid JSON on case {case_id}: {e}\ndoc:\n{doc}\njson:\n{json}"));
+        let rehydrated = parsed_document_from_json(&val);
+        assert_eq!(rehydrated.artifacts.len(), parsed.artifacts.len(), "artifact count drift on case {case_id}");
+        assert_eq!(rehydrated.chains.len(), parsed.chains.len(), "chain count drift on case {case_id}");
+        assert_eq!(rehydrated.rules.len(), parsed.rules.len(), "rule count drift on case {case_id}");
+
+        // Law: format_document is strictly idempotent: fmt(fmt(x)) == fmt(x).
+        let fmt1 = format_document(&doc);
+        let fmt2 = format_document(&fmt1);
+        assert_eq!(fmt1, fmt2, "formatter not idempotent on case {case_id}:\n--- doc ---\n{doc}\n--- fmt1 ---\n{fmt1}\n--- fmt2 ---\n{fmt2}");
+
+        // Law: formatted output parses cleanly into valid JSON and diffing never panics.
+        let parsed_fmt = parse_document(&fmt1);
+        let json_fmt = parsed_fmt.to_json();
+        assert!(parse_json(&json_fmt).is_ok(), "invalid JSON after format on case {case_id}");
+        let _ = describe_leaf_commit(Some(&doc), &fmt1, "study.leaf");
+    }
+}
+
+fn gen_adversarial_utf8(rng: &mut Rng) -> String {
+    const TOKENS: &[&str] = &[
+        "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",",
+        "|", "&", "~", "=", ">", "<", " ", "\t", "\n", "\r\n", "\0", "\x07", "\x1f",
+        "é", "—", "–", "“", "”", "→", "↔", "חֶסֶד", "ἀγάπη", "📖", "🙏🏽",
+        "by", "mark", "xref", "note:", "note", "read", "chain", "rule", "where",
+        "ROM.8.1", "PS2", "S3Y", "1CO", "text", "matches", "and", "or", "not",
+        "has", "question", "[[JHN.3.16]]", "human:a", "ai:b", "verified", "rel",
+        "plan", "tr", "status", "999999", "0", "1", "a{999}", "((a+)+)",
+    ];
+    let len = rng.usize(24);
+    let mut s = String::with_capacity(len * 4);
+    for _ in 0..len {
+        s.push_str(rng.pick(TOKENS));
+    }
+    s
+}
+
+#[test]
+fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
+    let mut rng = Rng::new(0x1E4F_AD7E_2026_0003);
+    let sample_doc = parse_document(
+        "by human:dylan\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n  note:\n    See [[JHN.3.16]]?\n",
+    );
+
+    for case_id in 0..1000 {
+        let s = gen_adversarial_utf8(&mut rng);
+
+        // 1. Parser + JSON round-trip totality
+        let parsed = parse_document(&s);
+        let json = parsed.to_json();
+        assert!(
+            parse_json(&json).is_ok(),
+            "to_json produced invalid JSON on adversarial case {case_id}: {s:?}"
+        );
+
+        // 2. Formatter totality + idempotence even on adversarial garbage
+        let f1 = format_document(&s);
+        let f2 = format_document(&f1);
+        assert_eq!(f1, f2, "formatter not idempotent on adversarial case {case_id}: {s:?}");
+
+        // 3. Refs & inline refs totality
+        let _ = parse_ref(&s);
+        let _ = parse_ref_canonical(&s);
+        let _ = human_ref_label(&s);
+        let _ = classify_ref_scope(&s);
+        let _ = extract_inline_refs(&s);
+
+        // 4. Query & regex validator totality (must never panic or blow up)
+        let _ = validate_where_expr(&s);
+        let _ = parse_where_ast(&s);
+        let _ = parse_top_level_query(&s);
+        let _ = evaluate_query(&s, &sample_doc);
+
+        // 5. JSON parser totality
+        let _ = parse_json(&s);
+
+        // 6. IntelliSense & Legend totality at arbitrary UTF-16 carets (including mid-surrogate & OOB)
+        let utf16_len = s.encode_utf16().count();
+        let probe_cursors = [0, utf16_len / 2, utf16_len, utf16_len.saturating_add(3)];
+        let cursor = *rng.pick(&probe_cursors);
+        let mode = *rng.pick(&[
+            IntelliSenseMode::Script,
+            IntelliSenseMode::Inline,
+            IntelliSenseMode::Query,
+        ]);
+        let req = IntelliSenseRequest {
+            mode,
+            text: s.clone(),
+            cursor_utf16: cursor,
+            manual: rng.coin(1, 2),
+            current_chapter: Some("ROM.8".to_string()),
+            ..IntelliSenseRequest::default()
+        };
+        let res = complete_leaf(&req);
+        assert!(parse_json(&res.to_json()).is_ok(), "invalid intellisense JSON on case {case_id}");
+
+        // 7. Line-mutation helpers totality on adversarial UTF-8
+        let _ = stamp_statement_line_date(&s, 1, "2026-12-19");
+        let _ = update_human_header_actor(&s, "human:dylan");
+        let _ = apply_diagnostic_fix(&s, "E007", 1, "human:dylan");
+    }
+
+    // Pinned Layer-4 counterexamples discovered by Law-Fuzz:
+    // 1. Multi-byte smart quote at byte boundary inside top-level query keyword matching.
+    let _ = parse_top_level_query("marks ”where in NT");
+    let _ = evaluate_query("marks ”where in NT", &sample_doc);
+    // 2. Non-space arrow after `xref` and arrow inside quoted `mark` text preserve formatter idempotence.
+    for tricky in [
+        "xref↔note1CO>note:by,-)question|\"((a+)+)1CO",
+        "by human:dylan\n\n@ROM.8.1\n  mark gold \"from death->life\" #grace [date 2026-12-19]\n",
+    ] {
+        let a = format_document(tricky);
+        let b = format_document(&a);
+        assert_eq!(a, b, "pinned idempotence regression failed for: {tricky:?}");
+    }
+    let mark_arrow = format_document(
+        "by human:dylan\n\n@ROM.8.1\n  mark gold \"from death->life\" #grace [date 2026-12-19]\n",
+    );
+    assert!(
+        mark_arrow.contains("\"from death->life\""),
+        "formatter corrupted arrow inside mark quote:\n{mark_arrow}"
+    );
+}
+
+#[test]
+fn law_fuzz_three_way_merge_and_scoped_splice_conservation() {
+    let mut rng = Rng::new(0x1E4F_3E96_2026_0004);
+
+    for case_id in 0..100 {
+        let base = format_document(&gen_structured_leaf_doc(&mut rng));
+
+        // Law 1: Identical local & remote merge is a strict no-op.
+        let same = merge_leaf_for_sync(&base, &base, Some(&base));
+        assert!(!same.changed, "identical sync merge unexpectedly changed on case {case_id}");
+        assert_eq!(same.merged, base);
+
+        // Law 2: Local-only edit against unchanged remote preserves local & produces idempotent .leaf.
+        let local_added = format!("{base}\n@JHN.3.16\n  mark gold #love\n");
+        let local_only = merge_leaf_for_sync(&local_added, &base, Some(&base));
+        let merged_doc = parse_document(&local_only.merged);
+        assert!(
+            merged_doc.artifacts.iter().any(|a| matches!(a, Artifact::Mark { ref_str, .. } if ref_str == "JHN.3.16")),
+            "local-only mark dropped in merge on case {case_id}"
+        );
+        let mf1 = format_document(&local_only.merged);
+        let mf2 = format_document(&mf1);
+        assert_eq!(mf1, mf2);
+
+        // Law 3: Scoped extract + untouched splice preserves semantic equivalence.
+        let scoped = format!(
+            "by human:dylan\n\n@GEN.1.1\n  mark blue #creation\n\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n  note: #study\n    Line one ({case_id})\n\n@JHN.3.16\n  xref -> ROM.5.8 [rel parallel]\n"
+        );
+        let slice = extract_scoped_script(&scoped, "chapter", "ROM.8");
+        let spliced = splice_scoped_script(&scoped, "chapter", "ROM.8", &slice.text);
+        assert!(
+            !has_semantic_leaf_changes(&scoped, &spliced),
+            "untouched scoped extract+splice introduced semantic diff on case {case_id}:\n--- orig ---\n{scoped}\n--- spliced ---\n{spliced}"
+        );
+    }
+
+    // Law 4: Explicit 3-way tombstone preservation (local deletes GEN.1.1 while remote adds JHN.3.16).
+    let base = "by human:dylan\n\n@GEN.1.1\n  mark blue #creation\n\n@ROM.8.1\n  mark gold #grace\n";
+    let local = "by human:dylan\n\n@ROM.8.1\n  mark gold #grace\n";
+    let remote = "by human:dylan\n\n@GEN.1.1\n  mark blue #creation\n\n@ROM.8.1\n  mark gold #grace\n\n@JHN.3.16\n  mark pink #love\n";
+    let merged = merge_leaf_for_sync(local, remote, Some(base));
+    let parsed = parse_document(&merged.merged);
+    assert!(
+        !parsed.artifacts.iter().any(|a| matches!(a, Artifact::Mark { ref_str, .. } if ref_str == "GEN.1.1")),
+        "3-way merge resurrected locally deleted GEN.1.1:\n{}",
+        merged.merged
+    );
+    assert!(
+        parsed.artifacts.iter().any(|a| matches!(a, Artifact::Mark { ref_str, .. } if ref_str == "JHN.3.16")),
+        "3-way merge dropped remote JHN.3.16:\n{}",
+        merged.merged
+    );
+    assert!(
+        parsed.artifacts.iter().any(|a| matches!(a, Artifact::Mark { ref_str, .. } if ref_str == "ROM.8.1")),
+        "3-way merge dropped shared ROM.8.1:\n{}",
+        merged.merged
+    );
+}

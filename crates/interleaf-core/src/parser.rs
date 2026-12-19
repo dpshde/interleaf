@@ -2123,7 +2123,15 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
 
-        if contains_chain_arrow(trimmed) && !body.starts_with("note ") && !body.starts_with("where ") {
+        if contains_chain_arrow(trimmed)
+            && !body.starts_with("mark ")
+            && !body.starts_with("note ")
+            && !body.starts_with("where ")
+            && !body.starts_with("read ")
+            && split_chain_segments(trimmed)
+                .first()
+                .is_some_and(|first| parse_ref_canonical(first).is_some())
+        {
             push_chain_line(&mut w, trimmed);
             continue;
         }

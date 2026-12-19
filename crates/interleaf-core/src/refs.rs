@@ -292,7 +292,9 @@ fn push_u16(out: &mut String, mut n: u16) {
         buf[i] = b'0' + (n % 10) as u8;
         n /= 10;
     }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
 }
 
 /// Fast canonical-only BCV reference parser used by `parser.rs` (avoids allocating `ParsedRef.book`).
