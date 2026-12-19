@@ -219,6 +219,7 @@ struct DocsSheetView: View {
                 ("Presence", "has mark, has note, has xref, has read, or negated with has no <kind>"),
                 ("Boolean", "Combine clauses with and, or, not, and parentheses ( ... )"),
                 ("Ordering", "order by ref asc | date desc and limit 25"),
+                ("Saved views", "Tap Save view on any query to pin it as a 2-way editable Raw scope (stored in app prefs, never mutating .leaf)."),
             ],
             palette: p
         )
@@ -336,7 +337,8 @@ struct DocsSheetView: View {
                 ("Select a range", "Tap another verse while selecting to expand a multi-verse study range."),
                 ("Pull at top", "Pull down at the top of a chapter to prepend the previous chapter into your continuous reading stream."),
                 ("Reader / Raw FAB", "Tap the floating circle button beside the bottom pill to flip between calm Scripture and live raw .leaf."),
-                ("Raw diagnostics", "Syntax or blame issues highlight inline with 1-tap repair actions and canonical formatting."),
+                ("Saved query views", "Use the Raw scope menu to switch between Chapter, Book, All, and your saved Omnibox queries with live 2-way editing."),
+                ("Raw Format & fixes", "Tap Format to normalize indentation and block order, or use inline syntax suggestions for 1-tap repairs."),
                 ("Engraver PNGs", "Share a passage or note as a Washi PNG that embeds the raw .leaf source inside its metadata."),
             ],
             palette: p

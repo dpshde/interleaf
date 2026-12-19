@@ -145,6 +145,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
   * `order by`: `ref | date | by | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
 * **Strict validation:** Unknown fields, out-of-bounds references, invalid `has` / enum / `date` / `strongs` / `group by` / `order by` values, or illegal field-operator pairs (such as `date ~ "2026"` or `ref ~ ROM`) MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
 * **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `leaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`leaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`leaf merge`) are opt-in and require no special syntax inside `.leaf` files.
+* **Saved query views stay outside `.leaf`:** Host clients (Web, iOS) may save named Part II queries as 2-way editable workspace views, stored in client preferences rather than as `.leaf` directives, so UI lenses never expand the core format or dirty `.leaf` files.
 
 ---
 

@@ -7,7 +7,7 @@ order: 8
 
 # Query Language
 
-Interleaf includes a declarative query language that runs identically in the `leaf` CLI (`leaf query`), the Web Reader's `⌘K` Omnibox, and `rule` `where` blocks.
+Interleaf includes a declarative query language that runs identically in the `leaf` CLI (`leaf query`), the Web and iOS Omnibox, Saved Query Views in the Raw editor, and `rule` `where` blocks.
 
 ## Syntax
 
@@ -107,6 +107,13 @@ Operator precedence from lowest to highest:
 ## Strict Query Validation
 
 Interleaf never silently evaluates a typo to `false`. Unknown field names, out-of-bounds references (`ref in ROM.99`), invalid enum/date/Strong's values (`style = yellow`, `date = 2026-99-99`, `section = Bogus`), unknown `has` / `group by` / `order by` values, or illegal field-operator combinations (such as `date ~ "2026"` instead of `date = 2026-*`) fail immediately with a clear diagnostic (`E016` inside `rule` blocks).
+
+## Saved Query Views (2-Way Raw Editor)
+
+Any valid query—structured QL, targetless shorthand (`by = ai:* and verified = none`), a bare `#tag`, or a Strong's code (`G4151`)—can be saved as a named **Saved View** from the Web or iOS Omnibox (**Save view**) and selected directly in the **Raw** editor scope menu alongside **Chapter**, **Book**, and **All**.
+
+- **2-way editing:** A saved query view displays the full `@REF` (or `chain`) blocks matching the query, along with a banner showing the active query and matched block count. Edits made inside the view splice directly back into your `.leaf` file while leaving all non-matching passages untouched (`extractScopedScript` / `spliceScopedScript` in `interleaf-core`).
+- **Stored in workspace preferences, not `.leaf`:** Saved views are client-side lenses stored alongside `orderMode` and search history (`IndexedDB` / `localStorage` on Web, `UserDefaults` on iOS). Adding, renaming, or removing a saved view never mutates your `.leaf` file or creates snapshot noise.
 
 ## Practical Examples
 

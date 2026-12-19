@@ -6,7 +6,7 @@
   - Scripture reference parsing, normalization, expansion, scope containment, canonical ordering, range building, and human labels
   - `.leaf` lexing, parsing, diagnostics, formatting, canonicalization, ordering, and semantic 3-way merge
   - Query parsing, validation, shorthand lifting, `where` AST evaluation, `rule` mark/tag evaluation (including corpus-backed Strong's, translation, and entity queries)
-  - 2-way GUI-to-`.leaf` document mutations (`mark`, phrase mark, `xref`, `read`, note updates, line deletion, `verify`, `rule` upsert, `chain` append, diagnostic fixes) and chapter/book scoped script extract/splice
+  - 2-way GUI-to-`.leaf` document mutations (`mark`, phrase mark, `xref`, `read`, note updates, line deletion, `verify`, `rule` upsert, `chain` append, diagnostic fixes) and chapter, book, and query scoped script extract/splice (powering Saved Query Views stored in client workspace preferences rather than inside `.leaf`)
   - Importers and exporters
 - **Never duplicate or re-implement any of the above in TypeScript (`src/`, `worker/`), Swift (`ios/`), or Go (`cli/`).** Host clients are thin UI, storage, and transport shells calling `interleaf_wasm.wasm` (Web, Worker, Go `wazero`) or `InterleafCore.xcframework` (iOS C-FFI).
 - When any platform needs a new or changed engine capability:

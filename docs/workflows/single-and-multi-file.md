@@ -22,7 +22,7 @@ Using one file with `#tags` keeps everything searchable in one editor tab, easy 
     Not abstract optimism—anchored directly to v. 29 (conformed to the image of His Son).
 ```
 
-Use [Auto-Ordering](/docs/language/document-structure#auto-ordering-modes) (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`) whenever you want the file reorganized cleanly.
+Use [Auto-Ordering](/docs/language/document-structure#auto-ordering-modes) (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`) whenever you want the file reorganized cleanly, or save any query (such as `#sermon-romans`) as a [Saved Query View](/docs/query/queries#saved-query-views-2-way-raw-editor) in the Raw editor to edit that focused slice in 2-way sync without splitting files.
 
 ## Opt-In Multi-File Composition
 
