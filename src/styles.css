@@ -3039,8 +3039,7 @@ body.is-dock-dragging * {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding-bottom: 6px;
-  border-bottom: 1px dashed var(--border);
+  padding-bottom: 2px;
 }
 
 .touch-line {
@@ -3066,16 +3065,15 @@ body.is-dock-dragging * {
 .dock-details {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  gap: 14px;
+  padding-top: 2px;
 }
 
-/* Editorial Study Note Cards inside Selection Dock */
+/* Editorial Study Notes inside Selection Dock */
 .dock-notes-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .dock-section-head {
@@ -3094,28 +3092,18 @@ body.is-dock-dragging * {
 .dock-notes-list {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 12px;
 }
 
 .dock-note {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 10px 0;
+  padding: 2px 0;
   background: transparent;
   border: 0;
-  border-top: 1px solid var(--border);
   border-radius: 0;
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
-}
-
-.dock-note:first-child {
-  border-top: 0;
-  padding-top: 4px;
-}
-
-.dock-note:last-child {
-  padding-bottom: 2px;
 }
 
 .dock-note.is-ai {
@@ -3123,7 +3111,6 @@ body.is-dock-dragging * {
   background: var(--ai-soft);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  margin-top: 4px;
 }
 
 .dock-note.is-editing {
@@ -3131,7 +3118,6 @@ body.is-dock-dragging * {
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
-  margin-top: 4px;
 }
 
 .dock-note-body {
@@ -3604,6 +3590,11 @@ body.is-dock-dragging * {
   flex-shrink: 0;
 }
 
+.xc-modal-head.study-modal-head {
+  border-bottom: 0;
+  padding-bottom: 6px;
+}
+
 .xc-modal-title-wrap {
   display: inline-flex;
   align-items: center;
@@ -3957,8 +3948,7 @@ body.is-dock-dragging * {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+  padding-top: 4px;
 }
 
 .strongs-disclosure-btn {

@@ -1618,15 +1618,19 @@ export const App = AppDef.make({
                   }
                 }
 
-                const renderSidenote = ({
-                  ref,
-                  verseLabel,
-                  notes,
-                }: {
-                  ref: string;
-                  verseLabel: string;
-                  notes: NoteArtifact[];
-                }) => {
+                const isVbv = model.layout === "vbv";
+                const renderSidenote = (
+                  {
+                    ref,
+                    verseLabel,
+                    notes,
+                  }: {
+                    ref: string;
+                    verseLabel: string;
+                    notes: NoteArtifact[];
+                  },
+                  showVerseNum: boolean,
+                ) => {
                   const isToggled = toggledMarginSet.has(ref);
                   const isPreviewMode = model.marginNotes === "preview";
                   const isExpanded = isPreviewMode && !isToggled;
@@ -1645,9 +1649,11 @@ export const App = AppDef.make({
                           .on("click", Msg.OpenVerseDock({ ref }))
                           .children(
                             icon(h, I.note, 12),
-                            h.span.class("sn-num").children(verseLabel),
+                            showVerseNum ? h.span.class("sn-num").children(verseLabel) : null,
                             notes.length > 1
-                              ? h.span.class("sn-count").children(`· ${notes.length}`)
+                              ? h.span
+                                  .class("sn-count")
+                                  .children(showVerseNum ? `· ${notes.length}` : String(notes.length))
                               : null,
                           ),
                       ),
@@ -1755,7 +1761,6 @@ export const App = AppDef.make({
                     );
                 };
 
-                const isVbv = model.layout === "vbv";
                 if (isVbv) {
                   return h.div
                     .key(`p:${chapKey}:${bIdx}`)
@@ -1777,7 +1782,7 @@ export const App = AppDef.make({
                               sn
                                 ? h.aside
                                     .class("wide-margin is-vbv-margin")
-                                    .children(renderSidenote(sn))
+                                    .children(renderSidenote(sn, false))
                                 : null,
                             );
                         }),
@@ -1800,7 +1805,7 @@ export const App = AppDef.make({
                     // Quiet wide-margin sidenotes (desktop only, never breaks Scripture flow!)
                     paraSideNotes.length > 0
                       ? h.aside.class("wide-margin").children(
-                          ...paraSideNotes.map((sn) => renderSidenote(sn)),
+                          ...paraSideNotes.map((sn) => renderSidenote(sn, true)),
                         )
                       : null,
                   );

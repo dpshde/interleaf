@@ -627,10 +627,7 @@ struct PassageSheetView: View {
                             }
                         }
                     }
-                    .padding(.top, 4)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
-                    }
+                    .padding(.top, 2)
                 }
 
                 // Active Strong's Lexicon Definition & Quick Rule Builder (directly underneath Strong's list)
