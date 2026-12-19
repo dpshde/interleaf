@@ -103,8 +103,23 @@ struct PassageSheetView: View {
 
     @ViewBuilder
     private func studyBody(palette p: ThemePalette) -> some View {
-        let touches = LeafMutations.passageTouchHistory(doc: store.mergedDoc, ref: selection.canonical)
         let details = collectDetails()
+        let chapKey: String = {
+            let parts = selection.canonical.split(separator: ".")
+            return parts.count >= 2 ? "\(parts[0]).\(parts[1])" : selection.canonical
+        }()
+        let mayHaveTouches =
+            selection.isChapterOrBook ||
+            !details.marks.isEmpty ||
+            !details.notes.isEmpty ||
+            !details.xrefs.isEmpty ||
+            !details.incomingXrefs.isEmpty ||
+            !details.chains.isEmpty ||
+            !(store.readsByChapter[chapKey] ?? []).isEmpty ||
+            selection.verses.contains(where: { !(store.readsByVerse[$0] ?? []).isEmpty })
+        let touches = mayHaveTouches
+            ? LeafMutations.passageTouchHistory(doc: store.mergedDoc, ref: selection.canonical)
+            : []
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -1224,8 +1239,10 @@ struct PassageSheetView: View {
 
     @ViewBuilder
     private func composerRow(details: PassageDetails, palette p: ThemePalette) -> some View {
-        let draftRefs = BibleCanon.extractProseRefs(inlineDraft)
-            .filter { !details.existingLinkedRefs.contains($0) && $0 != selection.canonical }
+        let draftRefs: [String] = inlineDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? []
+            : BibleCanon.extractProseRefs(inlineDraft)
+                .filter { !details.existingLinkedRefs.contains($0) && $0 != selection.canonical }
         let firstVerseText = selection.verses.first
             .flatMap { store.corpus.verse($0) }
             .map { $0.text(for: store.translation) }
@@ -2203,8 +2220,10 @@ struct PassageSheetView: View {
                     d.marks.append(m)
                 }
             }
-            for ch in LeafMutations.chainsContainingVerse(doc: store.mergedDoc, verseRef: vr) where seenChains.insert(ch.name).inserted {
-                d.chains.append(ch)
+            if !(store.chainsByVerse[vr] ?? []).isEmpty {
+                for ch in LeafMutations.chainsContainingVerse(doc: store.mergedDoc, verseRef: vr) where seenChains.insert(ch.name).inserted {
+                    d.chains.append(ch)
+                }
             }
             for code in store.corpus.verse(vr)?.strongs ?? [] where seenStrongs.insert(code).inserted {
                 d.strongs.append(code)

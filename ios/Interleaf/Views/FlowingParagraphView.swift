@@ -204,10 +204,17 @@ struct FlowingParagraphView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> VerseTextView {
-        let tv = VerseTextView()
+        // TextKit 1 (`usingTextLayoutManager: false`) avoids TextKit 2 layout/WritingTools startup overhead
+        // when jumping between chapters and rendering read-only attributed Scripture paragraphs.
+        let tv = VerseTextView(usingTextLayoutManager: false)
         tv.isEditable = false
         tv.isSelectable = false
         tv.isScrollEnabled = false
+        tv.autocorrectionType = .no
+        tv.spellCheckingType = .no
+        if #available(iOS 18.0, *) {
+            tv.writingToolsBehavior = .none
+        }
         tv.backgroundColor = .clear
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0

@@ -712,7 +712,7 @@ final class ReaderStore {
         if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
             corpus.loadFullCorpusIfNeeded()
         }
-        persistState()
+        persistPrefsDebounced()
     }
 
     /// Opens a clicked Bible reference from the Raw `.leaf` viewer directly in the Reader.
@@ -739,7 +739,7 @@ final class ReaderStore {
         if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
             corpus.loadFullCorpusIfNeeded()
         }
-        persistState()
+        persistPrefsDebounced()
     }
 
     /// Opens the native Washi Note Engraver sheet for a specific note, verse range, or chapter.
@@ -859,12 +859,21 @@ final class ReaderStore {
     func openVerseSelection(anchor: String, focus: String? = nil) {
         ensureReaderWorkspaceFresh()
         let f = focus ?? anchor
-        let range = BibleCanon.buildVerseRange(anchor: anchor, focus: f)
+        let canonical: String
+        let verses: [String]
+        if anchor == f && anchor.split(separator: ".").count == 3 {
+            canonical = anchor
+            verses = [anchor]
+        } else {
+            let range = BibleCanon.buildVerseRange(anchor: anchor, focus: f)
+            canonical = range.canonical
+            verses = range.verses
+        }
         selection = PassageSelection(
             anchor: anchor,
             focus: f,
-            canonical: range.canonical,
-            verses: range.verses,
+            canonical: canonical,
+            verses: verses,
             isChapterOrBook: false
         )
         selectedPhrase = nil
@@ -2114,7 +2123,7 @@ final class ReaderStore {
         omniHistory.removeAll { $0 == q }
         omniHistory.insert(q, at: 0)
         if omniHistory.count > 8 { omniHistory = Array(omniHistory.prefix(8)) }
-        persistState()
+        persistPrefsDebounced()
     }
 
     func clearOmniHistory() {

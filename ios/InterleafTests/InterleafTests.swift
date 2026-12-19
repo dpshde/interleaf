@@ -2449,17 +2449,37 @@ by human:dylan
         let firstSheet = host.presentedViewController
         XCTAssertNotNil(firstSheet, "FastSheetHost must present native sheet VC immediately")
 
-        // Direct sheet-to-sheet swap (Chapter -> Omnibox) without 800ms chained dismiss+present
+        // Direct sheet-to-sheet in-place swap (Chapter -> Omnibox) with zero VC teardown & <=80ms detent morph
         store.openPanel = .omnibox
         let swapDeadline = Date().addingTimeInterval(0.60)
-        while (host.presentedViewController == nil || host.presentedViewController === firstSheet) && Date() < swapDeadline {
+        while host.presentedViewController?.sheetPresentationController?.selectedDetentIdentifier != .large && Date() < swapDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         let secondSheet = host.presentedViewController
-        XCTAssertNotNil(secondSheet, "Direct sheet swap Chapter -> Omnibox must present immediately")
-        XCTAssertTrue(secondSheet !== firstSheet, "Direct swap must replace Chapter VC with Omnibox VC")
+        XCTAssertNotNil(secondSheet, "Direct sheet swap Chapter -> Omnibox must keep sheet presented")
+        XCTAssertTrue(secondSheet === firstSheet, "In-place sheet swap must reuse existing sheet VC without teardown delay")
+        XCTAssertEqual(
+            secondSheet?.sheetPresentationController?.selectedDetentIdentifier,
+            .large,
+            "In-place swap Chapter -> Omnibox must morph detent to .large"
+        )
 
-        // Programmatic fast dismiss (<= 60ms animation + animated:false dismiss)
+        // 5. Fast Omnibox jumpToRef (chapter + single-verse selection) stays well under 20ms on main thread
+        let jumpStart = CFAbsoluteTimeGetCurrent()
+        store.jumpToRef("GEN.1")
+        let chapJumpMs = (CFAbsoluteTimeGetCurrent() - jumpStart) * 1000.0
+        XCTAssertLessThan(chapJumpMs, 25.0, "Chapter jumpToRef must stay <25ms, got \(chapJumpMs)ms")
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+
+        let verseJumpStart = CFAbsoluteTimeGetCurrent()
+        store.jumpToRef("ROM.8.28")
+        let verseJumpMs = (CFAbsoluteTimeGetCurrent() - verseJumpStart) * 1000.0
+        XCTAssertLessThan(verseJumpMs, 25.0, "Verse jumpToRef must stay <25ms, got \(verseJumpMs)ms")
+        XCTAssertEqual(store.selection?.canonical, "ROM.8.28")
+        XCTAssertEqual(store.selection?.verses, ["ROM.8.28"])
+
+        // Programmatic fast dismiss (0ms hide + animated:false dismiss)
+        store.selection = nil
         store.openPanel = .none
         let dismissDeadline = Date().addingTimeInterval(0.60)
         while host.presentedViewController != nil && Date() < dismissDeadline {

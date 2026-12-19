@@ -109,14 +109,10 @@ struct RootReaderView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(InterleafMotion.snap) {
-                keyboardVisible = true
-            }
+            if !keyboardVisible { keyboardVisible = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(InterleafMotion.snap) {
-                keyboardVisible = false
-            }
+            if keyboardVisible { keyboardVisible = false }
         }
         .onChange(of: store.corpus.revision) { _, _ in
             store.syncCorpusRevisionIfNeeded()
@@ -130,6 +126,10 @@ struct RootReaderView: View {
                 hasImmediatePendingAction: pendingFileImporter || store.pendingSheetAction != nil,
                 makeContent: { sheet in AnyView(sheetContent(for: sheet)) },
                 onDetentChanged: { handleDetentChanged($0) },
+                onSwappedAway: { old in
+                    if old == .omnibox { store.filterPickerOpen = false }
+                    if old == .chapter { store.chapterPickerBook = nil }
+                },
                 onDismissed: { dismissed in handleFastSheetDismissed(dismissed) }
             )
             .allowsHitTesting(false)
@@ -570,7 +570,7 @@ private final class FastSheetHostingController: UIHostingController<AnyView> {
         view.endEditing(true)
     }
 
-    private static func focusAutoFocusResponder(in root: UIView) {
+    static func focusAutoFocusResponder(in root: UIView) {
         if let target = root as? AutoFocusableTextView {
             target.focusIfAutoFocusEnabled()
             return
@@ -632,6 +632,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
     let hasImmediatePendingAction: Bool
     let makeContent: (RootSheetKind) -> AnyView
     let onDetentChanged: (FastDetent) -> Void
+    let onSwappedAway: (RootSheetKind) -> Void
     let onDismissed: (RootSheetKind) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -700,22 +701,34 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 return
             }
 
-            // 2. Sheet A -> Sheet B direct swap (0ms dismiss + 80ms present)
-            if target != nil, presentedSheet != nil, let currentHC = presentedHC {
-                guard !currentHC.isBeingPresented else { return }
-                let activePresenter = currentHC.presentingViewController ?? presenter(for: host)
-                presentedHC = nil
-                presentedSheet = nil
-                appliedDetentSpec = nil
-                isDismissing = true
-                currentHC.onFastDismissRequest = nil
-                currentHC.view.endEditing(true)
-                activePresenter.dismiss(animated: false) { [weak self] in
-                    guard let self else { return }
-                    self.isDismissing = false
-                    if let h = self.hostVC {
-                        self.sync(host: h)
+            // 2. Sheet A -> Sheet B in-place swap (0ms VC teardown, <= 80ms detent morph)
+            if let target, let old = presentedSheet, let hc = presentedHC {
+                guard !hc.isBeingPresented else { return }
+                presentedSheet = target
+                appliedDetentSpec = parent.detentSpec
+                hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
+                UIView.performWithoutAnimation {
+                    hc.view.endEditing(true)
+                    hc.rootView = parent.makeContent(target)
+                }
+                if let sheet = hc.sheetPresentationController {
+                    UIView.animate(
+                        withDuration: InterleafMotion.snapDuration,
+                        delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
+                        sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
                     }
+                }
+                if target == .omnibox {
+                    DispatchQueue.main.async { [weak hc] in
+                        guard let view = hc?.view else { return }
+                        FastSheetHostingController.focusAutoFocusResponder(in: view)
+                    }
+                }
+                if old == .omnibox || old == .chapter {
+                    parent.onSwappedAway(old)
                 }
                 return
             }
@@ -783,9 +796,17 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             instant: Bool
         ) {
             guard !isDismissing else { return }
+            let immediate = instant || old == .omnibox || old == .chapter
             isDismissing = true
             hc.onFastDismissRequest = nil
-            hc.view.endEditing(true)
+            UIView.performWithoutAnimation {
+                hc.view.endEditing(true)
+                if immediate {
+                    // Hide sheet + scrim immediately on the current display frame so the destination
+                    // underneath is visible in <= 1 frame without waiting ~250ms for UIKit sheet teardown.
+                    hc.sheetPresentationController?.containerView?.isHidden = true
+                }
+            }
 
             let finish: () -> Void = { [weak self, weak hc, weak host] in
                 guard let self else { return }
@@ -802,13 +823,15 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                     }
                 }
                 if let activePresenter, activePresenter.presentedViewController != nil {
-                    activePresenter.dismiss(animated: false, completion: complete)
+                    UIView.performWithoutAnimation {
+                        activePresenter.dismiss(animated: false, completion: complete)
+                    }
                 } else {
                     complete()
                 }
             }
 
-            if instant {
+            if immediate {
                 finish()
                 return
             }

@@ -272,6 +272,7 @@ struct ReaderStreamView: View {
             .scrollTargetBehavior(ChapterBoundarySnapBehavior(metrics: snapMetrics))
             .onAppear {
                 snapMetrics.visibleChapters = store.visibleChapters
+                scrollToPendingRef(proxy: proxy, animated: false)
             }
             .onChange(of: store.visibleChapters) { _, next in
                 snapMetrics.visibleChapters = next
@@ -307,19 +308,8 @@ struct ReaderStreamView: View {
                 }
             }
             .onChange(of: store.scrollToRef) { _, target in
-                guard let target else { return }
-                let chapTarget: String
-                if let parsed = BibleCanon.parseRef(target), let ch = parsed.chapter {
-                    chapTarget = "\(parsed.book).\(ch)"
-                } else {
-                    chapTarget = target
-                }
-                if store.visibleChapters.first != chapTarget {
-                    withAnimation(InterleafMotion.snap) {
-                        proxy.scrollTo(chapTarget, anchor: .top)
-                    }
-                }
-                store.scrollToRef = nil
+                guard target != nil else { return }
+                scrollToPendingRef(proxy: proxy, animated: true)
             }
         }
         .overlay(alignment: .top) {
@@ -707,7 +697,7 @@ struct ReaderStreamView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 10)
 
-            case .para(_, let poetry, let verseRefs):
+            case .para(let blockId, let poetry, let verseRefs):
                 let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
                 if !loadedVerses.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -772,11 +762,46 @@ struct ReaderStreamView: View {
                         }
                     }
                     .padding(.bottom, store.layout == .vbv ? 10 : 18)
+                    .id(blockId)
                 }
             }
         }
 
         Color.clear.frame(height: 112)
+    }
+
+    private func scrollToPendingRef(proxy: ScrollViewProxy, animated: Bool) {
+        guard let target = store.scrollToRef else { return }
+        store.scrollToRef = nil
+        let parts = target.split(separator: ".")
+        let chapTarget = parts.count >= 2 ? "\(parts[0]).\(parts[1])" : target
+        let targetBlockId: String? = {
+            guard parts.count >= 3 else { return nil }
+            for block in store.corpus.layoutForChapter(chapTarget) {
+                if case .para(let id, _, let verses) = block, verses.contains(target) {
+                    return id
+                }
+            }
+            return nil
+        }()
+        if let blockId = targetBlockId {
+            let anchor = UnitPoint(x: 0.5, y: 0.14)
+            if animated {
+                withAnimation(InterleafMotion.snap) {
+                    proxy.scrollTo(blockId, anchor: anchor)
+                }
+            } else {
+                proxy.scrollTo(blockId, anchor: anchor)
+            }
+        } else if store.visibleChapters.first != chapTarget {
+            if animated {
+                withAnimation(InterleafMotion.snap) {
+                    proxy.scrollTo(chapTarget, anchor: .top)
+                }
+            } else {
+                proxy.scrollTo(chapTarget, anchor: .top)
+            }
+        }
     }
 
     private func collectParagraphMarginNotes(verseRefs: [String]) -> [(verseRef: String, verseLabel: String, note: NoteArtifact)] {

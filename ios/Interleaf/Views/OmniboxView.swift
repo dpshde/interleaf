@@ -14,6 +14,7 @@ struct OmniboxView: View {
     @State private var saveViewNameDraft: String = ""
     @State private var saveViewQueryDraft: String = ""
     @State private var cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil)
+    @State private var cachedSaveableQuery: String? = nil
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
 
@@ -21,7 +22,7 @@ struct OmniboxView: View {
         let p = store.palette
         let results = cachedResults
         let structured = parseStructuredQuery(store.omniInput)
-        let saveableQuery = results.error == nil ? ReaderStore.resolveSaveableQuery(store.omniInput) : nil
+        let saveableQuery = results.error == nil ? cachedSaveableQuery : nil
 
         VStack(spacing: 0) {
             // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber
@@ -51,7 +52,7 @@ struct OmniboxView: View {
         .onAppear {
             store.ensureReaderWorkspaceFresh()
             store.corpus.loadSearchPackIfNeeded()
-            cachedResults = computeResults()
+            refreshCachedResults()
         }
         .onDisappear {
             blurToken += 1
@@ -59,16 +60,16 @@ struct OmniboxView: View {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         .onChange(of: store.omniInput) { _, _ in
-            cachedResults = computeResults()
+            refreshCachedResults()
         }
         .onChange(of: store.workspaceRevision) { _, _ in
-            cachedResults = computeResults()
+            refreshCachedResults()
         }
         .onChange(of: store.translation) { _, _ in
-            cachedResults = computeResults()
+            refreshCachedResults()
         }
         .onChange(of: store.corpus.revision) { _, _ in
-            cachedResults = computeResults()
+            refreshCachedResults()
         }
         .alert("Save Query View", isPresented: $saveViewAlertOpen) {
             TextField("View name", text: $saveViewNameDraft)
@@ -1019,6 +1020,12 @@ struct OmniboxView: View {
     }
 
     // MARK: - Query Evaluation & Human Formatting
+
+    private func refreshCachedResults() {
+        let res = computeResults()
+        cachedResults = res
+        cachedSaveableQuery = res.error == nil ? ReaderStore.resolveSaveableQuery(store.omniInput) : nil
+    }
 
     private func computeResults() -> OmniResults {
         let raw = store.omniInput.trimmingCharacters(in: .whitespacesAndNewlines)
