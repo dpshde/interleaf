@@ -79,6 +79,7 @@ const HAS_VALUES: &[&str] = &[
     "mark",
     "highlight",
     "note",
+    "question",
     "xref",
     "read",
     "ai",
@@ -1043,7 +1044,7 @@ fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(),
         for v in rhs_scalar_values(rhs) {
             if !HAS_VALUES.contains(&v.to_ascii_lowercase().as_str()) {
                 return Err(format!(
-                    "Unknown 'has' value '{v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain, tag, quote, plan, date, tr."
+                    "Unknown 'has' value '{v}'. Expected: any, mark, note, question, xref, read, ai, unverified, backlink, chain, tag, quote, plan, date, tr."
                 ));
             }
         }
@@ -1935,6 +1936,8 @@ fn ast_collect_hints(ast: &WhereAst, out: &mut TargetHints) {
                     for v in rhs_scalar_values(rhs) {
                         if v.eq_ignore_ascii_case("read") {
                             out.has_no_read = true;
+                        } else if v.eq_ignore_ascii_case("question") {
+                            out.has_question = true;
                         }
                     }
                 }
@@ -1965,9 +1968,14 @@ fn ast_collect_hints(ast: &WhereAst, out: &mut TargetHints) {
             ) {
                 out.has_artifact_only_field = true;
             }
-            if f == "has" && matches!(op, CompareOp::Ne | CompareOp::NotIn) {
+            if f == "has" {
                 for v in rhs_scalar_values(rhs) {
-                    if v.eq_ignore_ascii_case("read") {
+                    if v.eq_ignore_ascii_case("question") {
+                        out.has_question = true;
+                    }
+                    if matches!(op, CompareOp::Ne | CompareOp::NotIn)
+                        && v.eq_ignore_ascii_case("read")
+                    {
                         out.has_no_read = true;
                     }
                 }
@@ -1984,6 +1992,7 @@ struct TargetHints {
     has_verse_text_field: bool,
     has_artifact_only_field: bool,
     has_no_read: bool,
+    has_question: bool,
 }
 
 fn split_trailing_clauses(raw: &str) -> (&str, &str) {
@@ -2084,6 +2093,8 @@ pub fn lift_query(raw: &str) -> Option<String> {
         "verses"
     } else if hints.has_no_read && !hints.has_artifact_only_field {
         "chapters"
+    } else if hints.has_question {
+        "notes"
     } else {
         "artifacts"
     };
@@ -2377,6 +2388,7 @@ const HAS_QUOTE: u16 = 1 << 10;
 const HAS_PLAN: u16 = 1 << 11;
 const HAS_DATE: u16 = 1 << 12;
 const HAS_TR: u16 = 1 << 13;
+const HAS_QUESTION: u16 = 1 << 14;
 
 fn has_bit_for(want: &str) -> u16 {
     if want.eq_ignore_ascii_case("any") || want.eq_ignore_ascii_case("artifact") {
@@ -2385,6 +2397,8 @@ fn has_bit_for(want: &str) -> u16 {
         HAS_MARK
     } else if want.eq_ignore_ascii_case("note") {
         HAS_NOTE
+    } else if want.eq_ignore_ascii_case("question") {
+        HAS_QUESTION
     } else if want.eq_ignore_ascii_case("xref") {
         HAS_XREF
     } else if want.eq_ignore_ascii_case("read") {
@@ -2486,6 +2500,9 @@ impl DocRefIndex {
             }
             if artifact_has_metadata(art, "tr") {
                 mask |= HAS_TR;
+            }
+            if artifact_has_metadata(art, "question") {
+                mask |= HAS_QUESTION;
             }
 
             match art {
@@ -2916,6 +2933,51 @@ fn actor_kind_str(kind: &ActorKind) -> &'static str {
     }
 }
 
+/// Returns `true` when note prose contains a human-written question (a `?` or full-width `？`
+/// ending a sentence or clause), while excluding URL query strings (`https://...?x=1`,
+/// `example.com/read?v=1`), editorial uncertainty markers (`(?)`, `[?]`), and bare `?` lines
+/// without words.
+pub(crate) fn text_has_question(text: &str) -> bool {
+    if !text.contains('?') && !text.contains('？') {
+        return false;
+    }
+    for line in text.lines() {
+        let mut saw_word = false;
+        let mut prev_token = "";
+        for token in line.split_whitespace() {
+            let has_q = token.contains('?') || token.contains('？');
+            if has_q && !token.contains("://") {
+                let trimmed = token.trim_matches(|c: char| {
+                    matches!(
+                        c,
+                        '"' | '\'' | '”' | '’' | '“' | '‘' | ')' | ']' | '»' | '」' | '』'
+                            | '*' | '_' | '`' | ',' | ';'
+                    )
+                });
+                let is_uncertainty = trimmed.ends_with("(?")
+                    || trimmed.ends_with("[?")
+                    || token.contains("(?)")
+                    || token.contains("[?]")
+                    || ((trimmed == "?" || trimmed == "？")
+                        && matches!(prev_token, "(" | "["));
+                if !is_uncertainty && (trimmed.ends_with('?') || trimmed.ends_with('？')) {
+                    let only_q = trimmed
+                        .chars()
+                        .all(|c| matches!(c, '?' | '？' | '(' | '[' | '¿'));
+                    if !only_q || saw_word {
+                        return true;
+                    }
+                }
+            }
+            if token.chars().any(char::is_alphanumeric) {
+                saw_word = true;
+            }
+            prev_token = token;
+        }
+    }
+    false
+}
+
 fn artifact_has_metadata(art: &Artifact, field: &str) -> bool {
     match field {
         "tag" => matches!(art, Artifact::Mark { tags, .. } | Artifact::Note { tags, .. } if !tags.is_empty()),
@@ -2926,6 +2988,7 @@ fn artifact_has_metadata(art: &Artifact, field: &str) -> bool {
             _ => artifact_blame(art).date.as_deref().is_some_and(|d| !d.is_empty()),
         },
         "tr" => matches!(art, Artifact::Mark { tr: Some(t), .. } | Artifact::Read { tr: Some(t), .. } if !t.is_empty()),
+        "question" => matches!(art, Artifact::Note { text, .. } if text_has_question(text)),
         _ => false,
     }
 }
@@ -2947,7 +3010,7 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
         }
     }
     let w = want.to_ascii_lowercase();
-    if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr") {
+    if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr" | "question") {
         if let Some(a) = ctx.artifact {
             return artifact_has_metadata(a, &w);
         }

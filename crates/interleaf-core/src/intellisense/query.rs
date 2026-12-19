@@ -13,13 +13,13 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("strongs =", "strongs = ", "filter by Strong's code (G5485, H2617…)"),
             ("entity =", "entity = ", "filter by biblical person or place"),
             ("text ~ \"\"", "text ~ \"\"", "match verse text in active translation"),
-            ("has", "has ", "filter by study state (note | mark | xref | read | no …)"),
+            ("has", "has ", "filter by study state (note | question | mark | xref | read | no …)"),
             ("testament =", "testament = ", "OT | NT | DC"),
             ("section =", "section = ", "Torah | Wisdom | Prophets | Gospels | Epistles"),
         ],
         "chapters" => &[
             ("ref in", "ref in ", "limit to OT, NT, DC, or a specific book"),
-            ("has", "has ", "filter chapters (read | note | mark | xref | no …)"),
+            ("has", "has ", "filter chapters (read | note | question | mark | xref | no …)"),
             ("testament =", "testament = ", "OT | NT | DC"),
             ("section =", "section = ", "Torah | Wisdom | Prophets | Gospels | Epistles"),
         ],
@@ -50,7 +50,7 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("links in", "links in ", "notes referencing a passage via [[REF]]"),
             ("by =", "by = ", "filter by author"),
             ("date >=", "date >= ", "filter by ISO date"),
-            ("has", "has ", "tag | date | no …"),
+            ("has", "has ", "question | tag | date | no …"),
         ],
         "reads" => &[
             ("ref in", "ref in ", "limit to book, chapter, or testament"),
@@ -74,7 +74,7 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("trusted =", "trusted = ", "true | false"),
             ("text ~ \"\"", "text ~ \"\"", "search text or note content"),
             ("date >=", "date >= ", "filter by ISO date"),
-            ("has", "has ", "note | mark | xref | read | tag | no …"),
+            ("has", "has ", "note | question | mark | xref | read | tag | no …"),
         ],
     }
 }

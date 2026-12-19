@@ -126,6 +126,9 @@ const enumCtx = {
 const hasNote = parseEnumClause("has note", enumCtx);
 assert(hasNote?.field === "has" && hasNote.prefixLabel === "has" && hasNote.value === "note", "parseEnumClause parses `has note`");
 
+const hasQuestion = parseEnumClause("has question", enumCtx);
+assert(hasQuestion?.field === "has" && hasQuestion.prefixLabel === "has" && hasQuestion.value === "question", "parseEnumClause parses `has question`");
+
 const hasNoRead = parseEnumClause("has no read", enumCtx);
 assert(hasNoRead?.field === "has" && hasNoRead.prefixLabel === "has no" && hasNoRead.op === "no" && hasNoRead.value === "read", "parseEnumClause parses `has no read`");
 
@@ -151,6 +154,10 @@ assert(posHas.join(",") === "note,mark,xref", `expected positive has kinds note,
 
 const noteHint = buildVerseContextHint("ROM.8.1", ["note"], doc.artifacts, doc.chains);
 assert(noteHint?.label === "note" && noteHint.text.includes("No condemnation"), "buildVerseContextHint returns note hint");
+
+const qDoc = parseDocument(`by human:dylan\n@ROM.8.1\n  note:\n    - Forensic acquittal.\n    - Why does Paul open ch. 8 with a courtroom verdict?\n`);
+const qHint = buildVerseContextHint("ROM.8.1", ["question"], qDoc.artifacts, qDoc.chains);
+assert(qHint?.label === "question" && qHint.text === "Why does Paul open ch. 8 with a courtroom verdict?", `buildVerseContextHint returns question line hint, got ${JSON.stringify(qHint)}`);
 
 const aiHint = buildVerseContextHint("ROM.8.1", ["unverified"], doc.artifacts, doc.chains);
 assert(aiHint?.isAi === true && aiHint.label === "proposed xref", `expected proposed xref AI hint, got ${JSON.stringify(aiHint)}`);

@@ -277,6 +277,7 @@ const POPULAR_BOOKS: &[&str] = &["GEN", "PSA", "ISA", "MAT", "JHN", "ROM", "EPH"
 
 const HAS_VALUES: &[(&str, &str)] = &[
     ("note", "passages with a margin note"),
+    ("question", "notes or passages with a study question (?)"),
     ("mark", "passages with a highlight"),
     ("xref", "passages with a cross-reference"),
     ("read", "passages you actually read"),
@@ -295,6 +296,7 @@ const HAS_VALUES: &[(&str, &str)] = &[
 const HAS_NEGATED_VALUES: &[(&str, &str)] = &[
     ("read", "passages not yet read"),
     ("note", "passages without a margin note"),
+    ("question", "notes or passages without a study question (?)"),
     ("mark", "passages without a highlight"),
     ("xref", "passages without a cross-reference"),
     ("tag", "untagged notes or marks"),

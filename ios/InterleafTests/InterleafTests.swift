@@ -2211,4 +2211,41 @@ by human:dylan
         store.flushPendingSheetAction()
         XCTAssertEqual(store.openPanel, .library)
     }
+
+    @MainActor
+    func testHasQuestionPredicateViaFFI() {
+        let source = """
+        title "Study Prep"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1
+          note: #romans-study
+            - Forensic verdict right after ch. 7.
+            - Why does Paul shift from "I" to the Spirit here?
+          note: #background
+            Written from Corinth (~57 AD (?)) — see https://interleaf.bible/?ref=ROM.8.1.
+
+        @ROM.8.15
+          note: #romans-study
+            What keeps us praying like slaves instead of heirs?
+        """
+        let files = [(name: "study.leaf", source: source)]
+        XCTAssertEqual(InterleafFFI.liftQuery("has question"), "notes where has question")
+        XCTAssertEqual(InterleafFFI.liftQuery("ref in ROM.8 and has question"), "notes where ref in ROM.8 and has question")
+        XCTAssertEqual(ReaderStore.resolveSaveableQuery("has question"), "notes where has question")
+
+        let qNotes = InterleafFFI.evaluateQuery("notes where has question", files: files)
+        XCTAssertTrue(qNotes.ok)
+        XCTAssertEqual(qNotes.items.map(\.ref), ["ROM.8.1", "ROM.8.15"])
+
+        let nonQ = InterleafFFI.evaluateQuery("notes where ref in ROM.8 and has no question", files: files)
+        XCTAssertTrue(nonQ.ok)
+        XCTAssertEqual(nonQ.items.count, 1)
+        XCTAssertTrue(nonQ.items[0].snippet.contains("57 AD"))
+
+        let chaps = InterleafFFI.evaluateQuery("chapters where ref in ROM and has question", files: files)
+        XCTAssertTrue(chaps.ok)
+        XCTAssertEqual(chaps.items.map(\.ref), ["ROM.8"])
+    }
 }

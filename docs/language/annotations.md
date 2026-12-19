@@ -40,7 +40,7 @@ All margin notes and outlines use one canonical `note:` block. It collects every
     Compare the forensic language here with [[ROM.5.16]] and [[GAL.3.13]].
 ```
 
-Every `[[REF]]` inside a `note:` block is indexed automatically, so backlinks and `links` queries find it alongside explicit `xref` statements. Legacy single-line quoted `note "..."` entries from older files are automatically converted to `note:` by the parser and `leaf fmt`.
+Every `[[REF]]` inside a `note:` block is indexed automatically, so backlinks and `links` queries find it alongside explicit `xref` statements. Study and discussion questions also live right inside `note:` as plain prose ending in `?` (no separate `question:` keyword needed)—pull them across any passage with `notes where has question` (or pin the query as a Saved View in Raw). Legacy single-line quoted `note "..."` entries from older files are automatically converted to `note:` by the parser and `leaf fmt`.
 
 ## Cross-References (`xref`)
 

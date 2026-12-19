@@ -964,6 +964,24 @@ export function liftShorthandToQuery(
       };
     }
   }
+  const questionsInM = /^(?:study\s+|my\s+)?questions?\s+in\s+(.+)$/i.exec(s);
+  if (questionsInM) {
+    const scopeRaw = questionsInM[1].trim();
+    const up = scopeRaw.toUpperCase();
+    const scope = up === "OT" || up === "NT" || up === "DC" ? up : parseRef(scopeRaw)?.canonical ?? null;
+    if (scope) {
+      return {
+        label: `Study questions in ${scope}`,
+        query: `notes where ref in ${scope} and has question`,
+      };
+    }
+  }
+  if (/^my\s+questions?$/i.test(s)) {
+    return { label: "My study questions", query: `notes where by = ${activeActor} and has question` };
+  }
+  if (/^(?:study\s+)?questions$/i.test(s)) {
+    return { label: "Study questions", query: "notes where has question" };
+  }
   const backlinksM = /^(?:backlinks|links\s+to)\s+(.+)$/i.exec(s);
   if (backlinksM) {
     const p = parseRef(backlinksM[1].trim());

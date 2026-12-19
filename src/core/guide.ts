@@ -168,6 +168,9 @@ const QUERY_HAS_SYNONYMS: Readonly<Record<string, string>> = {
   notes: "note",
   comment: "note",
   comments: "note",
+  questions: "question",
+  q: "question",
+  ask: "question",
   marks: "mark",
   highlights: "mark",
   highlighted: "mark",
@@ -196,6 +199,7 @@ const QUERY_HAS_VALUES = [
   "mark",
   "highlight",
   "note",
+  "question",
   "xref",
   "read",
   "ai",
@@ -2808,7 +2812,7 @@ export function guideQuery(
     const hasLead = hasPrefixM[1].toLowerCase();
     const partial = hasPrefixM[2].toLowerCase();
     const base = q.slice(0, q.length - partial.length);
-    const pool = hasLead === "has no" ? ["read", "note", "mark", "xref", "ai", "unverified", "backlink", "chain", "any"] : [...QUERY_HAS_VALUES, "no"];
+    const pool = hasLead === "has no" ? ["read", "note", "question", "mark", "xref", "ai", "unverified", "backlink", "chain", "any"] : [...QUERY_HAS_VALUES, "no"];
     const matches = pool.filter((v) => v.startsWith(partial) && v !== partial);
     if (matches.length > 0) {
       return {

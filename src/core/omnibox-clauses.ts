@@ -25,6 +25,7 @@ export const QUERY_TARGETS = [
 export const GROUP_BY_FIELDS = ["book", "by", "rel", "tag", "style", "date"] as const;
 export const QUERY_HAS_VALUES = [
   "note",
+  "question",
   "mark",
   "xref",
   "read",
@@ -480,6 +481,18 @@ export function buildVerseContextHint(
         const firstLine = n.text.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? n.text.trim();
         const isAi = isUnverifiedAi(n.blame);
         return { label: isAi ? "proposed note" : "note", text: firstLine, isAi };
+      }
+    } else if (want === "question") {
+      const qNotes = artifacts.filter((a): a is Extract<Artifact, { kind: "note" }> => a.kind === "note" && overlaps(verseRef, a.ref));
+      for (const n of qNotes) {
+        const qLine = n.text
+          .split(/\r?\n/)
+          .map((l) => l.trim().replace(/^-\s+/, ""))
+          .find((l) => (l.includes("?") || l.includes("？")) && !l.includes("://") && !l.includes("(?)") && !l.includes("[?]"));
+        if (qLine) {
+          const isAi = isUnverifiedAi(n.blame);
+          return { label: isAi ? "proposed question" : "question", text: qLine, isAi };
+        }
       }
     } else if (want === "mark" || want === "highlight") {
       const mk = artifacts.find((a) => a.kind === "mark" && overlaps(verseRef, a.ref));

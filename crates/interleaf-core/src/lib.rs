@@ -1995,4 +1995,148 @@ rule "Tag Romans 8 marks"
         assert_eq!(empty.block_count, 0);
         assert!(empty.text.is_empty());
     }
+
+    #[test]
+    fn has_question_predicate_across_targets_rules_and_edge_cases() {
+        // 1. Direct text_has_question edge cases (human questions vs. URLs & uncertainty glosses)
+        for yes in [
+            "Why does Paul say no condemnation here?",
+            "- Contrast slavery with adoption.\n- What keeps us praying like slaves instead of heirs?",
+            "Paul asks, \"Who shall separate us from the love of Christ?\"",
+            "(Is this really true?)",
+            "**Why does Paul wait until v. 15?**",
+            "Why does Paul shift in ch. 7? Compare [[ROM.8.1]].",
+            "Pourquoi Paul dit-il cela ?",
+            "¿Por qué?",
+            "なぜですか？",
+            "Wait — what??",
+        ] {
+            assert!(query::text_has_question(yes), "expected question match for: {yes}");
+        }
+        for no in [
+            "Plain margin observation with no question.",
+            "Written from Corinth (~57 AD (?)) before visiting Rome.",
+            "Written ~57 AD(?) in Corinth.",
+            "Possibly written by Apollos [?].",
+            "Possibly written by Apollos[?].",
+            "Date uncertain ( ? ).",
+            "See https://interleaf.bible/?ref=ROM.8&tab=study",
+            "Compare example.com/read?v=1&tr=BSB",
+            "- ?",
+            "???",
+        ] {
+            assert!(!query::text_has_question(no), "unexpected question match for: {no}");
+        }
+
+        // 2. End-to-end query evaluation across notes, artifacts, verses, chapters, and rules
+        let src = r#"
+title "Romans 8 Study Prep"
+v11n eng
+by human:dylan
+
+@ROM.8.1
+  mark gold "no condemnation"
+  note: #romans-study
+    - Forensic acquittal shifts Paul out of ch. 7's defeat.
+    - Why does Paul open ch. 8 with a courtroom verdict?
+  note: #background
+    Written from Corinth (~57 AD (?)) — see https://interleaf.bible/?ref=ROM.8.1.
+
+@ROM.8.15
+  note: #romans-study
+    - What keeps us praying like slaves instead of heirs?
+      - Compare [[GAL.4.6]].
+
+@PSA.23.1
+  note:
+    Shepherd metaphor echoes Ezekiel 34.
+
+rule "Auto-tag study questions" [by human:dylan]
+  where kind = note and has question
+  tag #question
+
+rule "Highlight verses with study questions" [by human:dylan]
+  where has question
+  mark blue #study-q
+"#;
+        let doc = parse_document(src);
+        assert!(doc.diagnostics.is_empty(), "unexpected diagnostics: {:?}", doc.diagnostics);
+
+        assert!(validate_where_expr("has question").is_ok());
+        assert!(validate_where_expr("has no question").is_ok());
+        assert!(validate_where_expr("not has question").is_ok());
+
+        // Targetless shorthand lift
+        assert_eq!(lift_query("has question").as_deref(), Some("notes where has question"));
+        assert_eq!(
+            lift_query("ref in ROM.8 and has question").as_deref(),
+            Some("notes where ref in ROM.8 and has question")
+        );
+        assert_eq!(lift_query("has no question").as_deref(), Some("notes where has no question"));
+
+        // notes target: evaluates per-note (distinguishes the two notes on @ROM.8.1!)
+        let q_notes = evaluate_query("notes where has question", &doc);
+        assert!(q_notes.ok && q_notes.items.len() == 2);
+        assert_eq!(q_notes.items[0].ref_str, "ROM.8.1");
+        assert_eq!(q_notes.items[1].ref_str, "ROM.8.15");
+
+        let non_q_rom8 = evaluate_query("notes where ref in ROM.8 and has no question", &doc);
+        assert!(non_q_rom8.ok && non_q_rom8.items.len() == 1);
+        assert_eq!(non_q_rom8.items[0].ref_str, "ROM.8.1");
+        assert!(non_q_rom8.items[0].snippet.contains("57 AD"));
+
+        let not_has_q = evaluate_query("notes where not has question", &doc);
+        assert!(not_has_q.ok && not_has_q.items.len() == 2);
+
+        // artifacts target: returns ONLY notes containing questions (not the mark on ROM.8.1)
+        let q_arts = evaluate_query("artifacts where has question", &doc);
+        assert!(q_arts.ok && q_arts.items.len() == 2);
+        assert!(q_arts.items.iter().all(|i| i.kind == "note"));
+
+        // chapters target: O(1) DocRefIndex lookup
+        let q_chaps = evaluate_query("chapters where ref in ROM and has question", &doc);
+        assert!(q_chaps.ok && q_chaps.items.len() == 1 && q_chaps.items[0].ref_str == "ROM.8");
+        let no_q_chaps = evaluate_query("chapters where ref in ROM and has no question", &doc);
+        assert!(no_q_chaps.ok && no_q_chaps.items.len() == 15);
+
+        // verses target + computed mark rule
+        let corpus = vec![
+            CorpusVerse::simple("ROM.8.1".into(), "There is therefore now no condemnation.".into()),
+            CorpusVerse::simple("ROM.8.2".into(), "The law of the Spirit of life.".into()),
+            CorpusVerse::simple("ROM.8.15".into(), "You received a Spirit of adoption.".into()),
+            CorpusVerse::simple("PSA.23.1".into(), "The LORD is my shepherd.".into()),
+        ];
+        let q_verses = evaluate_query_with_corpus("verses where has question", &doc, Some(&corpus));
+        assert!(q_verses.ok && q_verses.items.len() == 2);
+        assert_eq!(q_verses.items[0].ref_str, "ROM.8.1");
+        assert_eq!(q_verses.items[1].ref_str, "ROM.8.15");
+
+        let index = CorpusIndex::from_verses(corpus);
+        let computed_marks = evaluate_rules_with_corpus(&doc, "BSB", Some(&index));
+        assert_eq!(computed_marks.len(), 2);
+        assert_eq!(computed_marks[0].ref_str, "ROM.8.1");
+        assert_eq!(computed_marks[1].ref_str, "ROM.8.15");
+
+        // tag rule using `has question`
+        let tagged_q = evaluate_query("notes where tag = #question", &doc);
+        assert!(tagged_q.ok && tagged_q.items.len() == 2);
+
+        // IntelliSense completion offers `question` after `has ` and `has no `
+        let res_has = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Query,
+            text: "notes where has q".into(),
+            cursor_utf16: 17,
+            active_actor: "human:dylan".into(),
+            ..IntelliSenseRequest::default()
+        });
+        assert!(res_has.items.iter().any(|i| i.label == "question"));
+        let res_has_no = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Query,
+            text: "notes where has no q".into(),
+            cursor_utf16: 20,
+            active_actor: "human:dylan".into(),
+            ..IntelliSenseRequest::default()
+        });
+        assert!(res_has_no.items.iter().any(|i| i.label == "question"));
+    }
 }

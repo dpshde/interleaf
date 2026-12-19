@@ -471,6 +471,7 @@ struct OmniboxView: View {
             FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", query: "xrefs where NT -> OT"),
             FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", query: "xrefs where OT -> NT"),
             FilterChoice(id: "h:note", category: "HAS", label: "Has note", detail: "notes", query: "verses where has note"),
+            FilterChoice(id: "h:question", category: "HAS", label: "Has study question", detail: "notes with ?", query: "notes where has question"),
             FilterChoice(id: "h:mark", category: "HAS", label: "Has highlight", detail: "marks", query: "verses where has mark"),
             FilterChoice(id: "r:all", category: "READ", label: "Reading log", detail: "reads", query: "reads"),
         ]

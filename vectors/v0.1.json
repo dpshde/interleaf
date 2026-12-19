@@ -1,7 +1,7 @@
 {
   "version": "0.1",
   "description": "Language-agnostic conformance vectors for the trimmed v0.1 Bible study artifacts spec.",
-  "queryFixture": "title \"Romans 8 — Life in the Spirit\"\nv11n eng\nby human:dylan\ndate 2026-12-15\n\n@ROM\n  note \"Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel.\" #intro\n\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n  note \"Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).\" #overview\n\n@ROM.8.1-2\n  mark blue \"no condemnation\" #justification\n  mark gold \"law of the Spirit of life\" #spirit\n  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n  note: #justification\n    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.\n    - \"No condemnation\" (G2631 katakrima) answers the verdict of [[ROM.5.16]].\n\n@ROM.8.15-17\n  mark underline \"Abba, Father!\" #adoption\n  xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]\n  note \"Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]].\" [by ai:gemini-4-neon]\n\n@ROM.8.28-30\n  mark green \"work together for the good\" #providence\n  xref -> GEN.3.15 [rel alludes, by human:pastor-mark, date 2026-12-08]\n  note \"Golden chain of redemption — all five verbs are aorist, grounded in God's purpose.\" [by human:pastor-mark]\n\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]\n  note \"Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift.\"\n\n@ISA.52.13-53.12\n  note \"The Fourth Servant Song spans across the chapter break (52:13–53:12).\" #servant\n\nchain \"Seed of the Woman\" [rel fulfills, by human:dylan]\n  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9\n\nrule \"Spirit (G4151) in Romans 8\" [by ai:gemini-4-neon]\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n",
+  "queryFixture": "title \"Romans 8 — Life in the Spirit\"\nv11n eng\nby human:dylan\ndate 2026-12-15\n\n@ROM\n  note \"Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel.\" #intro\n\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n  note \"Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).\" #overview\n\n@ROM.8.1-2\n  mark blue \"no condemnation\" #justification\n  mark gold \"law of the Spirit of life\" #spirit\n  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n  note: #justification\n    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.\n    - \"No condemnation\" (G2631 katakrima) answers the verdict of [[ROM.5.16]].\n    - Why does Paul open ch. 8 with a courtroom verdict right after ch. 7?\n\n@ROM.8.15-17\n  mark underline \"Abba, Father!\" #adoption\n  xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]\n  note \"Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]].\" [by ai:gemini-4-neon]\n\n@ROM.8.28-30\n  mark green \"work together for the good\" #providence\n  xref -> GEN.3.15 [rel alludes, by human:pastor-mark, date 2026-12-08]\n  note \"Golden chain of redemption — all five verbs are aorist, grounded in God's purpose.\" [by human:pastor-mark]\n\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]\n  note \"Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift.\"\n\n@ISA.52.13-53.12\n  note \"The Fourth Servant Song spans across the chapter break (52:13–53:12).\" #servant\n\nchain \"Seed of the Woman\" [rel fulfills, by human:dylan]\n  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9\n\nrule \"Spirit (G4151) in Romans 8\" [by ai:gemini-4-neon]\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n",
   "refs": [
     { "input": "ROM.8.1", "canonical": "ROM.8.1", "label": "Romans 8:1", "verses": ["ROM.8.1"] },
     { "input": "Rom 8:1-4", "canonical": "ROM.8.1-4", "label": "Romans 8:1–4", "verses": ["ROM.8.1", "ROM.8.2", "ROM.8.3", "ROM.8.4"] },
@@ -236,6 +236,11 @@
       "id": "shorthand-lift-unread-romans",
       "shorthand": "unread chapters in romans",
       "expectLifted": "chapters where ref in ROM and has no read"
+    },
+    {
+      "id": "shorthand-lift-questions-romans",
+      "shorthand": "questions in romans",
+      "expectLifted": "notes where ref in ROM and has question"
     },
     {
       "id": "shorthand-lift-nt-ot",
@@ -492,6 +497,29 @@
       "id": "has-no-tag-on-notes",
       "query": "notes where has no tag",
       "exactHits": 3
+    },
+    {
+      "id": "has-question-on-notes",
+      "query": "notes where has question",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "has-no-question-on-rom8-notes",
+      "query": "notes where ref in ROM.8 and has no question",
+      "exactHits": 3
+    },
+    {
+      "id": "has-question-on-verses",
+      "query": "verses where ref in ROM.8 and has question",
+      "exactHits": 2,
+      "expectFirstRef": "ROM.8.1"
+    },
+    {
+      "id": "has-question-on-chapters",
+      "query": "chapters where ref in ROM and has question",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8"
     },
     {
       "id": "plan-none-on-reads",

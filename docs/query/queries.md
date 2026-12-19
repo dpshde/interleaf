@@ -51,7 +51,7 @@ Operator precedence from lowest to highest:
 | `in` / `not in` | Scripture scope containment/overlap (including human refs & sections), or parenthesized list `(a, b, ...)` | `ref in ROM.8`, `ref in Rom 8`, `ref in "Pauline Epistles"`, `tag in (#justification, #adoption)`, `book not in (ROM, GAL)` |
 | `contains` / `not contains`, `~` / `!~` | Case-insensitive Unicode substring `"..."` or regex `/.../i` (and negation); prefix `[not] contains` defaults to `text` | `ref in ROM.8 contains "condemnation"`, `text contains "grace"`, `text !~ /sin/i`, `notes where not contains "draft"`, `plan contains "Church"` |
 | `<`, `<=`, `>`, `>=` | ISO date range or canonical Scripture order | `date >= 2026-01-01 and date <= 2026-03-31`, `ref >= ROM.8.1 and ref <= ROM.8.17` |
-| `has` / `has no` | Existence join across study artifacts or artifact metadata (`not has <kind>` also works) | `has note`, `has (note, mark)`, `has no read`, `notes where has no tag`, `marks where has no quote` |
+| `has` / `has no` | Existence join across study artifacts or artifact metadata (`not has <kind>` also works) | `has note`, `has question`, `has (note, mark)`, `has no read`, `notes where has no tag`, `marks where has no quote` |
 | `->`, `<->`, `--` | Cross-reference arrows: directed (inclusive of `<->`), strictly bidirectional, or undirected either-way | `NT -> OT`, `Rom 8 -> Isa 53`, `"Pauline Epistles" -> OT`, `-> ISA.53`, `GAL.4 <-> ROM.8`, `ROM.8 -- *` |
 
 ## Query Fields
@@ -94,7 +94,7 @@ Operator precedence from lowest to highest:
 | `text` | Note body, quoted highlight phrase, chain title, or verse text (on `verses`). Default subject for prefix `contains "..."` / `not contains "..."` |
 | `text[<TR>]` | Translation-specific verse text when a multi-translation provider is loaded (e.g. `text[KJV] contains "charity"`) |
 | `word` / `word[<TR>]` | Whole-word tokenized text matching without substring false positives (`word = "sin"` never matches *sing* or *basin*; supports `word = sin*` and `word in (faith, works)`) |
-| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `xref`, `read`, `ai`, `unverified`, `backlink`, `chain`, `tag`, `quote`, `plan`, `date`, `tr` |
+| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `question` (notes with a `?` study question, excluding URLs and `(?)`/`[?]`), `xref`, `read`, `ai`, `unverified`, `backlink`, `chain`, `tag`, `quote`, `plan`, `date`, `tr` |
 | `strongs` | Greek/Hebrew Strong's code (`G4151`, `H2617`), supplied by a host `StudyProvider` |
 | `entity` | Named biblical person, place, or concept supplied by a host `StudyProvider` |
 
@@ -129,6 +129,9 @@ verses where ref in ROM.8 and word = "sin"
 
 # Audit every unverified AI proposal across all files
 artifacts where by = ai:* and verified = none group by file
+
+# Pull study questions directly from margin notes (`?`) for Bible study prep
+notes where ref in ROM.8 and has question
 
 # Find untagged notes or reads without a plan
 notes where has no tag

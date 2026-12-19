@@ -129,6 +129,7 @@ function buildFilterOptions(
     { id: "h:read", category: "Has", label: "Has been read", detail: "has read", action: Msg.OmniToggleClause({ clause: "has read", defaultTarget: "verses" }) },
     { id: "h:unread", category: "Has", label: "Not yet read", detail: "has no read", action: Msg.OmniToggleClause({ clause: "has no read", defaultTarget: "verses" }) },
     { id: "h:note", category: "Has", label: "Has margin note", detail: "has note", action: Msg.OmniToggleClause({ clause: "has note", defaultTarget: "verses" }) },
+    { id: "h:question", category: "Has", label: "Has study question", detail: "has question", action: Msg.OmniToggleClause({ clause: "has question", defaultTarget: "notes" }) },
     { id: "h:mark", category: "Has", label: "Has highlight", detail: "has mark", action: Msg.OmniToggleClause({ clause: "has mark", defaultTarget: "verses" }) },
     { id: "h:ai", category: "Has", label: "Has AI suggestion", detail: "has ai", action: Msg.OmniToggleClause({ clause: "has ai", defaultTarget: "verses" }) },
     { id: "r:2026", category: "Read", label: "Read in 2026", detail: "date = 2026-*", action: Msg.OmniToggleClause({ clause: "date = 2026-*", defaultTarget: "reads" }) },

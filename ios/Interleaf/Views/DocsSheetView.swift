@@ -200,6 +200,11 @@ struct DocsSheetView: View {
                 palette: p
             )
             tryQueryRow(
+                query: "notes where has question",
+                caption: "Pull every margin note containing a study question (?)",
+                palette: p
+            )
+            tryQueryRow(
                 query: "marks where color = gold",
                 caption: "Browse every gold highlight across your file",
                 palette: p
@@ -216,7 +221,7 @@ struct DocsSheetView: View {
             rows: [
                 ("Targets", "verses, chapters, marks, xrefs, notes, reads, artifacts, chains"),
                 ("Predicates", "ref in <scope>, tag = #name, strongs = G4151, color = blue, by = ai:*, verified = none, text ~ \"grace\""),
-                ("Presence", "has mark, has note, has xref, has read, or negated with has no <kind>"),
+                ("Presence", "has mark, has note, has question, has xref, has read, or negated with has no <kind>"),
                 ("Boolean", "Combine clauses with and, or, not, and parentheses ( ... )"),
                 ("Ordering", "order by ref asc | date desc and limit 25"),
                 ("Saved views", "Tap Save view on any query to pin it as a 2-way editable Raw scope (stored in app prefs, never mutating .leaf)."),
