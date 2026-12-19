@@ -744,6 +744,14 @@ struct PassageSheetView: View {
                     .accessibilityLabel("Passage history (\(touches.count))")
                 }
 
+                if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
+                    Link(destination: rbURL) {
+                        Image(systemName: "arrow.up.right")
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .accessibilityLabel("Open \(BibleCanon.humanRefLabel(selection.canonical)) in route.bible")
+                }
+
                 Button {
                     InterleafHaptics.tap()
                     let ref = selection.canonical
@@ -945,17 +953,18 @@ struct PassageSheetView: View {
                 ForEach(Array(note.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, rawLine in
                     let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
                     if !trimmed.isEmpty {
-                        if trimmed.hasPrefix("- ") {
+                        if let bullet = LeafHighlighter.parseNoteBulletLine(rawLine) {
                             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Text("–")
-                                    .font(InterleafFonts.mono(12, weight: .semibold))
-                                    .foregroundStyle(p.accent)
-                                Text(LeafHighlighter.attributedNoteLine(String(trimmed.dropFirst(2)), palette: p))
+                                Text(bullet.marker)
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                                Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p))
                                     .font(InterleafFonts.serif(15))
                                     .foregroundStyle(p.ink)
                                     .tint(p.accentInk)
                                     .lineSpacing(3.5)
                             }
+                            .padding(.leading, CGFloat(bullet.level - 1) * 14)
                         } else {
                             Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
                                 .font(InterleafFonts.serif(15))
@@ -1020,7 +1029,7 @@ struct PassageSheetView: View {
         let loaded = allVerses.prefix(4).compactMap { store.corpus.verse($0) }
 
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(BibleCanon.humanRefLabel(ref))
                     .font(InterleafFonts.serif(17, weight: .semibold))
                     .foregroundStyle(p.ink)
@@ -1029,6 +1038,17 @@ struct PassageSheetView: View {
                     .font(InterleafFonts.mono(10, weight: .semibold))
                     .tracking(0.6)
                     .foregroundStyle(accentRole ? p.accentInk : p.inkFaint)
+                if let rbURL = BibleCanon.routeBibleURL(for: ref) {
+                    Link(destination: rbURL) {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(p.inkFaint)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(BibleCanon.humanRefLabel(ref)) in route.bible")
+                }
             }
 
             if !loaded.isEmpty {
@@ -1657,17 +1677,18 @@ struct PassageSheetView: View {
                     ForEach(Array(note.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, rawLine in
                         let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
                         if !trimmed.isEmpty {
-                            if trimmed.hasPrefix("- ") {
+                            if let bullet = LeafHighlighter.parseNoteBulletLine(rawLine) {
                                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                    Text("–")
-                                        .font(InterleafFonts.mono(12, weight: .semibold))
-                                        .foregroundStyle(p.accent)
-                                    Text(LeafHighlighter.attributedNoteLine(String(trimmed.dropFirst(2)), palette: p))
+                                    Text(bullet.marker)
+                                        .font(InterleafFonts.ui(12, weight: .semibold))
+                                        .foregroundStyle(p.inkFaint)
+                                    Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p))
                                         .font(InterleafFonts.serif(15.5))
                                         .foregroundStyle(p.ink)
                                         .tint(p.accentInk)
                                         .lineSpacing(4)
                                 }
+                                .padding(.leading, CGFloat(bullet.level - 1) * 14)
                             } else {
                                 Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
                                     .font(InterleafFonts.serif(15.5))

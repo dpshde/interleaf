@@ -32,6 +32,7 @@ import {
   expandRefToVerses,
   humanRefLabel,
   parseRef,
+  routeBibleUrl,
   type Translation,
   type VerseEntry,
 } from "./core/bible";
@@ -1351,6 +1352,19 @@ export const App = AppDef.make({
                         .on("click", Msg.RestoreChapterStarter({ chapter: chapKey }))
                         .children(icon(h, I.arrowsLeftRight, 13))
                     : null,
+                  (() => {
+                    const rbUrl = routeBibleUrl(chapKey);
+                    return rbUrl
+                      ? h.a
+                          .class("chapter-meta-btn")
+                          .attr("href", rbUrl)
+                          .attr("target", "_blank")
+                          .attr("rel", "noopener noreferrer")
+                          .attr("aria-label", `Open ${humanRefLabel(chapKey)} in route.bible`)
+                          .attr("title", `Open ${humanRefLabel(chapKey)} in route.bible`)
+                          .children(icon(h, I.arrowUpRight, 13))
+                      : null;
+                  })(),
                   h.button
                     .class("chapter-meta-btn")
                     .attr("type", "button")

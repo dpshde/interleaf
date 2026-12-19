@@ -5,7 +5,12 @@ export function formatDocument(source: string): string {
   return callWasm("wasm_format_document", source);
 }
 
-export function applyDiagnosticFix(source: string, diag: Diagnostic, actor = "human:reader"): string {
+export function applyDiagnosticFix(
+  source: string,
+  diag: Diagnostic,
+  actor = "human:reader",
+  date?: string,
+): string {
   return callWasm(
     "wasm_apply_mutation",
     JSON.stringify({
@@ -14,6 +19,7 @@ export function applyDiagnosticFix(source: string, diag: Diagnostic, actor = "hu
       code: diag.code,
       line: diag.line,
       defaultActor: actor,
+      ...(date ? { date } : {}),
     }),
   );
 }

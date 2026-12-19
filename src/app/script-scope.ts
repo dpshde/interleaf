@@ -111,6 +111,34 @@ export function lineStartOffset(text: string, oneBasedLine: number): number {
 }
 
 /**
+ * Returns true if any top-level `@REF` header in `source` has no statement or bullet lines
+ * beneath it yet (e.g., an in-progress `@HAG.1.5` anchor), so automatic block reordering
+ * never silently drops an unfinished passage block.
+ */
+export function hasEmptyRefBlock(source: string): boolean {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  let openRef = false;
+  let hasBody = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const isTopLevel = !line.startsWith(" ") && !line.startsWith("\t");
+    if (isTopLevel) {
+      if (openRef && trimmed.startsWith("-") && (trimmed[1] === " " || trimmed[1] === "\t") && trimmed.slice(1).trim().length > 0) {
+        hasBody = true;
+        continue;
+      }
+      if (openRef && !hasBody) return true;
+      openRef = trimmed.startsWith("@");
+      hasBody = false;
+    } else if (openRef) {
+      hasBody = true;
+    }
+  }
+  return openRef && !hasBody;
+}
+
+/**
  * Single helper for persisting source/layer mutations with automatic syncEditRev
  * increment and optional local study-commit entry (keeps nextModel and $.evolve in lockstep).
  */

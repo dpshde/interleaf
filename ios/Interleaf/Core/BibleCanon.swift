@@ -156,6 +156,33 @@ enum BibleCanon {
         return label
     }
 
+    static let routeBibleBase = "https://route.bible"
+
+    /// Builds the canonical `route.bible` URL for any book, chapter, verse, or range reference.
+    /// Book-only references (e.g. `ROM`) open chapter 1 (`https://route.bible/rom.1`).
+    static func routeBibleURL(for canonRef: String) -> URL? {
+        guard let p = parseRef(canonRef) else { return nil }
+        let book = p.book.lowercased()
+        guard let ch = p.chapter else {
+            return URL(string: "\(routeBibleBase)/\(book).1")
+        }
+        let ech = p.endChapter ?? ch
+        let path: String
+        if let vs = p.verseStart {
+            let ve = p.verseEnd ?? vs
+            if ech != ch {
+                path = "\(book).\(ch).\(vs)-\(book).\(ech).\(ve)"
+            } else if ve != vs {
+                path = "\(book).\(ch).\(vs)-\(ve)"
+            } else {
+                path = "\(book).\(ch).\(vs)"
+            }
+        } else {
+            path = ech != ch ? "\(book).\(ch)-\(ech)" : "\(book).\(ch)"
+        }
+        return URL(string: "\(routeBibleBase)/\(path)")
+    }
+
     static func buildVerseRange(anchor: String, focus: String) -> (canonical: String, verses: [String]) {
         InterleafFFI.buildVerseRange(anchor: anchor, focus: focus)
     }

@@ -160,25 +160,69 @@ export function renderInlineVerseText(
   return h.span.children(...children);
 }
 
+const NOTE_BULLET_RE = /^(\s*)(-{1,3}|[*•])\s+(.*)$/;
+
+export function hasRichNoteBulletsOrLines(text: string): boolean {
+  const normalized = text.replace(/\r\n/g, "\n");
+  if (normalized.includes("\n")) return true;
+  return NOTE_BULLET_RE.test(normalized);
+}
+
+export function renderNoteRichLines(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (!line.trim()) continue;
+    const bullet = line.match(NOTE_BULLET_RE);
+    if (bullet) {
+      const leadingSpaces = bullet[1].length;
+      const rawMarker = bullet[2];
+      const dashCount = rawMarker.startsWith("-") ? rawMarker.length : 1;
+      const level = Math.min(3, dashCount > 1 ? dashCount : Math.floor(leadingSpaces / 2) + 1);
+      const marker = level === 1 ? "•" : level === 2 ? "◦" : "▪";
+      out.push(
+        h.div.key(`${keyPrefix}:b:${i}`).class(`note-bullet lvl-${level}`).children(
+          h.span.class("note-bullet-dot").attr("aria-hidden", "true").children(marker),
+          h.span.class("note-bullet-text").children(...renderNoteInlineSegments(h, bullet[3], `${keyPrefix}:l:${i}`)),
+        ),
+      );
+    } else {
+      out.push(
+        h.p.key(`${keyPrefix}:p:${i}`).class("note-para").children(...renderNoteInlineSegments(h, line.trim(), `${keyPrefix}:l:${i}`)),
+      );
+    }
+  }
+  return out;
+}
+
 export function renderInlineNote(
   h: Html.H<Msg>,
   text: string,
   tags: readonly string[],
   computedTags?: readonly string[],
 ) {
-  const parts = renderNoteInlineSegments(h, text, "ir");
   const computedSet = new Set((computedTags ?? []).map((t) => t.toLowerCase()));
-  return h.span.class("note-text").children(
-    ...parts,
-    ...tags.map((t) => {
-      const isAuto = computedSet.has(t.toLowerCase());
-      return h.button
-        .key(`tg:${t}`)
-        .class("tag-inline", isAuto && "is-auto")
-        .attr("type", "button")
-        .attr("title", isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`)
-        .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
-        .children(t);
-    }),
-  );
+  const tagButtons = tags.map((t) => {
+    const isAuto = computedSet.has(t.toLowerCase());
+    return h.button
+      .key(`tg:${t}`)
+      .class("tag-inline", isAuto && "is-auto")
+      .attr("type", "button")
+      .attr("title", isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`)
+      .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
+      .children(t);
+  });
+  if (hasRichNoteBulletsOrLines(text)) {
+    return h.div.class("note-text is-rich").children(
+      ...renderNoteRichLines(h, text, "ir"),
+      tagButtons.length > 0 ? h.div.class("note-inline-tags").children(...tagButtons) : null,
+    );
+  }
+  const parts = renderNoteInlineSegments(h, text, "ir");
+  return h.span.class("note-text").children(...parts, ...tagButtons);
 }

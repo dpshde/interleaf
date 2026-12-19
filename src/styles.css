@@ -1668,6 +1668,7 @@ body.is-dock-dragging * {
   height: 26px;
   padding: 0 8px;
   border-radius: var(--radius-sm);
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2802,6 +2803,20 @@ body.is-dock-dragging * {
   white-space: pre-line;
 }
 
+.note-text.is-rich {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: normal;
+}
+
+.note-inline-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
 .del-btn {
   display: inline-flex;
   align-items: center;
@@ -3673,6 +3688,24 @@ body.is-dock-dragging * {
   font-size: 17px;
   font-weight: 600;
   color: var(--ink);
+}
+
+.xc-col-rb {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-faint);
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.xc-col-rb:hover {
+  color: var(--ink);
+  background: var(--subtle);
 }
 
 .xc-col-body {
@@ -5140,6 +5173,65 @@ body.is-dock-dragging * {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.omni-preview-xrefs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.omni-preview-xrefs-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.omni-preview-xrefs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.omni-preview-xref-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.omni-preview-xref-btn svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.omni-preview-xref-btn.is-incoming svg {
+  color: var(--ink-soft);
+}
+
+.omni-preview-xref-btn:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.omni-preview-xref-rel {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
 }
 
 .omni-preview-foot {

@@ -12,7 +12,8 @@ import {
   xrefLinkNotePrefill,
 } from "../src/app/passage-modal";
 import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
-import { guideDocumentDiagnostics } from "../src/core/guide";
+import { buildOmniEntries } from "../src/app/omnibox";
+import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
@@ -23,6 +24,7 @@ import {
   applyMultiEnter,
   applyMultiIndent,
   applyMultiInsert,
+  applyMultiMoveLines,
   buildLineCursorMap,
   copyMultiCursorText,
   moveMultiCursors,
@@ -31,6 +33,7 @@ import {
   toggleCursorAtOffset,
 } from "../src/core/multi-cursor";
 import { formatDocument } from "../src/core/format";
+import { routeBibleUrl } from "../src/core/bible";
 import { tokenizeScript } from "../src/core/highlight";
 import { decodeIlpackRaw } from "../src/core/ilpack";
 import { seedCachedBackupDiff } from "../src/storage";
@@ -48,7 +51,7 @@ import {
   translitToTag,
 } from "../src/core/omnibox-clauses";
 import { extractOmniHighlightSpec } from "../src/core/omniHighlight";
-import { parseDocument } from "../src/core/parser";
+import { parseDocument, stampStatementLineDateInSource } from "../src/core/parser";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import { demoStudyProvider, LOADED_CHAPTERS } from "../src/demo-provider";
 
@@ -1705,5 +1708,349 @@ assert(
   Boolean(combinedLayer && combinedLayer.source.includes("@JHN.3.16") && !combinedLayer.source.includes("#youversion")),
   "Merging with tagMode=none and writeAsNewFile=true must create a new separate .leaf with no added import tag",
 );
+
+// Open any chapter, verse, range, or book in route.bible (helper, Chapter header, Passage modal, Omnibox)
+assert(
+  routeBibleUrl("ROM.8") === "https://route.bible/rom.8" &&
+    routeBibleUrl("ROM.8.1") === "https://route.bible/rom.8.1" &&
+    routeBibleUrl("ROM.8.1-2") === "https://route.bible/rom.8.1-2" &&
+    routeBibleUrl("ISA.52.13-53.12") === "https://route.bible/isa.52.13-isa.53.12" &&
+    routeBibleUrl("ROM") === "https://route.bible/rom.1",
+  "routeBibleUrl must format chapters, verses, ranges, cross-chapter ranges, and books canonically",
+);
+const readerWithRbHtml = JSON.stringify(App.view(booted.model, {}));
+assert(
+  readerWithRbHtml.includes("https://route.bible/rom.8") &&
+    readerWithRbHtml.includes("Open Romans 8 in route.bible"),
+  "Chapter header must expose a direct route.bible link for the chapter",
+);
+const passageRbModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+const passageRbHtml = JSON.stringify(App.view(passageRbModel, {}));
+assert(
+  passageRbHtml.includes("https://route.bible/rom.8.1") &&
+    passageRbHtml.includes("Open Romans 8:1 in route.bible"),
+  "Passage modal must expose a direct route.bible link for the selected passage",
+);
+const omniRouteOpen = step(step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model, {
+  _tag: "OmniInput",
+  value: "route Hab 1",
+  cursor: 11,
+});
+const omniRouteHtml = JSON.stringify(App.view(omniRouteOpen.model, {}));
+assert(
+  omniRouteHtml.includes("Open Habakkuk 1 in route.bible") && omniRouteHtml.includes("route.bible/hab.1"),
+  "Omnibox `route <ref>` command must surface opening any chapter or passage in route.bible",
+);
+const omniRouteConfirmed = step(omniRouteOpen.model, { _tag: "OmniConfirm" });
+assert(
+  omniRouteConfirmed.model.openPanel === "none" && omniRouteConfirmed.commands.length === 1,
+  "Confirming `route <ref>` in Omnibox closes Omnibox and emits OpenUrlInNewTab",
+);
+
+// Shorthand bare bullet lines (`- ...`) under @REF auto-parse cleanly and format to canonical `note:`
+const bareBulletSrc =
+  "by human:dylan\n\n@HAB.1\n- https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n";
+const bareBulletDoc = parseDocument(bareBulletSrc);
+assert(
+  bareBulletDoc.diagnostics.length === 0 &&
+    bareBulletDoc.artifacts.length === 1 &&
+    bareBulletDoc.artifacts[0].kind === "note" &&
+    bareBulletDoc.artifacts[0].ref === "HAB.1",
+  "Bare `- ` bullet line under @REF must auto-parse as a valid note artifact with 0 diagnostics",
+);
+const bareBulletFormatted = formatDocument(bareBulletSrc);
+assert(
+  bareBulletFormatted.includes("@HAB.1\n  note:\n    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n"),
+  "formatDocument must convert bare `- ` bullet lines into canonical `note:` syntax",
+);
+const bareBulletTokens = tokenizeScript(bareBulletSrc);
+assert(
+  bareBulletTokens[3].every((t) => t.kind !== "keyword"),
+  "Bare `- ` bullet line must highlight as calm note prose rather than statement keywords",
+);
+const hagLineTokens = tokenizeScript("@HAG 1 5\n");
+assert(
+  hagLineTokens[0].length === 1 && hagLineTokens[0][0].kind === "anchor" && hagLineTokens[0][0].text === "@HAG 1 5",
+  "Full-line `@HAG 1 5` must highlight as one anchor token",
+);
+const hagEnterConverted = step(
+  {
+    ...step(booted.model, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model,
+    source: "by human:dylan\n\n@HAG 1 5",
+    scriptScope: "all" as const,
+    chapterEditorDraft: null,
+  },
+  {
+    _tag: "EditorInput",
+    value: "by human:dylan\n\n@HAG 1 5\n",
+    cursor: "by human:dylan\n\n@HAG 1 5\n".length,
+  },
+).model;
+assert(
+  hagEnterConverted.source.includes("@HAG.1.5\n"),
+  "Pressing Enter after `@HAG 1 5` must auto-convert the full line to `@HAG.1.5`",
+);
+
+// Raw Tab / Shift+Tab indents & outdents by 2 spaces without losing focus
+const tabBase = {
+  ...step(booted.model, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model,
+  source: "by human:dylan\n\n@HAG.1.5\nnote:\n",
+  scriptScope: "all" as const,
+  chapterEditorDraft: null,
+};
+const lineStartOfNote = tabBase.source.indexOf("note:");
+const afterTab = step(tabBase, {
+  _tag: "EditorIndent",
+  outdent: false,
+  selStart: lineStartOfNote,
+  selEnd: lineStartOfNote,
+}).model;
+assert(
+  afterTab.source.includes("@HAG.1.5\n  note:\n") && afterTab.editorCursor === lineStartOfNote + 2 && afterTab.editorFocused,
+  "Tab at start of line in Raw editor must indent by 2 spaces and keep focus inside editor",
+);
+const afterShiftTab = step(afterTab, {
+  _tag: "EditorIndent",
+  outdent: true,
+  selStart: lineStartOfNote + 2,
+  selEnd: lineStartOfNote + 2,
+}).model;
+assert(
+  afterShiftTab.source.includes("@HAG.1.5\nnote:\n") && afterShiftTab.editorCursor === lineStartOfNote,
+  "Shift+Tab in Raw editor must outdent by 2 spaces",
+);
+
+// Swapping Raw -> Reader -> Raw (and receiving cloud sync_update) must NEVER wipe invalid syntax or empty @REF/note: blocks
+const brokenRawSrc = "by human:dylan\n\n@ROM.8.1\n  mark gold\n  broken unclosed \"quote\n\n@HAG.1.5\n";
+const brokenInRaw = {
+  ...tabBase,
+  source: brokenRawSrc,
+  accountUserId: "u_test",
+};
+const swappedToReader = step(brokenInRaw, { _tag: "SetViewMode", mode: "reader" }).model;
+assert(swappedToReader.source === brokenRawSrc, "Swapping Raw -> Reader must preserve invalid syntax verbatim");
+const syncedWhileInReader = step(swappedToReader, {
+  _tag: "AccountEventReceived",
+  type: "sync_update",
+  source: "by human:dylan\n\n@ROM.8.1\n  mark gold\n",
+  rev: 99,
+  self: false,
+}).model;
+assert(
+  syncedWhileInReader.source === brokenRawSrc,
+  "Incoming cloud sync_update while in Reader must not wipe local invalid syntax",
+);
+const swappedBackToRaw = step(syncedWhileInReader, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model;
+assert(
+  swappedBackToRaw.source === brokenRawSrc,
+  "Swapping Reader -> Raw must preserve invalid syntax and unfinished @REF blocks untouched",
+);
+
+// Option+Up / Option+Down move current line(s) up and down (single caret, repeated hold, selection, multi-cursor)
+{
+  const linesSrc = "line0\nline1\nline2\nline3";
+  // Single caret on line2 col 2 (offset 14) -> repeated move up to top, then pin at top
+  const up1 = applyMultiMoveLines(linesSrc, [{ anchor: 14, head: 14 }], -1);
+  assert(up1.text === "line0\nline2\nline1\nline3", "Option+Up moves current line up one row");
+  assert(up1.cursors[0]?.head === 8, `Option+Up keeps exact column on moved line (got ${up1.cursors[0]?.head})`);
+  const up2 = applyMultiMoveLines(up1.text, up1.cursors, -1);
+  assert(up2.text === "line2\nline0\nline1\nline3", "Holding Option+Up continues moving line to top");
+  assert(up2.cursors[0]?.head === 2, "Repeated Option+Up preserves column at line 0");
+  const upPin = applyMultiMoveLines(up2.text, up2.cursors, -1);
+  assert(upPin.text === up2.text && upPin.cursors[0]?.head === 2, "Option+Up at line 0 is a clean no-op");
+
+  // Repeated move down to bottom, then pin at bottom
+  const dn1 = applyMultiMoveLines(up2.text, up2.cursors, 1);
+  assert(dn1.text === "line0\nline2\nline1\nline3" && dn1.cursors[0]?.head === 8, "Option+Down moves line down one row");
+  const dn2 = applyMultiMoveLines(dn1.text, dn1.cursors, 1);
+  const dn3 = applyMultiMoveLines(dn2.text, dn2.cursors, 1);
+  assert(dn3.text === "line0\nline1\nline3\nline2", "Holding Option+Down moves line to bottom");
+  assert(dn3.cursors[0]?.head === 20, "Repeated Option+Down preserves column at last line");
+  const dnPin = applyMultiMoveLines(dn3.text, dn3.cursors, 1);
+  assert(dnPin.text === dn3.text && dnPin.cursors[0]?.head === 20, "Option+Down at last line is a clean no-op");
+
+  // Multi-line selection (including trailing-newline col 0 boundary: selects "line1\n" only)
+  const trailingNl = applyMultiMoveLines(linesSrc, [{ anchor: 6, head: 12 }], 1);
+  assert(
+    trailingNl.text === "line0\nline2\nline1\nline3" &&
+      trailingNl.cursors[0]?.anchor === 12 &&
+      trailingNl.cursors[0]?.head === 18,
+    "Selection ending at col 0 of next line moves only the selected line",
+  );
+
+  // Two-line block selection moves together
+  const blockUp = applyMultiMoveLines(linesSrc, [{ anchor: 7, head: 16 }], -1);
+  assert(
+    blockUp.text === "line1\nline2\nline0\nline3" &&
+      blockUp.cursors[0]?.anchor === 1 &&
+      blockUp.cursors[0]?.head === 10,
+    "Multi-line selection moves together preserving exact selection range",
+  );
+
+  // Multi-cursor: two non-adjacent cursors both move up cleanly
+  const mcUp = applyMultiMoveLines(
+    "L0\nL1\nL2\nL3\nL4",
+    [
+      { anchor: 4, head: 4 },
+      { anchor: 10, head: 10 },
+    ],
+    -1,
+  );
+  assert(mcUp.text === "L1\nL0\nL3\nL2\nL4", "Multi-cursor Option+Up moves all cursor lines up cleanly");
+
+  // End-to-end App Msg.EditorMoveLines dispatch
+  const moveStart = step(
+    { ...swappedBackToRaw, source: "by human:dylan\n\n@ROM.8.1\n  mark gold\n  note: first\n", viewMode: "raw" },
+    { _tag: "EditorMoveLines", direction: -1, selStart: 40, selEnd: 40 },
+  ).model;
+  assert(
+    moveStart.source === "by human:dylan\n\n@ROM.8.1\n  note: first\n  mark gold\n",
+    "EditorMoveLines message moves active line up in Raw source",
+  );
+  const moveBackDown = step(moveStart, {
+    _tag: "EditorMoveLines",
+    direction: 1,
+    selStart: moveStart.editorCursor,
+    selEnd: moveStart.editorCursor,
+  }).model;
+  assert(
+    moveBackDown.source === "by human:dylan\n\n@ROM.8.1\n  mark gold\n  note: first\n",
+    "EditorMoveLines message moves active line back down in Raw source",
+  );
+}
+
+// Syntax fixes auto-stamp [date YYYY-MM-DD] on newly repaired statements (without double-stamping existing dates)
+{
+  const fixSrc = "by human:dylan\n\n@HAG.1.5\n  mark chartreuse\n  Plain margin thought\n  EZR.5.1\n";
+  const guided = guideDocumentDiagnostics(fixSrc, parseDocument(fixSrc).diagnostics, {
+    currentChapter: "HAG.1",
+    todayIso: "2026-12-18",
+    activeActor: "human:dylan",
+  });
+  const markFix = guided.find((g) => g.line === 4)?.fixes[0];
+  assert(Boolean(markFix), "Syntax suggestion exists for invalid highlight color 'chartreuse'");
+  const fixedOne = applyGuideFix(fixSrc, markFix!, undefined, "2026-12-18");
+  assert(
+    fixedOne.includes("  mark gold [date 2026-12-18]"),
+    `Single syntax fix must auto-stamp [date 2026-12-18] (got:\n${fixedOne})`,
+  );
+  const fixedAll = applyAllGuideFixes(fixSrc, guided, undefined, "2026-12-18");
+  assert(
+    fixedAll.includes("  mark gold [date 2026-12-18]") &&
+      fixedAll.includes("  note: [date 2026-12-18]\n    Plain margin thought") &&
+      fixedAll.includes("  xref -> EZR.5.1 [date 2026-12-18]"),
+    `applyAllGuideFixes must auto-stamp dates on mark, note, and xref syntax fixes (got:\n${fixedAll})`,
+  );
+  const alreadyDatedSrc = "by human:dylan\n\n@HAG.1.5\n  mark chartreuse [date 2025-02-03]\n";
+  const datedGuided = guideDocumentDiagnostics(alreadyDatedSrc, parseDocument(alreadyDatedSrc).diagnostics, {
+    currentChapter: "HAG.1",
+    todayIso: "2026-12-18",
+  });
+  const fixedDated = applyGuideFix(alreadyDatedSrc, datedGuided[0].fixes[0], undefined, "2026-12-18");
+  assert(
+    fixedDated.includes("  mark gold [date 2025-02-03]") && !fixedDated.includes("2026-12-18"),
+    "Syntax fix must preserve existing date without double-stamping",
+  );
+}
+
+// Omnibox UI shows xrefs pointed TO a passage (both incoming -> and mutual <->) in results and preview pane
+{
+  const xrefOmniSrc = [
+    "by human:dylan",
+    "",
+    "@EZR.5.1",
+    "  xref -> HAG.1.5 [rel parallel, date 2026-12-18]",
+    "",
+    "@MAT.6.33",
+    "  xref <-> HAG.1.5 [date 2026-12-18]",
+    "",
+    "@HAG.1",
+    "  note: [date 2026-12-18]",
+    "    - Temple work paused",
+    "",
+  ].join("\n");
+  const omniModel = {
+    ...swappedBackToRaw,
+    source: xrefOmniSrc,
+    viewMode: "reader" as const,
+    openPanel: "omni" as const,
+    omniInput: "haggai 1 5",
+    omniCursor: 10,
+    omniIndex: 0,
+  };
+  const omniData = buildOmniEntries(omniModel);
+  const hasIncomingEntry = omniData.entries.some(
+    (e) => e.id.startsWith("xref:") && e.title.includes("Ezra 5:1") && e.title.includes("Haggai 1:5"),
+  );
+  const hasBidirEntry = omniData.entries.some(
+    (e) => e.id.startsWith("xref:") && e.title.includes("Haggai 1:5") && e.title.includes("Matthew 6:33"),
+  );
+  assert(hasIncomingEntry, "Omnibox direct ref lookup lists incoming one-way xref pointed TO Haggai 1:5");
+  assert(hasBidirEntry, "Omnibox direct ref lookup lists bidirectional xref pointed TO Haggai 1:5");
+
+  const omniHtml = JSON.stringify(App.view(omniModel, {}));
+  assert(
+    omniHtml.includes("omni-preview-xrefs") &&
+      omniHtml.includes("Ezra 5:1") &&
+      omniHtml.includes("Matthew 6:33"),
+    "Omnibox Preview pane renders cross-references pointed TO Haggai 1:5 alongside chapter notes",
+  );
+}
+
+// Notes support multi-bullet and nested sub-bullet thoughts in Reader margin/chapter notes and saving
+{
+  const bulletNoteSrc = [
+    "by human:dylan",
+    "",
+    "@ROM.8",
+    "  note: [date 2026-12-18]",
+    "    - First thought about Romans 8",
+    "      - Nested sub-thought",
+    "    - Second thought in same note",
+    "",
+    "@ROM.8.1",
+    "  note: [date 2026-12-18]",
+    "    - No condemnation",
+    "    * In Christ Jesus",
+    "",
+  ].join("\n");
+  const readerHtml = JSON.stringify(
+    App.view(
+      {
+        ...swappedBackToRaw,
+        source: bulletNoteSrc,
+        currentChapter: "ROM.8",
+        visibleChapters: ["ROM.8"],
+        viewMode: "reader" as const,
+        openPanel: "none" as const,
+        marginNotes: "preview" as const,
+      },
+      {},
+    ),
+  );
+  assert(
+    readerHtml.includes("note-bullet lvl-1") &&
+      readerHtml.includes("note-bullet lvl-2") &&
+      readerHtml.includes("First thought about Romans 8") &&
+      readerHtml.includes("Nested sub-thought") &&
+      readerHtml.includes("Second thought in same note") &&
+      readerHtml.includes("In Christ Jesus"),
+    "Web Reader renders structured multi-level bullet points inside chapter and verse margin notes",
+  );
+}
+
+// Natural-language date auto-conversion in explicit date slots on Enter (via WASM Rust core)
+{
+  const natRaw = "by human:dylan\n\n@HAG.1.5\n  read yesterday\n  mark gold [date Dec 14]\n";
+  const r1 = stampStatementLineDateInSource(natRaw, 4, "2026-12-18");
+  assert(r1.includes("  read 2026-12-17\n"), `WASM converts 'read yesterday' -> 'read 2026-12-17' (got:\n${r1})`);
+  const r2 = stampStatementLineDateInSource(r1, 5, "2026-12-18");
+  assert(r2.includes("  mark gold [date 2026-12-14]\n"), `WASM converts '[date Dec 14]' -> '[date 2026-12-14]' (got:\n${r2})`);
+  const ambigRaw = "by human:dylan\n\n@HAG.1.5\n  read 04/05/2026\n";
+  assert(
+    stampStatementLineDateInSource(ambigRaw, 4, "2026-12-18") === ambigRaw,
+    "Ambiguous numeric slash date 04/05/2026 is not silently auto-converted",
+  );
+}
 
 console.log(`PASS verify-app (${assertions} assertions)`);

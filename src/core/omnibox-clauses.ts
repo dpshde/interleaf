@@ -532,7 +532,7 @@ export function buildVerseContextHint(
           a.kind === "note"
             ? a.text.split(/\r?\n/)[0]?.trim() ?? a.text
             : a.kind === "xref"
-              ? `${a.bidirectional ? "↔" : "→"} ${humanRefLabel(a.to)} (${a.rel})`
+              ? `${a.bidirectional ? "↔" : "→"} ${humanRefLabel(overlaps(verseRef, a.from) ? a.to : a.from)} (${a.rel})`
               : a.kind === "mark"
                 ? a.quote
                   ? `${a.style} · "${a.quote}"`

@@ -1,4 +1,5 @@
 import { AT_REF_PATTERN, parseRef } from "./bible";
+import { isWasmReady } from "./wasm-bridge";
 
 export type TokenKind =
   | "plain"
@@ -63,6 +64,19 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
   const { code, comment } = splitComment(line);
   const tokens: HighlightToken[] = [];
   const isTopLevel = !/^\s+/.test(line);
+  // Parse full top-level `@...` line as a single Bible ref anchor (e.g. `@HAG 1 5`, `@1 Cor 13 4-7`)
+  if (isTopLevel && code.startsWith("@") && isWasmReady()) {
+    const trimmedAnchor = code.trimEnd();
+    const rawRef = trimmedAnchor.slice(1).trim();
+    if (rawRef && parseRef(rawRef)) {
+      tokens.push({ kind: "anchor", text: trimmedAnchor });
+      if (trimmedAnchor.length < code.length) {
+        tokens.push({ kind: "plain", text: code.slice(trimmedAnchor.length) });
+      }
+      if (comment) tokens.push({ kind: "comment", text: comment });
+      return tokens;
+    }
+  }
   let last = 0;
   let firstWordSeen = false;
   let prevKeyword = "";
@@ -221,7 +235,7 @@ export function tokenizeScript(source: string): ReadonlyArray<readonly Highlight
       }
     }
 
-    result[i] = tokenizeScriptLine(line);
+    result[i] = /^-\s+\S/.test(trimmed) ? tokenizeNoteBodyLine(line) : tokenizeScriptLine(line);
     if (/^note\s*:(?:\s|$)/i.test(trimmed)) {
       inNote = true;
       noteIndent = indent;

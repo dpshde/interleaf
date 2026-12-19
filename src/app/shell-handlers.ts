@@ -16,7 +16,7 @@ import {
   OrderWithWasm,
   ScrollRawToBottom,
 } from "../storage";
-import { extractScopedScript } from "./script-scope";
+import { extractScopedScript, hasEmptyRefBlock } from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
@@ -102,7 +102,7 @@ export function enterReaderFromRaw($: AppUpdate) {
   });
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -149,8 +149,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       if (!getStudyTools()) {
         cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
       }
-      const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
-      if (!hasErrors) {
+      const parsedRaw = parseDocument($.model.source);
+      const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock($.model.source);
+      if (canAutoOrder) {
         if (isWasmReady()) {
           try {
             nextSource = orderDocument($.model.source, $.model.orderMode);
@@ -604,6 +605,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.run(persistCmd($.model), NavigateToUrl.make({ url }));
   },
   OpenRoute: ($, { url }) => $.run(persistCmd($.model), NavigateToUrl.make({ url })),
+  OpenExternalUrl: ($, { url }) =>
+    $.model.openPanel === "omni"
+      ? $.evolve({ openPanel: "none" }).run(OpenUrlInNewTab.make({ url }))
+      : $.run(OpenUrlInNewTab.make({ url })),
   StartBlankStudy: ($) => {
     const blank = makeBlankLeafSource(blankStudyAuthorSlug($.model));
     const nextRev = $.model.syncEditRev + 1;

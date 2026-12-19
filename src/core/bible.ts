@@ -148,6 +148,34 @@ export function humanRefLabel(ref: string): string {
   return out;
 }
 
+export const ROUTE_BIBLE_BASE = "https://route.bible";
+
+/**
+ * Builds the canonical `route.bible` URL for any Bible reference
+ * (book, chapter, chapter range, single verse, verse range, or cross-chapter range).
+ * Book-only references (e.g. `ROM`) open chapter 1 (`https://route.bible/rom.1`).
+ */
+export function routeBibleUrl(canonRef: string): string | null {
+  const p = parseRef(canonRef);
+  if (!p) return null;
+  const book = p.book.toLowerCase();
+  if (p.chapter === null) {
+    return `${ROUTE_BIBLE_BASE}/${book}.1`;
+  }
+  const ech = p.endChapter ?? p.chapter;
+  if (p.verseStart === null) {
+    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}${ech !== p.chapter ? `-${ech}` : ""}`;
+  }
+  const ve = p.verseEnd ?? p.verseStart;
+  if (ech !== p.chapter) {
+    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}-${book}.${ech}.${ve}`;
+  }
+  if (ve !== p.verseStart) {
+    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}-${ve}`;
+  }
+  return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}`;
+}
+
 export function buildVerseRange(
   anchorRef: string,
   focusRef: string,

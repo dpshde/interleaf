@@ -9,6 +9,7 @@ import {
   humanRefLabel,
   parseRef,
   refInScope,
+  routeBibleUrl,
   splitTextWithAtRefs,
   type Translation,
 } from "../core/bible";
@@ -31,6 +32,7 @@ import {
   type MarkArtifact,
   type MarkStyle,
   type ParsedDocument,
+  type XrefArtifact,
 } from "../core/parser";
 import { searchStrongsLexicon } from "../core/query";
 import {
@@ -210,7 +212,46 @@ interface OmniEntry {
   readonly blame?: Blame;
   readonly sourceLine?: number;
   readonly sourceFile?: string;
+  readonly previewRef?: string;
   readonly action: Msg;
+}
+
+function refsOverlap(a: string, b: string): boolean {
+  return a === b || refInScope(a, b) || refInScope(b, a);
+}
+
+function collectXrefsTouchingRef(
+  doc: ParsedDocument,
+  targetRef: string,
+  limit = 8,
+): ReadonlyArray<{
+  readonly xref: XrefArtifact;
+  readonly isIncoming: boolean;
+  readonly anchorRef: string;
+  readonly otherRef: string;
+}> {
+  const out: Array<{
+    readonly xref: XrefArtifact;
+    readonly isIncoming: boolean;
+    readonly anchorRef: string;
+    readonly otherRef: string;
+  }> = [];
+  const seen = new Set<string>();
+  for (const a of doc.artifacts) {
+    if (a.kind !== "xref" || a.id.startsWith("chain:")) continue;
+    const fromHits = refsOverlap(a.from, targetRef);
+    const toHits = refsOverlap(a.to, targetRef);
+    if (!fromHits && !toHits) continue;
+    const isIncoming = !fromHits && toHits;
+    const anchorRef = isIncoming ? a.to : a.from;
+    const otherRef = isIncoming ? a.from : a.to;
+    const key = `${a.from}|${a.to}|${a.bidirectional ? "b" : "d"}|${a.rel}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ xref: a, isIncoming, anchorRef, otherRef });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 interface OmniEntriesResult {
@@ -307,7 +348,7 @@ function getCachedOmniCompletions(
   return cachedOmniAcVal;
 }
 
-function buildOmniEntries(model: Model): OmniEntriesResult {
+export function buildOmniEntries(model: Model): OmniEntriesResult {
   return getCachedOmniEntries(model);
 }
 
@@ -474,6 +515,40 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
   }
 
+  // Direct `route <ref>` / `rb <ref>` / `route.bible <ref>` prefix command -> open any passage/chapter/book in route.bible on Enter
+  const routeCmdMatch = /^(?:route(?:\.bible)?|rb)\s+@?(.+)$/i.exec(raw);
+  const routeCmdRef = routeCmdMatch ? parseRef(routeCmdMatch[1].trim()) : null;
+  if (routeCmdRef) {
+    const rbUrl = routeBibleUrl(routeCmdRef.canonical);
+    if (rbUrl) {
+      const label = humanRefLabel(routeCmdRef.canonical);
+      entries.push({
+        id: `rb:cmd:${routeCmdRef.canonical}`,
+        kind: "action",
+        badge: "route.bible",
+        icon: "arrowUpRight",
+        ctaLabel: "Open",
+        section: "Passages",
+        title: `Open ${label} in route.bible`,
+        subtitle: rbUrl.replace(/^https?:\/\//, ""),
+        action: Msg.OpenExternalUrl({ url: rbUrl }),
+      });
+      entries.push({
+        id: `rb:jump:${routeCmdRef.canonical}`,
+        kind: "jump",
+        badge: "",
+        icon: "book",
+        ctaLabel: "Go",
+        section: "Passages",
+        compact: true,
+        title: label,
+        subtitle: `Open ${label} in Interleaf reader`,
+        action: Msg.JumpToRef({ ref: routeCmdRef.canonical }),
+      });
+      return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+    }
+  }
+
   // Instant Key Verse <-> OT/NT Echo pair lookup for any chapter (e.g. `echo Rom 8`, `pair Gen 1`, `key Ps 51`)
   const pairCmdMatch = /^(?:echo|pair|compare|key(?:\s+verse)?)\s+@?(.+)$/i.exec(raw);
   const pairCmdRef = pairCmdMatch ? parseRef(pairCmdMatch[1].trim()) : null;
@@ -540,8 +615,56 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             : `Valid canonical ref (${parsedRef.canonical})`,
         action: Msg.JumpToRef({ ref: parsedRef.canonical }),
       });
+      const touchingXrefs = collectXrefsTouchingRef(doc, parsedRef.canonical, 8);
+      const userPairKeys = new Set<string>();
+      for (const { xref: x, isIncoming, anchorRef, otherRef } of touchingXrefs) {
+        userPairKeys.add(`${x.from}|${x.to}`);
+        userPairKeys.add(`${x.to}|${x.from}`);
+        const otherParsed = parseRef(otherRef);
+        const otherFirstVerse =
+          otherParsed && otherParsed.chapter !== null
+            ? `${otherParsed.book}.${otherParsed.chapter}.${otherParsed.verseStart ?? 1}`
+            : null;
+        const otherVerseText = otherFirstVerse ? VERSE_BY_REF.get(otherFirstVerse)?.text[model.translation] : undefined;
+        const relLabel = x.rel && x.rel !== "see" ? x.rel : "";
+        const targetRole =
+          isIncoming && !x.bidirectional
+            ? relLabel
+              ? `Incoming · ${relLabel}`
+              : "Incoming"
+            : relLabel || "Cross-ref";
+        const title = x.bidirectional
+          ? `${humanRefLabel(anchorRef)} ↔ ${humanRefLabel(otherRef)}`
+          : `${humanRefLabel(x.from)} → ${humanRefLabel(x.to)}`;
+        const subtitleParts: string[] = [];
+        if (isIncoming && !x.bidirectional) subtitleParts.push("Incoming");
+        if (relLabel) subtitleParts.push(relLabel);
+        if (otherVerseText) subtitleParts.push(otherVerseText);
+        entries.push({
+          id: `xref:${x.id}`,
+          kind: "result",
+          badge: isIncoming && !x.bidirectional ? "Incoming" : relLabel,
+          icon: x.bidirectional ? "arrowsLeftRight" : isIncoming ? "arrowLeft" : "arrow",
+          ctaLabel: "Compare",
+          section: "Cross-references",
+          compact: true,
+          title,
+          subtitle: subtitleParts.length > 0 ? subtitleParts.join(" · ") : `Compare with ${humanRefLabel(otherRef)}`,
+          blame: x.blame,
+          sourceLine: x.line,
+          sourceFile: x.sourceFile,
+          previewRef: otherRef,
+          action: Msg.OpenStarterCompare({
+            chapterRef: parsedRef.canonical,
+            anchorRef: parsedRef.canonical,
+            targetRef: otherRef,
+            targetRole,
+            prefill: "",
+          }),
+        });
+      }
       const chapPair = getChapterComparePair(chapKey);
-      if (chapPair) {
+      if (chapPair && !userPairKeys.has(`${chapPair.anchorRef}|${chapPair.targetRef}`)) {
         entries.push({
           id: `pair:ref:${chapKey}`,
           kind: "action",
@@ -561,7 +684,37 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           }),
         });
       }
+      const directRbUrl = routeBibleUrl(parsedRef.canonical);
+      if (directRbUrl) {
+        entries.push({
+          id: `rb:ref:${parsedRef.canonical}`,
+          kind: "action",
+          badge: "",
+          icon: "arrowUpRight",
+          ctaLabel: "route.bible",
+          section: "Passages",
+          compact: true,
+          title: `Open ${humanRefLabel(parsedRef.canonical)} in route.bible`,
+          subtitle: directRbUrl.replace(/^https?:\/\//, ""),
+          action: Msg.OpenExternalUrl({ url: directRbUrl }),
+        });
+      }
     } else {
+      const bookRbUrl = routeBibleUrl(parsedRef.canonical);
+      if (bookRbUrl) {
+        entries.push({
+          id: `rb:book:${parsedRef.canonical}`,
+          kind: "action",
+          badge: "",
+          icon: "arrowUpRight",
+          ctaLabel: "route.bible",
+          section: "Passages",
+          compact: true,
+          title: `Open ${humanRefLabel(parsedRef.canonical)} in route.bible`,
+          subtitle: bookRbUrl.replace(/^https?:\/\//, ""),
+          action: Msg.OpenExternalUrl({ url: bookRbUrl }),
+        });
+      }
       const matchingChaps = LOADED_CHAPTERS.filter((c) => c.startsWith(`${parsedRef.book}.`)).slice(0, 8);
       for (const ch of matchingChaps) {
         entries.push({
@@ -858,6 +1011,24 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.OpenEngraver({ chapter: model.currentChapter }),
       },
     },
+    ...(routeBibleUrl(model.currentChapter)
+      ? [
+          {
+            match: ["route", "route.bible", "rb", "open", "external", "browser"],
+            entry: {
+              id: `a:open-rb:${model.currentChapter}`,
+              kind: "action" as const,
+              badge: "",
+              icon: "arrowUpRight" as const,
+              ctaLabel: "route.bible",
+              section: "Actions",
+              title: `Open ${humanRefLabel(model.currentChapter)} in route.bible`,
+              subtitle: (routeBibleUrl(model.currentChapter) ?? "").replace(/^https?:\/\//, ""),
+              action: Msg.OpenExternalUrl({ url: routeBibleUrl(model.currentChapter)! }),
+            },
+          },
+        ]
+      : []),
     {
       match: ["share", "link", "preview", "send", "readonly", "read-only", "url", "export"],
       entry: {
@@ -1337,7 +1508,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         item.kind === "verse" || item.kind === "note" || item.kind === "read"
           ? humanRefLabel(item.ref)
           : item.kind === "xref" && item.toRef
-            ? `${humanRefLabel(item.ref)} → ${humanRefLabel(item.toRef)}`
+            ? `${humanRefLabel(item.ref)} ${item.title.includes("<->") ? "↔" : "→"} ${humanRefLabel(item.toRef)}`
             : item.kind === "mark"
               ? humanRefLabel(item.ref)
               : item.title;
@@ -1553,10 +1724,23 @@ function renderOmniPreviewPane(
   let secondaryText: string | null = null;
   let noteText: string | null = null;
   let metaTags: readonly string[] = [];
+  let previewXrefs: ReadonlyArray<{
+    readonly xref: XrefArtifact;
+    readonly isIncoming: boolean;
+    readonly anchorRef: string;
+    readonly otherRef: string;
+  }> = [];
+  let previewAnchorRef: string | null = null;
   let themeSpecimen: "paper" | "ink" | null = null;
 
   const artifactRef = (a: Artifact): string => (a.kind === "xref" ? a.from : a.ref);
+  const artifactTouchesRef = (a: Artifact, target: string): boolean =>
+    a.kind === "xref"
+      ? refsOverlap(a.from, target) || refsOverlap(a.to, target)
+      : refsOverlap(a.ref, target);
   const isVerseLevelRef = (r: string): boolean => parseRef(r)?.verseStart !== null;
+  const artifactIsVerseLevel = (a: Artifact): boolean =>
+    a.kind === "xref" ? isVerseLevelRef(a.from) || isVerseLevelRef(a.to) : isVerseLevelRef(a.ref);
 
   const firstVerseOfRef = (canonRef: string): string => {
     const parsed = parseRef(canonRef);
@@ -1634,13 +1818,17 @@ function renderOmniPreviewPane(
     codeLines = extractOmniLeafBlock(model.source, chapArt?.line, tools, 5);
     secondaryText = "Edit plain-text highlights, notes, chains, and Strong's rules side by side with Scripture.";
   } else if (active.kind === "jump") {
-    const rawRef = active.id.replace(/^(ch|atch|bcv|bookch):/, "");
+    const rawRef = active.id.replace(/^(ch|atch|bcv|bookch|fch):/, "");
     const vRef = firstVerseOfRef(rawRef);
-    const chapArt = doc.artifacts.find((a) => refInScope(artifactRef(a), rawRef) || refInScope(rawRef, artifactRef(a)));
+    const chapArt =
+      doc.artifacts.find((a) => artifactIsVerseLevel(a) && artifactTouchesRef(a, rawRef)) ??
+      doc.artifacts.find((a) => artifactTouchesRef(a, rawRef));
     kicker = `PREVIEW · ${humanRefLabel(rawRef).toUpperCase()} · ${model.translation}`;
     if (chapArt) {
       codeLines = extractOmniLeafBlock(model.source, chapArt.line, tools, 3);
     }
+    previewAnchorRef = rawRef;
+    previewXrefs = collectXrefsTouchingRef(doc, rawRef, 6);
     verseRef = vRef;
     verseText = VERSE_BY_REF.get(vRef)?.text[model.translation] ?? active.subtitle ?? null;
   } else if (active.isVerse) {
@@ -1648,11 +1836,10 @@ function renderOmniPreviewPane(
     const vRef = parsed ? firstVerseOfRef(parsed.canonical) : null;
     kicker = `PREVIEW · ${active.title.toUpperCase()} · ${model.translation}`;
     if (vRef) {
-      const art = doc.artifacts.find((a) => {
-        const ar = artifactRef(a);
-        return isVerseLevelRef(ar) && (refInScope(vRef, ar) || refInScope(ar, vRef));
-      });
+      const art = doc.artifacts.find((a) => artifactIsVerseLevel(a) && artifactTouchesRef(a, vRef));
       if (art) codeLines = extractOmniLeafBlock(model.source, art.line, tools, 3);
+      previewAnchorRef = vRef;
+      previewXrefs = collectXrefsTouchingRef(doc, vRef, 6);
       verseRef = vRef;
       verseText = VERSE_BY_REF.get(vRef)?.text[model.translation] ?? active.subtitle ?? null;
     } else {
@@ -1670,7 +1857,7 @@ function renderOmniPreviewPane(
   } else if (active.sourceLine) {
     kicker = `PREVIEW · LINE ${active.sourceLine}${active.section ? ` · ${active.section.toUpperCase()}` : ""}`;
     codeLines = extractOmniLeafBlock(model.source, active.sourceLine, tools, 4);
-    const parsed = parseRef(active.title);
+    const parsed = active.previewRef ? parseRef(active.previewRef) : parseRef(active.title);
     if (parsed && parsed.chapter !== null) {
       verseRef = firstVerseOfRef(parsed.canonical);
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
@@ -1752,6 +1939,44 @@ function renderOmniPreviewPane(
             )
         : null,
       noteText ? h.p.class("omni-preview-note").children(noteText) : null,
+      previewXrefs.length > 0 && previewAnchorRef
+        ? h.div.class("omni-preview-xrefs").children(
+            h.div.class("omni-preview-xrefs-label").children(
+              `Cross-references (${previewXrefs.length})`,
+            ),
+            h.div.class("omni-preview-xrefs-list").children(
+              ...previewXrefs.map(({ xref: x, isIncoming, otherRef }) => {
+                const relLabel = x.rel && x.rel !== "see" ? x.rel : "";
+                const targetRole =
+                  isIncoming && !x.bidirectional
+                    ? relLabel
+                      ? `Incoming · ${relLabel}`
+                      : "Incoming"
+                    : relLabel || "Cross-ref";
+                return h.button
+                  .key(`opvx:${x.id}`)
+                  .class("omni-preview-xref-btn", isIncoming && !x.bidirectional && "is-incoming")
+                  .attr("type", "button")
+                  .attr("title", `Compare ${humanRefLabel(previewAnchorRef)} with ${humanRefLabel(otherRef)}`)
+                  .on(
+                    "click",
+                    Msg.OpenStarterCompare({
+                      chapterRef: previewAnchorRef,
+                      anchorRef: previewAnchorRef,
+                      targetRef: otherRef,
+                      targetRole,
+                      prefill: "",
+                    }),
+                  )
+                  .children(
+                    icon(h, x.bidirectional ? I.arrowsLeftRight : isIncoming ? I.arrowLeft : I.arrow, 11),
+                    h.span.children(humanRefLabel(otherRef)),
+                    relLabel ? h.span.class("omni-preview-xref-rel").children(relLabel) : null,
+                  );
+              }),
+            ),
+          )
+        : null,
       secondaryText ? h.p.class("omni-preview-muted").children(secondaryText) : null,
       metaTags.length > 0
         ? h.div.class("omni-preview-tags").children(

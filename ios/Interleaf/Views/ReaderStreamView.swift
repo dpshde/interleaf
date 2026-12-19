@@ -538,6 +538,18 @@ struct ReaderStreamView: View {
                 .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
             }
 
+            if let rbURL = BibleCanon.routeBibleURL(for: chapKey) {
+                Link(destination: rbURL) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.inkFaint)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n)) in route.bible")
+            }
+
             Button {
                 InterleafHaptics.tap()
                 store.openEngraver(chapter: chapKey)
@@ -806,8 +818,7 @@ struct InterleavedNoteCardView: View {
     var body: some View {
         let lines = note.text
             .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
 
         VStack(alignment: .leading, spacing: 7) {
             // Compact editorial header strip (quote glyph + label left, expandable tag icon + chevron right)
@@ -856,22 +867,22 @@ struct InterleavedNoteCardView: View {
 
             // Crisp editorial prose / bullets in full ink contrast on luminous Fold White
             VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    if line.hasPrefix("- ") || line.hasPrefix("• ") {
-                        let body = String(line.dropFirst(2))
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, rawLine in
+                    if let bullet = LeafHighlighter.parseNoteBulletLine(rawLine) {
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Text("–")
-                                .font(InterleafFonts.mono(11.5, weight: .semibold))
-                                .foregroundStyle(palette.accent)
-                            Text(LeafHighlighter.attributedNoteLine(body, palette: palette))
+                            Text(bullet.marker)
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                                .foregroundStyle(palette.inkFaint)
+                            Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: palette))
                                 .font(InterleafFonts.ui(13.5))
                                 .foregroundStyle(palette.ink.opacity(0.88))
                                 .tint(palette.accentInk)
                                 .lineSpacing(3.5)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(.leading, CGFloat(bullet.level - 1) * 14)
                     } else {
-                        Text(LeafHighlighter.attributedNoteLine(line, palette: palette))
+                        Text(LeafHighlighter.attributedNoteLine(rawLine.trimmingCharacters(in: .whitespaces), palette: palette))
                             .font(InterleafFonts.ui(13.5))
                             .foregroundStyle(palette.ink.opacity(0.88))
                             .tint(palette.accentInk)

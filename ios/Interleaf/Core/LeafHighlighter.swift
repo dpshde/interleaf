@@ -39,6 +39,21 @@ enum LeafHighlighter {
         let ns = code as NSString
         var tokens: [HighlightToken] = []
         let isTopLevel = !(line.first == " " || line.first == "\t")
+        // Parse full top-level `@...` line as a single Bible ref anchor (e.g. `@HAG 1 5`, `@1 Cor 13 4-7`)
+        if isTopLevel && code.hasPrefix("@") {
+            let trimmedAnchor = code.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression)
+            let rawRef = String(trimmedAnchor.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !rawRef.isEmpty, BibleCanon.parseRef(rawRef) != nil {
+                tokens.append(HighlightToken(kind: .anchor, text: trimmedAnchor))
+                if trimmedAnchor.count < code.count {
+                    tokens.append(HighlightToken(kind: .plain, text: String(code.dropFirst(trimmedAnchor.count))))
+                }
+                if !comment.isEmpty {
+                    tokens.append(HighlightToken(kind: .comment, text: comment))
+                }
+                return tokens
+            }
+        }
         var last = 0
         var firstWordSeen = false
         var prevKeyword = ""
@@ -403,6 +418,9 @@ enum LeafHighlighter {
                     } else {
                         inNote = false
                     }
+                }
+                if !treatAsNoteBody && (trimmed.hasPrefix("- ") || trimmed.hasPrefix("-\t")) && trimmed.dropFirst(1).trimmingCharacters(in: .whitespaces).isEmpty == false {
+                    treatAsNoteBody = true
                 }
                 applyLineAttributesInPlace(
                     lineStr,
@@ -780,5 +798,54 @@ enum LeafHighlighter {
             textStorage.setAttributes(attrs, range: tokRange)
         }
         textStorage.endEditing()
+    }
+
+    struct NoteBulletLine: Equatable {
+        let level: Int
+        let marker: String
+        let body: String
+    }
+
+    /// Parses `- `, `-- `, `--- `, `* `, or `• ` bullet lines inside a note while preserving
+    /// 2-space nesting levels (1..3) so Reader and Passage Sheet render structured thoughts identically to Web.
+    static func parseNoteBulletLine(_ rawLine: String) -> NoteBulletLine? {
+        var leadingSpaces = 0
+        var idx = rawLine.startIndex
+        while idx < rawLine.endIndex {
+            let ch = rawLine[idx]
+            if ch == " " {
+                leadingSpaces += 1
+            } else if ch == "\t" {
+                leadingSpaces += 2
+            } else {
+                break
+            }
+            idx = rawLine.index(after: idx)
+        }
+        let rest = rawLine[idx...]
+        guard !rest.isEmpty else { return nil }
+
+        let markerLen: Int
+        let dashCount: Int
+        if rest.hasPrefix("--- ") {
+            markerLen = 4
+            dashCount = 3
+        } else if rest.hasPrefix("-- ") {
+            markerLen = 3
+            dashCount = 2
+        } else if rest.hasPrefix("- ") {
+            markerLen = 2
+            dashCount = 1
+        } else if rest.hasPrefix("* ") || rest.hasPrefix("• ") {
+            markerLen = 2
+            dashCount = 1
+        } else {
+            return nil
+        }
+
+        let body = String(rest.dropFirst(markerLen)).trimmingCharacters(in: .whitespaces)
+        let level = min(3, dashCount > 1 ? dashCount : (leadingSpaces / 2) + 1)
+        let marker = level == 1 ? "•" : (level == 2 ? "◦" : "▪")
+        return NoteBulletLine(level: level, marker: marker, body: body)
     }
 }

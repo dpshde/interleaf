@@ -1475,9 +1475,40 @@ private struct ScriptKeywordLegendBar: View {
 }
 
 /// Lightweight `UITextView` subclass that fires `onDidLayout` once UIKit assigns non-zero bounds
-/// so initial bottom-jump in Recent mode never races TextKit 2's first layout pass.
+/// so initial bottom-jump in Recent mode never races TextKit 2's first layout pass, and captures
+/// hardware-keyboard `Tab` / `Shift+Tab` (2-space indent) and `Option+Up` / `Option+Down` (move lines).
 final class LeafTextView: UITextView {
     var onDidLayout: (() -> Void)?
+    var onTabIndent: ((_ outdent: Bool) -> Void)?
+    var onMoveLines: ((_ direction: Int) -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let indent = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabIndent))
+        indent.wantsPriorityOverSystemBehavior = true
+        let outdent = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(handleShiftTabOutdent))
+        outdent.wantsPriorityOverSystemBehavior = true
+        let moveUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .alternate, action: #selector(handleMoveLineUp))
+        moveUp.wantsPriorityOverSystemBehavior = true
+        let moveDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .alternate, action: #selector(handleMoveLineDown))
+        moveDown.wantsPriorityOverSystemBehavior = true
+        return [indent, outdent, moveUp, moveDown] + (super.keyCommands ?? [])
+    }
+
+    @objc private func handleTabIndent() {
+        onTabIndent?(false)
+    }
+
+    @objc private func handleShiftTabOutdent() {
+        onTabIndent?(true)
+    }
+
+    @objc private func handleMoveLineUp() {
+        onMoveLines?(-1)
+    }
+
+    @objc private func handleMoveLineDown() {
+        onMoveLines?(1)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -1499,6 +1530,80 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var findMatches: [NSRange] = []
     var findActiveIndex: Int = 0
     var onOpenRef: ((String) -> Void)? = nil
+
+    static func moveLines(
+        in text: String,
+        selectedRange: NSRange,
+        direction: Int
+    ) -> (text: String, selectedRange: NSRange, affectedRange: NSRange)? {
+        guard direction == -1 || direction == 1 else { return nil }
+        let lines = text.components(separatedBy: "\n")
+        guard lines.count > 1 else { return nil }
+
+        let totalLen = (text as NSString).length
+        let selStart = max(0, min(selectedRange.location, totalLen))
+        let selEnd = max(selStart, min(selectedRange.location + selectedRange.length, totalLen))
+
+        var lineStarts: [Int] = []
+        lineStarts.reserveCapacity(lines.count)
+        var pos = 0
+        for line in lines {
+            lineStarts.append(pos)
+            pos += (line as NSString).length + 1
+        }
+
+        func lineCol(for offset: Int) -> (line: Int, col: Int) {
+            var lo = 0
+            var hi = lineStarts.count - 1
+            while lo < hi {
+                let mid = (lo + hi + 1) >> 1
+                if lineStarts[mid] <= offset {
+                    lo = mid
+                } else {
+                    hi = mid - 1
+                }
+            }
+            return (lo, offset - lineStarts[lo])
+        }
+
+        let startLC = lineCol(for: selStart)
+        let endLC = lineCol(for: selEnd)
+        let firstLine = startLC.line
+        let lastLine = (selStart < selEnd && endLC.col == 0 && endLC.line > firstLine)
+            ? endLC.line - 1
+            : endLC.line
+
+        var nextLines = lines
+        let delta: Int
+        let spanStart: Int
+        let spanEnd: Int
+
+        if direction < 0 {
+            guard firstLine > 0 else { return nil }
+            let swapLine = nextLines.remove(at: firstLine - 1)
+            nextLines.insert(swapLine, at: lastLine)
+            delta = -((swapLine as NSString).length + 1)
+            spanStart = lineStarts[firstLine - 1]
+            spanEnd = (lastLine + 1 < lineStarts.count) ? lineStarts[lastLine + 1] - 1 : totalLen
+        } else {
+            guard lastLine + 1 < nextLines.count else { return nil }
+            let swapLine = nextLines.remove(at: lastLine + 1)
+            nextLines.insert(swapLine, at: firstLine)
+            delta = (swapLine as NSString).length + 1
+            spanStart = lineStarts[firstLine]
+            spanEnd = (lastLine + 2 < lineStarts.count) ? lineStarts[lastLine + 2] - 1 : totalLen
+        }
+
+        let nextText = nextLines.joined(separator: "\n")
+        let nextLen = (nextText as NSString).length
+        let nextStart = max(0, min(selStart + delta, nextLen))
+        let nextEnd = max(nextStart, min(selEnd + delta, nextLen))
+        return (
+            text: nextText,
+            selectedRange: NSRange(location: nextStart, length: nextEnd - nextStart),
+            affectedRange: NSRange(location: spanStart, length: max(0, spanEnd - spanStart))
+        )
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1531,6 +1636,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.onDidLayout = { [weak bridge] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
         }
+        tv.onTabIndent = { [weak coordinator = context.coordinator, weak tv] outdent in
+            guard let coordinator, let tv else { return }
+            coordinator.applyTabIndent(outdent: outdent, in: tv)
+        }
+        tv.onMoveLines = { [weak coordinator = context.coordinator, weak tv] direction in
+            guard let coordinator, let tv else { return }
+            coordinator.applyMoveLines(direction: direction, in: tv)
+        }
 
         return tv
     }
@@ -1541,6 +1654,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         bridge?.coordinator = context.coordinator
         tv.onDidLayout = { [weak bridge] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
+        }
+        tv.onTabIndent = { [weak coordinator = context.coordinator, weak tv] outdent in
+            guard let coordinator, let tv else { return }
+            coordinator.applyTabIndent(outdent: outdent, in: tv)
+        }
+        tv.onMoveLines = { [weak coordinator = context.coordinator, weak tv] direction in
+            guard let coordinator, let tv else { return }
+            coordinator.applyMoveLines(direction: direction, in: tv)
         }
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
@@ -1682,7 +1803,18 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 InterleafHaptics.tap()
                 self?.parent.onOpenRef?(ref)
             }
-            return UIMenu(children: [openAction] + suggestedActions)
+            var actions: [UIMenuElement] = [openAction]
+            if let rbURL = BibleCanon.routeBibleURL(for: ref) {
+                let rbAction = UIAction(
+                    title: "Open in route.bible",
+                    image: UIImage(systemName: "arrow.up.right")
+                ) { _ in
+                    InterleafHaptics.tap()
+                    UIApplication.shared.open(rbURL)
+                }
+                actions.append(rbAction)
+            }
+            return UIMenu(children: actions + suggestedActions)
         }
 
         private func refInRange(_ range: NSRange, of tv: UITextView) -> String? {
@@ -1808,8 +1940,113 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             line.range(of: #"\bdate\s+\d{4}-\d{2}-\d{2}\b"#, options: .regularExpression) != nil
         }
 
+        func applyTabIndent(outdent: Bool, in textView: UITextView) {
+            let raw = textView.text ?? ""
+            let ns = raw as NSString
+            let sel = textView.selectedRange
+            let clampedLoc = max(0, min(sel.location, ns.length))
+            let clampedLen = max(0, min(sel.length, ns.length - clampedLoc))
+            let savedOffset = textView.contentOffset
+
+            if !outdent && clampedLen == 0 {
+                isUpdating = true
+                textView.textStorage.replaceCharacters(in: NSRange(location: clampedLoc, length: 0), with: "  ")
+                let updatedText = textView.text ?? ""
+                let newCaret = min(clampedLoc + 2, (updatedText as NSString).length)
+                let lineRange = (updatedText as NSString).lineRange(for: NSRange(location: newCaret, length: 0))
+                LeafHighlighter.applyHighlightingInPlace(to: textView.textStorage, range: lineRange, palette: parent.palette, fontSize: 14.5)
+                textView.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+                textView.selectedRange = NSRange(location: newCaret, length: 0)
+                textView.contentOffset = savedOffset
+                lastSyncedText = updatedText
+                isUpdating = false
+                parent.text = updatedText
+                parent.cursorUTF16 = newCaret
+                return
+            }
+
+            let lineRange = ns.lineRange(for: NSRange(location: clampedLoc, length: clampedLen))
+            let block = ns.substring(with: lineRange)
+            let lines = block.components(separatedBy: "\n")
+            var firstDelta = 0
+            var totalDelta = 0
+            var outLines: [String] = []
+            for (idx, line) in lines.enumerated() {
+                if idx == lines.count - 1 && line.isEmpty && block.hasSuffix("\n") {
+                    outLines.append("")
+                    continue
+                }
+                if outdent {
+                    if line.hasPrefix("  ") {
+                        outLines.append(String(line.dropFirst(2)))
+                        if idx == 0 { firstDelta = -2 }
+                        totalDelta -= 2
+                    } else if line.hasPrefix(" ") || line.hasPrefix("\t") {
+                        outLines.append(String(line.dropFirst(1)))
+                        if idx == 0 { firstDelta = -1 }
+                        totalDelta -= 1
+                    } else {
+                        outLines.append(line)
+                    }
+                } else {
+                    outLines.append("  " + line)
+                    if idx == 0 { firstDelta = 2 }
+                    totalDelta += 2
+                }
+            }
+            let replaced = outLines.joined(separator: "\n")
+            guard replaced != block else { return }
+            isUpdating = true
+            textView.textStorage.replaceCharacters(in: lineRange, with: replaced)
+            let updatedText = textView.text ?? ""
+            let maxLoc = (updatedText as NSString).length
+            let newLoc = max(lineRange.location, min(clampedLoc + firstDelta, maxLoc))
+            let newLen = clampedLen == 0 ? 0 : max(0, min(clampedLen + totalDelta - firstDelta, maxLoc - newLoc))
+            let hlRange = NSRange(location: lineRange.location, length: min(maxLoc - lineRange.location, (replaced as NSString).length))
+            LeafHighlighter.applyHighlightingInPlace(to: textView.textStorage, range: hlRange, palette: parent.palette, fontSize: 14.5)
+            textView.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            textView.selectedRange = NSRange(location: newLoc, length: newLen)
+            textView.contentOffset = savedOffset
+            lastSyncedText = updatedText
+            isUpdating = false
+            parent.text = updatedText
+            parent.cursorUTF16 = newLoc + newLen
+        }
+
+        func applyMoveLines(direction: Int, in textView: UITextView) {
+            let raw = textView.text ?? ""
+            guard let moved = LeafSyntaxEditor.moveLines(
+                in: raw,
+                selectedRange: textView.selectedRange,
+                direction: direction
+            ) else { return }
+
+            let savedOffset = textView.contentOffset
+            let replacement = (moved.text as NSString).substring(with: moved.affectedRange)
+            isUpdating = true
+            textView.textStorage.replaceCharacters(in: moved.affectedRange, with: replacement)
+            LeafHighlighter.applyHighlightingInPlace(
+                to: textView.textStorage,
+                range: moved.affectedRange,
+                palette: parent.palette,
+                fontSize: 14.5
+            )
+            textView.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            textView.selectedRange = moved.selectedRange
+            textView.contentOffset = savedOffset
+            textView.scrollRangeToVisible(moved.selectedRange)
+            lastSyncedText = moved.text
+            isUpdating = false
+            parent.text = moved.text
+            parent.cursorUTF16 = moved.selectedRange.location + moved.selectedRange.length
+        }
+
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard !isUpdating, textView.markedTextRange == nil else { return true }
+            if text == "\t" {
+                applyTabIndent(outdent: false, in: textView)
+                return false
+            }
             let raw = textView.text ?? ""
             let ns = raw as NSString
 
@@ -1852,10 +2089,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
             guard stampedSource != raw else { return true }
 
+            let origLines = raw.components(separatedBy: "\n")
             let stampedLines = stampedSource.components(separatedBy: "\n")
-            guard lineNum - 1 < stampedLines.count else { return true }
-            let stampedLine = stampedLines[lineNum - 1]
-            let replacement = stampedLine + "\n"
+            let extraLines = max(0, stampedLines.count - origLines.count)
+            let startIdx = lineNum - 1
+            let endIdx = startIdx + extraLines
+            guard startIdx >= 0, endIdx < stampedLines.count else { return true }
+            let stampedChunk = stampedLines[startIdx...endIdx].joined(separator: "\n")
+            let replacement = stampedChunk + "\n"
             let replacementNS = replacement as NSString
 
             isUpdating = true

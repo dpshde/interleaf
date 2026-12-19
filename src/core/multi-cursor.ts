@@ -522,6 +522,97 @@ export function applyMultiIndent(
 }
 
 /**
+ * Option/Alt+Up or Option/Alt+Down: moves the line(s) containing each cursor/selection
+ * up or down by one line, merging adjacent/overlapping cursor blocks and preserving
+ * exact cursor columns and selection ranges.
+ */
+export function applyMultiMoveLines(
+  text: string,
+  cursors: readonly CursorRange[],
+  direction: -1 | 1,
+): MultiEditResult {
+  const sorted = normalizeCursors(text.length, cursors);
+  if (sorted.length === 0) return { text, cursors: [] };
+  const starts = computeLineStarts(text);
+  const lines = text.split("\n");
+  if (lines.length <= 1) return { text, cursors: sorted };
+
+  interface LineBlock {
+    start: number;
+    end: number;
+    cursorIndices: number[];
+  }
+  const blocks: LineBlock[] = [];
+  for (let idx = 0; idx < sorted.length; idx++) {
+    const c = sorted[idx];
+    const s = rangeStart(c);
+    const e = rangeEnd(c);
+    const startPos = offsetToLineCol(starts, s);
+    const endPos = offsetToLineCol(starts, e);
+    const firstLine = startPos.lineIdx;
+    const lastLine =
+      s < e && endPos.col === 0 && endPos.lineIdx > firstLine
+        ? endPos.lineIdx - 1
+        : endPos.lineIdx;
+    const prev = blocks[blocks.length - 1];
+    if (prev && firstLine <= prev.end + 1) {
+      prev.end = Math.max(prev.end, lastLine);
+      prev.cursorIndices.push(idx);
+    } else {
+      blocks.push({ start: firstLine, end: lastLine, cursorIndices: [idx] });
+    }
+  }
+
+  const cursorDeltas = new Array<number>(sorted.length).fill(0);
+  let movedAny = false;
+
+  if (direction < 0) {
+    let minAllowed = 0;
+    for (const block of blocks) {
+      if (block.start <= minAllowed) {
+        minAllowed = block.end + 1;
+        continue;
+      }
+      const swapLine = lines[block.start - 1];
+      lines.splice(block.start - 1, 1);
+      lines.splice(block.end, 0, swapLine);
+      const delta = -(swapLine.length + 1);
+      for (const ci of block.cursorIndices) cursorDeltas[ci] = delta;
+      minAllowed = block.end;
+      movedAny = true;
+    }
+  } else {
+    let maxAllowed = lines.length - 1;
+    for (let bi = blocks.length - 1; bi >= 0; bi--) {
+      const block = blocks[bi];
+      if (block.end >= maxAllowed) {
+        maxAllowed = block.start - 1;
+        continue;
+      }
+      const swapLine = lines[block.end + 1];
+      lines.splice(block.end + 1, 1);
+      lines.splice(block.start, 0, swapLine);
+      const delta = swapLine.length + 1;
+      for (const ci of block.cursorIndices) cursorDeltas[ci] = delta;
+      maxAllowed = block.start;
+      movedAny = true;
+    }
+  }
+
+  if (!movedAny) return { text, cursors: sorted };
+
+  const nextText = lines.join("\n");
+  const nextCursors = normalizeCursors(
+    nextText.length,
+    sorted.map((c, i) => ({
+      anchor: c.anchor + cursorDeltas[i],
+      head: c.head + cursorDeltas[i],
+    })),
+  );
+  return { text: nextText, cursors: nextCursors };
+}
+
+/**
  * Moves all cursors simultaneously for ArrowLeft/Right/Up/Down, Home, End
  * with optional Shift (extend selection), Alt/Ctrl (word jump), or Cmd (line boundary).
  */

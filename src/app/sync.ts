@@ -574,7 +574,12 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         );
       }
 
-      const changed = !self && hasSemanticLeafChanges($.model.source, source);
+      // Never wipe local invalid syntax when cloud sync echoes or pushes a canonicalized snapshot,
+      // even after the user has swapped back to Reader view.
+      const localHasSyntaxErrors = parseDocument($.model.source).diagnostics.some(
+        (d) => d.severity === "error",
+      );
+      const changed = !self && !localHasSyntaxErrors && hasSemanticLeafChanges($.model.source, source);
       const nextCommits =
         changed && localHasContent
           ? appendCommitIfChanged($.model.commits, "Study update", $.model.source, $.model.layers)

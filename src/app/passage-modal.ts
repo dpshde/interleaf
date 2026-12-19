@@ -14,6 +14,7 @@ import {
   humanRefLabel,
   parseRef,
   refInScope,
+  routeBibleUrl,
   type VerseEntry,
 } from "../core/bible";
 import {
@@ -63,40 +64,9 @@ import {
   Msg,
   persistSourceCmds,
   renderIntelliSensePopover,
-  renderNoteInlineSegments,
   SWATCHES,
 } from "./def";
-
-function renderNoteRichLines(
-  h: Html.H<Msg>,
-  text: string,
-  keyPrefix: string,
-): Array<View.Content<Msg>> {
-  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
-  const out: Array<View.Content<Msg>> = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i];
-    if (!line.trim()) continue;
-    const multiDash = line.match(/^\s*(-{1,3})\s+(.*)$/);
-    if (multiDash) {
-      const leadingSpaces = line.length - line.trimStart().length;
-      const dashCount = multiDash[1].length;
-      const level = Math.min(3, dashCount > 1 ? dashCount : Math.floor(leadingSpaces / 2) + 1);
-      const marker = level === 1 ? "•" : level === 2 ? "◦" : "▪";
-      out.push(
-        h.div.key(`${keyPrefix}:b:${i}`).class(`note-bullet lvl-${level}`).children(
-          h.span.class("note-bullet-dot").attr("aria-hidden", "true").children(marker),
-          h.span.class("note-bullet-text").children(...renderNoteInlineSegments(h, multiDash[2], `${keyPrefix}:l:${i}`)),
-        ),
-      );
-    } else {
-      out.push(
-        h.p.key(`${keyPrefix}:p:${i}`).class("note-para").children(...renderNoteInlineSegments(h, line, `${keyPrefix}:l:${i}`)),
-      );
-    }
-  }
-  return out;
-}
+import { renderNoteRichLines } from "./reader-inline";
 
 export interface LinkedPairNote {
   readonly note: NoteArtifact;
@@ -1181,10 +1151,21 @@ export function renderPassageModal(
         ? VERSE_BY_REF.get(`${lastV.book}.${lastV.chapter}.${lastV.verse + 1}`)
         : undefined;
 
+      const colRbUrl = routeBibleUrl(ref);
       return h.article.class("xc-col").children(
         h.header.class("xc-col-head").children(
           h.span.class("xc-col-role").children(roleLabel),
           h.h3.class("xc-col-ref").children(humanRefLabel(ref)),
+          colRbUrl
+            ? h.a
+                .class("xc-col-rb")
+                .attr("href", colRbUrl)
+                .attr("target", "_blank")
+                .attr("rel", "noopener noreferrer")
+                .attr("aria-label", `Open ${humanRefLabel(ref)} in route.bible`)
+                .attr("title", `Open ${humanRefLabel(ref)} in route.bible`)
+                .children(icon(h, I.arrowUpRight, 12))
+            : null,
         ),
         h.div.class("xc-col-body").children(
           isLoading
@@ -1623,6 +1604,19 @@ export function renderPassageModal(
                                   .children(st === "underline" ? "U" : ""),
                               ),
                             ),
+                            (() => {
+                              const rbUrl = routeBibleUrl(sel.canonical);
+                              return rbUrl
+                                ? h.a
+                                    .class("ico-pill")
+                                    .attr("href", rbUrl)
+                                    .attr("target", "_blank")
+                                    .attr("rel", "noopener noreferrer")
+                                    .attr("aria-label", `Open ${humanRefLabel(sel.canonical)} in route.bible`)
+                                    .attr("title", `Open ${humanRefLabel(sel.canonical)} in route.bible`)
+                                    .children(icon(h, I.arrowUpRight, 14))
+                                : null;
+                            })(),
                             !sel.isChapterOrBook
                               ? h.button
                                   .class("ico-pill")

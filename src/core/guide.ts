@@ -326,19 +326,19 @@ export function resolveNaturalDate(raw: string, todayIso = defaultTodayIso()): s
     return isValidYmd(y, mo, d) ? `${y}-${pad2(mo)}-${pad2(d)}` : null;
   }
 
-  const mdy = /^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/.exec(s);
+  const mdy = /^([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/i.exec(s);
   if (mdy) {
     const mo = MONTHS[mdy[1].toLowerCase()];
     const d = Number(mdy[2]);
-    const y = Number(mdy[3]);
+    const y = mdy[3] ? Number(mdy[3]) : Number(todayIso.slice(0, 4));
     return mo && isValidYmd(y, mo, d) ? `${y}-${pad2(mo)}-${pad2(d)}` : null;
   }
 
-  const dmy = /^(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4})$/.exec(s);
+  const dmy = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\.?(?:,?\s+(\d{4}))?$/i.exec(s);
   if (dmy) {
     const d = Number(dmy[1]);
     const mo = MONTHS[dmy[2].toLowerCase()];
-    const y = Number(dmy[3]);
+    const y = dmy[3] ? Number(dmy[3]) : Number(todayIso.slice(0, 4));
     return mo && isValidYmd(y, mo, d) ? `${y}-${pad2(mo)}-${pad2(d)}` : null;
   }
 
@@ -564,11 +564,11 @@ function splitTrailingTagsAndBracket(raw: string): {
 
   const tags: string[] = [];
   const core = text
-    .replace(/(?:^|\s)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$)/g, (_, tag: string) => {
+    .replace(/(?:^|[ \t]+)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$)/g, (_, tag: string) => {
       tags.push(tag);
       return "";
     })
-    .trim();
+    .replace(/^\n+|\n+$/g, "");
 
   return { core, tags, bracket };
 }
@@ -579,7 +579,7 @@ function formatNoteStatement(text: string, tags: readonly string[], bracket: str
   const bodyLines = text
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .map((l) => (l.trim() ? `    ${l.trim()}` : ""))
+    .map((l) => (l.trim() ? `    ${l.trimEnd()}` : ""))
     .join("\n");
   return `note:${tagStr}${brStr}\n${bodyLines}`;
 }
@@ -2486,6 +2486,7 @@ export function applyGuideFix(
   source: string,
   fix: GuideFix,
   formatFn?: (s: string) => string,
+  stampDate: string | null = defaultTodayIso(),
 ): string {
   if (fix.kind === "format") {
     return formatFn ? formatFn(source) : source;
@@ -2497,7 +2498,14 @@ export function applyGuideFix(
   const sIdx = Math.max(0, fix.startLine - 1);
   const count = Math.max(1, fix.endLine - fix.startLine + 1);
   lines.splice(sIdx, count, ...fix.replacement);
-  return lines.join("\n");
+  let next = lines.join("\n");
+  if (stampDate && fix.replacement.length > 0) {
+    // Stamp bottom-to-top so multi-line expansions never shift earlier line indices.
+    for (let ln = fix.startLine + fix.replacement.length - 1; ln >= fix.startLine; ln--) {
+      next = stampStatementLineDateInSource(next, ln, stampDate);
+    }
+  }
+  return next;
 }
 
 /**
@@ -2508,6 +2516,7 @@ export function applyAllGuideFixes(
   source: string,
   guided: readonly GuidedDiagnostic[],
   formatFn?: (s: string) => string,
+  stampDate: string | null = defaultTodayIso(),
 ): string {
   const actionable = guided
     .filter((g) => g.tone !== "typing" && g.fixes.length > 0)
@@ -2523,12 +2532,12 @@ export function applyAllGuideFixes(
   let lastStart = Number.POSITIVE_INFINITY;
   for (const fix of lineFixes) {
     if (fix.endLine >= lastStart) continue; // skip overlapping range safely
-    next = applyGuideFix(next, fix, formatFn);
+    next = applyGuideFix(next, fix, formatFn, stampDate);
     lastStart = fix.startLine;
   }
 
   for (const fix of actionable.filter((f) => f.kind === "prepend" || f.startLine === 0)) {
-    next = applyGuideFix(next, fix, formatFn);
+    next = applyGuideFix(next, fix, formatFn, stampDate);
   }
   if (formatFn) {
     next = formatFn(next);

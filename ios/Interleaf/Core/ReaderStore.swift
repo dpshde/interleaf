@@ -978,8 +978,30 @@ final class ReaderStore {
 
     // MARK: - Formatting, Ordering, Presets & Snapshots
 
+    static func hasEmptyRefBlock(_ source: String) -> Bool {
+        var openRef = false
+        var hasBody = false
+        for raw in source.components(separatedBy: .newlines) {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let isTopLevel = !(raw.hasPrefix(" ") || raw.hasPrefix("\t"))
+            if isTopLevel {
+                if openRef && (trimmed.hasPrefix("- ") || trimmed.hasPrefix("-\t")) && !trimmed.dropFirst().trimmingCharacters(in: .whitespaces).isEmpty {
+                    hasBody = true
+                    continue
+                }
+                if openRef && !hasBody { return true }
+                openRef = trimmed.hasPrefix("@")
+                hasBody = false
+            } else if openRef {
+                hasBody = true
+            }
+        }
+        return openRef && !hasBody
+    }
+
     func syncRawOrderIfClean() {
-        guard !primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) else { return }
+        guard primaryDoc.diagnostics.isEmpty && !Self.hasEmptyRefBlock(source) else { return }
         let ordered = InterleafFFI.orderDocument(source, mode: orderMode)
         if !ordered.isEmpty && ordered != source {
             source = ordered
@@ -987,8 +1009,8 @@ final class ReaderStore {
     }
 
     func formatSource() {
-        let hasErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
-        let formatted = hasErrors
+        let preserveLines = !primaryDoc.diagnostics.isEmpty || Self.hasEmptyRefBlock(source)
+        let formatted = preserveLines
             ? InterleafFFI.formatDocument(source)
             : InterleafFFI.orderDocument(source, mode: orderMode)
         if !formatted.isEmpty && formatted != source {
@@ -1003,6 +1025,11 @@ final class ReaderStore {
 
     func applyOrder(_ mode: OrderMode) {
         orderMode = mode
+        let hasErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
+        guard !hasErrors else {
+            InterleafHaptics.select()
+            return
+        }
         let ordered = InterleafFFI.orderDocument(source, mode: mode)
         if !ordered.isEmpty && ordered != source {
             if !isAccountWorkspace { presetId = "saved" }
@@ -1160,6 +1187,10 @@ final class ReaderStore {
                 RouteBibleKeychain.save(updated)
             }
             if isAccountWorkspace && !remoteSource.isEmpty {
+                let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+                if localHasSyntaxErrors {
+                    return
+                }
                 let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
                 if changed || presetId != "account" {
                     let nextText: String
@@ -1182,8 +1213,10 @@ final class ReaderStore {
             applyColdBackupUpdate(coldBackup)
             accountError = nil
             if isAccountWorkspace && !remoteSource.isEmpty {
-                // Never overwrite active Raw `.leaf` buffer on self-ack echo or while user is mid-syntax edit
-                if viewMode == .raw && (isSelf || primaryDoc.diagnostics.contains(where: { $0.severity == "error" })) {
+                // Never overwrite local `.leaf` buffer on self-ack echo or while local syntax has errors
+                // (even after the user has swapped back to Reader view).
+                let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+                if isSelf || localHasSyntaxErrors {
                     return
                 }
                 let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)

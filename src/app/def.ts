@@ -518,6 +518,12 @@ export const Msg = UiSchema.TaggedEnum({
   SetScriptTab: { tab: ScriptTab },
   SetScriptScope: { scope: ScriptScope },
   EditorInput: { value: Schema.String, cursor: Schema.Number },
+  EditorIndent: { outdent: Schema.Boolean, selStart: Schema.Number, selEnd: Schema.Number },
+  EditorMoveLines: {
+    direction: Schema.Literals([-1, 1]),
+    selStart: Schema.Number,
+    selEnd: Schema.Number,
+  },
   EditorCursorMoved: { cursor: Schema.Number },
   EditorFocusChanged: { focused: Schema.Boolean },
   EditorBlur: {},
@@ -549,6 +555,7 @@ export const Msg = UiSchema.TaggedEnum({
     unit: Schema.Literals(["char", "word", "line"]),
   },
   MultiCursorIndent: { outdent: Schema.Boolean },
+  MultiCursorMoveLines: { direction: Schema.Literals([-1, 1]) },
   MultiCursorMove: {
     key: Schema.Literals(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]),
     shift: Schema.Boolean,
@@ -707,6 +714,7 @@ export const Msg = UiSchema.TaggedEnum({
   },
   OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
   OpenRoute: { url: Schema.String },
+  OpenExternalUrl: { url: Schema.String },
   ToggleCommitDiff: { id: Schema.String },
   ImportLeaf: {},
   OpenPasteImport: {},

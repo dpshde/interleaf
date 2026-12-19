@@ -1581,4 +1581,108 @@ by human:dylan
         XCTAssertEqual(decoded.hunks.first?.header, nil)
         XCTAssertEqual(decoded.hunks.first?.lines.first?.text, "  mark gold")
     }
+
+    @MainActor
+    func testRouteBibleURLsAndShorthandBulletAutoConvert() {
+        XCTAssertEqual(BibleCanon.routeBibleURL(for: "ROM.8")?.absoluteString, "https://route.bible/rom.8")
+        XCTAssertEqual(BibleCanon.routeBibleURL(for: "ROM.8.1")?.absoluteString, "https://route.bible/rom.8.1")
+        XCTAssertEqual(BibleCanon.routeBibleURL(for: "ROM.8.1-2")?.absoluteString, "https://route.bible/rom.8.1-2")
+        XCTAssertEqual(BibleCanon.routeBibleURL(for: "ISA.52.13-53.12")?.absoluteString, "https://route.bible/isa.52.13-isa.53.12")
+        XCTAssertEqual(BibleCanon.routeBibleURL(for: "HAB")?.absoluteString, "https://route.bible/hab.1")
+
+        let bare = """
+by human:dylan
+
+@HAB.1
+- https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!
+"""
+        let doc = InterleafFFI.parseDocument(bare)
+        XCTAssertTrue(doc.diagnostics.isEmpty, "Bare bullet line under @REF must parse with 0 diagnostics")
+        XCTAssertEqual(doc.artifacts.count, 1)
+
+        let formatted = InterleafFFI.formatDocument(bare)
+        XCTAssertTrue(
+            formatted.contains("@HAB.1\n  note:\n    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n"),
+            "formatDocument must auto-convert bare bullet lines into canonical note: syntax"
+        )
+
+        let stamped = LeafMutations.stampStatementLineDate(source: bare, lineNum: 4, date: "2026-12-18")
+        XCTAssertTrue(
+            stamped.contains("@HAB.1\n  note: [date 2026-12-18]\n    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!"),
+            "Return-key stamping must convert bare bullet line into dated note: block"
+        )
+
+        let hagSpace = "by human:dylan\n\n@HAG 1 5\n"
+        let hagConverted = LeafMutations.stampStatementLineDate(source: hagSpace, lineNum: 3, date: "2026-12-18")
+        XCTAssertTrue(hagConverted.contains("@HAG.1.5\n"), "Return-key stamping must convert `@HAG 1 5` to `@HAG.1.5`")
+        let hagTokens = LeafHighlighter.tokenizeLine("@HAG 1 5")
+        XCTAssertEqual(hagTokens.count, 1)
+        XCTAssertEqual(hagTokens[0].kind, .anchor)
+        XCTAssertEqual(hagTokens[0].text, "@HAG 1 5")
+
+        // Swapping Raw -> Reader -> Raw must never wipe invalid syntax or unfinished @REF blocks
+        let broken = "by human:dylan\n\n@ROM.8.1\n  mark gold\n  broken unclosed \"quote\n\n@HAG.1.5\n"
+        XCTAssertTrue(ReaderStore.hasEmptyRefBlock(broken))
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        store.isAccountWorkspace = false
+        store.source = broken
+        store.viewMode = .raw
+        XCTAssertEqual(store.source, broken)
+        store.viewMode = .reader
+        XCTAssertEqual(store.source, broken)
+        store.viewMode = .raw
+        XCTAssertEqual(store.source, broken, "Swapping Raw <-> Reader must leave invalid syntax and empty @REF blocks intact")
+
+        // Option+Up / Option+Down move current line(s) up and down
+        let lines = "line0\nline1\nline2\nline3"
+        let up1 = LeafSyntaxEditor.moveLines(in: lines, selectedRange: NSRange(location: 14, length: 0), direction: -1)
+        XCTAssertEqual(up1?.text, "line0\nline2\nline1\nline3")
+        XCTAssertEqual(up1?.selectedRange, NSRange(location: 8, length: 0))
+        let up2 = LeafSyntaxEditor.moveLines(in: up1!.text, selectedRange: up1!.selectedRange, direction: -1)
+        XCTAssertEqual(up2?.text, "line2\nline0\nline1\nline3")
+        XCTAssertEqual(up2?.selectedRange, NSRange(location: 2, length: 0))
+        XCTAssertNil(LeafSyntaxEditor.moveLines(in: up2!.text, selectedRange: up2!.selectedRange, direction: -1), "Option+Up at line 0 is a no-op")
+
+        let dn1 = LeafSyntaxEditor.moveLines(in: up2!.text, selectedRange: up2!.selectedRange, direction: 1)
+        XCTAssertEqual(dn1?.text, "line0\nline2\nline1\nline3")
+        XCTAssertEqual(dn1?.selectedRange, NSRange(location: 8, length: 0))
+        let blockUp = LeafSyntaxEditor.moveLines(in: lines, selectedRange: NSRange(location: 7, length: 9), direction: -1)
+        XCTAssertEqual(blockUp?.text, "line1\nline2\nline0\nline3")
+        XCTAssertEqual(blockUp?.selectedRange, NSRange(location: 1, length: 9))
+        let trailingNlDown = LeafSyntaxEditor.moveLines(in: lines, selectedRange: NSRange(location: 6, length: 6), direction: 1)
+        XCTAssertEqual(trailingNlDown?.text, "line0\nline2\nline1\nline3")
+        XCTAssertEqual(trailingNlDown?.selectedRange, NSRange(location: 12, length: 6))
+        XCTAssertNil(LeafSyntaxEditor.moveLines(in: lines, selectedRange: NSRange(location: 20, length: 0), direction: 1), "Option+Down at last line is a no-op")
+
+        // Diagnostic syntax fix auto-stamps [date YYYY-MM-DD]
+        let statusSrc = "by human:dylan\n\n@HAG.1.5\n  mark gold [status proposed]\n"
+        let statusDoc = InterleafFFI.parseDocument(statusSrc)
+        if let statusDiag = statusDoc.diagnostics.first(where: { $0.code == "E003" || $0.code == "W005" }) {
+            let fixedDated = LeafMutations.applyDiagnosticFix(source: statusSrc, diagnostic: statusDiag, defaultActor: "human:dylan", date: "2026-12-18")
+            XCTAssertTrue(
+                fixedDated.contains("  mark gold [date 2026-12-18]\n"),
+                "iOS diagnostic fix must auto-stamp [date YYYY-MM-DD] on repaired statement (got: \(fixedDated))"
+            )
+        } else {
+            XCTFail("Expected E003/W005 diagnostic on [status proposed]")
+        }
+
+        // Notes preserve and parse multi-level bullet points (`- `, `  - `, `* `, `-- `)
+        let b1 = LeafHighlighter.parseNoteBulletLine("- First thought")
+        XCTAssertEqual(b1, LeafHighlighter.NoteBulletLine(level: 1, marker: "•", body: "First thought"))
+        let b2 = LeafHighlighter.parseNoteBulletLine("  - Nested sub-thought")
+        XCTAssertEqual(b2, LeafHighlighter.NoteBulletLine(level: 2, marker: "◦", body: "Nested sub-thought"))
+        let b3 = LeafHighlighter.parseNoteBulletLine("* Star thought")
+        XCTAssertEqual(b3, LeafHighlighter.NoteBulletLine(level: 1, marker: "•", body: "Star thought"))
+        let b4 = LeafHighlighter.parseNoteBulletLine("--- Level three")
+        XCTAssertEqual(b4, LeafHighlighter.NoteBulletLine(level: 3, marker: "▪", body: "Level three"))
+        XCTAssertNil(LeafHighlighter.parseNoteBulletLine("Plain paragraph"))
+
+        // Natural-language date auto-conversion via Rust C-FFI
+        let natDateSrc = "by human:dylan\n\n@HAG.1.5\n  read yesterday\n  mark gold [date Dec 14]\n"
+        let nat1 = LeafMutations.stampStatementLineDate(source: natDateSrc, lineNum: 4, date: "2026-12-18")
+        XCTAssertTrue(nat1.contains("  read 2026-12-17\n"), "iOS converts `read yesterday` to ISO date")
+        let nat2 = LeafMutations.stampStatementLineDate(source: nat1, lineNum: 5, date: "2026-12-18")
+        XCTAssertTrue(nat2.contains("  mark gold [date 2026-12-14]\n"), "iOS converts `[date Dec 14]` to ISO date")
+    }
 }

@@ -6,6 +6,7 @@ import UIKit
 /// Single unified syntax-highlighted wrapping search bar (filter integrated inline), zero duplicated settings/chrome,
 /// inset-grouped Fold-White cards, and human-formatted Scripture citations throughout.
 struct OmniboxView: View {
+    @Environment(\.openURL) private var openURL
     @Bindable var store: ReaderStore
     @State private var inputFocused: Bool = false
     @State private var blurToken: Int = 0
@@ -658,6 +659,7 @@ struct OmniboxView: View {
         case format
         case markRead
         case routeBibleAuth
+        case openURL(URL)
     }
 
     private struct OmniResults {
@@ -942,6 +944,38 @@ struct OmniboxView: View {
             }
         }
 
+        // 1c. Direct `route <ref>` / `rb <ref>` / `route.bible <ref>` -> open any passage/chapter/book in route.bible
+        if let routeRange = raw.range(of: #"^(?:route(?:\.bible)?|rb)\s+@?"#, options: [.regularExpression, .caseInsensitive]) {
+            let candidate = String(raw[routeRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if let parsed = BibleCanon.parseRef(candidate),
+               let rbURL = BibleCanon.routeBibleURL(for: parsed.canonical) {
+                let label = BibleCanon.humanRefLabel(parsed.canonical)
+                entries.append(OmniEntry(
+                    id: "rb:cmd:\(parsed.canonical)",
+                    section: "Passages",
+                    icon: "arrow.up.right",
+                    title: "Open \(label) in route.bible",
+                    subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openURL(rbURL)
+                ))
+                entries.append(OmniEntry(
+                    id: "rb:jump:\(parsed.canonical)",
+                    section: "Passages",
+                    icon: "book",
+                    title: label,
+                    subtitle: "Open \(label) in Interleaf reader",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .jump(parsed.canonical)
+                ))
+                return OmniResults(entries: entries, totalMatches: entries.count, error: nil)
+            }
+        }
+
         // 2. Direct BCV reference jump (`rom8:15`, `ps 51 1`, `isa 53`, `@ROM.8.1`)
         let refCandidate = raw.hasPrefix("@") ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces) : raw
         if let parsed = BibleCanon.parseRef(refCandidate) {
@@ -960,8 +994,68 @@ struct OmniboxView: View {
                 line: nil,
                 action: .jump(parsed.canonical)
             ))
+            var userPairKeys = Set<String>()
+            var xrefHits = 0
+            for art in store.mergedDoc.artifacts {
+                guard case .xref(let x) = art, !x.id.hasPrefix("chain:") else { continue }
+                let fromHits = x.from == parsed.canonical || BibleCanon.refInScope(x.from, scope: parsed.canonical) || BibleCanon.refInScope(parsed.canonical, scope: x.from)
+                let toHits = x.to == parsed.canonical || BibleCanon.refInScope(x.to, scope: parsed.canonical) || BibleCanon.refInScope(parsed.canonical, scope: x.to)
+                guard fromHits || toHits else { continue }
+                let dedupeKey = "\(x.from)|\(x.to)|\(x.bidirectional ? "b" : "d")|\(x.rel)"
+                guard !userPairKeys.contains(dedupeKey) else { continue }
+                userPairKeys.insert(dedupeKey)
+                userPairKeys.insert("pair:\(x.from)|\(x.to)")
+                userPairKeys.insert("pair:\(x.to)|\(x.from)")
+                let isIncoming = !fromHits && toHits
+                let anchorRef = isIncoming ? x.to : x.from
+                let otherRef = isIncoming ? x.from : x.to
+                let relLabel = x.rel != "see" ? x.rel : ""
+                let targetRole: String
+                if isIncoming && !x.bidirectional {
+                    targetRole = relLabel.isEmpty ? "Incoming" : "Incoming · \(relLabel)"
+                } else {
+                    targetRole = relLabel.isEmpty ? "Cross-ref" : relLabel
+                }
+                let title = x.bidirectional
+                    ? "\(BibleCanon.humanRefLabel(anchorRef)) ↔ \(BibleCanon.humanRefLabel(otherRef))"
+                    : "\(BibleCanon.humanRefLabel(x.from)) → \(BibleCanon.humanRefLabel(x.to))"
+                let otherParsed = BibleCanon.parseRef(otherRef)
+                let otherFirstVerse = otherParsed.flatMap { p in
+                    p.chapter.map { "\(p.book).\($0).\(p.verseStart ?? 1)" }
+                }
+                let otherText = otherFirstVerse.flatMap { store.corpus.verse($0)?.text(for: store.translation) }
+                var subParts: [String] = []
+                if isIncoming && !x.bidirectional { subParts.append("Incoming") }
+                if !relLabel.isEmpty { subParts.append(relLabel) }
+                if let otherText { subParts.append(otherText) }
+                let chapKey = parsed.chapter != nil ? "\(parsed.book).\(parsed.chapter!)" : "\(parsed.book).1"
+                let comparePair = ChapterComparePair(
+                    chapterKey: chapKey,
+                    chapterRef: parsed.canonical,
+                    anchorRef: parsed.canonical,
+                    targetRef: otherRef,
+                    anchorLabel: BibleCanon.humanRefLabel(parsed.canonical),
+                    targetLabel: BibleCanon.humanRefLabel(otherRef),
+                    targetRole: targetRole,
+                    prefill: ""
+                )
+                entries.append(OmniEntry(
+                    id: "xref:\(x.id)",
+                    section: "Cross-references",
+                    icon: x.bidirectional ? "arrow.left.arrow.right" : (isIncoming ? "arrow.left" : "arrow.right"),
+                    title: title,
+                    subtitle: subParts.isEmpty ? "Compare with \(BibleCanon.humanRefLabel(otherRef))" : subParts.joined(separator: " · "),
+                    isSerifSubtitle: false,
+                    blame: x.blame,
+                    line: x.line,
+                    action: .comparePair(comparePair)
+                ))
+                xrefHits += 1
+                if xrefHits >= 8 { break }
+            }
             if let ch = parsed.chapter,
-               let pair = store.corpus.chapterComparePair(for: "\(parsed.book).\(ch)") {
+               let pair = store.corpus.chapterComparePair(for: "\(parsed.book).\(ch)"),
+               !userPairKeys.contains("pair:\(pair.anchorRef)|\(pair.targetRef)") {
                 entries.append(OmniEntry(
                     id: "pair:ref:\(pair.chapterKey)",
                     section: "Passages",
@@ -972,6 +1066,19 @@ struct OmniboxView: View {
                     blame: nil,
                     line: nil,
                     action: .comparePair(pair)
+                ))
+            }
+            if let rbURL = BibleCanon.routeBibleURL(for: parsed.canonical) {
+                entries.append(OmniEntry(
+                    id: "rb:ref:\(parsed.canonical)",
+                    section: "Passages",
+                    icon: "arrow.up.right",
+                    title: "Open \(BibleCanon.humanRefLabel(parsed.canonical)) in route.bible",
+                    subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openURL(rbURL)
                 ))
             }
         }
@@ -1088,6 +1195,20 @@ struct OmniboxView: View {
         }
         if ["format", "clean", "tidy"].contains(where: { $0.contains(lower) }) {
             entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "sparkles", title: "Format .leaf study file", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .format))
+        }
+        if ["route", "route.bible", "rb", "open", "browser"].contains(where: { $0.contains(lower) }),
+           let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {
+            entries.append(OmniEntry(
+                id: "act:rb-open:\(store.currentChapter)",
+                section: "Actions",
+                icon: "arrow.up.right",
+                title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
+                subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openURL(rbURL)
+            ))
         }
         if ["route.bible", "sign in", "login", "account", "sync"].contains(where: { $0.contains(lower) }) {
             entries.append(OmniEntry(
@@ -1217,6 +1338,9 @@ struct OmniboxView: View {
             } else {
                 store.syncNowWithRouteBible()
             }
+        case .openURL(let url):
+            closeOmnibox()
+            openURL(url)
         }
     }
 

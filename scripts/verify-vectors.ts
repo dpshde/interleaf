@@ -701,8 +701,17 @@ const messyGuided = guideDocumentDiagnostics(messyDraft, messyDoc.diagnostics, {
   todayIso: "2026-12-16",
 });
 assert(
-  messyGuided.some((g) => g.code === "E015" && g.fixes[0]?.label.includes("Wrap 2 bullets")),
-  "contiguous bare bullets collapse into one gentle note: wrap suggestion",
+  messyDoc.artifacts.some(
+    (a) =>
+      a.kind === "note" &&
+      a.ref === "ROM.8.1" &&
+      a.text.includes("First point about union with Christ") &&
+      a.text.includes("Second point about life in the Spirit"),
+  ) &&
+    formatDocument(messyDraft).includes(
+      "  note:\n    - First point about union with Christ\n    - Second point about life in the Spirit\n",
+    ),
+  "contiguous bare bullets auto-parse into a note artifact and format into canonical note: syntax",
 );
 assert(
   messyGuided.some((g) => g.code === "E009" && g.fixes[0]?.label === "Add @ → @ROM.8.2"),

@@ -855,6 +855,25 @@ pub fn validate_where_expr(expr: &str) -> Result<(), String> {
     validate_query_where_expr(expr)
 }
 
+fn is_shorthand_bullet_line(trimmed: &str) -> bool {
+    trimmed
+        .strip_prefix('-')
+        .is_some_and(|rest| (rest.starts_with(' ') || rest.starts_with('\t')) && !rest.trim().is_empty())
+}
+
+fn looks_like_ref_statement_start(trimmed: &str) -> bool {
+    strip_note_colon_ci(trimmed).is_some()
+        || strip_kw_ci(trimmed, "note").is_some()
+        || strip_kw_ci(trimmed, "mark").is_some()
+        || strip_kw_ci(trimmed, "hl").is_some()
+        || strip_kw_ci(trimmed, "highlight").is_some()
+        || strip_kw_ci(trimmed, "xref").is_some()
+        || strip_kw_ci(trimmed, "link").is_some()
+        || strip_kw_ci(trimmed, "cf").is_some()
+        || strip_kw_ci(trimmed, "read").is_some()
+        || strip_leading_arrow(trimmed).is_some()
+}
+
 pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header = DocHeader {
         title: None,
@@ -887,6 +906,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         line: usize,
         end_line: usize,
         indent: usize,
+        shorthand_bullet: bool,
         tags: Vec<String>,
         blame: Blame,
         lines: Vec<(usize, String)>,
@@ -990,28 +1010,67 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         let indent = raw_line.len() - raw_line.trim_start().len();
 
         if let Some(ref mut n) = open_note {
-            if raw_line.trim().is_empty() {
-                let mut next_indent = 0usize;
-                for later in &all_lines[idx + 1..] {
-                    if !later.trim().is_empty() {
-                        next_indent = later.len() - later.trim_start().len();
-                        break;
-                    }
+            if n.shorthand_bullet {
+                let raw_trimmed = raw_line.trim();
+                if raw_trimmed.is_empty() {
+                    flush_note(&mut open_note, &mut artifacts, &mut diags);
+                    continue;
                 }
-                if next_indent > n.indent {
-                    n.lines.push((0, String::new()));
+                if indent >= n.indent && is_shorthand_bullet_line(raw_trimmed) {
+                    n.lines.push((indent, raw_trimmed.to_string()));
+                    n.end_line = line_num;
+                    continue;
+                }
+                if indent > n.indent && !looks_like_ref_statement_start(raw_trimmed) {
+                    n.lines.push((indent, raw_trimmed.to_string()));
                     n.end_line = line_num;
                     continue;
                 }
                 flush_note(&mut open_note, &mut artifacts, &mut diags);
+            } else {
+                if raw_line.trim().is_empty() {
+                    let mut next_indent = 0usize;
+                    for later in &all_lines[idx + 1..] {
+                        if !later.trim().is_empty() {
+                            next_indent = later.len() - later.trim_start().len();
+                            break;
+                        }
+                    }
+                    if next_indent > n.indent {
+                        n.lines.push((0, String::new()));
+                        n.end_line = line_num;
+                        continue;
+                    }
+                    flush_note(&mut open_note, &mut artifacts, &mut diags);
+                    continue;
+                }
+                if indent > n.indent {
+                    n.lines.push((indent, raw_line.trim().to_string()));
+                    n.end_line = line_num;
+                    continue;
+                }
+                flush_note(&mut open_note, &mut artifacts, &mut diags);
+            }
+        }
+
+        // Shorthand bare bullet line (`- ...`) inside an `@REF` block auto-parses as a `note:` block
+        // (preserving URLs, `#fragments`, and prose verbatim before comment stripping).
+        if let Some(Block::Ref(ref anchor)) = block {
+            let raw_trimmed = raw_line.trim();
+            if is_shorthand_bullet_line(raw_trimmed) {
+                let blame = resolve_blame(&header, None, line_num, &mut diags);
+                open_note = Some(OpenNote {
+                    ref_str: anchor.clone(),
+                    line: line_num,
+                    end_line: line_num,
+                    indent,
+                    shorthand_bullet: true,
+                    tags: Vec::new(),
+                    blame,
+                    lines: vec![(indent, raw_trimmed.to_string())],
+                });
                 continue;
             }
-            if indent > n.indent {
-                n.lines.push((indent, raw_line.trim().to_string()));
-                n.end_line = line_num;
-                continue;
-            }
-            flush_note(&mut open_note, &mut artifacts, &mut diags);
         }
 
         let clean = strip_comment(raw_line).trim_end();
@@ -1281,6 +1340,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         line: line_num,
                         end_line: line_num,
                         indent,
+                        shorthand_bullet: false,
                         tags,
                         blame,
                         lines: Vec::new(),
@@ -1387,12 +1447,36 @@ pub fn format_document(source: &str) -> String {
     let mut in_note = false;
     let mut note_indent = 0usize;
     let mut note_body_base: Option<usize> = None;
+    let mut in_shorthand_bullet = false;
+    let mut shorthand_indent = 0usize;
+    let mut in_ref = false;
     let mut in_rule = false;
     let mut in_chain = false;
 
     for (i, raw) in lines.iter().enumerate() {
         let indent = raw.len() - raw.trim_start().len();
         let trimmed_raw = raw.trim();
+
+        if in_shorthand_bullet {
+            if trimmed_raw.is_empty() {
+                in_shorthand_bullet = false;
+                if out.last().is_some_and(|l| !l.is_empty()) {
+                    out.push(String::new());
+                }
+                continue;
+            }
+            if indent >= shorthand_indent && is_shorthand_bullet_line(trimmed_raw) {
+                let extra = indent.saturating_sub(shorthand_indent);
+                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
+                continue;
+            }
+            if indent > shorthand_indent && !looks_like_ref_statement_start(trimmed_raw) {
+                let extra = indent.saturating_sub(shorthand_indent);
+                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
+                continue;
+            }
+            in_shorthand_bullet = false;
+        }
 
         if in_note {
             if trimmed_raw.is_empty() {
@@ -1441,6 +1525,14 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
 
+        if in_ref && !in_rule && !in_chain && is_shorthand_bullet_line(trimmed_raw) {
+            out.push("  note:".to_string());
+            out.push(format!("    {trimmed_raw}"));
+            in_shorthand_bullet = true;
+            shorthand_indent = indent;
+            continue;
+        }
+
         let trimmed_cow = normalize_smart_quotes(trimmed_raw);
         let trimmed = trimmed_cow.as_ref();
 
@@ -1448,23 +1540,28 @@ pub fn format_document(source: &str) -> String {
             in_rule = false;
             in_chain = false;
             if strip_kw_ci(trimmed, "status").is_some() || strip_kw_ci(trimmed, "translation").is_some() {
+                in_ref = false;
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "title") {
+                in_ref = false;
                 out.push(format!("title {}", rest.trim()));
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "v11n") {
+                in_ref = false;
                 let v = rest.trim();
                 let canon_v = canonical_v11n(v).unwrap_or(v);
                 out.push(format!("v11n {canon_v}"));
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "by") {
+                in_ref = false;
                 out.push(format!("by {}", normalize_actor_prefix(rest)));
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "date") {
+                in_ref = false;
                 out.push(format!("date {}", rest.trim()));
                 continue;
             }
@@ -1475,6 +1572,7 @@ pub fn format_document(source: &str) -> String {
                 let ref_norm = normalize_ref_dashes(raw_ref);
                 let canon = parse_ref_canonical(&ref_norm).unwrap_or_else(|| ref_norm.trim().to_string());
                 out.push(format!("@{canon}"));
+                in_ref = true;
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "chain") {
@@ -1485,6 +1583,7 @@ pub fn format_document(source: &str) -> String {
                     }
                     let fm = meta.as_ref().map(format_meta).unwrap_or_default();
                     out.push(if fm.is_empty() { format!("chain {body}") } else { format!("chain {body} [{fm}]") });
+                    in_ref = false;
                     in_chain = true;
                     continue;
                 }
@@ -1497,6 +1596,7 @@ pub fn format_document(source: &str) -> String {
                     }
                     let fm = meta.as_ref().map(format_meta).unwrap_or_default();
                     out.push(if fm.is_empty() { format!("rule {body}") } else { format!("rule {body} [{fm}]") });
+                    in_ref = false;
                     in_rule = true;
                     continue;
                 }

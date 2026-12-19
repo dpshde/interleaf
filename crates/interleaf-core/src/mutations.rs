@@ -295,8 +295,271 @@ fn is_valid_iso_date(s: &str) -> bool {
 /// completed `.leaf` statement line (`mark`, `xref`, `note`, `note:`) inside an `@REF` block
 /// when the line parses cleanly and has no existing explicit or verified date.
 ///
+fn is_leap_year(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(y) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+fn parse_iso_ymd(iso: &str) -> Option<(i32, u32, u32)> {
+    let bytes = iso.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i32 = iso[0..4].parse().ok()?;
+    let m: u32 = iso[5..7].parse().ok()?;
+    let d: u32 = iso[8..10].parse().ok()?;
+    if !(1900..=2199).contains(&y) || !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn shift_iso_days(today_iso: &str, delta_days: i32) -> Option<String> {
+    let (mut y, mut m, mut d) = parse_iso_ymd(today_iso)?;
+    if delta_days < 0 {
+        for _ in 0..(-delta_days) {
+            if d > 1 {
+                d -= 1;
+            } else if m > 1 {
+                m -= 1;
+                d = days_in_month(y, m);
+            } else {
+                y -= 1;
+                m = 12;
+                d = 31;
+            }
+        }
+    } else {
+        for _ in 0..delta_days {
+            if d < days_in_month(y, m) {
+                d += 1;
+            } else if m < 12 {
+                m += 1;
+                d = 1;
+            } else {
+                y += 1;
+                m = 1;
+                d = 1;
+            }
+        }
+    }
+    if !(1900..=2199).contains(&y) {
+        return None;
+    }
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn parse_month_name(tok: &str) -> Option<u32> {
+    let clean = tok.trim().trim_end_matches('.').to_ascii_lowercase();
+    match clean.as_str() {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_day_token(tok: &str) -> Option<u32> {
+    let s = tok.trim().trim_end_matches(',');
+    let low = s.to_ascii_lowercase();
+    let digits = low
+        .strip_suffix("st")
+        .or_else(|| low.strip_suffix("nd"))
+        .or_else(|| low.strip_suffix("rd"))
+        .or_else(|| low.strip_suffix("th"))
+        .unwrap_or(&low);
+    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn format_checked_ymd(y: i32, m: u32, d: u32) -> Option<String> {
+    if !(1900..=2199).contains(&y) || !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// Resolves a strictly unambiguous human date shorthand into canonical `YYYY-MM-DD`:
+/// - `today`, `now`, `yesterday`
+/// - ISO-order dates with `/`, `.`, or unpadded `-` (`2026/12/18`, `2026.12.18`, `2026-1-5`)
+/// - Unambiguous month-name dates (`Dec 14`, `Dec 14, 2026`, `14 Dec`, `14 Dec 2026`, `December 14th`)
+/// Intentionally rejects ambiguous numeric slash dates (`04/05/2026`) and relative weekday NLP.
+pub fn resolve_natural_date(raw: &str, today_iso: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if parse_iso_ymd(s).is_some() {
+        return Some(s.to_string());
+    }
+    let (ty, _, _) = parse_iso_ymd(today_iso)?;
+    let low = s.to_ascii_lowercase();
+    if low == "today" || low == "now" {
+        return Some(today_iso.to_string());
+    }
+    if low == "yesterday" {
+        return shift_iso_days(today_iso, -1);
+    }
+
+    // ISO-order `YYYY/M/D`, `YYYY.M.D`, or unpadded `YYYY-M-D`
+    for sep in ['-', '/', '.'] {
+        let parts: Vec<&str> = s.split(sep).collect();
+        if parts.len() == 3
+            && parts[0].len() == 4
+            && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            if let (Ok(y), Ok(m), Ok(d)) = (
+                parts[0].parse::<i32>(),
+                parts[1].parse::<u32>(),
+                parts[2].parse::<u32>(),
+            ) {
+                return format_checked_ymd(y, m, d);
+            }
+        }
+    }
+
+    // Unambiguous month-name dates (`Dec 14`, `Dec 14, 2026`, `14 Dec`, `14 Dec 2026`)
+    let toks: Vec<&str> = s.split_whitespace().collect();
+    if toks.len() == 2 || toks.len() == 3 {
+        let year_opt: Option<i32> = if toks.len() == 3 {
+            let y_tok = toks[2].trim_end_matches(',');
+            if y_tok.len() == 4 && y_tok.bytes().all(|b| b.is_ascii_digit()) {
+                y_tok.parse().ok()
+            } else {
+                None
+            }
+        } else {
+            Some(ty)
+        };
+        if let Some(y) = year_opt {
+            if let (Some(m), Some(d)) = (parse_month_name(toks[0]), parse_day_token(toks[1])) {
+                return format_checked_ymd(y, m, d);
+            }
+            if let (Some(d), Some(m)) = (
+                parse_day_token(toks[0]),
+                parse_month_name(toks[1].trim_end_matches(',')),
+            ) {
+                return format_checked_ymd(y, m, d);
+            }
+        }
+    }
+
+    None
+}
+
+/// Normalizes natural date values inside a trailing `[...]` metadata bracket
+/// (`[date yesterday]`, `[date Dec 14, 2026]`, `[verified human:dylan today]`).
+fn normalize_bracket_natural_dates(bracket: &str, today_iso: &str) -> (String, bool) {
+    let trimmed = bracket.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return (bracket.to_string(), false);
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let raw_segs: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let mut out_segs: Vec<String> = Vec::with_capacity(raw_segs.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < raw_segs.len() {
+        let seg = raw_segs[i];
+        if seg.is_empty() {
+            i += 1;
+            continue;
+        }
+        let seg_low = seg.to_ascii_lowercase();
+        if let Some(after_date) = seg_low.strip_prefix("date ") {
+            let candidate = seg[seg.len() - after_date.len()..].trim();
+            // Handle comma inside month-name year: `[date Dec 14, 2026]`
+            let mut consumed_next = false;
+            if i + 1 < raw_segs.len()
+                && raw_segs[i + 1].len() == 4
+                && raw_segs[i + 1].bytes().all(|b| b.is_ascii_digit())
+            {
+                let with_year = format!("{candidate}, {}", raw_segs[i + 1]);
+                if let Some(iso) = resolve_natural_date(&with_year, today_iso) {
+                    out_segs.push(format!("date {iso}"));
+                    changed = true;
+                    consumed_next = true;
+                    i += 2;
+                }
+            }
+            if !consumed_next {
+                if let Some(iso) = resolve_natural_date(candidate, today_iso) {
+                    if iso != candidate {
+                        changed = true;
+                    }
+                    out_segs.push(format!("date {iso}"));
+                } else {
+                    out_segs.push(seg.to_string());
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if seg_low.starts_with("verified ") {
+            let parts: Vec<&str> = seg.split_whitespace().collect();
+            if parts.len() >= 3 {
+                let actor = parts[1];
+                let val = parts[2..].join(" ");
+                let mut consumed_next = false;
+                if i + 1 < raw_segs.len()
+                    && raw_segs[i + 1].len() == 4
+                    && raw_segs[i + 1].bytes().all(|b| b.is_ascii_digit())
+                {
+                    let with_year = format!("{val}, {}", raw_segs[i + 1]);
+                    if let Some(iso) = resolve_natural_date(&with_year, today_iso) {
+                        out_segs.push(format!("verified {actor} {iso}"));
+                        changed = true;
+                        consumed_next = true;
+                        i += 2;
+                    }
+                }
+                if !consumed_next {
+                    if let Some(iso) = resolve_natural_date(&val, today_iso) {
+                        if iso != val {
+                            changed = true;
+                        }
+                        out_segs.push(format!("verified {actor} {iso}"));
+                    } else {
+                        out_segs.push(seg.to_string());
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        out_segs.push(seg.to_string());
+        i += 1;
+    }
+    if !changed {
+        return (bracket.to_string(), false);
+    }
+    (format!("[{}]", out_segs.join(", ")), true)
+}
+
+/// Auto-stamps `[date YYYY-MM-DD]` onto a single newly completed `.leaf` statement line
+/// (`mark`, `xref`, `note`, or `note:`) if it does not already carry a date, and auto-converts
+/// unambiguous natural dates (`today`, `yesterday`, `Dec 14`, `2026/12/18`) inside explicit date slots.
 /// Designed to run once when a user finishes a line with Enter/newline; never alters
-/// hand-stamped dates, `read` lines, incomplete lines, comments, headers, or `rule`/`chain` blocks.
+/// hand-stamped ISO dates, incomplete lines, comments, note prose, or `rule`/`chain` blocks.
 pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> String {
     let clean_date = date.trim();
     if line_num == 0 || !is_valid_iso_date(clean_date) {
@@ -308,27 +571,6 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         return source.to_string();
     }
 
-    // Must be inside an `@REF` block (never header, `rule`, or `chain`).
-    let mut enclosing_at: Option<String> = None;
-    let mut scan = idx;
-    while scan > 0 {
-        scan -= 1;
-        let cur = &lines[scan];
-        let trimmed = cur.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if !cur.starts_with(' ') && !cur.starts_with('\t') {
-            if trimmed.starts_with('@') {
-                enclosing_at = Some(trimmed.to_string());
-            }
-            break;
-        }
-    }
-    let Some(at_header) = enclosing_at else {
-        return source.to_string();
-    };
-
     let raw_line = &lines[idx];
     let trimmed_end = raw_line.trim_end_matches(|c| c == ' ' || c == '\t');
     let indent_len = trimmed_end
@@ -337,14 +579,201 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         .count();
     let indent = &trimmed_end[..indent_len];
     let trimmed = &trimmed_end[indent_len..];
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
+    if trimmed.is_empty() || trimmed.starts_with('#') {
         return source.to_string();
     }
 
-    let is_multiline_note_header = trimmed.eq_ignore_ascii_case("note:")
-        || (trimmed.len() >= 6 && trimmed.is_char_boundary(5) && trimmed[..5].eq_ignore_ascii_case("note:") && trimmed.as_bytes()[5].is_ascii_whitespace())
-        || trimmed.to_ascii_lowercase().starts_with("note :");
+    // Header `date <val>` auto-converts unambiguous natural dates (`date today`, `date Dec 18`).
+    if indent_len == 0 && trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("date ") {
+        let rest = trimmed[5..].trim();
+        if let Some(iso) = resolve_natural_date(rest, clean_date) {
+            if iso != rest {
+                lines[idx] = format!("date {iso}");
+                return lines.join("\n");
+            }
+        }
+        return source.to_string();
+    }
+
+    // Parse full top-level `@...` lines as Bible references and auto-convert human/space-separated
+    // forms (e.g. `@HAG 1 5`, `@rom 8 1-2`, `@1 Cor 13 4`) to canonical `@BOOK.CH.V` on Enter.
+    if indent_len == 0 && trimmed.starts_with('@') {
+        let after_at = &trimmed[1..];
+        let (ref_raw, comment_suffix) = if let Some(hash_idx) = after_at.find(" #") {
+            (after_at[..hash_idx].trim(), &after_at[hash_idx..])
+        } else {
+            (after_at.trim(), "")
+        };
+        let norm = ref_raw.replace(['\u{2013}', '\u{2014}'], "-");
+        if let Some(parsed) = parse_ref(&norm) {
+            if parsed.canonical != ref_raw {
+                lines[idx] = format!("@{}{comment_suffix}", parsed.canonical);
+                return lines.join("\n");
+            }
+        }
+        return source.to_string();
+    }
+    if trimmed.starts_with('@') {
+        return source.to_string();
+    }
+
+    let is_note_hdr = |s: &str| -> bool {
+        s.eq_ignore_ascii_case("note:")
+            || (s.len() >= 6
+                && s.is_char_boundary(5)
+                && s[..5].eq_ignore_ascii_case("note:")
+                && s.as_bytes()[5].is_ascii_whitespace())
+            || s.to_ascii_lowercase().starts_with("note :")
+    };
+    let is_bullet = |s: &str| -> bool {
+        s.strip_prefix('-')
+            .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty())
+    };
+
+    // Must be inside an `@REF` block (never header, `rule`, `chain`, or inside an explicit `note:` body).
+    let mut enclosing_at: Option<String> = None;
+    let mut inside_explicit_note = false;
+    let mut scan = idx;
+    while scan > 0 {
+        scan -= 1;
+        let cur = &lines[scan];
+        let cur_trimmed = cur.trim();
+        if cur_trimmed.is_empty() || cur_trimmed.starts_with('#') {
+            continue;
+        }
+        let cur_indent = cur.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+        if cur_indent < indent_len && is_note_hdr(cur_trimmed) {
+            inside_explicit_note = true;
+            break;
+        }
+        if cur_indent == 0 {
+            if cur_trimmed.starts_with('@') {
+                enclosing_at = Some(cur_trimmed.to_string());
+                break;
+            }
+            if is_bullet(cur_trimmed) {
+                continue;
+            }
+            break;
+        }
+    }
+    if inside_explicit_note {
+        return source.to_string();
+    }
+    let Some(at_header) = enclosing_at else {
+        return source.to_string();
+    };
+
+    // Auto-convert bare `- ...` bullet lines inside an `@REF` block on Enter into canonical
+    // `  note: [date YYYY-MM-DD]\n    - ...` (or indent into an immediately preceding `note:` bullet).
+    if is_bullet(trimmed) {
+        let prev_is_note_bullet = if idx > 0 {
+            let prev = &lines[idx - 1];
+            let prev_trimmed = prev.trim();
+            let prev_indent = prev.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+            if prev_indent >= 4 && is_bullet(prev_trimmed) {
+                let mut k = idx - 1;
+                let mut found_note_hdr = false;
+                while k > 0 {
+                    k -= 1;
+                    let c = &lines[k];
+                    let ct = c.trim();
+                    if ct.is_empty() {
+                        break;
+                    }
+                    let ci = c.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+                    if ci < prev_indent {
+                        found_note_hdr = is_note_hdr(ct);
+                        break;
+                    }
+                }
+                found_note_hdr
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if prev_is_note_bullet {
+            lines[idx] = format!("    {trimmed}");
+        } else {
+            lines[idx] = format!("  note: [date {clean_date}]\n    {trimmed}");
+        }
+        return lines.join("\n");
+    }
+
+    // Handle `read <dates> [meta]` natural-date conversion (`read today`, `read yesterday`, `read Dec 14, 2026`).
     let low_start = trimmed.to_ascii_lowercase();
+    if low_start.starts_with("read ") {
+        let (body, bracket) = split_trailing_bracket(trimmed);
+        let after_read = body[5..].trim();
+        let (norm_bracket, br_changed) = normalize_bracket_natural_dates(&bracket, clean_date);
+        let mut dates_changed = false;
+        let next_dates: Option<String> = if let Some(single_iso) = resolve_natural_date(after_read, clean_date) {
+            if single_iso != after_read {
+                dates_changed = true;
+            }
+            Some(single_iso)
+        } else {
+            let raw_parts: Vec<&str> = after_read.split(',').map(str::trim).collect();
+            let mut resolved: Vec<String> = Vec::with_capacity(raw_parts.len());
+            let mut ok = !raw_parts.is_empty();
+            let mut i = 0;
+            while i < raw_parts.len() {
+                let p = raw_parts[i];
+                if p.is_empty() {
+                    ok = false;
+                    break;
+                }
+                if i + 1 < raw_parts.len()
+                    && raw_parts[i + 1].len() == 4
+                    && raw_parts[i + 1].bytes().all(|b| b.is_ascii_digit())
+                {
+                    let with_year = format!("{p}, {}", raw_parts[i + 1]);
+                    if let Some(iso) = resolve_natural_date(&with_year, clean_date) {
+                        dates_changed = true;
+                        resolved.push(iso);
+                        i += 2;
+                        continue;
+                    }
+                }
+                if let Some(iso) = resolve_natural_date(p, clean_date) {
+                    if iso != p {
+                        dates_changed = true;
+                    }
+                    resolved.push(iso);
+                    i += 1;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok { Some(resolved.join(", ")) } else { None }
+        };
+        if let Some(canon_dates) = next_dates {
+            if dates_changed || br_changed {
+                let rebuilt = if norm_bracket.is_empty() {
+                    format!("{indent}read {canon_dates}")
+                } else {
+                    format!("{indent}read {canon_dates} {norm_bracket}")
+                };
+                lines[idx] = rebuilt;
+                return lines.join("\n");
+            }
+        }
+        return source.to_string();
+    }
+
+    // Normalize any natural dates inside trailing `[date ...]` / `[verified ...]` before validating.
+    let (body_pre, bracket_pre) = split_trailing_bracket(trimmed);
+    let (norm_bracket_pre, bracket_date_changed) = normalize_bracket_natural_dates(&bracket_pre, clean_date);
+    let effective_trimmed = if bracket_date_changed {
+        format!("{body_pre} {norm_bracket_pre}")
+    } else {
+        trimmed.to_string()
+    };
+
+    let is_multiline_note_header = is_note_hdr(&effective_trimmed);
     let is_stampable_stmt = is_multiline_note_header
         || low_start.starts_with("mark ")
         || low_start.starts_with("hl ")
@@ -366,9 +795,9 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     // Validate the statement with the real parser so incomplete lines, unclosed quotes,
     // or already-dated lines are handled with 100% accuracy.
     let probe = if is_multiline_note_header {
-        format!("by human:reader\n\n{at_header}\n  {trimmed}\n    _\n")
+        format!("by human:reader\n\n{at_header}\n  {effective_trimmed}\n    _\n")
     } else {
-        format!("by human:reader\n\n{at_header}\n  {trimmed}\n")
+        format!("by human:reader\n\n{at_header}\n  {effective_trimmed}\n")
     };
     let parsed = parse_document(&probe);
     if parsed.diagnostics.iter().any(|d| d.severity == "error") || parsed.artifacts.len() != 1 {
@@ -381,10 +810,14 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         Artifact::Read { .. } => return source.to_string(),
     };
     if blame.date.is_some() || blame.verified_date.is_some() {
+        if bracket_date_changed {
+            lines[idx] = format!("{indent}{effective_trimmed}");
+            return lines.join("\n");
+        }
         return source.to_string();
     }
 
-    let (body, bracket) = split_trailing_bracket(trimmed);
+    let (body, bracket) = split_trailing_bracket(&effective_trimmed);
     let stamped = if bracket.is_empty() {
         format!("{indent}{body} [date {clean_date}]")
     } else {
@@ -931,9 +1364,11 @@ pub fn update_note_lines(
     };
 
     let mut replacement: Vec<String> = vec![format!("  note:{tag_str}{meta_str}")];
-    for l in cleaned.replace("\r\n", "\n").split('\n') {
-        let t = l.trim();
-        if t.is_empty() {
+    let normalized = next_text.replace("\r\n", "\n");
+    let body_trimmed = normalized.trim_matches('\n');
+    for l in body_trimmed.split('\n') {
+        let t = l.trim_end();
+        if t.trim().is_empty() {
             replacement.push(String::new());
         } else {
             replacement.push(format!("    {t}"));
@@ -1166,9 +1601,19 @@ pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor:
 }
 
 pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_actor: &str) -> String {
+    apply_diagnostic_fix_dated(source, code, line_num, default_actor, None)
+}
+
+pub fn apply_diagnostic_fix_dated(
+    source: &str,
+    code: &str,
+    line_num: usize,
+    default_actor: &str,
+    date: Option<&str>,
+) -> String {
     let mut lines = split_lines_owned(source);
     let idx = line_num.saturating_sub(1);
-    match code {
+    let fixed = match code {
         "E001" => format!("by {default_actor}\n{source}"),
         "E003" | "W005" => {
             if idx >= lines.len() {
@@ -1198,9 +1643,10 @@ pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_a
                 } else {
                     format!("{indent}{body} [{}]", kept.join(", "))
                 };
-                return lines.join("\n");
+                lines.join("\n")
+            } else {
+                source.to_string()
             }
-            source.to_string()
         }
         "E007" => {
             if idx < lines.len() {
@@ -1225,7 +1671,13 @@ pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_a
         }
         "W003" => format_document(source),
         _ => format_document(source),
+    };
+    if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
+        if line_num > 0 {
+            return stamp_statement_line_date(&fixed, line_num, d);
+        }
     }
+    fixed
 }
 
 // ---------------------------------------------------------------------------
@@ -1339,7 +1791,13 @@ where
         while i < lines.len() {
             let cur = &lines[i];
             if !cur.trim().is_empty() && !cur.starts_with(' ') && !cur.starts_with('\t') {
-                break;
+                let is_top_bullet = anchor_idx.is_some()
+                    && cur
+                        .strip_prefix('-')
+                        .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
+                if !is_top_bullet {
+                    break;
+                }
             }
             i += 1;
         }
@@ -2239,7 +2697,8 @@ pub fn apply_mutation_json(raw: &str) -> String {
                 .and_then(JsonVal::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(actor);
-            apply_diagnostic_fix(source, code, line_num, default_actor)
+            let date = val.get("date").and_then(JsonVal::as_str);
+            apply_diagnostic_fix_dated(source, code, line_num, default_actor, date)
         }
         "updateHumanHeaderActor" => update_human_header_actor(source, actor),
         "sanitizeAuthorSlug" => {

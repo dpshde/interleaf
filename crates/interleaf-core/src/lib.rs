@@ -30,13 +30,14 @@ pub use legend::{
     suggest_script_keywords, suggest_script_keywords_json, ScriptLegend, ScriptLegendItem,
 };
 pub use mutations::{
-    append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_mark_dated,
+    append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
+    apply_gui_mark_dated,
     apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
     apply_gui_xref_dated, apply_mutation_json, apply_rule, batch_apply_lines, chain_hops_to_json,
     chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
     passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
     split_trailing_bracket,
-    stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
+    resolve_natural_date, stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
     verify_line, ChainHop, ScopedScriptSlice, TouchEvent,
 };
 pub use parser::{
@@ -1704,5 +1705,153 @@ rule "Tag Romans 8 marks"
             back_to_bidir.contains("  xref <-> ROM.8.1-2 [rel fulfills, by ai:gemini-4-neon]"),
             "in -> bidir must upgrade cleanly in-place (got:\n{back_to_bidir})"
         );
+    }
+
+    #[test]
+    fn shorthand_bullet_lines_auto_parse_and_convert() {
+        // Unindented `- ` bullet directly under @REF (with URL & prose) parses with 0 errors and formats to `note:`
+        let raw = "by human:dylan\n\n@HAB.1\n- https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n";
+        let doc = parse_document(raw);
+        assert!(
+            doc.diagnostics.is_empty(),
+            "bare bullet under @REF must parse with 0 diagnostics (got: {:?})",
+            doc.diagnostics
+        );
+        assert_eq!(doc.artifacts.len(), 1);
+        match &doc.artifacts[0] {
+            Artifact::Note { ref_str, text, .. } => {
+                assert_eq!(ref_str, "HAB.1");
+                assert_eq!(
+                    text,
+                    "- https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!"
+                );
+            }
+            other => panic!("expected Note artifact, got {:?}", other),
+        }
+
+        let formatted = format_document(raw);
+        assert!(
+            formatted.contains("@HAB.1\n  note:\n    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n"),
+            "format_document must convert bare bullet into canonical note: block (got:\n{formatted})"
+        );
+        assert_eq!(formatted, format_document(&formatted), "format_document must be idempotent");
+        assert_eq!(
+            canonicalize_document(raw),
+            canonicalize_document(&formatted),
+            "canonicalize_document must treat bare bullet and canonical note: identically"
+        );
+
+        // Consecutive bullets + sub-bullet group into one note:, while a following statement stays separate
+        let multi = "by human:dylan\n\n@HAB.1\n- First point\n  - Subpoint\n- Second point\n  mark gold\n";
+        let multi_doc = parse_document(multi);
+        assert!(multi_doc.diagnostics.is_empty(), "got: {:?}", multi_doc.diagnostics);
+        assert_eq!(multi_doc.artifacts.len(), 2);
+        let multi_fmt = format_document(multi);
+        assert!(
+            multi_fmt.contains("@HAB.1\n  note:\n    - First point\n      - Subpoint\n    - Second point\n  mark gold\n"),
+            "multi-bullet shorthand must group bullets and preserve trailing statements (got:\n{multi_fmt})"
+        );
+
+        // Chapter-scoped extract preserves unindented bullet under @HAB.1
+        let slice = extract_scoped_script(raw, "chapter", "HAB.1");
+        assert!(slice.text.contains("https://www.thegospelcoalition.org/commentary/haggai/"));
+
+        // Pressing Enter on bare bullet auto-converts to `  note: [date ...]\n    - ...`,
+        // and pressing Enter on an immediately following bare bullet indents it into the same note: block
+        let stamped1 = stamp_statement_line_date(raw, 4, "2026-12-18");
+        assert!(
+            stamped1.contains("@HAB.1\n  note: [date 2026-12-18]\n    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!"),
+            "newline stamp must convert bare bullet to dated note: block (got:\n{stamped1})"
+        );
+        let with_second = format!("{stamped1}- Second bullet\n");
+        let stamped2 = stamp_statement_line_date(&with_second, 6, "2026-12-18");
+        assert!(
+            stamped2.contains("    - https://www.thegospelcoalition.org/commentary/haggai/ Estimates no work was done on the temple for 10-15 years!\n    - Second bullet"),
+            "consecutive bare bullet after stamped note: bullet must indent into same note: (got:\n{stamped2})"
+        );
+
+        // Full-line `@HAG 1 5` parses cleanly and auto-converts to `@HAG.1.5` on Enter and Format
+        let hag_raw = "by human:dylan\n\n@HAG 1 5\n- Consider your ways\n";
+        let hag_stamped = stamp_statement_line_date(hag_raw, 3, "2026-12-18");
+        assert!(
+            hag_stamped.contains("@HAG.1.5\n"),
+            "pressing Enter on `@HAG 1 5` must auto-convert full line to `@HAG.1.5` (got:\n{hag_stamped})"
+        );
+        let hag_fmt = format_document(hag_raw);
+        assert!(
+            hag_fmt.contains("@HAG.1.5\n  note:\n    - Consider your ways\n"),
+            "format_document must convert `@HAG 1 5` + bare bullet cleanly (got:\n{hag_fmt})"
+        );
+
+        // Diagnostic fix with date auto-stamps repaired statement lines (and never double-stamps)
+        let status_src = "by human:dylan\n\n@HAG.1.5\n  mark gold [status proposed]\n";
+        let fixed_dated = apply_diagnostic_fix_dated(status_src, "E003", 4, "human:dylan", Some("2026-12-18"));
+        assert!(
+            fixed_dated.contains("  mark gold [date 2026-12-18]\n"),
+            "apply_diagnostic_fix_dated must auto-stamp date on repaired statement (got:\n{fixed_dated})"
+        );
+        let already_dated = "by human:dylan\n\n@HAG.1.5\n  mark gold [status proposed, date 2025-01-01]\n";
+        let fixed_keep = apply_diagnostic_fix_dated(already_dated, "E003", 4, "human:dylan", Some("2026-12-18"));
+        assert!(
+            fixed_keep.contains("  mark gold [date 2025-01-01]\n") && !fixed_keep.contains("2026-12-18"),
+            "apply_diagnostic_fix_dated must preserve existing date (got:\n{fixed_keep})"
+        );
+
+        // Editing a note with update_note_lines preserves multi-bullet & nested sub-bullet indentation
+        let bullet_note_src = "by human:dylan\n\n@HAG.1.5\n  note: [date 2026-12-18]\n    Initial thought\n";
+        let edited_bullets = update_note_lines(
+            bullet_note_src,
+            4,
+            5,
+            "- First thought\n  - Sub-thought\n- Second thought",
+        );
+        assert!(
+            edited_bullets.contains("  note: [date 2026-12-18]\n    - First thought\n      - Sub-thought\n    - Second thought"),
+            "update_note_lines must preserve bullet and nested sub-bullet indentation (got:\n{edited_bullets})"
+        );
+        let parsed_bullets = parse_document(&edited_bullets);
+        assert!(parsed_bullets.diagnostics.is_empty());
+        if let Some(Artifact::Note { text, .. }) = parsed_bullets.artifacts.first() {
+            assert_eq!(text, "- First thought\n  - Sub-thought\n- Second thought");
+        } else {
+            panic!("expected Note artifact after bullet edit");
+        }
+
+        // Unambiguous natural-language date conversion on Enter (and rejection of ambiguous MM/DD)
+        assert_eq!(resolve_natural_date("today", "2026-12-18").as_deref(), Some("2026-12-18"));
+        assert_eq!(resolve_natural_date("yesterday", "2026-12-18").as_deref(), Some("2026-12-17"));
+        assert_eq!(resolve_natural_date("yesterday", "2026-01-01").as_deref(), Some("2025-12-31"));
+        assert_eq!(resolve_natural_date("Dec 14", "2026-12-18").as_deref(), Some("2026-12-14"));
+        assert_eq!(resolve_natural_date("Dec 14th, 2025", "2026-12-18").as_deref(), Some("2025-12-14"));
+        assert_eq!(resolve_natural_date("14 Dec", "2026-12-18").as_deref(), Some("2026-12-14"));
+        assert_eq!(resolve_natural_date("2026/1/5", "2026-12-18").as_deref(), Some("2026-01-05"));
+        assert_eq!(resolve_natural_date("04/05/2026", "2026-12-18"), None);
+        assert_eq!(resolve_natural_date("Feb 30", "2026-12-18"), None);
+
+        let nat_src = concat!(
+            "by human:dylan\n",
+            "date today\n\n",
+            "@HAG.1.5\n",
+            "  read yesterday [plan \"Church 2026\"]\n",
+            "  mark gold [date Dec 14]\n",
+            "  mark blue [by ai:claude, verified human:dylan today]\n",
+            "  note: [date Dec 14, 2025]\n",
+            "    I read this yesterday on Dec 14\n",
+        );
+        let n1 = stamp_statement_line_date(nat_src, 2, "2026-12-18");
+        assert!(n1.contains("date 2026-12-18\n"), "header `date today` converts (got:\n{n1})");
+        let n2 = stamp_statement_line_date(&n1, 5, "2026-12-18");
+        assert!(n2.contains("  read 2026-12-17 [plan \"Church 2026\"]\n"), "`read yesterday` converts (got:\n{n2})");
+        let n3 = stamp_statement_line_date(&n2, 6, "2026-12-18");
+        assert!(n3.contains("  mark gold [date 2026-12-14]\n"), "`[date Dec 14]` converts (got:\n{n3})");
+        let n4 = stamp_statement_line_date(&n3, 7, "2026-12-18");
+        assert!(
+            n4.contains("  mark blue [by ai:claude, verified human:dylan 2026-12-18]\n"),
+            "`verified ... today` converts (got:\n{n4})"
+        );
+        let n5 = stamp_statement_line_date(&n4, 8, "2026-12-18");
+        assert!(n5.contains("  note: [date 2025-12-14]\n"), "`note: [date Dec 14, 2025]` converts (got:\n{n5})");
+        let n6 = stamp_statement_line_date(&n5, 9, "2026-12-18");
+        assert_eq!(n6, n5, "note body prose containing 'yesterday' and 'Dec 14' must never be altered");
     }
 }

@@ -12,7 +12,7 @@ import {
 } from "../storage";
 import { humanRefLabel, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
-import { buildLineCursorMap } from "../core/multi-cursor";
+import { applyMultiIndent, applyMultiMoveLines, buildLineCursorMap } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
@@ -64,6 +64,7 @@ import {
   currentBookName,
   extractScopedScript,
   getActiveEditorText,
+  hasEmptyRefBlock,
   lineStartOffset,
   resolveChapterSliceLineMap,
   scopeDraftKey,
@@ -262,6 +263,8 @@ type ScriptCoreMsgTag =
   | "SetScriptTab"
   | "SetScriptScope"
   | "EditorInput"
+  | "EditorIndent"
+  | "EditorMoveLines"
   | "EditorCursorMoved"
   | "EditorFocusChanged"
   | "EditorBlur"
@@ -340,9 +343,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ApplyGuideFix: ($, { line, code, fixId }) => {
     const tools = getStudyTools();
     if (!tools) return $.model;
+    const todayIso = todayIsoDate();
+    const activeActor = activeHumanActor($.model);
     const doc = parseDocument($.model.source);
     const guided = tools.guideDocumentDiagnostics($.model.source, doc.diagnostics, {
       currentChapter: $.model.currentChapter,
+      todayIso,
+      activeActor,
     });
     const item = guided.find((g) => g.line === line && g.code === code);
     const fix = item?.fixes.find((f) => f.id === fixId) ?? item?.fixes[0];
@@ -355,7 +362,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       );
     }
     return commitSourceChange($, {
-      source: tools.applyGuideFix($.model.source, fix),
+      source: tools.applyGuideFix($.model.source, fix, undefined, todayIso),
       presetId: "saved",
       chapterEditorDraft: null,
     });
@@ -363,11 +370,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ApplyAllGuideFixes: ($) => {
     const tools = getStudyTools();
     if (!tools) return $.model;
+    const todayIso = todayIsoDate();
+    const activeActor = activeHumanActor($.model);
     let nextSource = $.model.source;
     for (let pass = 0; pass < 3; pass++) {
       const doc = parseDocument(nextSource);
       const guided = tools.guideDocumentDiagnostics(nextSource, doc.diagnostics, {
         currentChapter: $.model.currentChapter,
+        todayIso,
+        activeActor,
       });
       let targetGuided: readonly GuidedDiagnostic[] = guided;
       if ($.model.scriptScope !== "all") {
@@ -379,7 +390,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           targetGuided = guided.filter((g) => visibleFullLines.has(g.line));
         }
       }
-      const updated = tools.applyAllGuideFixes(nextSource, targetGuided);
+      const updated = tools.applyAllGuideFixes(nextSource, targetGuided, undefined, todayIso);
       if (updated === nextSource) break;
       nextSource = updated;
     }
@@ -644,6 +655,132 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       ...extraCmds,
     );
   },
+  EditorIndent: ($, { outdent, selStart, selEnd }) => {
+    resetRawEscape();
+    const isScoped = $.model.scriptScope !== "all";
+    const prevActive = getActiveEditorText($.model);
+    const edited = applyMultiIndent(prevActive, [{ anchor: selStart, head: selEnd }], outdent);
+    const nextCursor = edited.cursors[0] ?? { anchor: selStart, head: selEnd };
+    const nextStart = Math.min(nextCursor.anchor, nextCursor.head);
+    const nextEnd = Math.max(nextCursor.anchor, nextCursor.head);
+    const selectCmd = HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
+      start: nextStart,
+      end: nextEnd,
+    });
+    if (edited.text === prevActive) {
+      return $.evolve({ editorCursor: nextEnd, editorFocused: true }).run(selectCmd);
+    }
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const existingBase =
+      isScoped &&
+      $.model.chapterEditorDraft &&
+      $.model.chapterEditorDraft.chapter === key &&
+      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+        ? $.model.chapterEditorDraft.baseSource
+        : isScoped
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          : "";
+    const nextSource = isScoped
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, edited.text)
+      : edited.text;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    if (isScoped) {
+      return $.evolve({
+        source: nextSource,
+        presetId: "saved",
+        chapterEditorDraft: {
+          chapter: key,
+          baseSource: existingBase,
+          sourceSnapshot: nextSource,
+          text: edited.text,
+        },
+        editorCursor: nextEnd,
+        editorFocused: true,
+        editorCompleteOpen: false,
+        editorCompleteManual: false,
+        editorCompleteIndex: 0,
+        syncEditRev: nextRev,
+      }).run(...persistSourceCmds($.model, nextModel, nextRev, [selectCmd]));
+    }
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      chapterEditorDraft: null,
+      editorCursor: nextEnd,
+      editorFocused: true,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      editorCompleteIndex: 0,
+      syncEditRev: nextRev,
+    }).run(...persistSourceCmds($.model, nextModel, nextRev, [selectCmd]));
+  },
+  EditorMoveLines: ($, { direction, selStart, selEnd }) => {
+    resetRawEscape();
+    const isScoped = $.model.scriptScope !== "all";
+    const prevActive = getActiveEditorText($.model);
+    const edited = applyMultiMoveLines(prevActive, [{ anchor: selStart, head: selEnd }], direction);
+    const nextCursor = edited.cursors[0] ?? { anchor: selStart, head: selEnd };
+    const nextStart = Math.min(nextCursor.anchor, nextCursor.head);
+    const nextEnd = Math.max(nextCursor.anchor, nextCursor.head);
+    const selectCmd = HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
+      start: nextStart,
+      end: nextEnd,
+    });
+    if (edited.text === prevActive) {
+      return $.evolve({
+        editorCursor: nextEnd,
+        editorFocused: true,
+        editorCompleteOpen: false,
+        editorCompleteManual: false,
+        editorCompleteIndex: 0,
+      }).run(selectCmd);
+    }
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const existingBase =
+      isScoped &&
+      $.model.chapterEditorDraft &&
+      $.model.chapterEditorDraft.chapter === key &&
+      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+        ? $.model.chapterEditorDraft.baseSource
+        : isScoped
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          : "";
+    const nextSource = isScoped
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, edited.text)
+      : edited.text;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    if (isScoped) {
+      return $.evolve({
+        source: nextSource,
+        presetId: "saved",
+        chapterEditorDraft: {
+          chapter: key,
+          baseSource: existingBase,
+          sourceSnapshot: nextSource,
+          text: edited.text,
+        },
+        editorCursor: nextEnd,
+        editorFocused: true,
+        editorCompleteOpen: false,
+        editorCompleteManual: false,
+        editorCompleteIndex: 0,
+        syncEditRev: nextRev,
+      }).run(...persistSourceCmds($.model, nextModel, nextRev, [selectCmd]));
+    }
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      chapterEditorDraft: null,
+      editorCursor: nextEnd,
+      editorFocused: true,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      editorCompleteIndex: 0,
+      syncEditRev: nextRev,
+    }).run(...persistSourceCmds($.model, nextModel, nextRev, [selectCmd]));
+  },
   EditorCursorMoved: ($, { cursor }) =>
     cursor === $.model.editorCursor
       ? $.model
@@ -827,8 +964,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   FormatSource: ($) => {
     try {
-      const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
-      const nextSource = hasErrors ? formatDocument($.model.source) : orderDocument($.model.source, $.model.orderMode);
+      const parsed = parseDocument($.model.source);
+      const preserveLines = parsed.diagnostics.length > 0 || hasEmptyRefBlock($.model.source);
+      const nextSource = preserveLines
+        ? formatDocument($.model.source)
+        : orderDocument($.model.source, $.model.orderMode);
       const nextOpenPanel =
         $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel;
       return applyFormattedSource($, nextSource, nextOpenPanel);
@@ -844,7 +984,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
     try {
-      return applyOrderedSource($, orderDocument($.model.source, mode), mode, fromOmni);
+      const parsed = parseDocument($.model.source);
+      const preserveLines = parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
+      const nextSource = preserveLines ? $.model.source : orderDocument($.model.source, mode);
+      return applyOrderedSource($, nextSource, mode, fromOmni);
     } catch {
       return $.evolve({
         orderMode: mode,
@@ -1288,6 +1431,9 @@ function renderRawEditorBody(
                   }
                   if (key === "Enter") return Msg.MultiCursorEnter();
                   if (key === "Tab") return Msg.MultiCursorIndent({ outdent: shift });
+                  if (alt && !mod && !shift && (key === "ArrowUp" || key === "ArrowDown")) {
+                    return Msg.MultiCursorMoveLines({ direction: key === "ArrowUp" ? -1 : 1 });
+                  }
                   if (
                     key === "ArrowLeft" ||
                     key === "ArrowRight" ||
@@ -1315,6 +1461,13 @@ function renderRawEditorBody(
                   return undefined;
                 }
 
+                if (alt && !mod && !shift && (key === "ArrowUp" || key === "ArrowDown")) {
+                  return Msg.EditorMoveLines({
+                    direction: key === "ArrowUp" ? -1 : 1,
+                    selStart: s0,
+                    selEnd: s1,
+                  });
+                }
                 if (
                   (ctrl && (key === " " || key === "Spacebar") && !meta && !alt) ||
                   (alt && key === "Escape" && !meta && !ctrl)
@@ -1328,6 +1481,8 @@ function renderRawEditorBody(
                     return Msg.EditorCompleteAccept({ index: activeIsIndex });
                   }
                   if (key === "Escape") return Msg.EditorCompleteClose();
+                } else if (key === "Tab" && !mod && !alt) {
+                  return Msg.EditorIndent({ outdent: shift, selStart: s0, selEnd: s1 });
                 } else if (key === "Escape") {
                   return repeat ? undefined : Msg.RawEscape({});
                 }

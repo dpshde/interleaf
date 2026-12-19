@@ -12,6 +12,7 @@ import {
   applyMultiDelete,
   applyMultiEnter,
   applyMultiIndent,
+  applyMultiMoveLines,
   applyMultiInsert,
   copyMultiCursorText,
   cursorsForLinesAtEnd,
@@ -70,6 +71,7 @@ export type ScriptFindMcMsgTag =
   | "MultiCursorEnter"
   | "MultiCursorDelete"
   | "MultiCursorIndent"
+  | "MultiCursorMoveLines"
   | "MultiCursorMove"
   | "MultiCursorPaste"
   | "MultiCursorCopy"
@@ -459,6 +461,8 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     applyMultiEdit($, (activeText, cursors) => applyMultiDelete(activeText, cursors, direction, unit)),
   MultiCursorIndent: ($, { outdent }) =>
     applyMultiEdit($, (activeText, cursors) => applyMultiIndent(activeText, cursors, outdent)),
+  MultiCursorMoveLines: ($, { direction }) =>
+    applyMultiEdit($, (activeText, cursors) => applyMultiMoveLines(activeText, cursors, direction)),
   MultiCursorMove: ($, { key, shift, word, lineBoundary }) => {
     if ($.model.editorCursors.length <= 1) return $.model;
     const moved = moveMultiCursors(getActiveEditorText($.model), $.model.editorCursors, key, {

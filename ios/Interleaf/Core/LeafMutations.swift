@@ -195,13 +195,19 @@ enum LeafMutations {
         ])
     }
 
-    static func applyDiagnosticFix(source: String, diagnostic: Diagnostic, defaultActor: String) -> String {
+    static func applyDiagnosticFix(
+        source: String,
+        diagnostic: Diagnostic,
+        defaultActor: String,
+        date: String = todayISO()
+    ) -> String {
         InterleafFFI.applyMutation([
             "op": "applyDiagnosticFix",
             "source": source,
             "code": diagnostic.code,
             "line": diagnostic.line,
             "defaultActor": defaultActor,
+            "date": date,
         ])
     }
 
@@ -247,7 +253,17 @@ enum LeafMutations {
 
         if lower == "read" || lower.hasPrefix("read ") {
             let rest = lower == "read" ? "" : String(input.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            let date = (rest.isEmpty || rest.lowercased() == "today") ? todayISO() : rest
+            var date = rest.isEmpty ? todayISO() : rest
+            if !rest.isEmpty {
+                let probe = "by \(actor)\n\n@\(ref)\n  read \(rest)\n"
+                let probeLines = stampStatementLineDate(source: probe, lineNum: 4).components(separatedBy: "\n")
+                if probeLines.count > 3 {
+                    let line = probeLines[3].trimmingCharacters(in: .whitespaces)
+                    if line.lowercased().hasPrefix("read ") {
+                        date = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    }
+                }
+            }
             return applyGuiRead(source: source, ref: ref, date: date, actor: actor)
         }
 
