@@ -342,7 +342,7 @@ struct DocsSheetView: View {
                 ("Select a range", "Tap another verse while selecting to expand a multi-verse study range."),
                 ("Pull at top", "Pull down at the top of a chapter to prepend the previous chapter into your continuous reading stream."),
                 ("Reader / Raw FAB", "Tap the floating circle button beside the bottom pill to flip between calm Scripture and live raw .leaf."),
-                ("Saved query views", "Use the Raw scope menu to switch between Chapter, Book, All, and your saved Omnibox queries with live 2-way editing."),
+                ("Raw scope & views", "Flip between Chapter and All in 1 tap on the Raw toolbar, or open any saved Omnibox query in Raw with live 2-way editing."),
                 ("Raw Format & fixes", "Tap Format to normalize indentation and block order, or use inline syntax suggestions for 1-tap repairs."),
                 ("Engraver PNGs", "Share a passage or note as a Washi PNG that embeds the raw .leaf source inside its metadata."),
             ],

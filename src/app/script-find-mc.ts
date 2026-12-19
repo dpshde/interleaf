@@ -398,7 +398,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       ...winPatch,
       // Search full study.leaf when editable; preserve current scope on large read-only commentaries.
       ...(canEdit ? { scriptScope: "all" as const, chapterEditorDraft: null } : {}),
-      openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+      openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
       editorCompleteOpen: false,
     }).run(...cmds);
   },

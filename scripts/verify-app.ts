@@ -341,12 +341,20 @@ const backToRaw = step(controlsOverRaw, { _tag: "SetViewMode", mode: "raw" }).mo
 assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes Controls popover");
 const orderOpen = step(backToRaw, { _tag: "TogglePanel", panel: "order" }).model;
 assert(orderOpen.openPanel === "order" && orderOpen.viewMode === "raw", "TogglePanel(order) opens Raw order popover");
-const scopeOpen = step(orderOpen, { _tag: "TogglePanel", panel: "scope" }).model;
-assert(scopeOpen.openPanel === "scope" && scopeOpen.viewMode === "raw", "TogglePanel(scope) opens Raw scope popover");
-const bookScoped = step(scopeOpen, { _tag: "SetScriptScope", scope: "book" }).model;
+const directAll = step(orderOpen, { _tag: "SetScriptScope", scope: "all" }).model;
+assert(
+  directAll.scriptScope === "all" && directAll.openPanel === "none",
+  "SetScriptScope(all) switches to All in one tap and closes open order popover",
+);
+const directChapter = step(directAll, { _tag: "SetScriptScope", scope: "chapter" }).model;
+assert(
+  directChapter.scriptScope === "chapter" && directChapter.openPanel === "none",
+  "SetScriptScope(chapter) switches back to Chapter in one tap",
+);
+const bookScoped = step(directChapter, { _tag: "SetScriptScope", scope: "book" }).model;
 assert(
   bookScoped.scriptScope === "book" && bookScoped.openPanel === "none",
-  "SetScriptScope(book) sets book scope and closes scope popover",
+  "SetScriptScope(book) keeps book scope engine support intact",
 );
 const bookEdited = step(bookScoped, {
   _tag: "EditorInput",
@@ -740,7 +748,16 @@ assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTM
 
 // Exercise every slice view function headless without throwing
 const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
-const rawScopeOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "scope" }).model;
+const rawAllRenderModel = step(rawOpenModel, { _tag: "SetScriptScope", scope: "all" }).model;
+const rawSavedViewModel = {
+  ...rawOpenModel,
+  scriptScope: "view" as const,
+  savedViews: [
+    { id: "v1", name: "Grace", query: "notes where tag = #grace" },
+    { id: "v2", name: "Spirit", query: "verses where strongs = G4151" },
+  ],
+  activeViewId: "v1",
+};
 const rawOrderOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "order" }).model;
 const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
@@ -751,7 +768,8 @@ const scriptIrModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "ir" 
 const scriptSpecModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "spec" }).model;
 for (const [label, vm] of [
   ["raw-mode", rawOpenModel],
-  ["raw-scope-popover", rawScopeOpenModel],
+  ["raw-all-scope", rawAllRenderModel],
+  ["raw-saved-view", rawSavedViewModel],
   ["raw-order-popover", rawOrderOpenModel],
   ["omnibox", omniOpenModel],
   ["passage-modal", passageOpenModel],

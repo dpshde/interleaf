@@ -110,7 +110,7 @@ Interleaf never silently evaluates a typo to `false`. Unknown field names, out-o
 
 ## Saved Query Views (2-Way Raw Editor)
 
-Any valid query—structured QL, targetless shorthand (`by = ai:* and verified = none`), a bare `#tag`, or a Strong's code (`G4151`)—can be saved as a named **Saved View** from the Web or iOS Omnibox (**Save view**) and selected directly in the **Raw** editor scope menu alongside **Chapter**, **Book**, and **All**.
+Any valid query—structured QL, targetless shorthand (`by = ai:* and verified = none`), a bare `#tag`, or a Strong's code (`G4151`)—can be saved as a named **Saved View** from the Web or iOS Omnibox (**Save view**) and opened directly in the **Raw** editor (**Raw** / **Open in Raw**), while the Raw toolbar keeps a 1-tap **Chapter / All** toggle and the active view banner lets you switch between saved views or exit back to **All**.
 
 - **2-way editing:** A saved query view displays the full `@REF` (or `chain`) blocks matching the query, along with a banner showing the active query and matched block count. Edits made inside the view splice directly back into your `.leaf` file while leaving all non-matching passages untouched (`extractScopedScript` / `spliceScopedScript` in `interleaf-core`).
 - **Stored in workspace preferences, not `.leaf`:** Saved views are client-side lenses stored alongside `orderMode` and search history (`IndexedDB` / `localStorage` on Web, `UserDefaults` on iOS). Adding, renaming, or removing a saved view never mutates your `.leaf` file or creates snapshot noise.

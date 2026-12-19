@@ -1211,7 +1211,6 @@ export const App = AppDef.make({
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
       model.openPanel === "script" ||
-      model.openPanel === "scope" ||
       model.openPanel === "order"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,

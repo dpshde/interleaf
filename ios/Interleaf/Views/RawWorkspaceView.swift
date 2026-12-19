@@ -30,6 +30,7 @@ struct RawWorkspaceView: View {
     @State private var findReplaceFocusToken: Int = 0
     @State private var findBlurToken: Int = 0
     @State private var guideShowAll: Bool = false
+    @Namespace private var rawScopeNS
 
     private enum FindField: Hashable {
         case query
@@ -57,110 +58,45 @@ struct RawWorkspaceView: View {
             let bookCode = String(store.currentChapter.split(separator: ".").first ?? "")
             let bookLabel = BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
             let activeView = store.rawScope == .view ? store.activeSavedView : nil
-            let activeScopeLabel: String = {
-                switch store.rawScope {
-                case .chapter: return chapterLabel
-                case .book: return bookLabel
-                case .all: return "All"
-                case .view: return activeView?.name ?? "All"
-                }
-            }()
+            let scopeTrackFill = p.isDark ? Color(hex: 0x0D0D12) : p.hover.opacity(0.85)
+            let scopeThumbFill = p.isDark ? Color(hex: 0x262630) : p.cardBg
 
             HStack(spacing: 6) {
-                // Scope / Saved Query View Menu (Chapter, Book, All, Saved Views, + New query view)
-                Menu {
-                    Section("Scope") {
+                // 2-way Chapter / All segmented radio toggle (1 tap, fixed width, zero dropdown)
+                HStack(spacing: 2) {
+                    ForEach([RawScope.chapter, RawScope.all], id: \.self) { scope in
+                        let isSelected = store.rawScope == scope
                         Button {
-                            selectScope(.chapter)
+                            selectScope(scope)
                         } label: {
-                            if store.rawScope == .chapter {
-                                Label(chapterLabel, systemImage: "checkmark")
-                            } else {
-                                Text(chapterLabel)
-                            }
-                        }
-                        Button {
-                            selectScope(.book)
-                        } label: {
-                            if store.rawScope == .book {
-                                Label(bookLabel, systemImage: "checkmark")
-                            } else {
-                                Text(bookLabel)
-                            }
-                        }
-                        Button {
-                            selectScope(.all)
-                        } label: {
-                            if store.rawScope == .all {
-                                Label("All", systemImage: "checkmark")
-                            } else {
-                                Text("All")
-                            }
-                        }
-                    }
-
-                    if !store.savedViews.isEmpty {
-                        Section("Saved Views") {
-                            ForEach(store.savedViews) { view in
-                                Button {
-                                    selectSavedView(view)
-                                } label: {
-                                    if store.rawScope == .view && store.activeViewId == view.id {
-                                        Label(view.name, systemImage: "checkmark")
-                                    } else {
-                                        Label(view.name, systemImage: "bookmark")
+                            Text(scope == .chapter ? "Chapter" : "All")
+                                .font(InterleafFonts.ui(12.5, weight: .medium))
+                                .foregroundStyle(isSelected ? p.ink : p.inkSoft)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(scopeThumbFill)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .stroke(p.border, lineWidth: 1)
+                                            )
+                                            .matchedGeometryEffect(id: "rawScopeThumb", in: rawScopeNS)
                                     }
                                 }
-                            }
-                            if let activeView {
-                                Button(role: .destructive) {
-                                    store.deleteSavedQueryView(id: activeView.id)
-                                    syncChapterDraft(force: true)
-                                } label: {
-                                    Label("Remove \"\(activeView.name)\"", systemImage: "trash")
-                                }
-                            }
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(scope == .chapter ? "Current chapter, \(chapterLabel)" : "All notes")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-
-                    Section {
-                        Button {
-                            InterleafHaptics.tap()
-                            store.openPanel = .omnibox
-                        } label: {
-                            Label("New query view…", systemImage: "magnifyingglass")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if activeView != nil {
-                            Image(systemName: "bookmark.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                        Text(activeScopeLabel)
-                            .font(InterleafFonts.ui(12.5, weight: .medium))
-                            .foregroundStyle(p.ink)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(p.inkSoft)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(
-                        activeView != nil ? p.accentSoft : p.subtle,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(activeView != nil ? p.accent.opacity(0.35) : p.border, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
                 }
-                .layoutPriority(-1)
-                .accessibilityLabel("Script view: \(activeScopeLabel)")
+                .padding(2)
+                .frame(height: 32)
+                .background(scopeTrackFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .fixedSize(horizontal: true, vertical: false)
 
                 // Order Menu — quiet hairline button
                 Menu {
@@ -329,14 +265,60 @@ struct RawWorkspaceView: View {
                 Rectangle().fill(p.border).frame(height: 1).zIndex(10)
             } else if let activeView {
                 HStack(spacing: 8) {
-                    Image(systemName: "bookmark.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(p.accent)
-                    Text(activeView.query)
-                        .font(InterleafFonts.mono(11.5))
-                        .foregroundStyle(p.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if store.savedViews.count > 1 {
+                        Menu {
+                            ForEach(store.savedViews) { view in
+                                Button {
+                                    selectSavedView(view)
+                                } label: {
+                                    if store.activeViewId == view.id {
+                                        Label(view.name, systemImage: "checkmark")
+                                    } else {
+                                        Label(view.name, systemImage: "bookmark")
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                store.deleteSavedQueryView(id: activeView.id)
+                                syncChapterDraft(force: true)
+                            } label: {
+                                Label("Remove \"\(activeView.name)\"", systemImage: "trash")
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bookmark.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(p.accent)
+                                Text(activeView.name)
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
+                                    .foregroundStyle(p.ink)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                            Text(activeView.name)
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                        }
+                    }
+                    if activeView.name != activeView.query {
+                        Text(activeView.query)
+                            .font(InterleafFonts.mono(11.5))
+                            .foregroundStyle(p.inkSoft)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     Spacer(minLength: 4)
                     Text("\(sliceBlockCount) \(sliceBlockCount == 1 ? "block" : "blocks")")
                         .font(InterleafFonts.ui(11.5))
@@ -445,9 +427,9 @@ struct RawWorkspaceView: View {
                 }
                 switch store.rawScope {
                 case .chapter:
-                    return "No annotations in \(chapterLabel) yet — tap to type @\(store.currentChapter).1 or switch view"
+                    return "No annotations in \(chapterLabel) yet — tap to type @\(store.currentChapter).1 or switch to All"
                 case .book:
-                    return "No annotations in \(bookLabel) yet — tap to type @\(bookCode) or switch view"
+                    return "No annotations in \(bookLabel) yet — tap to type @\(bookCode) or switch to All"
                 case .view:
                     return "No annotations match \"\(activeView?.query ?? "")\" yet — switch to All or edit the query"
                 case .all:
@@ -628,7 +610,9 @@ struct RawWorkspaceView: View {
     private func selectScope(_ scope: RawScope) {
         guard store.rawScope != scope else { return }
         InterleafHaptics.select()
-        store.rawScope = scope
+        withAnimation(.easeOut(duration: 0.16)) {
+            store.rawScope = scope
+        }
         if scope != .view {
             store.activeViewId = nil
         }

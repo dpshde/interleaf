@@ -91,7 +91,7 @@ export function enterReaderFromRaw($: AppUpdate) {
     findNotice: null,
     rawFormatNotice: null,
     openPanel:
-      $.model.openPanel === "order" || $.model.openPanel === "scope"
+      $.model.openPanel === "order"
         ? ("none" as const)
         : $.model.openPanel,
     chapterPickerBook: null,

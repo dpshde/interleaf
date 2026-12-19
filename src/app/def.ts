@@ -60,7 +60,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "spaces", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
+export const Panel = Schema.Literals(["none", "spaces", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);

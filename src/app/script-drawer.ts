@@ -518,7 +518,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCursor: offset,
       editorFocused: false,
       editorCompleteOpen: false,
-      openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+      openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
     }).run(ScrollRawToLine.make({ line: targetLocalLine, smooth: true }));
   },
   StepGuideSuggestion: ($, { delta }) => {
@@ -592,6 +592,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const isPrimarySolo = isPrimarySoloRaw($.model);
     const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const effectiveScope = scope === "view" && !viewQuery ? ("all" as const) : scope;
+    if ($.model.scriptScope === effectiveScope && effectiveScope !== "view") {
+      return $.model.openPanel === "order" ? $.evolve({ openPanel: "none" as const }) : $.model;
+    }
     const jumpBottom = isPrimarySolo && $.model.orderMode === "recent";
     const activeText =
       !jumpBottom
@@ -602,7 +605,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return $.evolve({
       scriptScope: effectiveScope,
       ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
-      openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
+      openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
       rawWindowStart: 0,
       editorCursor: jumpBottom ? activeText.length : 0,
@@ -965,7 +968,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         ? formatDocument($.model.source)
         : orderDocument($.model.source, $.model.orderMode);
       const nextOpenPanel =
-        $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel;
+        $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
       return applyFormattedSource($, nextSource, nextOpenPanel, preserveLines);
     } catch {
       return $.run(
@@ -1108,19 +1111,8 @@ export function computeScriptDrawerState(
 
 export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFormat: boolean) {
   if (model.viewMode !== "raw") return null;
-  const scopeOpen = model.openPanel === "scope";
   const orderOpen = model.openPanel === "order";
   const chapterLabel = humanRefLabel(model.currentChapter);
-  const bookLabel = currentBookName(model.currentChapter);
-  const activeView = model.scriptScope === "view" ? activeSavedView(model) : null;
-  const activeScopeLabel =
-    model.scriptScope === "chapter"
-      ? chapterLabel
-      : model.scriptScope === "book"
-        ? bookLabel
-        : activeView
-          ? activeView.name
-          : "All";
 
   const uiOrderMode = model.orderMode;
   const activeSortGroup =
@@ -1138,23 +1130,33 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
       : `Already formatted — indentation & order are canonical (${fmtShortcut})`;
 
   return h.div
-    .class("raw-pill-dock", (scopeOpen || orderOpen) && "has-popover")
+    .class("raw-pill-dock", orderOpen && "has-popover")
     .attr("role", "toolbar")
     .attr("aria-label", "Raw .leaf controls")
     .children(
       h.div.class("raw-pill").children(
-        h.button
-          .class("raw-pill-trigger raw-scope-trigger", scopeOpen && "is-open", activeView && "is-view")
-          .attr("type", "button")
-          .attr("aria-haspopup", "menu")
-          .attr("aria-expanded", scopeOpen ? "true" : "false")
-          .attr("aria-label", `Script scope: ${activeScopeLabel}`)
-          .attr("title", activeView ? `Saved view: ${activeView.query}` : `Scope: ${activeScopeLabel}`)
-          .on("click", Msg.TogglePanel({ panel: "scope" }))
+        h.div
+          .class("raw-scope-seg")
+          .attr("role", "radiogroup")
+          .attr("aria-label", "Script scope")
           .children(
-            activeView ? icon(h, I.bookmarkFill, 11) : null,
-            h.span.class("raw-pill-lbl").children(activeScopeLabel),
-            icon(h, I.caret, 11),
+            ...(
+              [
+                { scope: "chapter" as const, label: "Chapter", title: `Current chapter (${chapterLabel})` },
+                { scope: "all" as const, label: "All", title: "Full .leaf file" },
+              ] as const
+            ).map((item) => {
+              const active = model.scriptScope === item.scope;
+              return h.button
+                .key(`scp:${item.scope}`)
+                .class("raw-scope-opt", active && "is-active")
+                .attr("type", "button")
+                .attr("role", "radio")
+                .attr("aria-checked", active ? "true" : "false")
+                .attr("title", item.title)
+                .on("click", Msg.SetScriptScope({ scope: item.scope }))
+                .children(item.label);
+            }),
           ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
@@ -1210,67 +1212,6 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
             h.span.class("raw-pill-lbl").children("Format"),
           ),
       ),
-      scopeOpen
-        ? h.div
-            .class("raw-sub-pill is-scope", model.savedViews.length > 0 && "has-views")
-            .attr("role", "menu")
-            .attr("aria-label", "Script scope")
-            .children(
-              h.div.class("raw-scope-row").children(
-                ...(
-                  [
-                    { scope: "chapter" as const, label: chapterLabel },
-                    { scope: "book" as const, label: bookLabel },
-                    { scope: "all" as const, label: "All" },
-                  ] as const
-                ).map((item) => {
-                  const active = model.scriptScope === item.scope;
-                  return h.button
-                    .key(`scp:${item.scope}`)
-                    .class("raw-sub-opt", active && "is-active")
-                    .attr("type", "button")
-                    .attr("role", "menuitemradio")
-                    .attr("aria-checked", active ? "true" : "false")
-                    .on("click", Msg.SetScriptScope({ scope: item.scope }))
-                    .children(h.span.class("raw-pill-lbl").children(item.label));
-                }),
-              ),
-              model.savedViews.length > 0
-                ? h.div.class("raw-views-list").children(
-                    h.div.class("raw-views-kicker").children("Saved query views"),
-                    ...model.savedViews.map((v) => {
-                      const active = model.scriptScope === "view" && model.activeViewId === v.id;
-                      return h.div.key(`sv:${v.id}`).class("raw-view-item", active && "is-active").children(
-                        h.button
-                          .class("raw-view-pick")
-                          .attr("type", "button")
-                          .attr("role", "menuitemradio")
-                          .attr("aria-checked", active ? "true" : "false")
-                          .attr("title", v.query)
-                          .on("click", Msg.OpenSavedViewInRaw({ id: v.id }))
-                          .children(
-                            icon(h, active ? I.bookmarkFill : I.bookmark, 12),
-                            h.span.class("raw-view-name").children(v.name),
-                            h.span.class("raw-view-query").children(v.query),
-                          ),
-                        h.button
-                          .class("raw-view-del")
-                          .attr("type", "button")
-                          .attr("title", `Remove saved view '${v.name}'`)
-                          .attr("aria-label", `Remove saved view ${v.name}`)
-                          .on("click", Msg.OmniDeleteSavedView({ id: v.id }))
-                          .children("×"),
-                      );
-                    }),
-                  )
-                : null,
-              h.button
-                .class("raw-view-new-btn")
-                .attr("type", "button")
-                .on("click", Msg.TogglePanel({ panel: "omni" }))
-                .children(icon(h, I.search, 11), "New query view…"),
-            )
-        : null,
       orderOpen
         ? h.div
             .class("raw-sub-pill is-order")
@@ -1304,7 +1245,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
               }),
             )
         : null,
-      !scopeOpen && !orderOpen && model.rawFormatNotice
+      !orderOpen && model.rawFormatNotice
         ? h.div
             .class("raw-format-notice")
             .attr("role", "status")
@@ -1478,7 +1419,29 @@ function renderRawEditorBody(
     showViewBanner && activeView
       ? h.div.class("raw-view-banner").children(
           icon(h, I.bookmarkFill, 12),
-          h.code.class("raw-view-banner-q").attr("title", activeView.query).children(activeView.query),
+          model.savedViews.length > 1
+            ? h.select
+                .class("raw-view-banner-select")
+                .attr("aria-label", "Switch saved query view")
+                .attr("title", activeView.query)
+                .value(activeView.id)
+                .on("change", ({ value }) => Msg.OpenSavedViewInRaw({ id: value }))
+                .children(
+                  ...model.savedViews.map((v) =>
+                    h.option
+                      .key(`svo:${v.id}`)
+                      .attr("value", v.id)
+                      .attr("selected", v.id === activeView.id ? "selected" : undefined)
+                      .children(v.name),
+                  ),
+                )
+            : h.span
+                .class("raw-view-banner-name")
+                .attr("title", activeView.name)
+                .children(activeView.name),
+          activeView.name !== activeView.query
+            ? h.code.class("raw-view-banner-q").attr("title", activeView.query).children(activeView.query)
+            : null,
           h.span.class("raw-view-banner-cnt").children(
             `${state.sliceBlockCount} ${state.sliceBlockCount === 1 ? "block" : "blocks"}`,
           ),
