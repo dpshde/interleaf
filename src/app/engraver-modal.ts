@@ -128,7 +128,7 @@ export function openEngraverStep(
     readonly passageRef?: string | null;
   },
 ): AppStep {
-  const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+  const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
   const nextChapter = params.chapter ?? $.model.currentChapter;
   const chapHasNotes = chapterHasNotes(ws, nextChapter);
   const anyNotes = ws.allNotes.length > 0;

@@ -2106,8 +2106,8 @@ by human:dylan
               "rawBytes": 119264,
               "brBytes": 31310,
               "gzBytes": 37280,
-              "path": null,
-              "sha256": null,
+              "path": "helloao/geneva.leaf",
+              "sha256": "full1",
               "books": {
                 "ROM": { "path": "helloao/geneva/ROM.leaf", "notes": 500, "xrefs": 0, "chains": 0, "rawBytes": 114000, "brBytes": 30000, "gzBytes": 35000, "sha256": "r1" },
                 "GEN": { "path": "helloao/geneva/GEN.leaf", "notes": 40, "xrefs": 0, "chains": 0, "rawBytes": 5264, "brBytes": 1310, "gzBytes": 2280, "sha256": "g1" }
@@ -2123,27 +2123,70 @@ by human:dylan
         let qpSel = try XCTUnwrap(qp.resolveSelection(bookCode: nil))
         XCTAssertEqual(qpSel.filename, "quotingpassages.leaf")
         XCTAssertEqual(qpSel.path, "helloao/quotingpassages.leaf")
+        XCTAssertTrue(qpSel.isFull)
 
         let geneva = catalog.packs[1]
         XCTAssertEqual(geneva.orderedBookCodes, ["GEN", "ROM"], "Books must follow canonical Rust BibleCanon order")
-        XCTAssertEqual(geneva.defaultBookCode(preferring: "ROM"), "ROM")
-        XCTAssertEqual(geneva.defaultBookCode(preferring: "MAT"), "ROM")
+        XCTAssertEqual(geneva.defaultBookCode(preferring: "ROM"), LeafLibraryPack.fullPackCode, "Sharded packs with a full .leaf must default to the complete full work")
+        XCTAssertEqual(geneva.fullWorkLabel, "Full work (2 books)")
+        let fullSel = try XCTUnwrap(geneva.resolveSelection(bookCode: LeafLibraryPack.fullPackCode))
+        XCTAssertEqual(fullSel.filename, "geneva.leaf")
+        XCTAssertEqual(fullSel.path, "helloao/geneva.leaf")
+        XCTAssertTrue(fullSel.isFull)
         let genSel = try XCTUnwrap(geneva.resolveSelection(bookCode: "GEN"))
         XCTAssertEqual(genSel.filename, "geneva-gen.leaf")
+        XCTAssertFalse(genSel.isFull)
 
-        // Mounting a library layer formats via Rust FFI and replaces cleanly on update
+        // Opening a library .leaf opens as a clean solo page view (personal notes off, never mutating study.leaf)
         let store = ReaderStore(corpus: BibleCorpus.shared)
         store.layers = []
+        let personalSource = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Personal reflection.\n"
+        store.source = personalSource
+        store.selectChapter("ROM.8")
         let leafText = "title \"Geneva — Romans\"\nv11n eng\nby source:geneva\n\n@ROM.8.1\n  note:\n    No condemnation.\n"
-        store.mountLibraryLayer(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
+        store.openLibraryLeaf(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
         XCTAssertEqual(store.layers.count, 1)
         XCTAssertEqual(store.layers[0].name, "geneva-rom.leaf")
         XCTAssertTrue(store.layers[0].enabled)
-        XCTAssertTrue(store.mergedDoc.artifacts.contains(where: { $0.ref == "ROM.8.1" }))
+        XCTAssertFalse(store.primaryEnabled, "Opening a library .leaf solo must turn off personal notes")
+        XCTAssertTrue(store.isViewingSoloSeparateLeaf)
+        XCTAssertEqual(store.source, personalSource, "Opening a separate .leaf must never mutate study.leaf")
+        let soloNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+            if case .note(let n) = a { return n } else { return nil }
+        }
+        XCTAssertEqual(soloNotes.count, 1)
+        XCTAssertEqual(soloNotes[0].sourceFile, "geneva-rom.leaf", "Solo commentary notes must remain read-only via sourceFile")
+        XCTAssertFalse(soloNotes.contains(where: { $0.text.contains("Personal reflection") }))
 
-        // Re-mounting same filename updates in place without duplicating
+        // Ephemeral joined overlay: toggle personal notes ON alongside Geneva
+        store.togglePrimaryOverlay()
+        XCTAssertTrue(store.primaryEnabled)
+        XCTAssertTrue(store.isViewingSeparateOrOverlay)
+        XCTAssertFalse(store.isViewingSoloSeparateLeaf)
+        let joinedNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+            if case .note(let n) = a { return n } else { return nil }
+        }
+        XCTAssertTrue(joinedNotes.contains(where: { $0.text.contains("Personal reflection") }))
+        XCTAssertTrue(joinedNotes.contains(where: { $0.text.contains("No condemnation") }))
+
+        // Opening a book-specific commentary solo while reading Romans jumps to its first chapter
+        let catenaText = "title \"Catena Aurea — Matthew\"\nv11n eng\nby source:catena\n\n@MAT.5.3\n  note:\n    Poor in spirit.\n"
+        store.openLibraryLeaf(filename: "catena-mat.leaf", label: "Catena Aurea — Matthew", source: catenaText)
+        XCTAssertFalse(store.primaryEnabled)
+        XCTAssertEqual(store.currentChapter, "MAT.5")
+        XCTAssertEqual(store.enabledLayers.map(\.name), ["catena-mat.leaf"])
+
+        // Disabling the last active layer while personal notes are off restores solo study.leaf
+        store.toggleLayer("layer:catena-mat.leaf")
+        XCTAssertTrue(store.primaryEnabled)
+        XCTAssertTrue(store.enabledLayers.isEmpty)
+
+        // Re-opening same filename updates in place without duplicating
         store.mountLibraryLayer(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
-        XCTAssertEqual(store.layers.count, 1)
+        XCTAssertEqual(store.layers.count, 2)
+        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+        XCTAssertTrue(store.primaryEnabled)
+        XCTAssertFalse(store.isViewingSeparateOrOverlay)
 
         // Deferred sheet handoff opens .library cleanly
         store.openPanel = .controls

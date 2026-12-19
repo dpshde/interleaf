@@ -18,6 +18,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { parseDocument } from "../src/core/parser";
+import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 
 export type LibraryCategory =
   | "study-notes"
@@ -312,6 +314,36 @@ function compressGzip9Deterministic(raw: Buffer): Buffer {
   return gz;
 }
 
+function extractLeafBody(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const startIdx = lines.findIndex(
+    (line) => line.startsWith("@") || line.startsWith("chain ") || line.startsWith("rule "),
+  );
+  if (startIdx < 0) return "";
+  return lines.slice(startIdx).join("\n").trim();
+}
+
+function escapeQuotedTitle(title: string): string {
+  return title.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function assembleFullPackLeaf(
+  rec: PipePackRecord,
+  orderedShards: readonly { readonly bookCode: string; readonly rawText: string }[],
+): string {
+  const licenseLine = rec.licenseUrl ? `${rec.license} (${rec.licenseUrl})` : rec.license;
+  const headerLines = [
+    `# Source: ${rec.title}`,
+    `# Upstream: ${rec.upstreamUrl}`,
+    `# License: ${licenseLine}`,
+    `title "${escapeQuotedTitle(rec.title)}"`,
+    `v11n eng`,
+    `by ${rec.by}`,
+  ];
+  const bodies = orderedShards.map((s) => extractLeafBody(s.rawText)).filter((b) => b.length > 0);
+  return `${headerLines.join("\n")}\n\n${bodies.join("\n\n")}\n`;
+}
+
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -403,6 +435,10 @@ async function main(): Promise<void> {
   }
 
   // 2. Read manifest & compress every .leaf file (Brotli-11 text LGWIN=24 + Gzip-9)
+  await initInterleafWasm();
+  const canonicalOrder = new Map<string, number>();
+  getBooksCatalog().forEach((b, idx) => canonicalOrder.set(b.code, idx));
+
   const manifestPath = path.join(leafDir, "manifest.json");
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Missing ${manifestPath}. Run without --skip-export first.`);
@@ -437,6 +473,7 @@ async function main(): Promise<void> {
     let pGz = 0;
 
     const booksMap: Record<string, CatalogBookShard> = {};
+    const shardTexts: Array<{ bookCode: string; rawText: string }> = [];
     let singlePath: string | undefined;
     let singleSha: string | undefined;
 
@@ -479,6 +516,7 @@ async function main(): Promise<void> {
         singleSha = rawSha;
       } else {
         const bookCode = path.basename(f.path, ".leaf").toUpperCase();
+        shardTexts.push({ bookCode, rawText: rawBuf.toString("utf8") });
         booksMap[bookCode] = {
           path: f.path,
           notes: f.notes,
@@ -492,19 +530,81 @@ async function main(): Promise<void> {
       }
     }
 
+    const isSingle = Boolean(singlePath);
+    let fullPath = singlePath;
+    let fullSha = singleSha;
+    let fullRawBytes = pRaw;
+    let fullBrBytes = pBr;
+    let fullGzBytes = pGz;
+
+    // For sharded packs, also assemble, Rust-verify, and compress a single complete whole-work .leaf
+    if (!isSingle && shardTexts.length > 0) {
+      shardTexts.sort(
+        (a, b) =>
+          (canonicalOrder.get(a.bookCode) ?? 999) - (canonicalOrder.get(b.bookCode) ?? 999) ||
+          a.bookCode.localeCompare(b.bookCode),
+      );
+      const fullText = assembleFullPackLeaf(rec, shardTexts);
+      const tParse = Date.now();
+      const parsed = parseDocument(fullText);
+      const parseMs = Date.now() - tParse;
+      const errCount = parsed.diagnostics.filter((d) => d.severity === "error").length;
+      if (errCount > 0) {
+        throw new Error(`Assembled full .leaf for '${spec.id}' has ${errCount} parse error(s)!`);
+      }
+
+      const relFullPath = `${spec.manifestKey}.leaf`;
+      const absFullLeaf = path.join(leafDir, relFullPath);
+      const fullRawBuf = Buffer.from(fullText, "utf8");
+      fs.mkdirSync(path.dirname(absFullLeaf), { recursive: true });
+      fs.writeFileSync(absFullLeaf, fullRawBuf);
+
+      const fullBrBuf = compressBrotli11Text(fullRawBuf);
+      const fullGzBuf = compressGzip9Deterministic(fullRawBuf);
+      const fullBrStage = path.join(stageDir, `${relFullPath}.br`);
+      const fullGzStage = path.join(stageDir, `${relFullPath}.gz`);
+      fs.mkdirSync(path.dirname(fullBrStage), { recursive: true });
+      fs.writeFileSync(fullBrStage, fullBrBuf);
+      fs.writeFileSync(fullGzStage, fullGzBuf);
+
+      uploadQueue.push({
+        key: `${relFullPath}.br`,
+        filePath: fullBrStage,
+        contentType: "text/plain; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(fullBrBuf).digest("hex"),
+      });
+      uploadQueue.push({
+        key: `${relFullPath}.gz`,
+        filePath: fullGzStage,
+        contentType: "text/plain; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(fullGzBuf).digest("hex"),
+      });
+
+      fullPath = relFullPath;
+      fullSha = crypto.createHash("sha256").update(fullRawBuf).digest("hex");
+      fullRawBytes = fullRawBuf.length;
+      fullBrBytes = fullBrBuf.length;
+      fullGzBytes = fullGzBuf.length;
+      totalFiles++;
+
+      const fullPct = ((1 - fullBrBytes / Math.max(1, fullRawBytes)) * 100).toFixed(1);
+      console.log(
+        `  [FULL] ${relFullPath.padEnd(32)} ${String(shardTexts.length).padStart(2)} books  | raw=${formatBytes(fullRawBytes).padStart(8)} -> br11=${formatBytes(fullBrBytes).padStart(8)} (-${fullPct}%) | wasmParse=${parseMs}ms`,
+      );
+    }
+
     totalNotes += pNotes;
     totalXrefs += pXrefs;
     totalChains += pChains;
-    totalRaw += pRaw;
-    totalBr += pBr;
-    totalGz += pGz;
+    totalRaw += fullRawBytes;
+    totalBr += fullBrBytes;
+    totalGz += fullGzBytes;
 
-    const pct = ((1 - pBr / Math.max(1, pRaw)) * 100).toFixed(1);
+    const pct = ((1 - fullBrBytes / Math.max(1, fullRawBytes)) * 100).toFixed(1);
     console.log(
-      `  [PACK] ${spec.id.padEnd(32)} ${String(rec.files.length).padStart(2)} file(s) | raw=${formatBytes(pRaw).padStart(8)} -> br11=${formatBytes(pBr).padStart(8)} (-${pct}%)`,
+      `  [PACK] ${spec.id.padEnd(32)} ${String(rec.files.length).padStart(2)} file(s) | raw=${formatBytes(fullRawBytes).padStart(8)} -> br11=${formatBytes(fullBrBytes).padStart(8)} (-${pct}%)`,
     );
 
-    const isSingle = Boolean(singlePath);
     catalogPacks.push({
       id: spec.id,
       category: spec.category,
@@ -520,10 +620,12 @@ async function main(): Promise<void> {
       notes: pNotes,
       xrefs: pXrefs,
       chains: pChains,
-      rawBytes: pRaw,
-      brBytes: pBr,
-      gzBytes: pGz,
-      ...(isSingle ? { path: singlePath, sha256: singleSha } : { books: booksMap }),
+      rawBytes: fullRawBytes,
+      brBytes: fullBrBytes,
+      gzBytes: fullGzBytes,
+      path: fullPath,
+      sha256: fullSha,
+      ...(isSingle ? {} : { books: booksMap }),
     });
   }
 

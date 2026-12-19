@@ -148,7 +148,16 @@ export function bookDisplayName(bookCode: string): string {
   return bookCode;
 }
 
+export const FULL_PACK_BOOK_CODE = "ALL";
+
+export function fullWorkOptionLabel(pack: LibraryPack): string {
+  if (pack.kind !== "sharded" || !pack.books) return "Full work";
+  const count = Object.keys(pack.books).length;
+  return count > 0 ? `Full work (${count} books)` : "Full work";
+}
+
 export function pickDefaultBookForPack(pack: LibraryPack, preferredBook?: string | null): string | null {
+  if (pack.kind === "sharded" && pack.path) return FULL_PACK_BOOK_CODE;
   if (!pack.books) return null;
   if (preferredBook && pack.books[preferredBook]) return preferredBook;
   for (const fallback of ["ROM", "MAT", "JHN", "GEN", "PSA", "PHM"]) {
@@ -169,8 +178,12 @@ export function resolvePackSelection(
   readonly chains: number;
   readonly rawBytes: number;
   readonly brBytes: number;
+  readonly isFull: boolean;
 } | null {
-  if (pack.kind === "single" && pack.path) {
+  const wantsFull =
+    pack.kind === "single" ||
+    (Boolean(pack.path) && (!bookCode || bookCode === FULL_PACK_BOOK_CODE));
+  if (wantsFull && pack.path) {
     return {
       path: pack.path,
       filename: `${pack.id.replace(/_/g, "-")}.leaf`,
@@ -180,9 +193,13 @@ export function resolvePackSelection(
       chains: pack.chains,
       rawBytes: pack.rawBytes,
       brBytes: pack.brBytes,
+      isFull: true,
     };
   }
-  const chosen = pickDefaultBookForPack(pack, bookCode);
+  const chosen =
+    bookCode && pack.books?.[bookCode]
+      ? bookCode
+      : pickDefaultBookForPack({ ...pack, path: undefined }, bookCode);
   if (!chosen || !pack.books?.[chosen]) return null;
   const shard = pack.books[chosen];
   return {
@@ -194,6 +211,7 @@ export function resolvePackSelection(
     chains: shard.chains,
     rawBytes: shard.rawBytes,
     brBytes: shard.brBytes,
+    isFull: false,
   };
 }
 

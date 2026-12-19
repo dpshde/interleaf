@@ -520,7 +520,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   StepGuideSuggestion: ($, { delta }) => {
     const tools = getStudyTools();
     if (!tools) return $.model;
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
     const todayIso = new Date().toISOString().slice(0, 10);
     const state = computeScriptDrawerState($.model, ws, todayIso, tools);
     const origToSliceLine =

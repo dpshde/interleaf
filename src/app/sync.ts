@@ -22,6 +22,7 @@ import {
 } from "../storage";
 import { parseRef } from "../core/bible";
 import type { CompactDiffSummary, DiffLine, StyledDiffSegment } from "../core/diff";
+import { sanitizeLayerFilename } from "../core/github-sync";
 import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
 import { parseDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
@@ -31,8 +32,11 @@ import {
   type AppCmd,
   type AppHandlerMap,
   appendCommitIfChanged,
+  findFirstChapterInDoc,
   I,
   icon,
+  initialStreamFor,
+  loadBooksForChapters,
   mapObsidianOutcome,
   type Model,
   Msg,
@@ -661,11 +665,29 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     yvError,
   }) => {
     const nextSource = source && source.trim() ? source : $.model.source;
-    const nextLayers = layers.length > 0 ? [...layers] : [...$.model.layers];
+    const rawHydratedLayers = layers.length > 0 ? [...layers] : [...$.model.layers];
+    const pendingLayerName = $.model.pendingOpenLayer
+      ? sanitizeLayerFilename($.model.pendingOpenLayer)
+      : null;
+    const matchedPendingLayer = pendingLayerName
+      ? rawHydratedLayers.find((l) => sanitizeLayerFilename(l.name) === pendingLayerName)
+      : undefined;
+    const nextLayers = matchedPendingLayer
+      ? rawHydratedLayers.map((l) => ({ ...l, enabled: l.id === matchedPendingLayer.id }))
+      : rawHydratedLayers;
+    const nextPrimaryEnabled = matchedPendingLayer ? false : $.model.primaryEnabled;
+    const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
+    const jumpChap = matchedPendingLayer
+      ? findFirstChapterInDoc(parseDocument(matchedPendingLayer.source), currentBook)
+      : null;
+    const nextVisibleChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
     const nextCommits = commits.length > $.model.commits.length ? [...commits] : [...$.model.commits];
     const obsName = obsidianFolder?.folderName ?? $.model.obsFolderName;
     const obsSyncedAt = obsidianFolder?.lastSyncedAt ?? $.model.obsLastSyncedAt;
     const cmds: AppCmd[] = [];
+    if (jumpChap) {
+      cmds.push(...loadBooksForChapters(nextVisibleChapters, $.model.translation));
+    }
     if (account) {
       cmds.push(ConnectRouteBibleAccount.make());
     }
@@ -767,7 +789,10 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
 
     const fallbackStep = $.evolve({
       source: nextSource,
+      primaryEnabled: nextPrimaryEnabled,
+      pendingOpenLayer: null,
       layers: nextLayers,
+      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextVisibleChapters } : {}),
       commits: nextCommits,
       presetId: source && source.trim() ? "saved" : $.model.presetId,
       obsFolderName: obsName,

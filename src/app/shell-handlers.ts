@@ -428,7 +428,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
 
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
   OpenShareModal: ($, { scope: optScope, query: optQuery, forceLink }) => {
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
     // If a user tries to share without any notes (and didn't explicitly pick the Read-only link tab),
     // assume they want to share a verse or passage card from the current chapter.
     if (!forceLink && ws.allNotes.length === 0) {

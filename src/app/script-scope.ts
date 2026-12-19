@@ -259,8 +259,12 @@ export function commitSourceChange(
     ? appendCommitIfChanged($.model.commits, opts.commitSummary, nextSource, nextLayers)
     : patch.commits ?? $.model.commits;
   const nextRev = $.model.syncEditRev + 1;
+  const sourceEdited = patch.source !== undefined && patch.source !== $.model.source;
   const fullPatch: Partial<Model> = {
     ...patch,
+    ...(sourceEdited && !$.model.primaryEnabled && patch.primaryEnabled === undefined
+      ? { primaryEnabled: true }
+      : {}),
     ...(opts.commitSummary ? { commits: nextCommits } : {}),
     syncEditRev: nextRev,
   };

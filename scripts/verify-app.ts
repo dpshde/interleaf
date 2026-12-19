@@ -15,7 +15,14 @@ import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
-import { splitTextWithUrls } from "../src/app/def";
+import { getDerivedWorkspace, splitTextWithUrls } from "../src/app/def";
+import {
+  FULL_PACK_BOOK_CODE,
+  fullWorkOptionLabel,
+  pickDefaultBookForPack,
+  resolvePackSelection,
+  type LibraryPack,
+} from "../src/core/leaf-library";
 import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -2363,6 +2370,231 @@ assert(
   );
   const closeLibStep = step(bkLibStep.model, { _tag: "CloseLibraryImport" });
   assert(!closeLibStep.model.libraryOpen, "CloseLibraryImport closes the library panel cleanly");
+
+  // Full .leaf selection defaults to complete full work while preserving per-book subsections
+  const sampleShardedPack: LibraryPack = {
+    id: "geneva",
+    category: "study-notes",
+    title: "Geneva Bible Notes (1599)",
+    shortTitle: "Geneva 1599",
+    author: "Geneva Reformers",
+    by: "source:geneva",
+    description: "Historic Reformation notes.",
+    license: "Public Domain",
+    licenseUrl: null,
+    upstreamUrl: "https://bible.helloao.org/api/c/geneva/complete.simple.json",
+    kind: "sharded",
+    notes: 540,
+    xrefs: 0,
+    chains: 0,
+    rawBytes: 119264,
+    brBytes: 31310,
+    gzBytes: 37280,
+    path: "helloao/geneva.leaf",
+    sha256: "full1",
+    books: {
+      GEN: { path: "helloao/geneva/GEN.leaf", notes: 40, xrefs: 0, chains: 0, rawBytes: 5264, brBytes: 1310, gzBytes: 2280, sha256: "g1" },
+      ROM: { path: "helloao/geneva/ROM.leaf", notes: 500, xrefs: 0, chains: 0, rawBytes: 114000, brBytes: 30000, gzBytes: 35000, sha256: "r1" },
+    },
+  };
+  assert(
+    pickDefaultBookForPack(sampleShardedPack, "ROM") === FULL_PACK_BOOK_CODE &&
+      fullWorkOptionLabel(sampleShardedPack) === "Full work (2 books)",
+    "Sharded library packs with full .leaf default to FULL_PACK_BOOK_CODE with book count label",
+  );
+  const fullPackSel = resolvePackSelection(sampleShardedPack, FULL_PACK_BOOK_CODE);
+  const bookPackSel = resolvePackSelection(sampleShardedPack, "ROM");
+  assert(
+    Boolean(fullPackSel && fullPackSel.isFull && fullPackSel.path === "helloao/geneva.leaf" && fullPackSel.filename === "geneva.leaf"),
+    "resolvePackSelection(ALL) resolves the complete whole-work .leaf path and filename",
+  );
+  assert(
+    Boolean(bookPackSel && !bookPackSel.isFull && bookPackSel.path === "helloao/geneva/ROM.leaf" && bookPackSel.filename === "geneva-rom.leaf"),
+    "resolvePackSelection(ROM) resolves the per-book subsection .leaf shard cleanly",
+  );
+
+  // Separate page view (solo .leaf, personal notes off) + ephemeral joined overlay
+  const personalStudySrc = [
+    'title "Personal Study"',
+    "v11n eng",
+    "by human:dylan",
+    "",
+    "@ROM.8.1",
+    "  note:",
+    "    My personal study reflection.",
+    "",
+  ].join("\n");
+  const genevaRomSrc = [
+    'title "Geneva 1599 — Romans"',
+    "v11n eng",
+    "by source:geneva",
+    "",
+    "@ROM.8.1",
+    "  note:",
+    "    Geneva note on no condemnation.",
+    "",
+  ].join("\n");
+  const catenaMatSrc = [
+    'title "Catena Aurea — Matthew"',
+    "v11n eng",
+    "by source:catena",
+    "",
+    "@MAT.5.3",
+    "  note:",
+    "    Chrysostom on the poor in spirit.",
+    "",
+  ].join("\n");
+
+  const soloBase = {
+    ...App.init({}).model,
+    source: personalStudySrc,
+    primaryEnabled: true,
+    layers: [],
+    currentChapter: "ROM.8",
+    visibleChapters: ["ROM.8", "ROM.9"],
+    viewMode: "reader" as const,
+    openPanel: "script" as const,
+    libraryOpen: true,
+  };
+  const openedSolo = step(soloBase, {
+    _tag: "LibraryPackDownloaded",
+    ok: true,
+    packId: "geneva",
+    filename: "geneva-rom.leaf",
+    label: "Geneva 1599 — Romans",
+    source: genevaRomSrc,
+    mode: "solo",
+    error: null,
+  }).model;
+  assert(
+    !openedSolo.primaryEnabled &&
+      openedSolo.openPanel === "none" &&
+      !openedSolo.libraryOpen &&
+      openedSolo.source === personalStudySrc &&
+      openedSolo.currentChapter === "ROM.8" &&
+      openedSolo.layers.length === 1 &&
+      openedSolo.layers[0].enabled,
+    "Opening a library .leaf solo hides personal notes, closes library without opening Merge, and never mutates study.leaf",
+  );
+  const soloWs = getDerivedWorkspace(
+    openedSolo.source,
+    openedSolo.layers,
+    openedSolo.translation,
+    openedSolo.primaryEnabled,
+  );
+  assert(
+    soloWs.allNotes.length === 1 &&
+      soloWs.allNotes[0].text.includes("Geneva note") &&
+      soloWs.allNotes[0].sourceFile === "geneva-rom.leaf" &&
+      !soloWs.allNotes.some((n) => n.text.includes("My personal study reflection")),
+    "Solo separate .leaf view excludes personal study.leaf notes and tags commentary artifacts with sourceFile",
+  );
+  const soloReaderJson = JSON.stringify(App.view(openedSolo, {}));
+  assert(
+    soloReaderJson.includes("leaf-view-ribbon") &&
+      soloReaderJson.includes("geneva-rom.leaf") &&
+      soloReaderJson.includes("Personal notes off") &&
+      soloReaderJson.includes("+ Overlay my notes") &&
+      !soloReaderJson.includes("migration-ribbon"),
+    "Reader shows calm leaf-view-ribbon with + Overlay my notes and suppresses migration-ribbon during solo commentary view",
+  );
+
+  // Ephemeral joined overlay (toggling personal notes ON alongside commentary)
+  const overlaidWithPersonal = step(openedSolo, { _tag: "TogglePrimaryOverlay" }).model;
+  assert(
+    overlaidWithPersonal.primaryEnabled &&
+      overlaidWithPersonal.source === personalStudySrc &&
+      overlaidWithPersonal.layers[0].enabled,
+    "TogglePrimaryOverlay joins personal notes ephemerally without mutating study.leaf",
+  );
+  const overlayWs = getDerivedWorkspace(
+    overlaidWithPersonal.source,
+    overlaidWithPersonal.layers,
+    overlaidWithPersonal.translation,
+    overlaidWithPersonal.primaryEnabled,
+  );
+  assert(
+    overlayWs.allNotes.some((n) => n.text.includes("My personal study reflection")) &&
+      overlayWs.allNotes.some((n) => n.text.includes("Geneva note")),
+    "Ephemeral overlay workspace merges personal notes and commentary notes together",
+  );
+  const overlayReaderJson = JSON.stringify(App.view(overlaidWithPersonal, {}));
+  assert(
+    overlayReaderJson.includes("Overlay") && overlayReaderJson.includes("Hide my notes"),
+    "Reader ribbon displays Overlay mode and Hide my notes when joined with personal notes",
+  );
+
+  // Opening a book-specific commentary solo while reading Romans jumps to its first chapter (MAT.5)
+  const openedMatSolo = step(overlaidWithPersonal, {
+    _tag: "LibraryPackDownloaded",
+    ok: true,
+    packId: "catena",
+    filename: "catena-mat.leaf",
+    label: "Catena Aurea — Matthew",
+    source: catenaMatSrc,
+    mode: "solo",
+    error: null,
+  }).model;
+  assert(
+    !openedMatSolo.primaryEnabled &&
+      openedMatSolo.currentChapter === "MAT.5" &&
+      openedMatSolo.layers.filter((l) => l.enabled).map((l) => l.name).join(",") === "catena-mat.leaf",
+    "Opening a book-specific commentary solo disables prior layers and jumps to its first chapter",
+  );
+
+  // Guard: disabling the last enabled layer while personal notes are off returns cleanly to study.leaf
+  const afterDisableLast = step(openedMatSolo, {
+    _tag: "ToggleLayer",
+    id: "layer:catena-mat.leaf",
+  }).model;
+  assert(
+    afterDisableLast.primaryEnabled && afterDisableLast.layers.every((l) => !l.enabled),
+    "Disabling the last active layer while personal notes are off falls back cleanly to personal study.leaf",
+  );
+
+  // Returning to solo personal notes via ViewLeafSolo(__primary__) clears overlays and hides ribbon
+  const backToPersonal = step(overlaidWithPersonal, {
+    _tag: "ViewLeafSolo",
+    id: "__primary__",
+  }).model;
+  assert(
+    backToPersonal.primaryEnabled && backToPersonal.layers.every((l) => !l.enabled),
+    "ViewLeafSolo(__primary__) returns cleanly to solo personal study.leaf",
+  );
+  const backPersonalJson = JSON.stringify(App.view(backToPersonal, {}));
+  assert(
+    !backPersonalJson.includes("leaf-view-ribbon"),
+    "Solo personal study.leaf view renders zero extra leaf-view-ribbon chrome",
+  );
+
+  // VaultHydrated with pendingOpenLayer (Landing Open in Reader handoff) boots into solo view
+  const hydratedSolo = step(
+    { ...soloBase, pendingOpenLayer: "geneva-rom.leaf" },
+    {
+      _tag: "VaultHydrated",
+      source: personalStudySrc,
+      layers: [{ id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: genevaRomSrc, enabled: true }],
+      commits: [],
+      oauthEnabled: false,
+      obsidianFolder: null,
+      account: null,
+      accountJustSignedIn: false,
+      accountError: null,
+      oauthCode: null,
+      oauthInstallationId: null,
+      oauthError: null,
+      yvOAuthEnabled: false,
+      yvCallback: null,
+      yvError: null,
+    },
+  ).model;
+  assert(
+    !hydratedSolo.primaryEnabled &&
+      hydratedSolo.pendingOpenLayer === null &&
+      hydratedSolo.layers.length === 1 &&
+      hydratedSolo.layers[0].enabled,
+    "VaultHydrated honors pendingOpenLayer from Landing handoff by opening the layer solo",
+  );
 }
 
 // Saved Query Views as 2-way editable Raw views (stored in workspace prefs, never mutating .leaf)

@@ -61,7 +61,15 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
     let sha256: String?
     let books: [String: LeafLibraryBookShard]?
 
+    static let fullPackCode = "ALL"
+
     var isSharded: Bool { kind == "sharded" }
+    var hasFullFile: Bool { path != nil }
+
+    var fullWorkLabel: String {
+        guard isSharded, let count = books?.count, count > 0 else { return "Full work" }
+        return "Full work (\(count) books)"
+    }
 
     var compactLicense: String {
         let low = license.lowercased()
@@ -85,6 +93,9 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
     }
 
     func defaultBookCode(preferring preferredBook: String?) -> String? {
+        if isSharded && path != nil {
+            return Self.fullPackCode
+        }
         guard let books else { return nil }
         if let preferred = preferredBook, books[preferred] != nil {
             return preferred
@@ -96,7 +107,8 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
     }
 
     func resolveSelection(bookCode: String?) -> LeafLibrarySelection? {
-        if !isSharded, let path {
+        let wantsFull = !isSharded || (path != nil && (bookCode == nil || bookCode == Self.fullPackCode))
+        if wantsFull, let path {
             let safeName = id.replacingOccurrences(of: "_", with: "-") + ".leaf"
             return LeafLibrarySelection(
                 path: path,
@@ -106,10 +118,17 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
                 xrefs: xrefs,
                 chains: chains,
                 rawBytes: rawBytes,
-                brBytes: brBytes
+                brBytes: brBytes,
+                isFull: true
             )
         }
-        guard let chosen = defaultBookCode(preferring: bookCode),
+        let chosen: String?
+        if let bookCode, books?[bookCode] != nil {
+            chosen = bookCode
+        } else {
+            chosen = ["ROM", "MAT", "JHN", "GEN", "PSA", "PHM"].first(where: { books?[$0] != nil }) ?? orderedBookCodes.first
+        }
+        guard let chosen,
               let shard = books?[chosen] else { return nil }
         let bookName = BibleCanon.bookByCode[chosen]?.name ?? chosen
         return LeafLibrarySelection(
@@ -120,7 +139,8 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
             xrefs: shard.xrefs,
             chains: shard.chains,
             rawBytes: shard.rawBytes,
-            brBytes: shard.brBytes
+            brBytes: shard.brBytes,
+            isFull: false
         )
     }
 }
@@ -134,6 +154,7 @@ struct LeafLibrarySelection: Equatable, Sendable {
     let chains: Int
     let rawBytes: Int
     let brBytes: Int
+    let isFull: Bool
 
     var summaryLine: String {
         var parts: [String] = []

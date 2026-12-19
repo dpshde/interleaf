@@ -31,6 +31,8 @@ import {
   formatCompactLicense,
   formatLibraryBytes,
   formatLibraryCounts,
+  FULL_PACK_BOOK_CODE,
+  fullWorkOptionLabel,
   LIBRARY_CATEGORIES,
   orderedPackBookCodes,
   pickDefaultBookForPack,
@@ -1728,9 +1730,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         const sel = resolvePackSelection(pack, chosenBook);
         if (!sel) return "";
         const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+        const fullOptionHtml = pack.path
+          ? `<option value="${FULL_PACK_BOOK_CODE}"${chosenBook === FULL_PACK_BOOK_CODE ? " selected" : ""}>${escapeHtml(fullWorkOptionLabel(pack))}</option>`
+          : "";
         const selectHtml =
           pack.kind === "sharded" && bookCodes.length > 0
-            ? `<select class="il-lib-select" aria-label="Choose Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
+            ? `<select class="il-lib-select" aria-label="Choose full work or Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
+                ${fullOptionHtml}
                 ${bookCodes
                   .map(
                     (code) =>
@@ -2223,9 +2229,19 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           .then((src) => {
             libraryBusyKey = null;
             importFilename = sel.filename;
-            importInputText = src;
+            const maxPreviewChars = 120_000;
+            const isTruncated = src.length > maxPreviewChars;
+            if (isTruncated) {
+              const cutAt = src.lastIndexOf("\n@", maxPreviewChars);
+              const excerpt = src.slice(0, cutAt > 2000 ? cutAt : maxPreviewChars).trimEnd();
+              importInputText = `${excerpt}\n`;
+            } else {
+              importInputText = src;
+            }
             exportViewMode = "leaf";
-            importFeedback = `Loaded ${sel.label} (${formatLibraryBytes(sel.brBytes)} compressed → ${formatLibraryBytes(sel.rawBytes)} plain .leaf).`;
+            importFeedback = isTruncated
+              ? `Previewing opening excerpt of ${sel.label} (${formatLibraryBytes(sel.brBytes)} br → ${formatLibraryBytes(sel.rawBytes)} full .leaf). Click .leaf to download or Open in Reader for the complete file.`
+              : `Loaded ${sel.label} (${formatLibraryBytes(sel.brBytes)} compressed → ${formatLibraryBytes(sel.rawBytes)} plain .leaf).`;
             importFeedbackKind = "info";
             importFeedbackShowWorkbench = false;
             withWasm(() => renderPortability());
@@ -2256,12 +2272,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           .then(async (src) => {
             const savedName = await saveSeparateLeafLayerToIdb(sel.filename, src);
             libraryBusyKey = null;
-            importFeedback = `Mounted ${savedName} (${sel.label}) as a separate .leaf layer.`;
+            importFeedback = `Opened ${savedName} (${sel.label}) as a separate .leaf view.`;
             importFeedbackKind = "info";
             importFeedbackShowWorkbench = true;
             renderPortability();
             renderLibraryShelf();
-            window.location.href = "/";
+            window.location.href = `/?openLayer=${encodeURIComponent(savedName)}`;
           })
           .catch((err) => {
             libraryBusyKey = null;

@@ -50,7 +50,9 @@ import {
   prevLoadedChapter,
   VERSE_BY_REF,
 } from "./demo-provider";
-import type { NoteArtifact, ReadArtifact } from "./core/parser";
+import { sanitizeLayerFilename } from "./core/github-sync";
+import { PRIMARY_LEAF_ID } from "./core/leaf-merge";
+import { parseDocument, type NoteArtifact, type ReadArtifact } from "./core/parser";
 import { isUnverifiedAi } from "./core/omnibox-clauses";
 import { getStudyTools } from "./study-tools-loader";
 import {
@@ -63,6 +65,7 @@ import {
   type AppUpdate,
   bookOpenIcon,
   type DockEdge,
+  findFirstChapterInDoc,
   getDerivedWorkspace,
   I,
   icon,
@@ -155,16 +158,43 @@ export const App = AppDef.make({
     const saved = loadSavedWorkspace();
     const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const urlRefParam = urlParams?.get("ref") ?? null;
+    const urlOpenLayerRaw = urlParams?.get("openLayer")?.trim() || null;
+    const urlOpenLayer = urlOpenLayerRaw ? sanitizeLayerFilename(urlOpenLayerRaw) : null;
+    if (urlOpenLayer && typeof window !== "undefined") {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("openLayer");
+        window.history.replaceState(null, "", `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
     const urlTarget = urlRefParam ? resolveLoadedChapterForRef(urlRefParam) : null;
     const urlTranslation = urlParams ? parseUrlTranslationParam(urlParams) : null;
-    const startChapter =
+    const startSource = saved?.source ?? initialPreset.source;
+    const rawStartLayers = saved?.layers ? [...saved.layers] : [];
+    const matchedInitLayer = urlOpenLayer
+      ? rawStartLayers.find((l) => sanitizeLayerFilename(l.name) === urlOpenLayer)
+      : undefined;
+    const startLayers = matchedInitLayer
+      ? rawStartLayers.map((l) => ({ ...l, enabled: l.id === matchedInitLayer.id }))
+      : rawStartLayers;
+    const startPrimaryEnabled = !matchedInitLayer;
+    const startPendingOpenLayer = urlOpenLayer && !matchedInitLayer ? urlOpenLayer : null;
+    const baseChapter =
       urlTarget?.chap ??
       (saved?.currentChapter && LOADED_CHAPTER_SET.has(saved.currentChapter)
         ? saved.currentChapter
         : initialPreset.chapter);
-    const startEndChapter = urlTarget?.endChap ?? startChapter;
-    const startSource = saved?.source ?? initialPreset.source;
-    const startLayers = saved?.layers ? [...saved.layers] : [];
+    const layerJumpChap =
+      matchedInitLayer && !urlTarget
+        ? findFirstChapterInDoc(
+            parseDocument(matchedInitLayer.source),
+            baseChapter.split(".")[0]?.toUpperCase() || "",
+          )
+        : null;
+    const startChapter = layerJumpChap ?? baseChapter;
+    const startEndChapter = layerJumpChap ? layerJumpChap : (urlTarget?.endChap ?? startChapter);
     const startTranslation = urlTranslation ?? saved?.translation ?? "BSB";
     const startFont = saved?.font ?? "newsreader";
     const savedEngrave = loadSavedEngraveOptions();
@@ -184,6 +214,8 @@ export const App = AppDef.make({
     const initialModel: Model = {
       presetId: saved ? "saved" : initialPreset.id,
       source: startSource,
+      primaryEnabled: startPrimaryEnabled,
+      pendingOpenLayer: startPendingOpenLayer,
       layers: startLayers,
       commits: startCommits,
       expandedCommitId: null,
@@ -706,7 +738,7 @@ export const App = AppDef.make({
 
   view: (h, model) => {
     const tools = getStudyTools();
-    const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+    const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
     const {
       doc,
       marksByVerse,
@@ -1274,10 +1306,57 @@ export const App = AppDef.make({
         : null,
 
       h.main.class("book-main").children(
-        !model.welcomeDismissed &&
-        !model.accountUserId &&
-        PRESETS.some((p) => p.id === model.presetId)
-          ? h.div.class("migration-ribbon").children(
+        (() => {
+          const activeLayers = model.layers.filter((l) => l.enabled);
+          const effectivePrimary = model.primaryEnabled || activeLayers.length === 0;
+          const showingSeparateOrOverlay = !effectivePrimary || activeLayers.length > 0;
+          if (showingSeparateOrOverlay) {
+            const isSoloSeparate = !effectivePrimary && activeLayers.length === 1;
+            const joinedParts = [
+              ...(effectivePrimary ? ["My notes"] : []),
+              ...activeLayers.map((l) => l.name),
+            ];
+            return h.div
+              .class("leaf-view-ribbon")
+              .attr("role", "status")
+              .children(
+                h.div.class("leaf-view-ribbon-info").children(
+                  h.span.class("leaf-view-ribbon-mode").children(isSoloSeparate ? "Viewing" : "Overlay"),
+                  h.span
+                    .class("leaf-view-ribbon-name")
+                    .children(isSoloSeparate ? activeLayers[0].name : joinedParts.join(" + ")),
+                  isSoloSeparate
+                    ? h.span.class("leaf-view-ribbon-sub").children("Personal notes off")
+                    : null,
+                ),
+                h.div.class("leaf-view-ribbon-actions").children(
+                  h.button
+                    .class("drop-pill", !effectivePrimary && "is-active")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      effectivePrimary
+                        ? "Turn off personal notes to view only the open .leaf"
+                        : "Ephemerally overlay your personal study.leaf alongside this view",
+                    )
+                    .on("click", Msg.TogglePrimaryOverlay())
+                    .children(effectivePrimary ? "Hide my notes" : "+ Overlay my notes"),
+                  h.button
+                    .class("drop-pill")
+                    .attr("type", "button")
+                    .attr("title", "Return to your personal study.leaf solo")
+                    .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
+                    .children("My notes"),
+                ),
+              );
+          }
+
+          if (
+            !model.welcomeDismissed &&
+            !model.accountUserId &&
+            PRESETS.some((p) => p.id === model.presetId)
+          ) {
+            return h.div.class("migration-ribbon").children(
               h.span.class("migration-ribbon-text").children(
                 "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
               ),
@@ -1304,8 +1383,10 @@ export const App = AppDef.make({
                   .on("click", Msg.DismissWelcome())
                   .children(icon(h, I.close, 13)),
               ),
-            )
-          : null,
+            );
+          }
+          return null;
+        })(),
 
         prevChap
           ? h.div

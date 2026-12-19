@@ -1991,19 +1991,20 @@ export const FetchLibraryLeaf = Command.make(
       relPath: Schema.String,
       filename: Schema.String,
       label: Schema.String,
-      autoMountLayer: Schema.optional(Schema.Boolean),
+      mode: Schema.optional(Schema.Literals(["solo", "overlay"])),
     },
   },
-  ({ packId, relPath, filename, label, autoMountLayer }) =>
+  ({ packId, relPath, filename, label, mode }) =>
     Effect.promise<{
       ok: boolean;
       packId: string;
       filename: string;
       label: string;
       source: string;
-      autoMountLayer: boolean;
+      mode: "solo" | "overlay";
       error: string | null;
     }>(async () => {
+      const openMode = mode === "overlay" ? "overlay" : "solo";
       try {
         const source = await fetchLibraryLeafSource(relPath);
         return {
@@ -2012,7 +2013,7 @@ export const FetchLibraryLeaf = Command.make(
           filename,
           label,
           source,
-          autoMountLayer: autoMountLayer !== false,
+          mode: openMode,
           error: null,
         };
       } catch (err) {
@@ -2022,7 +2023,7 @@ export const FetchLibraryLeaf = Command.make(
           filename,
           label,
           source: "",
-          autoMountLayer: autoMountLayer !== false,
+          mode: openMode,
           error: err instanceof Error ? err.message : `Could not download ${label}.`,
         };
       }

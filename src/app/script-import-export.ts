@@ -6,10 +6,13 @@ import {
   formatCompactLicense,
   formatLibraryBytes,
   formatLibraryCounts,
+  FULL_PACK_BOOK_CODE,
+  fullWorkOptionLabel,
   getCachedLibraryCatalog,
   LIBRARY_CATEGORIES,
   orderedPackBookCodes,
   pickDefaultBookForPack,
+  resolveLibraryUrl,
   resolvePackSelection,
 } from "../core/leaf-library";
 import {
@@ -40,9 +43,13 @@ import { getStudyTools } from "../study-tools-loader";
 import type { StudyTools } from "../study-tools-types";
 import {
   activeHumanActor,
+  type AppCmd,
   type AppHandlerMap,
+  findFirstChapterInDoc,
   I,
   icon,
+  initialStreamFor,
+  loadBooksForChapters,
   type Model,
   Msg,
   persistCmd,
@@ -98,6 +105,8 @@ export type ScriptImportExportMsgTag =
   | "ImportYouVersion"
   | "YouVersionOAuthFailed"
   | "YouVersionImportCompleted"
+  | "ViewLeafSolo"
+  | "TogglePrimaryOverlay"
   | "ToggleLayer"
   | "RemoveLayer"
   | "FoldLayerIntoPrimary"
@@ -290,7 +299,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     $.evolve({
       librarySelectedBooks: { ...$.model.librarySelectedBooks, [packId]: book },
     }),
-  DownloadLibraryPack: ($, { packId, relPath, filename, label, autoMountLayer }) =>
+  DownloadLibraryPack: ($, { packId, relPath, filename, label, mode }) =>
     $.evolve({
       libraryDownloadingId: packId,
       libraryError: null,
@@ -300,7 +309,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         relPath,
         filename,
         label,
-        autoMountLayer,
+        mode: mode ?? "solo",
       }).pipe(
         Command.map((res) =>
           Msg.LibraryPackDownloaded({
@@ -309,31 +318,49 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
             filename: res.filename,
             label: res.label,
             source: res.source,
-            autoMountLayer: res.autoMountLayer,
+            mode: res.mode,
             error: res.error,
           }),
         ),
       ),
     ),
-  LibraryPackDownloaded: ($, { ok, filename, label, source, autoMountLayer, error }) => {
+  LibraryPackDownloaded: ($, { ok, filename, label, source, mode, error }) => {
     if (!ok || !source.trim()) {
       return $.evolve({
         libraryDownloadingId: null,
         libraryError: error ?? `Could not download ${label}.`,
       });
     }
-    return $.evolve({
-      libraryDownloadingId: null,
-      libraryOpen: false,
-      libraryError: null,
-    }).run(
-      ImportWithWasm.make({
-        filename,
-        content: source,
-        extraDetails: [`Loaded ${label} from Interleaf Open .leaf Library (R2 Brotli-11).`],
-        autoMountLayer,
-      }).pipe(Command.map((pending) => Msg.ImportReady({ pending }))),
+    const layerName = sanitizeLayerFilename(
+      filename.endsWith(".leaf") ? filename : `${filename.replace(/\.[^.]+$/, "")}.leaf`,
     );
+    const layerId = `layer:${layerName}`;
+    // Library .leaf files from R2 are already verified canonical & idempotent during build.
+    const normalized = source.endsWith("\n") ? source : `${source}\n`;
+    const isSolo = mode === "solo";
+    const otherLayers = $.model.layers
+      .filter((l) => sanitizeLayerFilename(l.name) !== layerName)
+      .map((l) => (isSolo ? { ...l, enabled: false } : l));
+    const nextLayers = [...otherLayers, { id: layerId, name: layerName, source: normalized, enabled: true }];
+    const nextPrimaryEnabled = isSolo ? false : $.model.primaryEnabled;
+
+    const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
+    const jumpChap = isSolo ? findFirstChapterInDoc(parseDocument(normalized), currentBook) : null;
+    const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
+    const patch = {
+      layers: nextLayers,
+      primaryEnabled: nextPrimaryEnabled,
+      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...CLEAR_IMPORT_STATE,
+      openPanel: "none" as const,
+      viewMode: "reader" as const,
+      dataRev: $.model.dataRev + 1,
+    };
+    const cmds: AppCmd[] = [
+      persistCmd({ ...$.model, ...patch }),
+      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+    ];
+    return $.evolve(patch).run(...cmds);
   },
   SubmitPasteImport: ($) => {
     const raw = $.model.pasteImportDraft;
@@ -496,12 +523,55 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     );
   },
   CancelImport: ($) => $.evolve({ pendingImport: null, yvImporting: false }),
-  ToggleLayer: ($, { id }) => {
+  ViewLeafSolo: ($, { id, closePanel }) => {
+    if (id === PRIMARY_LEAF_ID) {
+      const nextLayers = $.model.layers.map((l) => (l.enabled ? { ...l, enabled: false } : l));
+      const patch = {
+        primaryEnabled: true,
+        layers: nextLayers,
+        ...(closePanel ? { openPanel: "none" as const, libraryOpen: false } : {}),
+      };
+      return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
+    }
+    const target = $.model.layers.find((l) => l.id === id);
+    if (!target) return $.model;
+    const nextLayers = $.model.layers.map((l) => ({ ...l, enabled: l.id === id }));
+    const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
+    const jumpChap = findFirstChapterInDoc(parseDocument(target.source), currentBook);
+    const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
+    const patch = {
+      primaryEnabled: false,
+      layers: nextLayers,
+      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
+    };
+    const cmds: AppCmd[] = [
+      persistCmd({ ...$.model, ...patch }),
+      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+    ];
+    return $.evolve(patch).run(...cmds);
+  },
+  TogglePrimaryOverlay: ($) => {
+    if ($.model.primaryEnabled) {
+      if (!$.model.layers.some((l) => l.enabled)) return $.model;
+      return $.evolve({ primaryEnabled: false });
+    }
+    return $.evolve({ primaryEnabled: true });
+  },
+  ToggleLayer: ($, { id, closePanel }) => {
     const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
-    return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
+    const anyLayerOn = nextLayers.some((l) => l.enabled);
+    const nextPrimaryEnabled = $.model.primaryEnabled || !anyLayerOn;
+    const patch = {
+      layers: nextLayers,
+      primaryEnabled: nextPrimaryEnabled,
+      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
+    };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
   RemoveLayer: ($, { id }) => {
     const nextLayers = $.model.layers.filter((l) => l.id !== id);
+    const nextPrimaryEnabled = $.model.primaryEnabled || !nextLayers.some((l) => l.enabled);
     const nextMerge =
       $.model.mergeConfig &&
       ($.model.mergeConfig.sourceId === id || $.model.mergeConfig.targetId === id)
@@ -511,6 +581,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         : $.model.mergeConfig;
     return commitSourceChange($, {
       layers: nextLayers,
+      primaryEnabled: nextPrimaryEnabled,
       mergeConfig: nextMerge,
       ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
     });
@@ -607,7 +678,8 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
   const catalog = getCachedLibraryCatalog();
   const currentBook = model.currentChapter.split(".")[0]?.toUpperCase() || "ROM";
   const q = model.libraryQuery.trim().toLowerCase();
-  const mountedNames = new Set(model.layers.map((l) => sanitizeLayerFilename(l.name)));
+  const layersByName = new Map(model.layers.map((l) => [sanitizeLayerFilename(l.name), l]));
+  const enabledLayerCount = model.layers.filter((l) => l.enabled).length;
 
   const filteredPacks = catalog
     ? catalog.packs.filter((p) => {
@@ -665,7 +737,11 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
               if (!sel) return null;
               const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
               const isBusy = model.libraryDownloadingId === pack.id;
-              const isMounted = mountedNames.has(sanitizeLayerFilename(sel.filename));
+              const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
+              const isViewingSolo = Boolean(
+                existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
+              );
+              const isInOverlay = Boolean(existing && existing.enabled && !isViewingSolo);
               const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
               const wireSize = formatLibraryBytes(sel.brBytes);
               return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
@@ -679,30 +755,77 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
                   pack.kind === "sharded" && bookCodes.length > 0
                     ? h.select
                         .class("library-book-select")
-                        .attr("aria-label", `Book for ${pack.shortTitle}`)
+                        .attr("aria-label", `Scope or book for ${pack.shortTitle}`)
                         .value(chosenBook ?? "")
                         .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
                         .children(
+                          pack.path
+                            ? h.option
+                                .key("bk:ALL")
+                                .attr("value", FULL_PACK_BOOK_CODE)
+                                .children(fullWorkOptionLabel(pack))
+                            : null,
                           ...bookCodes.map((code) =>
                             h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
                           ),
                         )
                     : h.span.class("library-pack-scope").children("Full work"),
-                  h.button
-                    .class("drop-pill library-mount-btn", !isMounted && "is-active")
-                    .attr("type", "button")
-                    .attr("disabled", isBusy ? "true" : undefined)
-                    .on(
-                      "click",
-                      Msg.DownloadLibraryPack({
-                        packId: pack.id,
-                        relPath: sel.path,
-                        filename: sel.filename,
-                        label: sel.label,
-                        autoMountLayer: true,
-                      }),
-                    )
-                    .children(isBusy ? "Loading…" : isMounted ? "Update layer" : "Mount layer"),
+                  h.div.class("library-pack-actions").children(
+                    h.a
+                      .class("drop-pill library-dl-btn")
+                      .attr("href", resolveLibraryUrl(sel.path, true))
+                      .attr("download", sel.filename)
+                      .attr("aria-label", `Download ${sel.filename}`)
+                      .attr(
+                        "title",
+                        `Download ${sel.filename} (${wireSize} br → ${formatLibraryBytes(sel.rawBytes)} plain .leaf)`,
+                      )
+                      .children(icon(h, I.download, 13)),
+                    h.button
+                      .class("drop-pill library-overlay-btn", isInOverlay && "is-active")
+                      .attr("type", "button")
+                      .attr("disabled", isBusy ? "true" : undefined)
+                      .attr(
+                        "title",
+                        isInOverlay
+                          ? `Remove ${sel.label} from ephemeral overlay`
+                          : `Overlay ${sel.label} alongside current view without modifying study.leaf`,
+                      )
+                      .on(
+                        "click",
+                        existing
+                          ? Msg.ToggleLayer({ id: existing.id, closePanel: !existing.enabled })
+                          : Msg.DownloadLibraryPack({
+                              packId: pack.id,
+                              relPath: sel.path,
+                              filename: sel.filename,
+                              label: sel.label,
+                              mode: "overlay",
+                            }),
+                      )
+                      .children(isInOverlay ? "Overlaid" : "Overlay"),
+                    h.button
+                      .class("drop-pill library-mount-btn", !isViewingSolo && "is-active")
+                      .attr("type", "button")
+                      .attr("disabled", isBusy ? "true" : undefined)
+                      .attr(
+                        "title",
+                        `Open ${sel.label} as its own page view (personal notes off)`,
+                      )
+                      .on(
+                        "click",
+                        existing
+                          ? Msg.ViewLeafSolo({ id: existing.id, closePanel: true })
+                          : Msg.DownloadLibraryPack({
+                              packId: pack.id,
+                              relPath: sel.path,
+                              filename: sel.filename,
+                              label: sel.label,
+                              mode: "solo",
+                            }),
+                      )
+                      .children(isBusy ? "Loading…" : isViewingSolo ? "Viewing" : "Open"),
+                  ),
                 ),
               );
             }),
@@ -938,40 +1061,70 @@ export function renderPendingImportBar(
 
 export function renderLayersBar(h: Html.H<Msg>, model: Model) {
   if (model.layers.length === 0) return null;
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+  const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
+
   return h.div.class("leaf-files-bar").children(
     h.div.class("leaf-files-head").children(
-      h.span.class("layers-label").children(`.leaf files (${model.layers.length + 1})`),
+      h.span.class("layers-label").children(`.leaf views (${model.layers.length + 1})`),
       h.button
         .class("slip-inline-btn")
         .attr("type", "button")
-        .attr("title", "Merge any .leaf file into another with custom tags, dedupe, and ordering")
+        .attr("title", "Permanently merge one .leaf file into another")
         .on("click", Msg.OpenMergeLeafPanel({}))
         .children(icon(h, I.gitMerge, 12), "Merge…"),
     ),
     h.div.class("leaf-files-list").children(
-      h.div.class("leaf-file-row is-primary").children(
-        h.span.class("leaf-file-name").children(PRIMARY_FILE_NAME),
-        h.span.class("leaf-file-badge").children("Primary"),
+      h.div.class("leaf-file-row is-primary", effectivePrimary && "is-active").children(
+        h.button
+          .class("leaf-file-toggle")
+          .attr("type", "button")
+          .attr("title", "View your personal study.leaf solo")
+          .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
+          .children(
+            h.span.class("leaf-file-name").children(PRIMARY_FILE_NAME),
+            h.span.class("leaf-file-sub").children("My notes"),
+          ),
+        h.span.class("leaf-file-actions").children(
+          isPrimarySolo
+            ? h.span.class("leaf-file-badge is-viewing").children("Viewing")
+            : h.button
+                .class("leaf-overlay-pill", effectivePrimary && "is-on")
+                .attr("type", "button")
+                .attr(
+                  "title",
+                  effectivePrimary
+                    ? "Hide personal notes from this view"
+                    : "Overlay personal notes ephemerally alongside this view",
+                )
+                .on("click", Msg.TogglePrimaryOverlay())
+                .children(effectivePrimary ? "Overlaid" : "Overlay"),
+        ),
       ),
-      ...model.layers.map((layer) =>
-        h.div.key(layer.id).class("leaf-file-row", layer.enabled && "is-active").children(
+      ...model.layers.map((layer) => {
+        const isLayerSolo = !effectivePrimary && layer.enabled && enabledLayers.length === 1;
+        return h.div.key(layer.id).class("leaf-file-row", layer.enabled && "is-active").children(
           h.button
             .class("leaf-file-toggle")
             .attr("type", "button")
-            .attr("title", layer.enabled ? "Hide this .leaf file in Reader" : "Show this .leaf file in Reader")
-            .on("click", Msg.ToggleLayer({ id: layer.id }))
-            .children(
-              h.span.class("leaf-file-dot", layer.enabled && "is-on").attr("aria-hidden", "true"),
-              h.span.class("leaf-file-name").children(layer.name),
-            ),
+            .attr("title", `View ${layer.name} solo (turns off personal notes)`)
+            .on("click", Msg.ViewLeafSolo({ id: layer.id }))
+            .children(h.span.class("leaf-file-name").children(layer.name)),
           h.span.class("leaf-file-actions").children(
-            h.button
-              .class("layer-act")
-              .attr("type", "button")
-              .attr("aria-label", `Merge ${layer.name} into another .leaf file`)
-              .attr("title", `Configure merge from ${layer.name}`)
-              .on("click", Msg.OpenMergeLeafPanel({ sourceId: layer.id, targetId: PRIMARY_LEAF_ID }))
-              .children(icon(h, I.gitMerge, 12)),
+            isLayerSolo
+              ? h.span.class("leaf-file-badge is-viewing").children("Viewing")
+              : h.button
+                  .class("leaf-overlay-pill", layer.enabled && "is-on")
+                  .attr("type", "button")
+                  .attr(
+                    "title",
+                    layer.enabled
+                      ? `Remove ${layer.name} from ephemeral overlay`
+                      : `Overlay ${layer.name} ephemerally alongside current view`,
+                  )
+                  .on("click", Msg.ToggleLayer({ id: layer.id }))
+                  .children(layer.enabled ? "Overlaid" : "Overlay"),
             h.button
               .class("layer-act")
               .attr("type", "button")
@@ -987,8 +1140,8 @@ export function renderLayersBar(h: Html.H<Msg>, model: Model) {
               .on("click", Msg.RemoveLayer({ id: layer.id }))
               .children(icon(h, I.close, 11)),
           ),
-        ),
-      ),
+        );
+      }),
     ),
   );
 }

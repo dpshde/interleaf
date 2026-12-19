@@ -6,6 +6,11 @@ struct LeafLibrarySheetView: View {
     @Bindable var store: ReaderStore
     @Environment(\.dismiss) private var dismiss
 
+    private struct LeafExportPayload: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     @State private var catalog: LeafLibraryCatalog?
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -13,6 +18,7 @@ struct LeafLibrarySheetView: View {
     @State private var searchQuery = ""
     @State private var selectedBookByPack: [String: String] = [:]
     @State private var downloadingPackId: String?
+    @State private var exportPayload: LeafExportPayload?
 
     private var currentBookCode: String {
         store.currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? "ROM"
@@ -150,6 +156,13 @@ struct LeafLibrarySheetView: View {
         .task {
             await loadCatalog(force: false)
         }
+        .sheet(item: $exportPayload) { payload in
+            ActivityShareSheet(items: [payload.url]) {
+                try? FileManager.default.removeItem(at: payload.url)
+                exportPayload = nil
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     @ViewBuilder
@@ -159,7 +172,9 @@ struct LeafLibrarySheetView: View {
             : nil
         if let sel = pack.resolveSelection(bookCode: chosenBook) {
             let isBusy = downloadingPackId == pack.id
-            let isMounted = store.layers.contains(where: { $0.name == sel.filename })
+            let existing = store.layers.first(where: { $0.name == sel.filename })
+            let isViewingSolo = existing != nil && !store.isPrimaryEffectivelyEnabled && existing!.enabled && store.enabledLayers.count == 1
+            let isInOverlay = existing != nil && existing!.enabled && !isViewingSolo
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -185,7 +200,26 @@ struct LeafLibrarySheetView: View {
                 HStack(spacing: 8) {
                     if pack.isSharded {
                         let codes = pack.orderedBookCodes
+                        let selectedLabel: String = {
+                            if chosenBook == LeafLibraryPack.fullPackCode || chosenBook == nil {
+                                return pack.fullWorkLabel
+                            }
+                            return chosenBook.flatMap { BibleCanon.bookByCode[$0]?.name } ?? (chosenBook ?? "Book")
+                        }()
                         Menu {
+                            if pack.hasFullFile {
+                                Button {
+                                    InterleafHaptics.tap()
+                                    selectedBookByPack[pack.id] = LeafLibraryPack.fullPackCode
+                                } label: {
+                                    if chosenBook == LeafLibraryPack.fullPackCode {
+                                        Label(pack.fullWorkLabel, systemImage: "checkmark")
+                                    } else {
+                                        Text(pack.fullWorkLabel)
+                                    }
+                                }
+                                Divider()
+                            }
                             ForEach(codes, id: \.self) { code in
                                 Button {
                                     InterleafHaptics.tap()
@@ -201,7 +235,7 @@ struct LeafLibrarySheetView: View {
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                Text(chosenBook.flatMap { BibleCanon.bookByCode[$0]?.name } ?? (chosenBook ?? "Book"))
+                                Text(selectedLabel)
                                     .font(InterleafFonts.ui(12.5, weight: .semibold))
                                     .lineLimit(1)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -224,39 +258,68 @@ struct LeafLibrarySheetView: View {
 
                     Button {
                         InterleafHaptics.tap()
-                        Task { await downloadAndImport(pack: pack, selection: sel, mergeReview: true) }
+                        Task { await downloadAndExportFile(pack: pack, selection: sel) }
                     } label: {
-                        Text("Review")
-                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(p.inkSoft)
+                            .frame(width: 34, height: 34)
+                            .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .accessibilityLabel("Download or share \(sel.filename)")
+
+                    Button {
+                        InterleafHaptics.tap()
+                        if let existing {
+                            let turningOn = !existing.enabled
+                            store.toggleLayer(existing.id)
+                            if turningOn { dismiss() }
+                        } else {
+                            Task { await downloadAndOpen(pack: pack, selection: sel, overlay: true) }
+                        }
+                    } label: {
+                        Text(isInOverlay ? "Overlaid" : "Overlay")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(isInOverlay ? p.accentInk : p.inkSoft)
                             .padding(.horizontal, 10)
                             .frame(height: 34)
-                            .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(
+                                isInOverlay ? p.accentSoft : p.subtle,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isInOverlay ? p.accent : Color.clear, lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
 
                     Button {
                         InterleafHaptics.tap()
-                        Task { await downloadAndImport(pack: pack, selection: sel, mergeReview: false) }
+                        if let existing {
+                            store.viewLeafSolo(id: existing.id)
+                            dismiss()
+                        } else {
+                            Task { await downloadAndOpen(pack: pack, selection: sel, overlay: false) }
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             if isBusy {
                                 ProgressView()
                                     .controlSize(.mini)
-                                    .tint(isMounted ? p.ink : p.bg)
-                            } else {
-                                Image(systemName: isMounted ? "arrow.clockwise" : "arrow.down.circle")
-                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .tint(isViewingSolo ? p.ink : p.bg)
                             }
-                            Text(isBusy ? "Loading…" : isMounted ? "Update" : "Mount")
+                            Text(isBusy ? "Loading…" : isViewingSolo ? "Viewing" : "Open")
                                 .font(InterleafFonts.ui(12.5, weight: .semibold))
                         }
-                        .foregroundStyle(isMounted ? p.ink : p.bg)
+                        .foregroundStyle(isViewingSolo ? p.ink : p.bg)
                         .padding(.horizontal, 12)
-                        .frame(minWidth: 88, minHeight: 34, maxHeight: 34)
+                        .frame(minWidth: 68, minHeight: 34, maxHeight: 34)
                         .background(
-                            isMounted ? p.subtle : p.accent,
+                            isViewingSolo ? p.subtle : p.accent,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                     }
@@ -284,19 +347,33 @@ struct LeafLibrarySheetView: View {
         isLoading = false
     }
 
-    private func downloadAndImport(pack: LeafLibraryPack, selection: LeafLibrarySelection, mergeReview: Bool) async {
+    private func downloadAndOpen(pack: LeafLibraryPack, selection: LeafLibrarySelection, overlay: Bool) async {
         downloadingPackId = pack.id
         errorMessage = nil
         do {
             let source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
-            if mergeReview {
-                store.prepareImport(content: source, filename: selection.filename)
-                store.pendingSheetAction = .openControls(tab: .files)
-                dismiss()
+            store.openLibraryLeaf(filename: selection.filename, label: selection.label, source: source, overlay: overlay)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+            InterleafHaptics.warning()
+        }
+        downloadingPackId = nil
+    }
+
+    private func downloadAndExportFile(pack: LeafLibraryPack, selection: LeafLibrarySelection) async {
+        downloadingPackId = pack.id
+        errorMessage = nil
+        do {
+            let source: String
+            if let cached = store.layers.first(where: { $0.name == selection.filename }) {
+                source = cached.source
             } else {
-                store.mountLibraryLayer(filename: selection.filename, label: selection.label, source: source)
-                dismiss()
+                source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
             }
+            let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(selection.filename)
+            try source.write(to: tmpURL, atomically: true, encoding: .utf8)
+            exportPayload = LeafExportPayload(url: tmpURL)
         } catch {
             errorMessage = error.localizedDescription
             InterleafHaptics.warning()

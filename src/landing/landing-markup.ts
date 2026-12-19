@@ -756,7 +756,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               <div>
                 <h3 class="il-lib-title">Open .leaf library</h3>
                 <p class="il-lib-sub">
-                  Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—preview, download, or mount as a separate .leaf layer.
+                  Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—open as a separate view, download, or overlay with your notes.
                 </p>
               </div>
               <div class="il-port-tabs il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs></div>

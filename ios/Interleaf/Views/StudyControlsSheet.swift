@@ -1287,9 +1287,13 @@ struct StudyControlsSheet: View {
 
     @ViewBuilder
     private func layersBar(palette p: ThemePalette) -> some View {
+        let enabled = store.enabledLayers
+        let effectivePrimary = store.isPrimaryEffectivelyEnabled
+        let isPrimarySolo = effectivePrimary && enabled.isEmpty
+
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(".LEAF FILES (\(store.layers.count + 1))")
+                Text(".LEAF VIEWS (\(store.layers.count + 1))")
                     .font(InterleafFonts.ui(10.5, weight: .semibold))
                     .tracking(0.5)
                     .foregroundStyle(p.inkFaint)
@@ -1305,43 +1309,128 @@ struct StudyControlsSheet: View {
                 .buttonStyle(.plain)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(store.layers) { layer in
-                        HStack(spacing: 5) {
-                            Button(layer.name) { store.toggleLayer(layer.id) }
-                                .font(InterleafFonts.mono(11.5, weight: .medium))
-                                .foregroundStyle(layer.enabled ? p.ink : p.inkFaint)
-                                .buttonStyle(.plain)
-                            Button {
-                                InterleafHaptics.tap()
-                                mergeSheetConfig = store.defaultMergeConfig(sourceId: layer.id, targetId: ReaderStore.primaryLeafID)
-                            } label: {
-                                Image(systemName: "arrow.triangle.merge")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(p.inkSoft)
+            VStack(spacing: 5) {
+                // Personal study.leaf row
+                HStack(spacing: 8) {
+                    Button {
+                        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(ReaderStore.primaryFileName)
+                                .font(InterleafFonts.mono(12, weight: effectivePrimary ? .semibold : .medium))
+                                .foregroundStyle(effectivePrimary ? p.ink : p.inkSoft)
+                                .lineLimit(1)
+                            Text("My notes")
+                                .font(InterleafFonts.ui(11))
+                                .foregroundStyle(p.inkFaint)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isPrimarySolo {
+                        Text("VIEWING")
+                            .font(InterleafFonts.mono(10, weight: .semibold))
+                            .foregroundStyle(p.accentInk)
+                            .padding(.horizontal, 6)
+                    } else {
+                        Button {
+                            store.togglePrimaryOverlay()
+                        } label: {
+                            Text(effectivePrimary ? "Overlaid" : "Overlay")
+                                .font(InterleafFonts.ui(11, weight: .semibold))
+                                .foregroundStyle(effectivePrimary ? p.accentInk : p.inkSoft)
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(
+                                    effectivePrimary ? p.accentSoft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(effectivePrimary ? p.accent : p.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(p.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(effectivePrimary ? p.borderStrong : p.border, lineWidth: 1)
+                )
+
+                // Separate loaded .leaf files
+                ForEach(store.layers) { layer in
+                    let isLayerSolo = !effectivePrimary && layer.enabled && enabled.count == 1
+                    HStack(spacing: 8) {
+                        Button {
+                            store.viewLeafSolo(id: layer.id)
+                        } label: {
+                            HStack {
+                                Text(layer.name)
+                                    .font(InterleafFonts.mono(12, weight: layer.enabled ? .semibold : .medium))
+                                    .foregroundStyle(layer.enabled ? p.ink : p.inkSoft)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.plain)
-                            Button { store.removeLayer(layer.id) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(p.inkFaint)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isLayerSolo {
+                            Text("VIEWING")
+                                .font(InterleafFonts.mono(10, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                                .padding(.horizontal, 6)
+                        } else {
+                            Button {
+                                store.toggleLayer(layer.id)
+                            } label: {
+                                Text(layer.enabled ? "Overlaid" : "Overlay")
+                                    .font(InterleafFonts.ui(11, weight: .semibold))
+                                    .foregroundStyle(layer.enabled ? p.accentInk : p.inkSoft)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 24)
+                                    .background(
+                                        layer.enabled ? p.accentSoft : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .stroke(layer.enabled ? p.accent : p.borderStrong, lineWidth: 1)
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(layer.enabled ? p.bg : p.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(layer.enabled ? p.borderStrong : p.border, lineWidth: 1)
-                        )
+
+                        Button {
+                            store.removeLayer(layer.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(layer.name)")
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(p.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(layer.enabled ? p.borderStrong : p.border, lineWidth: 1)
+                    )
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .background(p.subtle)
     }
 

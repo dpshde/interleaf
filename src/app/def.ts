@@ -11,7 +11,7 @@ import {
   SendAccountEdit,
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
-import { hasSemanticLeafChanges, resolveCommitMessage } from "../core/workspace";
+import { hasSemanticLeafChanges, mergeDocuments, resolveCommitMessage } from "../core/workspace";
 import {
   buildVerseRange,
   expandRefToVerses,
@@ -217,7 +217,11 @@ export type EngraveSlideView = typeof EngraveSlideView.Type;
 export const Model = Schema.Struct({
   presetId: Schema.String,
   source: Schema.String,
-  // Optional read-only overlay layers (empty by default so single-file + tags stays zero-clutter)
+  // Whether personal study.leaf is visible in the current Reader page view (false when viewing a commentary solo)
+  primaryEnabled: Schema.Boolean,
+  // Optional separate .leaf filename requested via URL (?openLayer=...) awaiting IndexedDB vault hydration
+  pendingOpenLayer: Schema.NullOr(Schema.String),
+  // Separate .leaf files (viewable solo or ephemerally overlaid without mutating study.leaf)
   layers: Schema.Array(OverlayLayer),
   commits: Schema.Array(StudyCommit),
   expandedCommitId: Schema.NullOr(Schema.String),
@@ -784,7 +788,7 @@ export const Msg = UiSchema.TaggedEnum({
     relPath: Schema.String,
     filename: Schema.String,
     label: Schema.String,
-    autoMountLayer: Schema.optional(Schema.Boolean),
+    mode: Schema.optional(Schema.Literals(["solo", "overlay"])),
   },
   LibraryPackDownloaded: {
     ok: Schema.Boolean,
@@ -792,7 +796,7 @@ export const Msg = UiSchema.TaggedEnum({
     filename: Schema.String,
     label: Schema.String,
     source: Schema.String,
-    autoMountLayer: Schema.Boolean,
+    mode: Schema.Literals(["solo", "overlay"]),
     error: Schema.NullOr(Schema.String),
   },
   LoadedLeafFile: {
@@ -813,7 +817,9 @@ export const Msg = UiSchema.TaggedEnum({
     details: Schema.Array(Schema.String),
     warnings: Schema.Array(Schema.String),
   },
-  ToggleLayer: { id: Schema.String },
+  ViewLeafSolo: { id: Schema.String, closePanel: Schema.optional(Schema.Boolean) },
+  TogglePrimaryOverlay: {},
+  ToggleLayer: { id: Schema.String, closePanel: Schema.optional(Schema.Boolean) },
   RemoveLayer: { id: Schema.String },
   FoldLayerIntoPrimary: { id: Schema.String },
   ExportLayerLeaf: { id: Schema.String },
@@ -1198,40 +1204,73 @@ let cachedWsKey: {
   source: string;
   layers: readonly OverlayLayer[];
   translation: Translation;
+  primaryEnabled: boolean;
   provRev: number;
-  hasTools: boolean;
 } | null = null;
 let cachedWsVal: DerivedWorkspace | null = null;
+
+/**
+ * Returns the first valid chapter (`BOOK.CHAPTER`) referenced in `doc` when the user's
+ * `currentBook` has no artifacts or chains in `doc`; returns `null` when `currentBook`
+ * already has content (so the reader stays right where the user is).
+ * Delegates all reference parsing to the single-source-of-truth Rust WASM engine.
+ */
+export function findFirstChapterInDoc(doc: ParsedDocument, currentBook: string): string | null {
+  const targetBook = currentBook.trim().toUpperCase();
+  let firstChap: string | null = null;
+  const considerRef = (ref: string): boolean => {
+    const parsed = parseRef(ref);
+    if (!parsed) return false;
+    const chapKey = `${parsed.book}.${parsed.chapter ?? 1}`;
+    if (parsed.book === targetBook && LOADED_CHAPTER_SET.has(chapKey)) {
+      return true;
+    }
+    if (!firstChap && LOADED_CHAPTER_SET.has(chapKey)) {
+      firstChap = chapKey;
+    }
+    return false;
+  };
+  for (const a of doc.artifacts) {
+    const ref = a.kind === "xref" ? a.from : a.ref;
+    if (considerRef(ref)) return null;
+  }
+  for (const ch of doc.chains) {
+    for (const ref of ch.refs) {
+      if (considerRef(ref)) return null;
+    }
+  }
+  return firstChap;
+}
 
 export function getDerivedWorkspace(
   source: string,
   layers: readonly OverlayLayer[],
   translation: Translation,
+  primaryEnabled = true,
 ): DerivedWorkspace {
   const provRev = getProviderRevision();
-  const tools = getStudyTools();
-  const hasTools = tools !== null;
   if (
     cachedWsVal &&
     cachedWsKey &&
     cachedWsKey.source === source &&
     cachedWsKey.layers === layers &&
     cachedWsKey.translation === translation &&
-    cachedWsKey.provRev === provRev &&
-    cachedWsKey.hasTools === hasTools
+    cachedWsKey.primaryEnabled === primaryEnabled &&
+    cachedWsKey.provRev === provRev
   ) {
     return cachedWsVal;
   }
 
   const primaryDoc = parseDocument(source);
   const activeLayers = layers.filter((l) => l.enabled);
+  const effectivePrimary = primaryEnabled || activeLayers.length === 0;
   const baseDoc =
-    activeLayers.length > 0 && tools
-      ? tools.mergeDocuments([
-          { name: PRIMARY_FILE_NAME, source },
+    effectivePrimary && activeLayers.length === 0
+      ? primaryDoc
+      : mergeDocuments([
+          ...(effectivePrimary ? [{ name: PRIMARY_FILE_NAME, source }] : []),
           ...activeLayers.map((l) => ({ name: l.name, source: l.source })),
-        ])
-      : primaryDoc;
+        ]);
   const doc = applyTagRules(baseDoc, translation, demoStudyProvider);
   const computedMarks = evaluateRules(doc, translation, demoStudyProvider);
   const allMarks: readonly MarkArtifact[] = [
@@ -1245,8 +1284,8 @@ export function getDerivedWorkspace(
   const plansSet = new Set<string>();
   const actorsSet = new Set<string>();
   const datesSet = new Set<string>();
-  if (primaryDoc.header.by) actorsSet.add(primaryDoc.header.by);
-  for (const a of primaryDoc.artifacts) {
+  if (doc.header.by) actorsSet.add(doc.header.by);
+  for (const a of doc.artifacts) {
     actorsSet.add(a.blame.by);
     if (a.blame.verifiedBy) actorsSet.add(a.blame.verifiedBy);
     if (a.kind === "read") {
@@ -1354,7 +1393,7 @@ export function getDerivedWorkspace(
 
   const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
 
-  cachedWsKey = { source, layers, translation, provRev, hasTools };
+  cachedWsKey = { source, layers, translation, primaryEnabled, provRev };
   cachedWsVal = {
     primaryDoc,
     doc,
@@ -1884,6 +1923,7 @@ export function activeHumanActor(m: {
   readonly source: string;
   readonly layers: readonly OverlayLayer[];
   readonly translation: "BSB" | "KJV";
+  readonly primaryEnabled?: boolean;
   readonly presetId?: string;
   readonly ghLogin?: string | null;
   readonly accountUserName?: string | null;
@@ -1894,7 +1934,12 @@ export function activeHumanActor(m: {
   if (acctSlug) return `human:${acctSlug}`;
   const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
   if (!isSamplePreset) {
-    const headerBy = getDerivedWorkspace(m.source, m.layers, m.translation).primaryDoc.header.by;
+    const headerBy = getDerivedWorkspace(
+      m.source,
+      m.layers,
+      m.translation,
+      m.primaryEnabled ?? true,
+    ).primaryDoc.header.by;
     if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
   }
   return "human:reader";

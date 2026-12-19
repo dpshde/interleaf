@@ -70,6 +70,9 @@ final class ReaderStore {
     var source: String {
         didSet {
             if source != oldValue {
+                if !isApplyingRemoteSync && !primaryEnabled {
+                    primaryEnabled = true
+                }
                 recomputeWorkspace()
                 persistState()
                 let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
@@ -80,11 +83,39 @@ final class ReaderStore {
             }
         }
     }
+    /// Ephemeral session toggle for whether personal `study.leaf` is shown in the Reader.
+    /// Set to `false` when viewing a separate `.leaf` (e.g. a commentary) solo.
+    var primaryEnabled: Bool = true {
+        didSet {
+            if primaryEnabled != oldValue && !isBatchingLayerUpdate {
+                recomputeWorkspace()
+            }
+        }
+    }
     var layers: [OverlayLayer] = [] {
         didSet {
-            recomputeWorkspace()
-            persistState()
+            if !isBatchingLayerUpdate {
+                recomputeWorkspace()
+                persistState()
+            }
         }
+    }
+    private var isBatchingLayerUpdate = false
+
+    var enabledLayers: [OverlayLayer] {
+        layers.filter(\.enabled)
+    }
+
+    var isPrimaryEffectivelyEnabled: Bool {
+        primaryEnabled || enabledLayers.isEmpty
+    }
+
+    var isViewingSeparateOrOverlay: Bool {
+        !isPrimaryEffectivelyEnabled || !enabledLayers.isEmpty
+    }
+
+    var isViewingSoloSeparateLeaf: Bool {
+        !isPrimaryEffectivelyEnabled && enabledLayers.count == 1
     }
     var commits: [StudyCommit] = []
 
@@ -222,7 +253,7 @@ final class ReaderStore {
     private static let prefsKey = "interleaf.ios.prefs.v1"
     private static let commitsFileName = "commits.json"
     private static let layersFileName = "layers.json"
-    private static let primaryFileName = "study.leaf"
+    static let primaryFileName = "study.leaf"
 
     init(corpus: BibleCorpus = .shared) {
         self.corpus = corpus
@@ -298,13 +329,17 @@ final class ReaderStore {
         let primary = InterleafFFI.parseDocument(source)
         self.primaryDoc = primary
 
-        let enabledLayers = layers.filter(\.enabled)
+        let enabled = layers.filter(\.enabled)
+        let effectivePrimary = primaryEnabled || enabled.isEmpty
         let merged: ParsedDocument
-        if enabledLayers.isEmpty {
+        if effectivePrimary && enabled.isEmpty {
             merged = primary
         } else {
-            var files: [(name: String, source: String)] = [(Self.primaryFileName, source)]
-            for l in enabledLayers { files.append((l.name, l.source)) }
+            var files: [(name: String, source: String)] = []
+            if effectivePrimary {
+                files.append((Self.primaryFileName, source))
+            }
+            for l in enabled { files.append((l.name, l.source)) }
             merged = InterleafFFI.mergeDocuments(files)
         }
         let tagged = InterleafFFI.applyTagRules(doc: merged, verses: corpus.verses, translation: translation)
@@ -1514,15 +1549,126 @@ final class ReaderStore {
         showToast("Mounted layer \(name)")
     }
 
-    /// Mounts a canonical `.leaf` layer fetched from Interleaf's Open `.leaf` Library.
-    func mountLibraryLayer(filename: String, label: String, source rawSource: String) {
+    /// Returns the first valid chapter (`BOOK.CHAPTER`) referenced in `doc` if the current book
+    /// has no artifacts or chains in `doc`; returns `nil` when the current book already has content.
+    private func firstChapterInDocument(_ doc: ParsedDocument, preferringBook currentBook: String) -> String? {
+        let targetBook = currentBook.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        var firstChap: String? = nil
+        func consider(_ ref: String) -> Bool {
+            guard let parsed = BibleCanon.parseRef(ref) else { return false }
+            let chapKey = "\(parsed.book).\(parsed.chapter ?? 1)"
+            if parsed.book == targetBook {
+                return true
+            }
+            if firstChap == nil {
+                firstChap = chapKey
+            }
+            return false
+        }
+        for a in doc.artifacts {
+            let ref: String
+            switch a {
+            case .mark(let m): ref = m.ref
+            case .note(let n): ref = n.ref
+            case .xref(let x): ref = x.from
+            case .read(let r): ref = r.ref
+            }
+            if consider(ref) { return nil }
+        }
+        for ch in doc.chains {
+            for ref in ch.refs {
+                if consider(ref) { return nil }
+            }
+        }
+        return firstChap
+    }
+
+    private func jumpToDocumentChapterIfNeeded(_ leafSource: String) {
+        let currentBook = currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? ""
+        let doc = InterleafFFI.parseDocument(leafSource)
+        guard let jumpChap = firstChapterInDocument(doc, preferringBook: currentBook),
+              jumpChap != currentChapter else { return }
+        currentChapter = jumpChap
+        visibleChapters = Self.initialStream(around: jumpChap)
+        streamEpoch += 1
+        scrollToRef = nil
+        selection = nil
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(jumpChap) {
+            corpus.loadFullCorpusIfNeeded()
+        }
+    }
+
+    /// Opens a canonical `.leaf` file fetched from Interleaf's Open `.leaf` Library.
+    /// By default (`overlay: false`), opens as its own clean page view (personal notes off);
+    /// pass `overlay: true` to ephemerally join it alongside the active view without mutating `study.leaf`.
+    func openLibraryLeaf(filename: String, label: String, source rawSource: String, overlay: Bool = false) {
         let name = filename.hasSuffix(".leaf") ? filename : "\(filename).leaf"
-        let formatted = InterleafFFI.formatDocument(rawSource)
-        layers.removeAll { $0.name == name }
-        layers.append(OverlayLayer(id: "layer:\(name)", name: name, source: formatted, enabled: true))
-        appendCommit(message: "Mounted \(label)")
+        // Library packs hosted on R2 are already verified canonical & byte-for-byte idempotent.
+        let normalized = rawSource.hasSuffix("\n") ? rawSource : "\(rawSource)\n"
+        isBatchingLayerUpdate = true
+        var nextLayers = layers.filter { $0.name != name }
+        if !overlay {
+            nextLayers = nextLayers.map {
+                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false)
+            }
+            primaryEnabled = false
+        }
+        nextLayers.append(OverlayLayer(id: "layer:\(name)", name: name, source: normalized, enabled: true))
+        layers = nextLayers
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        if !overlay {
+            jumpToDocumentChapterIfNeeded(normalized)
+        }
         InterleafHaptics.success()
-        showToast("Mounted \(name)")
+        showToast(overlay ? "Overlaid \(name)" : "Viewing \(name)")
+    }
+
+    /// Backwards-compatible wrapper that opens a library `.leaf` as its own clean page view.
+    func mountLibraryLayer(filename: String, label: String, source rawSource: String) {
+        openLibraryLeaf(filename: filename, label: label, source: rawSource, overlay: false)
+    }
+
+    /// Switches the Reader to view a single `.leaf` solo (`primaryLeafID` for personal `study.leaf`,
+    /// or a loaded layer's `id` for a clean commentary view with personal notes turned off).
+    func viewLeafSolo(id: String) {
+        isBatchingLayerUpdate = true
+        if id == Self.primaryLeafID {
+            primaryEnabled = true
+            layers = layers.map {
+                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false)
+            }
+            isBatchingLayerUpdate = false
+            recomputeWorkspace()
+            persistState()
+            InterleafHaptics.select()
+            return
+        }
+        guard let target = layers.first(where: { $0.id == id }) else {
+            isBatchingLayerUpdate = false
+            return
+        }
+        primaryEnabled = false
+        layers = layers.map {
+            OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: $0.id == id)
+        }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        jumpToDocumentChapterIfNeeded(target.source)
+        InterleafHaptics.select()
+    }
+
+    /// Ephemerally toggles personal `study.leaf` notes ON/OFF alongside open `.leaf` files.
+    func togglePrimaryOverlay() {
+        if primaryEnabled {
+            guard layers.contains(where: \.enabled) else { return }
+            primaryEnabled = false
+        } else {
+            primaryEnabled = true
+        }
+        InterleafHaptics.select()
     }
 
     func commitImportReplace() {
@@ -1545,14 +1691,27 @@ final class ReaderStore {
     }
 
     func toggleLayer(_ id: String) {
-        if let idx = layers.firstIndex(where: { $0.id == id }) {
-            layers[idx].enabled.toggle()
-            InterleafHaptics.select()
+        guard let idx = layers.firstIndex(where: { $0.id == id }) else { return }
+        isBatchingLayerUpdate = true
+        layers[idx].enabled.toggle()
+        if !primaryEnabled && !layers.contains(where: \.enabled) {
+            primaryEnabled = true
         }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        InterleafHaptics.select()
     }
 
     func removeLayer(_ id: String) {
+        isBatchingLayerUpdate = true
         layers.removeAll { $0.id == id }
+        if !primaryEnabled && !layers.contains(where: \.enabled) {
+            primaryEnabled = true
+        }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
         InterleafHaptics.warning()
     }
 

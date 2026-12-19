@@ -164,7 +164,7 @@ function computeInlineIntelliSense(
   todayIso: string,
   tools: StudyTools | null,
 ): CompletionResult {
-  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
   const me = activeHumanActor(model);
   if (tools) {
     return tools.completeInlineVerseRich(value, cursor, verseRef, model.translation, demoStudyProvider, {
@@ -459,9 +459,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       $.model.editingNoteDraft,
     );
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       editingNoteStart: null,
       editingNoteEnd: null,
@@ -596,9 +597,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
           .map((l) => (l.trim() ? `    ${l}` : ""))
           .join("\n")}\n`;
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       inlineDraft: "",
       inlineCursor: 0,
@@ -621,9 +623,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
         )
       : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, me);
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       selAnchor: null,
       selFocus: null,
@@ -645,9 +648,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     );
     if (nextSource === $.model.source) return $.model;
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -681,9 +685,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       return $.evolve({ xrefPreview: clearedPreview });
     }
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       xrefPreview: clearedPreview,
       syncEditRev: nextRev,
@@ -751,9 +756,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       info.tags,
     );
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -762,9 +768,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const today = new Date().toISOString().slice(0, 10);
     const nextSource = applyGuiReadToSource($.model.source, ref, today, null, activeHumanActor($.model));
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
       source: nextSource,
+      primaryEnabled: true,
       presetId: "saved",
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));

@@ -280,6 +280,7 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
   const key = [
     model.omniInput,
     model.translation,
+    model.primaryEnabled ? "1" : "0",
     model.dataRev,
     isSearchPackLoaded() ? "1" : "0",
     isSuggestionsLoaded() ? "1" : "0",
@@ -334,7 +335,7 @@ function getCachedOmniCompletions(
 ): readonly CompletionItem[] {
   if (!value.trim() || !tools) return [];
   const actor = activeHumanActor(model);
-  const key = `${value}\u0001${cursor}\u0001${model.translation}\u0001${demoStudyProvider.verses.length}\u0001${demoStudyProvider.strongsLexicon.length}\u0001${actor}`;
+  const key = `${value}\u0001${cursor}\u0001${model.translation}\u0001${model.primaryEnabled ? "1" : "0"}\u0001${demoStudyProvider.verses.length}\u0001${demoStudyProvider.strongsLexicon.length}\u0001${actor}`;
   if (
     cachedOmniAcKey === key &&
     cachedOmniAcTools === tools &&
@@ -343,7 +344,7 @@ function getCachedOmniCompletions(
   ) {
     return cachedOmniAcVal;
   }
-  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
   cachedOmniAcVal = tools.completeQuery(value, cursor, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, actor));
   cachedOmniAcKey = key;
   cachedOmniAcTools = tools;
@@ -357,7 +358,7 @@ export function buildOmniEntries(model: Model): OmniEntriesResult {
 }
 
 function computeOmniEntries(model: Model): OmniEntriesResult {
-  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation, model.primaryEnabled);
   const { doc, computedMarks, allTags } = ws;
   const tools = getStudyTools();
   const raw = model.omniInput.trim();
@@ -2118,7 +2119,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     const tools = getStudyTools();
     if (!tools) return $.model;
     const qCtx = withActiveActor(
-      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled).queryCompleteCtx,
       activeHumanActor($.model),
     );
     const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
@@ -2151,7 +2152,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     const tools = getStudyTools();
     if (!tools) return $.model;
     const qCtx = withActiveActor(
-      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled).queryCompleteCtx,
       activeHumanActor($.model),
     );
     const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
@@ -2165,7 +2166,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     const tools = getStudyTools();
     if (!tools) return $.model;
     const qCtx = withActiveActor(
-      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+      getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled).queryCompleteCtx,
       activeHumanActor($.model),
     );
     const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
@@ -2232,7 +2233,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     if (hadTrailingSpace && parts.clauses.length === 0 && !parts.groupBy) {
       next = `${next} `;
     }
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
     const ac = tools.completeQuery(next, next.length, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)));
     return $.evolve({
       omniInput: next,
@@ -2280,7 +2281,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
           : `${field} ${op} `;
     const { next, insertStart } = replaceClauseInQuery($.model.omniInput, oldClause, starter);
     const nextCur = smartCaretAfterInsert(insertStart, starter);
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation, $.model.primaryEnabled);
     const ac = tools
       ? tools.completeQuery(next, nextCur, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)))
       : [];
