@@ -28,7 +28,7 @@ import { parseRef } from "../src/core/bible";
 import { formatDocument } from "../src/core/format";
 import { decodeIlpackRaw } from "../src/core/ilpack";
 import { importToLeaf, type ImportFormat, type ImportOptions } from "../src/core/importers";
-import { parseDocument } from "../src/core/parser";
+import { extractBookScript, parseDocument } from "../src/core/parser";
 import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 import { combineDocumentsToSource, type LeafSourceFile } from "../src/core/workspace";
 
@@ -136,7 +136,7 @@ interface ExportedFileRecord {
 
 interface ExportedPackRecord {
   readonly id: string;
-  readonly pipe: "helloao" | "creeds" | "unfoldingword" | "patristic" | "file";
+  readonly pipe: "helloao" | "ccel" | "creeds" | "unfoldingword" | "patristic" | "file";
   readonly title: string;
   readonly by: string;
   readonly license: string;
@@ -202,6 +202,7 @@ Commands:
                                 QuotingPassages, Westminster Confession, Heidelberg Catechism,
                                 unfoldingWord PHM, Patristic PHM)
   helloao <id...|all>           Export one, several, or all 26 HelloAO commentaries
+  ccel <slug...>                Export native CCEL ThML XML commentaries (john-calvin, catena, luther)
   creeds <slug...|all>          Export Creeds.json confessions/catechisms with Scripture proof-texts
   unfoldingword <BOOK...|all>   Export unfoldingWord Translation Notes (USFM book codes, e.g. ROM PHM)
   patristic <BOOK...>           Export Patristic commentaries (neuu-org/bible-commentaries-dataset)
@@ -1061,6 +1062,271 @@ async function runPatristicPipe(targets: string[], flags: CliFlags): Promise<Exp
   ];
 }
 
+// ---------- Pipe 4b: CCEL Native ThML XML (`ccel`) ----------
+
+async function runCcelPipe(targets: string[], flags: CliFlags): Promise<ExportedPackRecord[]> {
+  const requested = targets.length > 0 ? targets : ["john-calvin", "catena", "luther"];
+  const booksByCode = new Map<string, string>();
+  const bookOrder = new Map<string, number>();
+  getBooksCatalog().forEach((b, idx) => {
+    booksByCode.set(b.code, b.name);
+    bookOrder.set(b.code, idx);
+  });
+
+  const records: ExportedPackRecord[] = [];
+
+  for (const rawTarget of requested) {
+    const target = rawTarget.toLowerCase();
+
+    if (target === "john-calvin" || target === "calvin") {
+      const urls = Array.from(
+        { length: 45 },
+        (_, idx) => `https://ccel.org/ccel/calvin/calcom${String(idx + 1).padStart(2, "0")}.xml`,
+      );
+      const license = "Public Domain (CCEL ThML XML, Calvin Translation Society)";
+      const licenseUrl = "https://creativecommons.org/publicdomain/mark/1.0/";
+      const upstreamUrl = "https://ccel.org/ccel/calvin/commentaries";
+
+      const xmlList = await mapConcurrent(urls, 8, async (url) => ({
+        url,
+        slug: path.basename(url, ".xml"),
+        xml: await fetchText(url, flags),
+      }));
+
+      const slicesByBook = new Map<string, LeafSourceFile[]>();
+      let totalSkipped = 0;
+      let totalWarnings = 0;
+
+      for (const item of xmlList) {
+        const res = importToLeaf(item.xml, {
+          format: "thml",
+          filename: `${item.slug}.xml`,
+          by: flags.by ?? "source:john-calvin",
+          extraTags: flags.extraTags,
+        });
+        totalSkipped += res.skipped;
+        totalWarnings += res.warnings.length;
+        if (res.importedNotes === 0) continue;
+
+        const doc = parseDocument(res.source);
+        const volBooks = new Set<string>();
+        for (const a of doc.artifacts) {
+          const refStr = a.kind === "xref" ? a.from : a.ref;
+          const p = parseRef(refStr);
+          if (p) volBooks.add(p.book);
+        }
+
+        for (const bk of volBooks) {
+          if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+          let sliceSrc = volBooks.size === 1 ? res.source : extractBookScript(res.source, bk).text;
+          if (!sliceSrc.trim()) continue;
+          if (volBooks.size > 1 && !sliceSrc.startsWith("title ") && !sliceSrc.startsWith("v11n ")) {
+            sliceSrc = `v11n eng\nby ${flags.by ?? "source:john-calvin"}\n\n${sliceSrc}`;
+          }
+          const arr = slicesByBook.get(bk) ?? [];
+          arr.push({ name: `${item.slug}_${bk}.leaf`, source: sliceSrc });
+          slicesByBook.set(bk, arr);
+        }
+      }
+
+      const orderedBooks = [...slicesByBook.keys()].sort(
+        (a, b) => (bookOrder.get(a) ?? 999) - (bookOrder.get(b) ?? 999),
+      );
+      const files: ExportedFileRecord[] = [];
+      const resolvedBy = flags.by ?? "source:john-calvin";
+
+      for (const bk of orderedBooks) {
+        const bookName = booksByCode.get(bk) ?? bk;
+        const slices = slicesByBook.get(bk)!;
+        const merged = combineDocumentsToSource(slices, {
+          title: `John Calvin's Commentaries — ${bookName}`,
+          by: resolvedBy,
+          dedupe: true,
+          order: "canonical",
+        }).source;
+
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `helloao/john-calvin/${bk}.leaf`,
+            merged,
+            {
+              sourceName: `John Calvin's Commentaries (${bookName})`,
+              upstreamUrl,
+              license,
+              licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+
+      records.push({
+        id: "helloao/john-calvin",
+        pipe: "ccel",
+        title: flags.title ?? "John Calvin's Commentaries",
+        by: resolvedBy,
+        license,
+        licenseUrl,
+        upstreamUrl,
+        exportedAt: new Date().toISOString(),
+        skipped: totalSkipped,
+        importerWarnings: totalWarnings,
+        files,
+      });
+      continue;
+    }
+
+    if (target === "catena") {
+      const license = "Public Domain (CCEL ThML XML Mat/Mrk + HelloAO Luk/Jhn)";
+      const licenseUrl = "https://creativecommons.org/publicdomain/mark/1.0/";
+      const upstreamUrl = "https://ccel.org/ccel/aquinas/catena1.xml";
+      const resolvedBy = flags.by ?? "source:catena";
+      const files: ExportedFileRecord[] = [];
+      let totalSkipped = 0;
+      let totalWarnings = 0;
+
+      // Matthew & Mark from native CCEL ThML XML (`catena1.xml`, `catena2.xml`)
+      for (const [bk, slug] of [
+        ["MAT", "catena1"],
+        ["MRK", "catena2"],
+      ] as const) {
+        if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+        const url = `https://ccel.org/ccel/aquinas/${slug}.xml`;
+        const xml = await fetchText(url, flags);
+        const bookName = booksByCode.get(bk) ?? bk;
+        const res = importToLeaf(xml, {
+          format: "thml",
+          filename: `${slug}.xml`,
+          by: resolvedBy,
+          title: `Catena Aurea (Thomas Aquinas) — ${bookName}`,
+          extraTags: flags.extraTags,
+        });
+        totalSkipped += res.skipped;
+        totalWarnings += res.warnings.length;
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `helloao/catena/${bk}.leaf`,
+            res.source,
+            {
+              sourceName: `Catena Aurea — ${bookName}`,
+              upstreamUrl: url,
+              license,
+              licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+
+      // Luke & John from HelloAO (with glued inline Father attribution splitting in Rust)
+      const helloJson = await fetchJson<HelloAoCompleteSimple>(
+        `${HELLOAO_BASE}/api/c/catena/complete.simple.json`,
+        flags,
+      );
+      for (const bk of ["LUK", "JHN"] as const) {
+        if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+        const bookObj = helloJson.books.find((b) => parseRef(b.id)?.book === bk);
+        if (!bookObj) continue;
+        const bookName = booksByCode.get(bk) ?? bk;
+        const payload = JSON.stringify({
+          commentary: helloJson.commentary,
+          books: [bookObj],
+        });
+        const res = importToLeaf(payload, {
+          format: "helloao",
+          filename: `catena_${bk}.json`,
+          by: resolvedBy,
+          title: `Catena Aurea (Thomas Aquinas) — ${bookName}`,
+          extraTags: flags.extraTags,
+          referenceVerses: getReferenceVersesForBook(bk),
+        });
+        totalSkipped += res.skipped;
+        totalWarnings += res.warnings.length;
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `helloao/catena/${bk}.leaf`,
+            res.source,
+            {
+              sourceName: `Catena Aurea — ${bookName}`,
+              upstreamUrl: `${HELLOAO_BASE}/api/c/catena/complete.simple.json`,
+              license,
+              licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+
+      records.push({
+        id: "helloao/catena",
+        pipe: "ccel",
+        title: flags.title ?? "Catena Aurea (Thomas Aquinas)",
+        by: resolvedBy,
+        license,
+        licenseUrl,
+        upstreamUrl,
+        exportedAt: new Date().toISOString(),
+        skipped: totalSkipped,
+        importerWarnings: totalWarnings,
+        files,
+      });
+      continue;
+    }
+
+    if (target === "luther" || target === "luther-galatians") {
+      const url = "https://ccel.org/ccel/luther/galatians.xml";
+      const xml = await fetchText(url, flags);
+      const resolvedBy = flags.by ?? "source:luther";
+      const title = flags.title ?? "Luther's Commentary on Galatians";
+      const license = "Public Domain (CCEL ThML XML, Theodore Graebner edition)";
+      const licenseUrl = "https://creativecommons.org/publicdomain/mark/1.0/";
+
+      const res = importToLeaf(xml, {
+        format: "thml",
+        filename: "galatians.xml",
+        by: resolvedBy,
+        title,
+        extraTags: flags.extraTags,
+      });
+
+      const fileRec = validateAndWriteLeaf(
+        flags.outDir,
+        "helloao/luther.leaf",
+        res.source,
+        {
+          sourceName: title,
+          upstreamUrl: url,
+          license,
+          licenseUrl,
+        },
+        flags.strict,
+      );
+
+      records.push({
+        id: "helloao/luther",
+        pipe: "ccel",
+        title,
+        by: resolvedBy,
+        license,
+        licenseUrl,
+        upstreamUrl: url,
+        exportedAt: new Date().toISOString(),
+        skipped: res.skipped,
+        importerWarnings: res.warnings.length,
+        files: [fileRec],
+      });
+      continue;
+    }
+
+    throw new Error(`Unknown CCEL target '${rawTarget}' (supported: john-calvin, catena, luther).`);
+  }
+
+  return records;
+}
+
 // ---------- Pipe 5: Local File ----------
 
 async function runFilePipe(targets: string[], flags: CliFlags): Promise<ExportedPackRecord[]> {
@@ -1170,6 +1436,9 @@ async function main(): Promise<void> {
       break;
     case "helloao":
       records = await runHelloAoPipe(targets, flags);
+      break;
+    case "ccel":
+      records = await runCcelPipe(targets, flags);
       break;
     case "creeds":
       records = await runCreedsPipe(targets, flags);

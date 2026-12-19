@@ -1674,3 +1674,130 @@ fn commentary_cross_reference_completeness_and_deduplication() {
     assert!(!utn_res.source.contains(".md)"), "No leftover .md) links:\n{}", utn_res.source);
     assert!(utn_res.source.contains("and the Introduction for more."), "Clean spacing after bare .md removal:\n{}", utn_res.source);
 }
+
+#[test]
+fn importer_ccel_thml_xml_calvin_catena_and_luther() {
+    // 1. CCEL Calvin ThML XML: <div class="Commentary">, bare <scripCom> (Isaiah style),
+    //    real UTF-8 Hebrew & Greek, <table> bilingual verse stripping, <note place="foot"> stripping,
+    //    <scripRef> -> [[CANON.REF]], and <div1 title="Indexes"> skipping.
+    let calvin_thml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE ThML PUBLIC "-//CCEL/DTD Theological Markup Language//EN" "http://www.ccel.org/dtd/ThML10.dtd">
+<ThML>
+  <ThML.head>
+    <electronicEdInfo>
+      <authorID>calvin</authorID>
+      <bookID>calcom01</bookID>
+      <DC><DC.Title sub="Main">Commentary on Genesis - Volume 1</DC.Title></DC>
+    </electronicEdInfo>
+  </ThML.head>
+  <ThML.body>
+    <div1 type="front" title="Preface"><p>Translator preface skipped.</p></div1>
+    <div1 type="chapter" title="Chapter 1">
+      <div2 type="scripture" title="Genesis 1:1-2">
+        <p class="TableCaption19"><scripRef osisRef="Bible:Gen.1.1-Gen.1.2">Genesis 1:1-2</scripRef></p>
+        <table><tr><td><p>1. In the beginning God created the heaven and the earth.</p></td><td><p>1. In principio creavit Deus coelum et terram.</p></td></tr></table>
+        <p class="Normal"><scripCom type="Commentary" osisRef="Bible:Gen.1.1" passage="Ge 1:1" /></p>
+        <div class="Commentary" id="Bible:Gen.1.1">
+          <p><b>1.</b> He has not used <span lang="he" dir="rtl">יצר</span> (<i>yatsar</i>) but <span lang="he" dir="rtl">ברא</span> (<i>bara</i>), echoed in <span lang="el" class="Greek">πόλεις ὀχυρὰς</span>.<note place="foot" n="36"><p class="Footnote">19th century editor footnote omitted.</p></note></p>
+          <p>Compare <scripRef osisRef="Bible:John.1.3">John 1:3</scripRef> and <scripRef osisRef="Bible:Amos.2.4-Amos.2.5">Amos 2:4, 5</scripRef>.</p>
+        </div>
+        <p class="Normal"><scripCom type="Commentary" osisRef="Bible:Isa.1.1" passage="Isa 1:1" /></p>
+        <p><b>1.</b> <i>The vision of Isaiah.</i> The Hebrew word <span lang="he" dir="rtl">חזון</span> denotes prophecy (<scripRef osisRef="Bible:1Sam.3.1">1 Samuel 3:1</scripRef>).</p>
+      </div2>
+    </div1>
+    <div1 title="Indexes"><p>Index boilerplate skipped.</p></div1>
+  </ThML.body>
+</ThML>"#;
+    assert_eq!(detect_import_format(calvin_thml, Some("calcom01.xml")), "thml");
+    let calv = import_to_leaf(calvin_thml, &ImportOptions::default());
+    assert_eq!(calv.format, "thml");
+    assert_eq!(calv.imported_notes, 2, "calv:\n{}", calv.source);
+    assert!(calv.source.contains("by source:john-calvin"));
+    assert!(calv.source.contains("@GEN.1.1\n  note:\n    He has not used יצר (yatsar) but ברא (bara)"));
+    assert!(calv.source.contains("πόλεις ὀχυρὰς"));
+    assert!(calv.source.contains("[[JHN.1.3]]") && calv.source.contains("[[AMO.2.4-5]]"));
+    assert!(calv.source.contains("@ISA.1.1\n  note:\n    The vision of Isaiah. The Hebrew word חזון denotes prophecy ([[1SA.3.1]])."));
+    assert!(!calv.source.contains("In principio creavit"), "Table bilingual verse text must be skipped");
+    assert!(!calv.source.contains("19th century editor footnote"), "Footnotes must be skipped");
+    assert!(!calv.source.contains("Translator preface") && !calv.source.contains("Index boilerplate"));
+    assert_clean_idempotent_leaf(&calv.source, "thml-calvin");
+
+    // 2. CCEL Aquinas Catena Aurea ThML XML: <p class="scripture"> anchors (`Ver. 1.`, `3-6.`, `l.`),
+    //    per-Father [by source:...] attribution, continuation paragraphs, and [<scripRef>] bracket safety.
+    let catena_thml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ThML>
+  <ThML.head><electronicEdInfo><authorID>aquinas</authorID><bookID>catena1</bookID><DC><DC.Title>Catena Aurea - Matthew</DC.Title></DC></electronicEdInfo></ThML.head>
+  <ThML.body>
+    <div1 title="Chapter 1">
+      <scripCom osisRef="Bible:Matt.1" type="Commentary" />
+      <p class="scripture"><scripRef osisRef="Bible:Matt.1.1">Ver. 1.</scripRef> The book of the generation of Jesus Christ.</p>
+      <p class="normal">Jerome, Comm. in Matt.: We read in Isaiah [<scripRef osisRef="Bible:Isa.53.8">Isa 53:8</scripRef>] of His generation.</p>
+      <p class="normal">Gloss. Ordinaria: This is the usual ellipse.</p>
+      <p class="normal">Continuation paragraph for Glossa Ordinaria.</p>
+      <p class="scripture">3-6. And Judas begat Phares and Zara of Thamar.</p>
+      <p class="normal">Chrys., Hom. in Matt., Hom. iii: Note why women are named here.</p>
+    </div1>
+    <div1 title="Chapter 14">
+      <scripCom osisRef="Bible:Matt.14" type="Commentary" />
+      <p class="scripture">l. At that time Herod the tetrarch heard of the fame of Jesus.</p>
+      <p class="normal">Rabanus: Herod's guilty conscience spoke.</p>
+      <p class="scripture">Theophylact: Mis-tagged Father commentary recovered cleanly.</p>
+    </div1>
+  </ThML.body>
+</ThML>"#;
+    let cat = import_to_leaf(catena_thml, &ImportOptions::default());
+    assert_eq!(cat.format, "thml");
+    assert_eq!(cat.imported_notes, 5, "cat:\n{}", cat.source);
+    assert!(cat.source.contains("@MAT.1.1"));
+    assert!(cat.source.contains("[by source:jerome]"));
+    assert!(cat.source.contains("[[ISA.53.8]]") && !cat.source.contains("[[[") && !cat.source.contains("]]]"));
+    assert!(cat.source.contains("[by source:glossa-ordinaria]") && cat.source.contains("Continuation paragraph"));
+    assert!(cat.source.contains("@MAT.1.3-6") && cat.source.contains("[by source:john-chrysostom]"));
+    assert!(cat.source.contains("@MAT.14.1") && cat.source.contains("[by source:rabanus-maurus]") && cat.source.contains("[by source:theophylact]"));
+    assert!(!cat.source.contains("And Judas begat Phares"), "Printed Gospel header must not leak");
+    assert_clean_idempotent_leaf(&cat.source, "thml-catena");
+
+    // 3. CCEL Luther on Galatians ThML XML: <p class="text">Verse N.</p> anchors + short clause cues
+    let luther_thml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ThML>
+  <ThML.head><electronicEdInfo><authorID>luther</authorID><bookID>galatians</bookID><DC><DC.Title>Commentary on Galatians</DC.Title></DC></electronicEdInfo></ThML.head>
+  <ThML.body>
+    <div1 type="Chapter" title="Galatians 1">
+      <scripCom osisRef="Bible:Gal.1" type="Commentary" />
+      <p class="text"><span class="sc">Verse</span> 1. <i>Paul, an apostle, (not of men, neither by man, but by Jesus Christ, and God the Father, who raised him from the dead).</i></p>
+      <p>St. Paul wrote this epistle to defend justification by faith.</p>
+      <p class="text"><span class="sc">Verse</span> 6. <i>I marvel.</i></p>
+      <p>How quickly the Galatians turned aside from grace (<scripRef osisRef="Bible:Rom.3.28">Rom 3:28</scripRef>).</p>
+    </div1>
+  </ThML.body>
+</ThML>"#;
+    let luth = import_to_leaf(luther_thml, &ImportOptions::default());
+    assert_eq!(luth.format, "thml");
+    assert_eq!(luth.imported_notes, 2, "luth:\n{}", luth.source);
+    assert!(luth.source.contains("by source:luther"));
+    assert!(luth.source.contains("@GAL.1.1\n  note:\n    St. Paul wrote this epistle"));
+    assert!(!luth.source.contains("neither by man"), "Full verse text in <p class=\"text\"> must not leak");
+    assert!(luth.source.contains("@GAL.1.6\n  note:\n    \"I marvel.\""));
+    assert!(luth.source.contains("[[ROM.3.28]]"));
+    assert_clean_idempotent_leaf(&luth.source, "thml-luther");
+
+    // 4. HelloAO Catena glued inline Father splitting (`...Himself?Ambrose: But...`)
+    let glued_catena = r#"{
+      "commentary": { "id": "catena", "name": "Catena Aurea" },
+      "books": [{
+        "id": "LUK",
+        "chapters": [{
+          "number": 4,
+          "content": [{
+            "type": "verse",
+            "number": 3,
+            "text": "Jerome: Who can behold Him as He is in Himself?Ambrose: But as Satan transfigures himself, watch closely."
+          }]
+        }]
+      }]
+    }"#;
+    let glued = import_to_leaf(glued_catena, &ImportOptions::default());
+    assert_eq!(glued.imported_notes, 2, "Glued Father attribution must split into 2 notes:\n{}", glued.source);
+    assert!(glued.source.contains("[by source:jerome]") && glued.source.contains("[by source:ambrose]"));
+    assert_clean_idempotent_leaf(&glued.source, "catena-glued-split");
+}

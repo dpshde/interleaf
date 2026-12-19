@@ -2,6 +2,7 @@
 
 pub mod export;
 mod commentary;
+mod thml;
 
 pub use export::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
@@ -18,7 +19,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic
+    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic | thml
     pub filename: Option<String>,
     pub by: Option<String>,
     pub title: Option<String>,
@@ -548,6 +549,10 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
 
     if ext == "toml" || trimmed.starts_with("[[commentary]]") {
         return "patristic".into();
+    }
+
+    if head.contains("<ThML") || head.contains("ThML10.dtd") || head.contains("<ThML.body") {
+        return "thml".into();
     }
 
     if ext == "json" || trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -4442,6 +4447,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         Some("creed") | Some("confession") | Some("catechism") | Some("creeds-json") => "creeds".into(),
         Some("utn") | Some("uw-tn") | Some("en-tn") => "unfoldingword".into(),
         Some("catena-bible") | Some("church-fathers") | Some("hcf") => "patristic".into(),
+        Some("ccel") | Some("thml-xml") => "thml".into(),
         Some(other) => other.to_string(),
     };
 
@@ -4536,6 +4542,12 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         }
         "patristic" => {
             let (e, s, m) = commentary::import_patristic(content, opts.filename.as_deref(), &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "thml" => {
+            let (e, s, m) = thml::import_thml(content, &mut warnings);
             detected_title = m.title.clone();
             md_meta = Some(m);
             (e, s)

@@ -198,8 +198,8 @@ const LIBRARY_SPECS: readonly PackSpec[] = [
     category: "commentaries",
     shortTitle: "Calvin's Commentaries",
     author: "John Calvin",
-    description: "Pericope-level Reformation exegesis across 48 Old & New Testament books.",
-    pipeArgs: ["helloao", "john-calvin", "--shard=book", "--strict"],
+    description: "Verse-anchored Reformation exegesis with Unicode Hebrew & Greek across 48 books.",
+    pipeArgs: ["ccel", "john-calvin", "--shard=book", "--strict"],
     preferredKind: "sharded",
   },
   {
@@ -226,10 +226,10 @@ const LIBRARY_SPECS: readonly PackSpec[] = [
     id: "luther",
     manifestKey: "helloao/luther",
     category: "commentaries",
-    shortTitle: "Luther's Selected Notes",
+    shortTitle: "Luther on Galatians",
     author: "Martin Luther",
-    description: "Prefaces, Galatians, Sermon on the Mount, Genesis, and Church Postil excerpts.",
-    pipeArgs: ["helloao", "luther", "--shard=single", "--strict"],
+    description: "Verse-by-verse Reformation commentary on Paul's Epistle to the Galatians.",
+    pipeArgs: ["ccel", "luther", "--shard=single", "--strict"],
     preferredKind: "single",
   },
   // Church Fathers
@@ -240,7 +240,7 @@ const LIBRARY_SPECS: readonly PackSpec[] = [
     shortTitle: "Aquinas: Catena Aurea",
     author: "Thomas Aquinas (comp.)",
     description: "Gospel commentary woven from Augustine, Chrysostom, Jerome, Ambrose & more.",
-    pipeArgs: ["helloao", "catena", "--shard=book", "--strict"],
+    pipeArgs: ["ccel", "catena", "--shard=book", "--strict"],
     preferredKind: "sharded",
   },
   {

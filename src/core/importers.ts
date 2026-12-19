@@ -22,6 +22,7 @@ export type ImportFormat =
   | "creeds"
   | "unfoldingword"
   | "patristic"
+  | "thml"
   | "json";
 
 export interface ImportOptions {

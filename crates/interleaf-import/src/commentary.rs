@@ -1580,9 +1580,16 @@ fn leading_calvin_verse_num(s: &str) -> Option<u16> {
     }
 }
 
-/// Strips Luther's printed Scripture lines (`V.10. ...`, `V.8a. ...`, `Verse 10. ...`) and
-/// SWORD module book/chapter boilerplate headers (`LUTHER ON ...`, `COMMENTARY ON ...`, `CHAPTER IV.`).
+/// Strips Luther's printed Scripture lines (`V.10. ...`, `V.8a. ...`, `Verse 10. ...`),
+/// SWORD module book/chapter boilerplate headers (`LUTHER ON ...`, `COMMENTARY ON ...`, `CHAPTER IV.`),
+/// and dead `"No Commentary on these verses is yet included"` placeholder stubs.
 fn clean_luther_note(text: &str) -> String {
+    let low = text.to_ascii_lowercase();
+    if low.contains("no commentary on these verses")
+        || low.contains("this module currently includes commentaries on")
+    {
+        return String::new();
+    }
     let mut out_lines: Vec<&str> = Vec::new();
     let mut has_prose = false;
 
@@ -1650,7 +1657,7 @@ fn is_luther_verse_line(line: &str) -> bool {
 }
 
 /// Maps abbreviated Church Father labels from Aquinas's *Catena Aurea* to canonical actor slugs.
-fn map_catena_father_actor(prefix: &str) -> Option<String> {
+pub(crate) fn map_catena_father_actor(prefix: &str) -> Option<String> {
     let raw = prefix.trim();
     if raw.is_empty() || raw.len() > 72 {
         return None;
@@ -1660,6 +1667,7 @@ fn map_catena_father_actor(prefix: &str) -> Option<String> {
     let low = author_part.to_ascii_lowercase();
     let canonical = match low.as_str() {
         "aug" | "augustine" | "st. augustine" => "augustine",
+        "pseudo-aug" | "pseudo-augustine" | "ps.-aug" => "pseudo-augustine",
         "chrys" | "chrysostom" | "st. chrysostom" | "john chrysostom" => "john-chrysostom",
         "pseudo-chrys" | "pseudo-chrysostom" | "ps.-chrys" | "ps.-chrysostom" => "pseudo-chrysostom",
         "jerome" | "jer" | "st. jerome" => "jerome",
@@ -1673,7 +1681,8 @@ fn map_catena_father_actor(prefix: &str) -> Option<String> {
         "theophyl" | "theophylact" => "theophylact",
         "remig" | "remigius" => "remigius-of-auxerre",
         "raban" | "rabanus" => "rabanus-maurus",
-        "gloss" | "glossa" | "glossa ord" | "glossa ordinaria" => "glossa-ordinaria",
+        "gloss" | "glossa" | "glossa ord" | "glossa ordinaria" | "gloss. ord" | "gloss. ordinaria"
+        | "gloss ord" | "gloss ordinaria" => "glossa-ordinaria",
         "cyril" | "cyr" | "st. cyril" => "cyril-of-alexandria",
         "athan" | "athanasius" | "st. athanasius" => "athanasius",
         "basil" | "st. basil" => "basil-the-great",
@@ -1703,10 +1712,130 @@ fn map_catena_father_actor(prefix: &str) -> Option<String> {
     Some(format!("source:{canonical}"))
 }
 
-fn is_catena_father_line(line: &str) -> bool {
+pub(crate) fn is_catena_father_line(line: &str) -> bool {
     line.split_once(':')
         .and_then(|(prefix, _)| map_catena_father_actor(prefix))
         .is_some()
+}
+
+/// Splits OCR-glued inline Father attributions like `...Himself?Ambrose: But...` onto separate lines.
+fn split_glued_catena_fathers(line: &str) -> Vec<String> {
+    const FATHERS: &[&str] = &[
+        "Pseudo-Chrysostom:",
+        "Pseudo-Chrys.:",
+        "Augustine:",
+        "Chrysostom:",
+        "Theophylact:",
+        "Ambrose:",
+        "Jerome:",
+        "Origen:",
+        "Hilary:",
+        "Gregory:",
+        "Rabanus:",
+        "Remigius:",
+        "Glossa:",
+        "Cyril:",
+        "Bede:",
+        "Basil:",
+        "Eusebius:",
+        "Athanasius:",
+    ];
+    let mut parts = Vec::new();
+    let mut rest = line;
+    loop {
+        let mut best_split: Option<usize> = None;
+        let first_char_len = rest.chars().next().map(char::len_utf8).unwrap_or(rest.len());
+        for &pat in FATHERS {
+            let mut search_from = first_char_len;
+            while search_from < rest.len() {
+                if let Some(rel) = rest[search_from..].find(pat) {
+                    let pos = search_from + rel;
+                    let prev_b = rest.as_bytes()[pos - 1];
+                    let is_glued = matches!(prev_b, b'.' | b'?' | b'!' | b'"' | b'\'' | b')')
+                        || (prev_b.is_ascii_lowercase()
+                            && matches!(pat, "Chrysostom:" | "Augustine:" | "Pseudo-Chrysostom:" | "Theophylact:"));
+                    if is_glued {
+                        if best_split.is_none_or(|b| pos < b) {
+                            best_split = Some(pos);
+                        }
+                        break;
+                    }
+                    search_from = pos + pat.len();
+                } else {
+                    break;
+                }
+            }
+        }
+        if let Some(pos) = best_split {
+            let left = rest[..pos].trim();
+            if !left.is_empty() {
+                parts.push(left.to_string());
+            }
+            rest = rest[pos..].trim_start();
+        } else {
+            let tail = rest.trim();
+            if !tail.is_empty() {
+                parts.push(tail.to_string());
+            }
+            break;
+        }
+    }
+    parts
+}
+
+/// Groups paragraphs belonging to a single *Catena Aurea* passage by Church Father into
+/// per-Father `RawEntry` notes with `[by source:<father>]` provenance.
+pub(crate) fn emit_catena_father_paragraphs(
+    target_ref: &str,
+    paragraphs: &[String],
+    out: &mut Vec<RawEntry>,
+) {
+    let mut cur_actor: Option<String> = None;
+    let mut cur_buf: Vec<String> = Vec::new();
+
+    let flush_cur = |actor: &mut Option<String>, buf: &mut Vec<String>, out: &mut Vec<RawEntry>| {
+        if buf.is_empty() {
+            return;
+        }
+        let body = link_inline_refs(&buf.join("\n\n"));
+        if !body.trim().is_empty() {
+            out.push(RawEntry {
+                ref_str: target_ref.to_string(),
+                kind: "note",
+                text: Some(body),
+                tags: vec!["#patristic".into(), "#catena-aurea".into()],
+                by: actor.clone(),
+                ..Default::default()
+            });
+        }
+        buf.clear();
+        *actor = None;
+    };
+
+    for raw_para in paragraphs {
+        for line in split_glued_catena_fathers(raw_para) {
+            if let Some((prefix, rest)) = line.split_once(':') {
+                if let Some(actor) = map_catena_father_actor(prefix) {
+                    flush_cur(&mut cur_actor, &mut cur_buf, out);
+                    cur_actor = Some(actor);
+                    // Keep treatise citation if present (e.g. "de Cons. Evan., ii, 19: ...")
+                    let treatise = prefix.split_once(',').map(|(_, t)| t.trim()).unwrap_or("");
+                    let rest_t = rest.trim();
+                    let line_out = if !treatise.is_empty() && !rest_t.is_empty() {
+                        format!("({treatise}) {rest_t}")
+                    } else if !rest_t.is_empty() {
+                        rest_t.to_string()
+                    } else {
+                        line
+                    };
+                    cur_buf.push(line_out);
+                    continue;
+                }
+            }
+            cur_buf.push(line);
+        }
+    }
+    flush_cur(&mut cur_actor, &mut cur_buf, out);
 }
 
 fn is_catena_verse_header_line(line: &str, start_verse: u16) -> bool {
@@ -1775,55 +1904,12 @@ fn parse_catena_entries(
         }
     }
 
-    let body_lines = &raw_lines[start_idx..];
+    let body_lines: Vec<String> = raw_lines[start_idx..].iter().map(|s| s.to_string()).collect();
     if body_lines.is_empty() {
         return;
     }
 
-    let mut cur_actor: Option<String> = None;
-    let mut cur_buf: Vec<String> = Vec::new();
-
-    let flush_cur = |actor: &mut Option<String>, buf: &mut Vec<String>, out: &mut Vec<RawEntry>| {
-        if buf.is_empty() {
-            return;
-        }
-        let body = link_inline_refs(&buf.join("\n\n"));
-        if !body.trim().is_empty() {
-            out.push(RawEntry {
-                ref_str: target_ref.clone(),
-                kind: "note",
-                text: Some(body),
-                tags: vec!["#patristic".into(), "#catena-aurea".into()],
-                by: actor.clone(),
-                ..Default::default()
-            });
-        }
-        buf.clear();
-        *actor = None;
-    };
-
-    for &line in body_lines {
-        if let Some((prefix, rest)) = line.split_once(':') {
-            if let Some(actor) = map_catena_father_actor(prefix) {
-                flush_cur(&mut cur_actor, &mut cur_buf, out);
-                cur_actor = Some(actor);
-                // Keep treatise citation if present (e.g. "de Cons. Evan., ii, 19: ...")
-                let treatise = prefix.split_once(',').map(|(_, t)| t.trim()).unwrap_or("");
-                let rest_t = rest.trim();
-                let line_out = if !treatise.is_empty() && !rest_t.is_empty() {
-                    format!("({treatise}) {rest_t}")
-                } else if !rest_t.is_empty() {
-                    rest_t.to_string()
-                } else {
-                    line.to_string()
-                };
-                cur_buf.push(line_out);
-                continue;
-            }
-        }
-        cur_buf.push(line.to_string());
-    }
-    flush_cur(&mut cur_actor, &mut cur_buf, out);
+    emit_catena_father_paragraphs(&target_ref, &body_lines, out);
 }
 
 fn detect_catena_header_end_verse(header: &str, start_verse: u16) -> Option<u16> {
