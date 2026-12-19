@@ -121,6 +121,11 @@ description = "Verify zero-ML v6-Det search golden parity against vectors/search
 depends = ["wasm"]
 run = "bun run scripts/verify-search.ts"
 
+[tasks."pipe:leaf"]
+description = "Fetch & export open commentaries, creeds, unfoldingWord TN, and patristic works into validated, idempotent .leaf layers (outputs to gitignored exports/leaf/)"
+depends = ["wasm"]
+run = "bun run scripts/pipe-commentaries.ts"
+
 [tasks."check:v11n"]
 description = "Verify single-source-of-truth Rust core (no duplicated v11n, canon, ref, query, or mutation engines in TS/Swift; CLI WASM synced)"
 depends = ["wasm"]

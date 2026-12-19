@@ -1,10 +1,10 @@
 use interleaf_core::{
-    combine_documents_to_source, parse_document, Artifact, CombineOptions, LeafSourceFile,
-    ParsedDocument,
+    combine_documents_to_source, format_document, parse_document, Artifact, CombineOptions,
+    LeafSourceFile, ParsedDocument,
 };
 use interleaf_import::{
-    export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
-    import_to_leaf, normalize_date, ExportMarkdownOptions, ImportOptions,
+    detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
+    export_to_obsidian_vault, import_to_leaf, normalize_date, ExportMarkdownOptions, ImportOptions,
 };
 
 #[test]
@@ -835,4 +835,397 @@ fn importer_youversion_platform_api_v1_payload() {
     assert_eq!(page_res.format, "youversion");
     assert_eq!(page_res.imported_notes, 1);
     assert!(page_res.source.contains("@MAT.5.3"));
+}
+
+fn assert_clean_idempotent_leaf(src: &str, label: &str) {
+    let doc = parse_document(src);
+    let errs: Vec<_> = doc
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == "error")
+        .collect();
+    assert!(
+        errs.is_empty(),
+        "{label}: expected 0 parse errors, got {errs:?}\n---\n{src}"
+    );
+    let formatted = format_document(src);
+    assert_eq!(
+        formatted, src,
+        "{label}: expected format_document(src) == src (idempotent)"
+    );
+}
+
+#[test]
+fn importer_helloao_commentaries_all_modes() {
+    // 1. Tyndale Open Study Notes (complete.simple.json + book intro + pericope promotion + inline refs)
+    let tyndale = r#"{
+      "commentary": { "id": "tyndale", "name": "Tyndale Open Study Notes", "availableFormats": ["json"] },
+      "books": [
+        {
+          "id": "ROM",
+          "name": "Romans",
+          "introduction": "Paul explains the Good News; see Hab 2:4 and Isa 53:5.",
+          "chapters": [
+            {
+              "chapter": {
+                "number": 8,
+                "content": [
+                  { "type": "verse", "number": 1, "text": "8:1–4 So now there is no condemnation: Paul answers Rom 7:23 and points to life in Christ." },
+                  { "type": "verse", "number": 99, "text": "Out of bounds verse should be skipped cleanly." }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }"#;
+    assert_eq!(detect_import_format(tyndale, Some("tyndale.json")), "helloao");
+    let tyndale_res = import_to_leaf(tyndale, &ImportOptions::default());
+    assert_eq!(tyndale_res.format, "helloao");
+    assert_eq!(tyndale_res.imported_notes, 2);
+    assert_eq!(tyndale_res.skipped, 1);
+    assert!(tyndale_res.source.contains("by source:tyndale"));
+    assert!(tyndale_res.source.contains("@ROM\n  note: #introduction"));
+    assert!(tyndale_res.source.contains("[[HAB.2.4]]"));
+    assert!(tyndale_res.source.contains("[[ISA.53.5]]"));
+    assert!(tyndale_res.source.contains("@ROM.8.1-4"));
+    assert!(tyndale_res.source.contains("[[ROM.7.23]]"));
+    assert_clean_idempotent_leaf(&tyndale_res.source, "helloao-tyndale");
+
+    // 2. Geneva Bible Notes (strips {1} verse header, splits (1)/(a) footnotes, links Ro 1:16)
+    let geneva = r#"{
+      "commentary": { "id": "geneva", "name": "Geneva Bible Translation Notes" },
+      "book": { "id": "ROM", "commentaryId": "geneva" },
+      "chapter": {
+        "number": 8,
+        "content": [
+          {
+            "type": "verse",
+            "number": 1,
+            "content": [
+              "[There is] {1} therefore now no condemnation to them which are in Christ Jesus, who {2} walk not after the {a} flesh.\n(1) A conclusion from Ro 1:16 to this verse. (2) The fruits of sanctification. (a) Guided by the Spirit."
+            ]
+          },
+          {
+            "type": "verse",
+            "number": 3,
+            "content": [
+              "{3} Concerning his {d} Son Jesus Christ.\n(3) By declaring the sum of the Gospel. (d) Plain testimony of Christ."
+            ]
+          }
+        ]
+      }
+    }"#;
+    let geneva_res = import_to_leaf(geneva, &ImportOptions::default());
+    assert_eq!(geneva_res.format, "helloao");
+    assert_eq!(geneva_res.imported_notes, 2);
+    assert!(!geneva_res.source.contains("{1}") && !geneva_res.source.contains("{3}"));
+    assert!(geneva_res.source.contains("- (1) A conclusion from [[ROM.1.16]]"));
+    assert!(geneva_res.source.contains("- (3) By declaring the sum of the Gospel."));
+    assert!(geneva_res.source.contains("- (d) Plain testimony of Christ."));
+    assert!(geneva_res.source.contains("- (2) The fruits of sanctification."));
+    assert!(geneva_res.source.contains("- (a) Guided by the Spirit."));
+    assert_clean_idempotent_leaf(&geneva_res.source, "helloao-geneva");
+
+    // 3. John Calvin (pericope header + strips alternating KJV/Latin verses)
+    let calvin = r#"{
+      "commentary": { "id": "john-calvin", "name": "John Calvin's Commentaries" },
+      "book": { "id": "ROM", "commentaryId": "john-calvin" },
+      "chapter": {
+        "number": 8,
+        "content": [
+          {
+            "type": "verse",
+            "number": 1,
+            "content": [
+              "Romans 8:1-4\n\n1. There is therefore now no condemnation.\n\n1. Nulla igitur condemnatio.\n\n2. For the law of the Spirit of life.\n\n2. Lex enim Spiritus vitae.\n\n1. There is then, etc. After describing the conflict of Rom 7:15, Paul turns to comfort."
+            ]
+          }
+        ]
+      }
+    }"#;
+    let calvin_res = import_to_leaf(calvin, &ImportOptions::default());
+    assert_eq!(calvin_res.format, "helloao");
+    assert!(calvin_res.source.contains("@ROM.8.1-4"));
+    assert!(!calvin_res.source.contains("Nulla igitur condemnatio"));
+    assert!(calvin_res.source.contains("After describing the conflict of [[ROM.7.15]]"));
+    assert_clean_idempotent_leaf(&calvin_res.source, "helloao-calvin");
+
+    // 4. Aquinas Catena Aurea (promotes MAT.5.1-3 + splits Father provenance)
+    let catena = r#"{
+      "commentary": { "id": "catena", "name": "Catena Aurea (Thomas Aquinas)" },
+      "book": { "id": "MAT", "commentaryId": "catena" },
+      "chapter": {
+        "number": 5,
+        "content": [
+          {
+            "type": "verse",
+            "number": 1,
+            "content": [
+              "Ver. 1. And seeing the multitudes. 2. And He opened His mouth. 3. Blessed are the poor.\nPseudo-Chrysostom: Every man rejoices in his craft [Matt 4:14].\nAug., de Cons. Evan., ii, 19: He went up to teach the disciples, as in Luke 6:20."
+            ]
+          }
+        ]
+      }
+    }"#;
+    let catena_res = import_to_leaf(catena, &ImportOptions::default());
+    assert_eq!(catena_res.format, "helloao");
+    assert_eq!(catena_res.imported_notes, 2);
+    assert!(catena_res.source.contains("@MAT.5.1-3"));
+    assert!(catena_res.source.contains("[by source:pseudo-chrysostom]"));
+    assert!(catena_res.source.contains("[[MAT.4.14]]") && !catena_res.source.contains("[[[MAT.4.14]]]"));
+    assert!(catena_res.source.contains("[by source:augustine]"));
+    assert!(catena_res.source.contains("(de Cons. Evan., ii, 19)"));
+    assert!(catena_res.source.contains("[[LUK.6.20]]"));
+    assert_clean_idempotent_leaf(&catena_res.source, "helloao-catena");
+
+    // 5. Scripture Passages Quoting Scripture -> typed xrefs
+    let qp = r#"{
+      "commentary": { "id": "quotingpassages", "name": "Scripture Passages Quoting Scripture" },
+      "book": { "id": "GEN", "commentaryId": "quotingpassages", "introduction": "REFERENCES IN Gen" },
+      "chapter": {
+        "number": 1,
+        "content": [
+          { "type": "verse", "number": 1, "content": ["Cited in: Heb 11:3;\nFulfilled in: John 1:1;"] },
+          { "type": "verse", "number": 2, "content": ["Possibly alludes to: Job 38:4;\nRelated to: Ps 33:6;"] }
+        ]
+      }
+    }"#;
+    let qp_res = import_to_leaf(qp, &ImportOptions::default());
+    assert_eq!(qp_res.format, "helloao");
+    assert_eq!(qp_res.imported_xrefs, 4);
+    assert_eq!(qp_res.imported_notes, 0, "boilerplate intro skipped:\n{}", qp_res.source);
+    assert!(qp_res.source.contains("@HEB.11.3\n  xref -> GEN.1.1 [rel quotes]"));
+    assert!(qp_res.source.contains("@JHN.1.1\n  xref -> GEN.1.1 [rel fulfills]"));
+    assert!(qp_res.source.contains("xref -> JOB.38.4 [rel alludes]"));
+    assert!(qp_res.source.contains("xref <-> PSA.33.6 [rel parallel]"));
+    assert_clean_idempotent_leaf(&qp_res.source, "helloao-quotingpassages");
+
+    // 6. HelloAO TSK -> chapter outline + contextual cross-references
+    let tsk = r#"{
+      "commentary": { "id": "tsk", "name": "Treasury of Scripture Knowledge" },
+      "book": { "id": "ROM", "commentaryId": "tsk" },
+      "chapter": {
+        "number": 8,
+        "content": [
+          {
+            "type": "verse",
+            "number": 1,
+            "content": [
+              "1 They that are in Christ, are free from condemnation.\nno.\n4:7,8; 5:1; Isa 54:17; Joh 3:18,19; 5:24; Ga 3:13\nwho.\n4,14; Tit 2:11-14"
+            ]
+          }
+        ]
+      }
+    }"#;
+    let tsk_res = import_to_leaf(tsk, &ImportOptions::default());
+    assert_eq!(tsk_res.format, "helloao");
+    assert_eq!(tsk_res.imported_notes, 1);
+    assert!(tsk_res.imported_xrefs >= 9, "tsk:\n{}", tsk_res.source);
+    assert!(tsk_res.source.contains("@ROM.8\n  note: #outline"));
+    let tsk_doc = parse_document(&tsk_res.source);
+    let tsk_targets: Vec<&str> = tsk_doc
+        .artifacts
+        .iter()
+        .filter_map(|a| match a {
+            Artifact::Xref { to, .. } => Some(to.as_str()),
+            _ => None,
+        })
+        .collect();
+    for expected in [
+        "ROM.4.7",
+        "ROM.4.8",
+        "ROM.5.1",
+        "ISA.54.17",
+        "JHN.3.18",
+        "JHN.3.19",
+        "JHN.5.24",
+        "GAL.3.13",
+        "ROM.8.4",
+        "ROM.8.14",
+        "TIT.2.11-14",
+    ] {
+        assert!(
+            tsk_targets.contains(&expected),
+            "missing TSK target {expected} in {tsk_targets:?}\n{}",
+            tsk_res.source
+        );
+    }
+    assert_clean_idempotent_leaf(&tsk_res.source, "helloao-tsk");
+}
+
+#[test]
+fn importer_creeds_confession_and_catechism_proofs() {
+    let wcf = r#"{
+      "Metadata": {
+        "Title": "Westminster Confession of Faith",
+        "Year": "1646",
+        "CreedFormat": "Confession",
+        "SourceAttribution": "Public Domain"
+      },
+      "Data": [
+        {
+          "Chapter": "1",
+          "Title": "Of the Holy Scripture",
+          "Sections": [
+            {
+              "Section": "1",
+              "Content": "Although the light of nature manifests God's goodness, it is not sufficient unto salvation; therefore it pleased the Lord to reveal himself.",
+              "ContentWithProofs": "Although the light of nature manifests God's goodness, it is not sufficient unto salvation;[1] therefore it pleased the Lord to reveal himself.[2]",
+              "Proofs": [
+                { "Id": 1, "References": ["Ps.19.1-Ps.19.3", "Rom.1.19-Rom.1.20"] },
+                { "Id": 2, "References": ["Heb.1.1"] }
+              ]
+            }
+          ]
+        }
+      ]
+    }"#;
+    assert_eq!(detect_import_format(wcf, Some("westminster_confession_of_faith.json")), "creeds");
+    let wcf_res = import_to_leaf(wcf, &ImportOptions::default());
+    assert_eq!(wcf_res.format, "creeds");
+    assert_eq!(wcf_res.imported_notes, 3);
+    assert!(wcf_res.source.contains("by source:westminster-confession-of-faith"));
+    assert!(wcf_res.source.contains("@PSA.19.1-3"));
+    assert!(wcf_res.source.contains("@ROM.1.19-20"));
+    assert!(wcf_res.source.contains("@HEB.1.1"));
+    assert!(wcf_res.source.contains("#wcf"));
+    assert!(wcf_res.source.contains("chain \"Westminster Confession of Faith 1.1 [1]\""));
+    assert!(wcf_res.source.contains("PSA.19.1-3 -> ROM.1.19-20"));
+    assert_clean_idempotent_leaf(&wcf_res.source, "creeds-wcf");
+
+    let heidelberg = r#"{
+      "Metadata": {
+        "Title": "Heidelberg Catechism",
+        "Year": "1563",
+        "CreedFormat": "Catechism"
+      },
+      "Data": [
+        {
+          "Number": 1,
+          "Question": "What is your only comfort in life and death?",
+          "Answer": "That I am not my own, but belong to my faithful Saviour Jesus Christ.",
+          "AnswerWithProofs": "That I am not my own,[1] but belong to my faithful Saviour Jesus Christ.[2]",
+          "Proofs": [
+            { "Id": 1, "References": ["1Cor.6.19,1Cor.6.20"] },
+            { "Id": 2, "References": ["Rom.14.7-Rom.14.9"] }
+          ]
+        }
+      ]
+    }"#;
+    let hc_res = import_to_leaf(heidelberg, &ImportOptions::default());
+    assert_eq!(hc_res.format, "creeds");
+    assert_eq!(hc_res.imported_notes, 3);
+    assert!(hc_res.source.contains("@1CO.6.19"));
+    assert!(hc_res.source.contains("@1CO.6.20"));
+    assert!(hc_res.source.contains("@ROM.14.7-9"));
+    assert!(hc_res.source.contains("chain \"Heidelberg Catechism Q1 [1]\""));
+    assert!(hc_res.source.contains("1CO.6.19 -> 1CO.6.20"));
+    assert_clean_idempotent_leaf(&hc_res.source, "creeds-heidelberg");
+}
+
+#[test]
+fn importer_unfoldingword_tsv_v2_and_v1() {
+    let tsv_v2 = "Reference\tID\tTags\tSupportReference\tQuote\tOccurrence\tNote\n\
+front:intro\tgtn1\t\t\t\t0\t# Introduction to Romans\\n\\n1. Outline ([1:1–15](../01/01.md))\n\
+1:intro\thn5n\t\t\t\t0\t# Romans 1 Intro\\n\\nSee ([3:16](../../jhn/03/16.md)).\n\
+1:1\tx3em\tkeyterm\trc://*/ta/man/translate/figs-123person\tΠαῦλος\t1\tPaul introduces himself in the third person; compare Gal 1:1. (See: [[rc://*/ta/man/translate/figs-you]])\n";
+
+    assert_eq!(detect_import_format(tsv_v2, Some("tn_ROM.tsv")), "unfoldingword");
+    let res = import_to_leaf(
+        tsv_v2,
+        &ImportOptions {
+            filename: Some("tn_ROM.tsv".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.format, "unfoldingword");
+    assert_eq!(res.imported_notes, 3);
+    assert!(res.source.contains("by source:unfoldingword-tn"));
+    assert!(res.source.contains("@ROM\n  note: #introduction #translation-note"));
+    assert!(res.source.contains("[[ROM.1.1-15]]"));
+    assert!(res.source.contains("@ROM.1\n  note: #chapter-intro #translation-note"));
+    assert!(res.source.contains("[[JHN.3.16]]"));
+    assert!(res.source.contains("@ROM.1.1\n  note: #figs-123person #keyterm #translation-note"));
+    assert!(res.source.contains("Quote: Παῦλος"));
+    assert!(res.source.contains("[[GAL.1.1]]"));
+    assert!(!res.source.contains("[[rc://"));
+    assert_clean_idempotent_leaf(&res.source, "unfoldingword-v2");
+}
+
+#[test]
+fn importer_patristic_json_and_toml() {
+    // 1. neuu-org/bible-commentaries-dataset verse JSON bundle
+    let patristic_json = r#"{
+      "verses": [
+        {
+          "verse_reference": "ACTS 1:1",
+          "book": "acts",
+          "chapter": 1,
+          "verse": 1,
+          "commentaries": [
+            {
+              "author": "Bede",
+              "period": "AD735",
+              "content": "Theophilus means lover of God; see Luke 1:3."
+            },
+            {
+              "author": "John Chrysostom",
+              "period": "AD407",
+              "content": "Luke connects the Acts with the former treatise."
+            }
+          ]
+        },
+        {
+          "book": "1sm",
+          "chapter": 1,
+          "verse": 1,
+          "commentaries": [
+            {
+              "author": "Augustine of Hippo",
+              "period": "AD430",
+              "content": "Hannah's prayer prefigures the Magnificat in Luke 1:46."
+            }
+          ]
+        }
+      ]
+    }"#;
+    assert_eq!(detect_import_format(patristic_json, Some("acts_01_01.json")), "patristic");
+    let res = import_to_leaf(patristic_json, &ImportOptions::default());
+    assert_eq!(res.format, "patristic");
+    assert_eq!(res.imported_notes, 3);
+    assert!(res.source.contains("by source:patristic"));
+    assert!(res.source.contains("@1SA.1.1"));
+    assert!(res.source.contains("[by source:augustine-of-hippo]"));
+    assert!(res.source.contains("#c5"));
+    assert!(res.source.contains("@ACT.1.1"));
+    assert!(res.source.contains("[by source:bede]"));
+    assert!(res.source.contains("#c8"));
+    assert!(res.source.contains("[by source:john-chrysostom]"));
+    assert!(res.source.contains("[[LUK.1.3]]"));
+    assert!(res.source.contains("[[LUK.1.46]]"));
+    assert_clean_idempotent_leaf(&res.source, "patristic-json");
+
+    // 2. HistoricalChristianFaith raw TOML
+    let hcf_toml = r#"[[commentary]]
+quote='''
+Has God cast away his people? God forbid. See 1 Kings 19:18.
+'''
+append_to_author_name='Homilies on Romans'
+"#;
+    assert_eq!(detect_import_format(hcf_toml, Some("John Chrysostom/Romans 11_1.toml")), "patristic");
+    let toml_res = import_to_leaf(
+        hcf_toml,
+        &ImportOptions {
+            filename: Some("John Chrysostom/Romans 11_1.toml".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(toml_res.format, "patristic");
+    assert_eq!(toml_res.imported_notes, 1);
+    assert!(toml_res.source.contains("@ROM.11.1"));
+    assert!(toml_res.source.contains("[by source:john-chrysostom]"));
+    assert!(toml_res.source.contains("Homilies on Romans"));
+    assert!(toml_res.source.contains("[[1KI.19.18]]"));
+    assert_clean_idempotent_leaf(&toml_res.source, "patristic-toml");
 }

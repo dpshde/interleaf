@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod export;
+mod commentary;
 
 pub use export::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json
+    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic
     pub filename: Option<String>,
     pub by: Option<String>,
     pub title: Option<String>,
@@ -41,56 +42,56 @@ pub struct ImportResult {
 }
 
 #[derive(Debug, Clone, Default)]
-struct RawEntry {
-    ref_str: String,
-    kind: &'static str, // mark | note | xref | read
-    style: Option<String>,
-    quote: Option<String>,
-    text: Option<String>,
-    to: Option<String>,
-    bidirectional: bool,
-    rel: Option<String>,
-    date: Option<String>,
-    plan: Option<String>,
-    tr: Option<String>,
-    tags: Vec<String>,
-    by: Option<String>,
-    verified_by: Option<String>,
-    verified_date: Option<String>,
+pub(crate) struct RawEntry {
+    pub(crate) ref_str: String,
+    pub(crate) kind: &'static str, // mark | note | xref | read
+    pub(crate) style: Option<String>,
+    pub(crate) quote: Option<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) to: Option<String>,
+    pub(crate) bidirectional: bool,
+    pub(crate) rel: Option<String>,
+    pub(crate) date: Option<String>,
+    pub(crate) plan: Option<String>,
+    pub(crate) tr: Option<String>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) by: Option<String>,
+    pub(crate) verified_by: Option<String>,
+    pub(crate) verified_date: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-struct RawChain {
-    name: String,
-    rel: String,
-    refs: Vec<String>,
-    by: Option<String>,
-    verified_by: Option<String>,
-    verified_date: Option<String>,
-    date: Option<String>,
+pub(crate) struct RawChain {
+    pub(crate) name: String,
+    pub(crate) rel: String,
+    pub(crate) refs: Vec<String>,
+    pub(crate) by: Option<String>,
+    pub(crate) verified_by: Option<String>,
+    pub(crate) verified_date: Option<String>,
+    pub(crate) date: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-struct RawRule {
-    name: String,
-    where_expr: String,
-    style: Option<String>,
-    mark_tags: Vec<String>,
-    apply_tags: Vec<String>,
-    by: Option<String>,
-    verified_by: Option<String>,
-    verified_date: Option<String>,
-    date: Option<String>,
+pub(crate) struct RawRule {
+    pub(crate) name: String,
+    pub(crate) where_expr: String,
+    pub(crate) style: Option<String>,
+    pub(crate) mark_tags: Vec<String>,
+    pub(crate) apply_tags: Vec<String>,
+    pub(crate) by: Option<String>,
+    pub(crate) verified_by: Option<String>,
+    pub(crate) verified_date: Option<String>,
+    pub(crate) date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
-struct MarkdownDocMeta {
-    title: Option<String>,
-    by: Option<String>,
-    v11n: Option<String>,
-    date: Option<String>,
-    chains: Vec<RawChain>,
-    rules: Vec<RawRule>,
+pub(crate) struct MarkdownDocMeta {
+    pub(crate) title: Option<String>,
+    pub(crate) by: Option<String>,
+    pub(crate) v11n: Option<String>,
+    pub(crate) date: Option<String>,
+    pub(crate) chains: Vec<RawChain>,
+    pub(crate) rules: Vec<RawRule>,
 }
 
 // ---------- Normalization helpers ----------
@@ -513,11 +514,40 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
         return "route-bible".into();
     }
 
+    if ext == "toml" || trimmed.starts_with("[[commentary]]") {
+        return "patristic".into();
+    }
+
     if ext == "json" || trimmed.starts_with('{') || trimmed.starts_with('[') {
         if (head.contains("\"highlights\"") || head.contains("\"blocks\"") || head.contains("\"passages\""))
             && (head.contains("\"seq\"") || head.contains("\"library\"") || head.contains("\"completedByPlan\""))
         {
             return "route-bible".into();
+        }
+        if trimmed.starts_with('{')
+            && head.contains("\"commentary\"")
+            && (head.contains("\"books\"")
+                || head.contains("\"chapter\"")
+                || head.contains("\"commentaryId\"")
+                || head.contains("\"availableFormats\""))
+        {
+            return "helloao".into();
+        }
+        if trimmed.starts_with('{')
+            && head.contains("\"Metadata\"")
+            && head.contains("\"Data\"")
+            && (head.contains("\"CreedFormat\"")
+                || head.contains("\"SourceAttribution\"")
+                || head.contains("\"Proofs\""))
+        {
+            return "creeds".into();
+        }
+        if (head.contains("\"verse_reference\"") && head.contains("\"commentaries\""))
+            || (head.contains("\"commentaries\"")
+                && head.contains("\"author\"")
+                && (head.contains("\"period\"") || head.contains("\"verses\"")))
+        {
+            return "patristic".into();
         }
         if head.contains("\"human_reference\"")
             || head.contains("\"version_abbreviation\"")
@@ -536,12 +566,22 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
         return "json".into();
     }
 
-    let first_line = head.lines().next().unwrap_or("");
-    if ext == "tsv" || first_line.to_ascii_lowercase().starts_with("from verse\tto verse") {
-        if first_line.to_ascii_lowercase().starts_with("from verse\tto verse") {
+    let first_line = head.lines().next().unwrap_or("").trim_start_matches('\u{feff}');
+    let first_low = first_line.to_ascii_lowercase();
+    if first_low.starts_with("reference\tid\ttags\tsupportreference")
+        || first_low.starts_with("book\tchapter\tverse\tid\tsupportreference")
+    {
+        return "unfoldingword".into();
+    }
+    if ext == "tsv" || first_low.starts_with("from verse\tto verse") {
+        if first_low.starts_with("from verse\tto verse") {
             return "tsk".into();
         }
         return "csv".into();
+    }
+
+    if head.contains("[[commentary]]") {
+        return "patristic".into();
     }
 
     if ext == "csv" {
@@ -591,7 +631,7 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
 
 // ---------- Zero-dependency HTML -> Markdown/text normalizer ----------
 
-fn decode_html_entities(s: &str) -> String {
+pub(crate) fn decode_html_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -4366,6 +4406,10 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         Some("route.bible") | Some("routebible") | Some("selah-vault") | Some("vault") | Some("jsonl") => "route-bible".into(),
         Some("readwise") | Some("olive-tree") | Some("olivetree") => "csv".into(),
         Some("openbible") | Some("xrefs") => "tsk".into(),
+        Some("free-use-bible") | Some("helloao-commentary") => "helloao".into(),
+        Some("creed") | Some("confession") | Some("catechism") | Some("creeds-json") => "creeds".into(),
+        Some("utn") | Some("uw-tn") | Some("en-tn") => "unfoldingword".into(),
+        Some("catena-bible") | Some("church-fathers") | Some("hcf") => "patristic".into(),
         Some(other) => other.to_string(),
     };
 
@@ -4440,6 +4484,30 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         }
         "csv" | "tsv" => import_csv(content, default_style, default_tr.as_deref(), &mut warnings),
         "tsk" => import_tsk(content, opts.min_votes, &mut warnings),
+        "helloao" => {
+            let (e, s, m) = commentary::import_helloao(content, &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "creeds" => {
+            let (e, s, m) = commentary::import_creeds(content, &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "unfoldingword" => {
+            let (e, s, m) = commentary::import_unfoldingword(content, opts.filename.as_deref(), &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "patristic" => {
+            let (e, s, m) = commentary::import_patristic(content, opts.filename.as_deref(), &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
         "json" => import_json(content, default_style, default_tr.as_deref(), &mut warnings),
         "youversion" => {
             let trimmed = content.trim_start();

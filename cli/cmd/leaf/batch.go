@@ -288,7 +288,7 @@ func cmdMerge(args []string) error {
 
 func cmdImport(args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	fromFmt := fs.String("from", "auto", "Input format: auto|route-bible|markdown|obsidian|html|csv|tsv|olive-tree|readwise|youversion|logos|tsk|json|leaf")
+	fromFmt := fs.String("from", "auto", "Input format: auto|route-bible|markdown|obsidian|html|csv|tsv|olive-tree|readwise|youversion|logos|tsk|helloao|creeds|unfoldingword|patristic|json|leaf")
 	fromShort := fs.String("f", "", "Shorthand for --from")
 	byFlag := fs.String("by", "", "Author/source actor (default human:reader)")
 	titleFlag := fs.String("title", "", "Document title")

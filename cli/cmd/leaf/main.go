@@ -1070,7 +1070,7 @@ Usage:
   leaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
   leaf fmt [--write] [--order <mode>] [path...]     Canonicalize & optionally reorder .leaf file(s) or directories
   leaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
-  leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, JSON
+  leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
   leaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
   leaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder
   leaf bench                                        Run 50-year lifelong archive benchmark (20,000 annotations)

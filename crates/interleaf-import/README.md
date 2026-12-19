@@ -12,6 +12,10 @@ Converts existing study exports into valid Part I `.leaf` documents (`import_to_
 - `csv` / `tsv` — Olive Tree, Readwise, and tabular exports
 - `youversion` — YouVersion notes and highlights
 - `tsk` — Treasury of Scripture Knowledge / OpenBible cross-reference TSV (`min_votes` filtering)
+- `helloao` — Free Use Bible API (`bible.helloao.org`) commentary JSON (all 26 commentaries including Tyndale OSN, Geneva 1599, Calvin, Catena Aurea, Henry, Keil & Delitzsch, JFB, QuotingPassages, TSK)
+- `creeds` — `NonlinearFruit/Creeds.json` confessions, catechisms, canons, and creeds (inverted Scripture proof-texts + doctrinal `chain` blocks)
+- `unfoldingword` — unfoldingWord Translation Notes (`en_tn` 7-column v2 and 9-column v1 TSV)
+- `patristic` — `neuu-org/bible-commentaries-dataset` JSON, `HistoricalChristianFaith` compiled JSON, and `[[commentary]]` TOML with per-Father `[by source:<father>]`
 - `json` — Structured Interleaf JSON IR (round-trip symmetric with `export_to_json`)
 - `leaf` — Existing `.leaf` normalization and re-tagging
 

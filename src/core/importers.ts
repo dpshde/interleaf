@@ -18,6 +18,10 @@ export type ImportFormat =
   | "youversion"
   | "logos"
   | "tsk"
+  | "helloao"
+  | "creeds"
+  | "unfoldingword"
+  | "patristic"
   | "json";
 
 export interface ImportOptions {
