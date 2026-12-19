@@ -1,9 +1,9 @@
-# ADR 0007: Zero-Dead-Code Hygiene, Same-Commit Deletion, and Mechanical Anti-Drift Gates
+# ADR 0008: Zero-Dead-Code Hygiene, Same-Commit Deletion, and Mechanical Anti-Drift Gates
 
 - **Status:** Accepted
 - **Date:** 2026-12-19
-- **Commits:** `018cb00`, `5fe9285` (plus mechanical gates enforced in this commit)
-- **Related:** [ADR 0003](./0003-single-source-rust-core-and-bridge-invariants.md), [ADR 0006](./0006-trunk-only-production-deploy-and-background-ios-ota.md)
+- **Commits:** `018cb00`, `5fe9285`, `bd31b33`
+- **Related:** [ADR 0003](./0003-single-source-rust-core-and-bridge-invariants.md), [ADR 0006](./0006-trunk-only-production-deploy-and-background-ios-ota.md), [ADR 0007](./0007-zero-unsafe-core-and-verification-funnel.md)
 - **Scope:** `tsconfig.json`, `mise.toml`, `scripts/verify-v11n.ts`, `crates/interleaf-{wasm,ffi}/src/lib.rs`, `src/`, `worker/`, `cli/`, `packages/interleaf/`, `AGENTS.md`
 
 ## Context
@@ -43,8 +43,10 @@ Adopt five hygiene invariants backed directly by compiler flags and `scripts/ver
    - **Public `.d.ts` and writer contract:** Every WASM export change updates `packages/interleaf/index.d.ts` and `scripts/verify-npm-pkg.ts` in the same commit; every CLI/MCP/Web/iOS writer emits canonical indented `note:` blocks, preserves user comments via line-level Rust mutations (`verifyLine`, `deleteLines`, `merge_leaf_for_sync`), and honors `if_match` concurrency checks.
 
 5. **Single task DAG and worktree hygiene:**
-   - `mise.toml` is the single source of verification tasks (`mise run check:all check:crates`, `mise run ios:test`), with `package.json` `check` staying in lockstep.
-   - Concurrent sessions isolate in sibling worktrees (`mise run g:wt -- add <name>`) and never touch dirty files in another checkout; prune merged worktrees via `mise run g:prune` once background OTA tasks finish.
+   - **Single task DAG, unique ADR numbering, and worktree hygiene:**
+     - `mise.toml` is the single source of verification tasks (`mise run check:all check:crates`, `mise run ios:test`), with `package.json` `check` staying in lockstep.
+     - `scripts/verify-v11n.ts` asserts that every `adr/NNNN-*.md` prefix is unique so concurrent sessions cannot silently ship colliding ADR numbers.
+     - Concurrent sessions isolate in sibling worktrees (`mise run g:wt -- add <name>`) and never touch dirty files in another checkout; prune merged worktrees via `mise run g:prune` once background OTA tasks finish.
 
 ## Alternatives Considered
 

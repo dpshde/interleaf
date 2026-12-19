@@ -207,7 +207,18 @@ for (const rel of ["scripts/generate-ios-xcodeproj.py", "ios/Interleaf.xcodeproj
   );
 }
 
-// 5c. ADR 0007 anti-drift guards: thin Rust ABI shells, zero Google Fonts CDNs, zero orphan wrangler, zero dead Effect Model/Msg entries.
+// 5c. ADR 0008 anti-drift guards: unique ADR numbering, thin Rust ABI shells, zero Google Fonts CDNs, zero orphan wrangler, zero dead Effect Model/Msg entries.
+const seenAdrNums = new Map<string, string>();
+for (const entry of fs.readdirSync(path.join(ROOT, "adr"))) {
+  const m = /^(\d{4})-.+\.md$/.exec(entry);
+  if (!m) continue;
+  const num = m[1]!;
+  assert(
+    !seenAdrNums.has(num),
+    `Duplicate ADR number ${num}: '${seenAdrNums.get(num)}' and '${entry}' (renumber before merging per ADR 0008)`,
+  );
+  seenAdrNums.set(num, entry);
+}
 for (const abiRel of ["crates/interleaf-wasm/src/lib.rs", "crates/interleaf-ffi/src/lib.rs"]) {
   const abiSrc = readRepoFile(abiRel);
   for (const forbidden of ["parse_json(", "push_json_escaped(", "push_json_str_array(", "JsonVal"]) {
@@ -241,7 +252,7 @@ for (const relFile of [
   const content = readRepoFile(relFile);
   assert(
     !content.includes("fonts.googleapis.com") && !content.includes("fonts.gstatic.com"),
-    `${relFile} must not reference third-party Google Fonts CDNs (self-hosted fonts only per DESIGN.md & ADR 0007)`,
+    `${relFile} must not reference third-party Google Fonts CDNs (self-hosted fonts only per DESIGN.md & ADR 0008)`,
   );
 }
 
@@ -254,7 +265,7 @@ for (const m of modelBody.matchAll(/^\s{2}([a-zA-Z0-9_]+):/gm)) {
   const count = srcTsTexts.reduce((acc, txt) => acc + (txt.match(rx)?.length ?? 0), 0);
   assert(
     count >= 3,
-    `src/app/def.ts Model field '${field}' is unreferenced outside declaration/init (${count} occurrences in src/); remove dead state per ADR 0007`,
+    `src/app/def.ts Model field '${field}' is unreferenced outside declaration/init (${count} occurrences in src/); remove dead state per ADR 0008`,
   );
 }
 const msgStart = defSrc.indexOf("export const Msg =");
@@ -265,7 +276,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const count = srcTsTexts.reduce((acc, txt) => acc + (txt.match(rx)?.length ?? 0), 0);
   assert(
     count >= 3,
-    `src/app/def.ts Msg variant '${variant}' is unreferenced outside declaration/handler (${count} occurrences in src/); remove dead Msg per ADR 0007`,
+    `src/app/def.ts Msg variant '${variant}' is unreferenced outside declaration/handler (${count} occurrences in src/); remove dead Msg per ADR 0008`,
   );
 }
 
