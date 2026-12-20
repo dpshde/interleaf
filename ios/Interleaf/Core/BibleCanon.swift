@@ -202,6 +202,7 @@ enum BibleCanon {
         if lower.hasPrefix("source:") { return String(s.dropFirst(7)) }
         if lower.hasPrefix("group:") { return String(s.dropFirst(6)) }
         if lower.hasPrefix("rule:") { return "rule" }
+        if lower.hasPrefix("tool:") { return String(s.dropFirst(5)) }
         if lower.hasPrefix("ai:") {
             let model = String(s.dropFirst(3))
             if compactAi && !model.isEmpty && model != "*" {

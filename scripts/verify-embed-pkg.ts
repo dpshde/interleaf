@@ -54,10 +54,11 @@ for (const forbidden of [
   "parseLeaf",
   "function normalizePhrase",
   "function normalizeChar",
+  "tokenizeLeafDisplay",
   "fonts.googleapis.com",
   "fonts.gstatic.com",
 ]) {
-  assert(!embedJs.includes(forbidden), `packages/interleaf-embed must delegate parsing/v11n/phrase matching to interleaf WASM and avoid external font CDNs (found '${forbidden}')`);
+  assert(!embedJs.includes(forbidden), `packages/interleaf-embed must delegate parsing/v11n/phrase-matching/tokenizing to interleaf and avoid external font CDNs (found '${forbidden}')`);
 }
 assert(
   !/from\s+["']interleaf["']|import\(\s*["']interleaf["']\s*\)/.test(coreJs),
@@ -67,7 +68,7 @@ assert(
 // 2b. Verify MARK_STYLES, brand palette tokens, and observedAttributes stay in sync with core & docs
 const { MARK_STYLES } = await import("../src/core/parser");
 for (const style of MARK_STYLES) {
-  assert(coreJs.includes(`"${style}"`) && coreJs.includes(`.il-hl-${style}`), `core.js missing mark style '${style}'`);
+  assert(coreJs.includes(`.il-hl-${style}`), `core.js missing mark style class '.il-hl-${style}'`);
 }
 const rootStylesCss = fs.readFileSync(path.join(ROOT, "src/styles.css"), "utf8");
 for (const hex of ["#c33d29", "#683ea1", "#1d6840", "#1b1a18"]) {

@@ -2612,6 +2612,47 @@ async function run() {
     );
   }
 
+  // First-party Interleaf Capture OAuth client + mediated `via tool:capture` proposed provenance preservation
+  {
+    const captureClient = validateOAuthClient(
+      "https://capture.interleaf.bible",
+      "https://capture.interleaf.bible/auth/callback",
+    );
+    assert(
+      captureClient !== null &&
+        captureClient.name === "Interleaf Capture" &&
+        captureClient.icon === "https://interleaf.bible/favicon.svg",
+      `Expected first-party Interleaf Capture OAuth client metadata, got ${JSON.stringify(captureClient)}`,
+    );
+
+    const mediatedSrc = [
+      'title "Study"',
+      "v11n eng",
+      "by human:dylan",
+      "date 2026-12-19",
+      "",
+      "@1SA.14.6",
+      "  note: [via tool:capture, date 2026-12-19]",
+      "    Nothing can hinder the Lord from saving by many or by few.",
+      "",
+    ].join("\n");
+    const edited = applyLeafMutations(
+      mediatedSrc,
+      [
+        { op: "mark.set", refs: ["JHN.3.16"], style: "gold", tags: ["study/john:3"] },
+        { op: "note.set", ref: "1SA.14.6", lines: [{ text: "Verified personal note", depth: 0, bullet: false }] },
+      ],
+      { actor: "human:dylan", todayIso: "2026-12-19" },
+    );
+    assert(
+      edited.source.includes("via tool:capture") &&
+        edited.source.includes("Nothing can hinder the Lord") &&
+        edited.source.includes("Verified personal note") &&
+        edited.source.includes("#study-john-3"),
+      `applyLeafMutations must preserve mediated via tool:capture proposed notes and normalize tags (got:\n${edited.source})`,
+    );
+  }
+
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }
 

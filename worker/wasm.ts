@@ -102,10 +102,12 @@ export interface WorkerBlame {
   readonly by: string;
   readonly actorKind?: string;
   readonly actorId?: string;
+  readonly via?: string | null;
   readonly status: string;
   readonly verifiedBy: string | null;
   readonly verifiedDate?: string | null;
   readonly date?: string | null;
+  readonly extraMeta?: readonly string[];
 }
 
 export interface WorkerParsedDoc {

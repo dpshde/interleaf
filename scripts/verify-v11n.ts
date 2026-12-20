@@ -335,6 +335,65 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   );
 }
 
+// 5d. Cross-surface ActorKind, provenance metadata, and single-source `.leaf` highlighter parity guards.
+{
+  const expectedActorKinds = ["human", "source", "ai", "group", "rule", "tool"] as const;
+  const expectedMetaKeys = ["by", "via", "verified", "date", "rel", "plan", "tr"] as const;
+
+  const pkgDts = readRepoFile("packages/interleaf/index.d.ts");
+  const pkgHighlightJs = readRepoFile("packages/interleaf/highlight.js");
+  const tmGrammar = readRepoFile("editors/interleaf.tmLanguage.json");
+  const openapiSrc = readRepoFile("scripts/openapi-spec.mjs");
+  const webActorDisplay = readRepoFile("src/core/actor-display.ts");
+  const iosCanon = readRepoFile("ios/Interleaf/Core/BibleCanon.swift");
+  const webHighlight = readRepoFile("src/core/highlight.ts");
+  const docsBuild = readRepoFile("scripts/build-docs.mjs");
+
+  for (const kind of expectedActorKinds) {
+    assert(pkgDts.includes(`"${kind}"`), `packages/interleaf/index.d.ts missing ActorKind '${kind}'`);
+    assert(pkgHighlightJs.includes(kind), `packages/interleaf/highlight.js tokenizer missing ActorKind '${kind}'`);
+    assert(tmGrammar.includes(kind), `editors/interleaf.tmLanguage.json missing ActorKind '${kind}'`);
+    assert(openapiSrc.includes(`"${kind}"`), `scripts/openapi-spec.mjs Blame.actorKind enum missing '${kind}'`);
+    assert(webActorDisplay.includes(`${kind}:`), `src/core/actor-display.ts missing '${kind}:' handling`);
+    assert(iosCanon.includes(`${kind}:`), `ios/Interleaf/Core/BibleCanon.swift displayActor missing '${kind}:' handling`);
+  }
+  for (const key of expectedMetaKeys) {
+    assert(tmGrammar.includes(key), `editors/interleaf.tmLanguage.json missing metadata key '${key}'`);
+  }
+  assert(openapiSrc.includes("via:"), "scripts/openapi-spec.mjs Blame schema missing 'via' property");
+  assert(
+    !webHighlight.includes("function splitComment(") && webHighlight.includes("packages/interleaf/highlight.js"),
+    "src/core/highlight.ts must delegate .leaf line tokenization to packages/interleaf/highlight.js",
+  );
+  assert(
+    !docsBuild.includes("function highlightInterleafInline(") && docsBuild.includes("packages/interleaf/highlight.js"),
+    "scripts/build-docs.mjs must delegate .leaf line highlighting to packages/interleaf/highlight.js",
+  );
+
+  // Isolated Capture Worker (`capture/`): zero vendored WASM copies, zero raw WASM pointer pokes, zero duplicate highlighter
+  assert(
+    !fs.existsSync(path.join(ROOT, "capture/vendor")),
+    "capture/vendor/ must not exist; import directly from ../packages/interleaf",
+  );
+  assert(
+    !fs.existsSync(path.join(ROOT, "capture/public/interleaf_wasm.wasm")),
+    "capture/public/interleaf_wasm.wasm must not be copied/committed; Vite bundles ../packages/interleaf/interleaf_wasm.wasm directly",
+  );
+  const captureHighlight = readRepoFile("capture/src/ui/leaf-highlight.ts");
+  assert(
+    !captureHighlight.includes("function splitComment(") && captureHighlight.includes("packages/interleaf/highlight.js"),
+    "capture/src/ui/leaf-highlight.ts must delegate .leaf tokenization to packages/interleaf/highlight.js",
+  );
+  const captureOfflineSearch = readRepoFile("capture/src/core/offline-search.ts");
+  assert(
+    !captureOfflineSearch.includes("interface SearchWasmExports") &&
+      !captureOfflineSearch.includes("function callWasmBytes(") &&
+      captureOfflineSearch.includes("loadSearchPack(") &&
+      captureOfflineSearch.includes("searchScripture("),
+    "capture/src/core/offline-search.ts must call packages/interleaf loadSearchPack/searchScripture instead of raw WASM pointer pokes",
+  );
+}
+
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();
 const counts = getEngVerseCounts();

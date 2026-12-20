@@ -29,8 +29,10 @@ assert(pkg.type === "module", "packages/interleaf must be type: module");
 assert(!pkg.dependencies || Object.keys(pkg.dependencies).length === 0, "packages/interleaf must have zero dependencies");
 assert(pkg.exports?.["."]?.types === "./index.d.ts", "packages/interleaf exports['.'].types must point to ./index.d.ts");
 assert(pkg.exports?.["."]?.default === "./index.js", "packages/interleaf exports['.'].default must point to ./index.js");
+assert(pkg.exports?.["./highlight"]?.types === "./highlight.d.ts", "packages/interleaf exports['./highlight'].types must point to ./highlight.d.ts");
+assert(pkg.exports?.["./highlight"]?.default === "./highlight.js", "packages/interleaf exports['./highlight'].default must point to ./highlight.js");
 assert(pkg.exports?.["./wasm"] === "./interleaf_wasm.wasm", "packages/interleaf must export ./wasm");
-for (const required of ["index.js", "index.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
+for (const required of ["index.js", "index.d.ts", "highlight.js", "highlight.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
   assert(Array.isArray(pkg.files) && pkg.files.includes(required), `packages/interleaf files[] missing ${required}`);
   assert(fs.existsSync(path.join(PKG_DIR, required)), `packages/interleaf/${required} missing on disk`);
 }
@@ -167,6 +169,20 @@ assert(syncLeaf.exportObsidian(imported.source).files.length >= 2, "exportObsidi
 assert(syncLeaf.exportHtml(imported.source).includes("<!doctype html>") || syncLeaf.exportHtml(imported.source).includes("<!DOCTYPE html>"), "exportHtml must return HTML document");
 assert(syncLeaf.exportCsv(imported.source).includes("ROM.8.1"), "exportCsv must include ROM.8.1");
 assert(JSON.parse(syncLeaf.exportJson(imported.source)).artifacts.length === 1, "exportJson must parse as JSON IR");
+assert(syncLeaf.normalizeTag("  #Study/John:3! ") === "#study-john-3", "normalizeTag must delegate to Rust WASM");
+const viaToks = syncLeaf.tokenizeLine("  note: [by human:dylan, via tool:capture, date 2026-12-19]");
+assert(
+  viaToks.some((t: { kind: string; text: string }) => t.kind === "header-kw" && t.text === "via") &&
+    viaToks.some((t: { kind: string; text: string }) => t.kind === "blame-source" && t.text === "tool:capture"),
+  "tokenizeLine must highlight via and tool:<id> provenance tokens",
+);
+const scriptToks = syncLeaf.tokenizeScript("@4MA.1.1-3\n  note: [via tool:capture]\n    Body mentions [[ROM.8.1]].\n");
+assert(
+  scriptToks.length === 4 &&
+    scriptToks[0]?.some((t: { kind: string; text: string }) => t.kind === "anchor") &&
+    scriptToks[2]?.some((t: { kind: string; text: string }) => t.kind === "ref" && t.text === "ROM.8.1"),
+  "tokenizeScript must highlight DC anchors, note bodies, and inline [[REF]] links",
+);
 
 // 5 & 6. Run strict TypeScript consumer checks (NodeNext + Bundler) and `npm pack --dry-run` in parallel
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-pkg-ts-"));
@@ -180,13 +196,18 @@ try {
     `import {
   createInterleafSync,
   loadInterleaf,
+  tokenizeLeafLine,
+  tokenizeLeafScript,
   type ImportResult,
   type InterleafEngine,
+  type LeafHighlightToken,
   type MutationPayload,
   type ObsidianVaultExport,
   type ParsedDocument,
   type QueryResult,
+  type ScriptureSearchResponse,
 } from "interleaf";
+import { tokenizeLeafLine as tokenizeStandalone } from "interleaf/highlight";
 
 async function check(bytes: Uint8Array): Promise<void> {
   const engine: InterleafEngine = await loadInterleaf();
@@ -199,9 +220,21 @@ async function check(bytes: Uint8Array): Promise<void> {
   const fixed: string = engine.applyMutation(fixPayload);
   const imp: ImportResult = engine.importToLeaf(next, { format: "leaf" });
   const obs: ObsidianVaultExport = engine.exportObsidian(imp.source);
+  const normTag: string | null = engine.normalizeTag("#Grace");
+  const search: ScriptureSearchResponse = engine.searchScripture("hope", { limit: 5 });
+  const toks: readonly LeafHighlightToken[] = tokenizeLeafLine("@ROM.8.1");
+  const standaloneToks: readonly LeafHighlightToken[] = tokenizeStandalone("@ROM.8.1");
+  const rows: ReadonlyArray<readonly LeafHighlightToken[]> = tokenizeLeafScript(next);
+  const boundRows: ReadonlyArray<readonly LeafHighlightToken[]> = engine.tokenizeScript(next);
   void qr.items.length;
   void fixed.length;
   void obs.files.length;
+  void normTag;
+  void search.results.length;
+  void toks.length;
+  void standaloneToks.length;
+  void rows.length;
+  void boundRows.length;
 }
 void check;
 `,
@@ -241,10 +274,10 @@ void check;
         | Record<string, { files?: Array<{ path: string }> }>;
       const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
       const paths = new Set((entry?.files ?? []).map((f) => f.path));
-      for (const expected of ["package.json", "index.js", "index.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
+      for (const expected of ["package.json", "index.js", "index.d.ts", "highlight.js", "highlight.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
         assert(paths.has(expected), `npm pack tarball missing ${expected} (got ${Array.from(paths).join(", ")})`);
       }
-      assert(paths.size === 6, `npm pack tarball should contain exactly 6 files, got ${paths.size}: ${Array.from(paths).join(", ")}`);
+      assert(paths.size === 8, `npm pack tarball should contain exactly 8 files, got ${paths.size}: ${Array.from(paths).join(", ")}`);
     })
     .catch((err) => {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {

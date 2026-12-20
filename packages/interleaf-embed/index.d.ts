@@ -1,5 +1,5 @@
 import type { BibleProvider } from "@faith-tools/bible-sdk";
-import type { ParsedDocument, ParsedRef, PhraseSpan } from "interleaf";
+import type { LeafHighlightToken, ParsedDocument, ParsedRef, PhraseSpan } from "interleaf";
 
 export const INTERLEAF_PASSAGE_TAG: "interleaf-passage";
 
@@ -10,6 +10,7 @@ export interface InterleafEmbedEngine {
   humanRefLabel(ref: string): string;
   engMaxVerse(book: string, chapter: number): number | null;
   findPhraseSpan(text: string, quote: string): PhraseSpan | null;
+  tokenizeScript?(source: string): ReadonlyArray<readonly LeafHighlightToken[]>;
 }
 
 export interface FetchedPassage {

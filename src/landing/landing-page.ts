@@ -3079,6 +3079,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           humanRefLabel,
           engMaxVerse,
           findPhraseSpan,
+          tokenizeScript: (src) =>
+            tokenizeScript(src) as ReadonlyArray<readonly { readonly kind: string; readonly text: string }[]>,
         },
       });
       embedHydrated = true;

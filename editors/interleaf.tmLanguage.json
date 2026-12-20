@@ -50,8 +50,8 @@
       "patterns": [
         { "match": "\\bai:[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.ai.interleaf" },
         { "match": "\\bhuman:[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.human.interleaf" },
-        { "match": "\\b(?:source|group|rule):[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.source.interleaf" },
-        { "match": "\\b(by|verified|rel|plan|date|tr)\\b", "name": "keyword.other.meta.interleaf" },
+        { "match": "\\b(?:source|group|rule|tool):[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.source.interleaf" },
+        { "match": "\\b(by|via|verified|rel|plan|date|tr)\\b", "name": "keyword.other.meta.interleaf" },
         { "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b", "name": "constant.numeric.date.interleaf" }
       ]
     },

@@ -1,6 +1,7 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
+import { tokenizeLeafLine } from "../packages/interleaf/highlight.js";
 import { DOCS_CSS, DOCS_JS } from "./docs-assets.mjs";
 
 const ROOT = process.cwd();
@@ -74,61 +75,36 @@ function parseFrontmatter(raw) {
 }
 
 // ============================================================================
-// Build-time syntax highlighters (zero dependencies, pre-rendered HTML spans)
+// Build-time syntax highlighters (zero dependencies, delegates .leaf to packages/interleaf)
 // ============================================================================
-function highlightInterleafLine(line) {
-  if (/^\s*#/.test(line)) {
-    return `<span class="tok-comment">${escapeHtml(line)}</span>`;
+const DOCS_TOK_CLASS = {
+  comment: "tok-comment",
+  "header-kw": "tok-header",
+  anchor: "tok-anchor",
+  kw: "tok-kw",
+  op: "tok-op",
+  ref: "tok-ref",
+  strongs: "tok-strongs",
+  string: "tok-str",
+  regex: "tok-str",
+  tag: "tok-tag",
+  "blame-ai": "tok-ai",
+  "blame-human": "tok-ok",
+  "blame-source": "tok-ok",
+  date: "tok-date",
+};
+
+function renderLeafTokensHtml(tokens) {
+  let out = "";
+  for (const tok of tokens) {
+    const cls = DOCS_TOK_CLASS[tok.kind] ?? (tok.kind.startsWith("style-") ? "tok-kw" : "");
+    out += cls ? `<span class="${cls}">${escapeHtml(tok.text)}</span>` : escapeHtml(tok.text);
   }
-  // Passage anchor @REF
-  const anchorMatch = /^(@\S+)(.*)$/.exec(line);
-  if (anchorMatch) {
-    return `<span class="tok-anchor">${escapeHtml(anchorMatch[1])}</span>${highlightInterleafInline(anchorMatch[2])}`;
-  }
-  // Header directives
-  const headerMatch = /^(title|v11n|by|date|translation)(\s+)(.*)$/.exec(line);
-  if (headerMatch) {
-    return `<span class="tok-header">${escapeHtml(headerMatch[1])}</span>${headerMatch[2]}${highlightInterleafInline(headerMatch[3])}`;
-  }
-  // Block headers: chain / rule
-  const blockMatch = /^(chain|rule)(\s+)(.*)$/.exec(line);
-  if (blockMatch) {
-    return `<span class="tok-kw">${escapeHtml(blockMatch[1])}</span>${blockMatch[2]}${highlightInterleafInline(blockMatch[3])}`;
-  }
-  // Indented statements: mark, xref, note:, note, read, where, tag
-  const stmtMatch = /^(\s+)(note:(?=\s|$)|(?:mark|xref|note|read|where|tag)\b)(.*)$/.exec(line);
-  if (stmtMatch) {
-    return `${stmtMatch[1]}<span class="tok-kw">${escapeHtml(stmtMatch[2])}</span>${highlightInterleafInline(stmtMatch[3])}`;
-  }
-  return highlightInterleafInline(line);
+  return out;
 }
 
-function highlightInterleafInline(text) {
-  const tokenRe =
-    /("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/[a-z]*|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|\[\[[A-Z0-9.\s:-]+\]\]|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|JOS|JDG|RUT|1SA|2SA|1KI|2KI|1CH|2CH|EZR|NEH|EST|JOB|PSA|PRO|ECC|SNG|ISA|JER|LAM|EZK|DAN|HOS|JOL|AMO|OBA|JON|MIC|NAM|HAB|ZEP|HAG|ZEC|MAL|MAT|MRK|LUK|JHN|ACT|ROM|1CO|2CO|GAL|EPH|PHP|COL|1TH|2TH|1TI|2TI|TIT|PHM|HEB|JAS|1PE|2PE|1JN|2JN|3JN|JUD|REV|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?\b|#[a-zA-Z0-9_-]+|<->|->|!=|<=|>=|[=<>~]|\b(?:and|or|not|in|where|verified|rel|plan|tr|by|status)\b)/g;
-
-  let out = "";
-  let last = 0;
-  for (const m of text.matchAll(tokenRe)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out += escapeHtml(text.slice(last, idx));
-    const tok = m[0];
-    let cls = "";
-    if (tok.startsWith('"') || tok.startsWith("/")) cls = "tok-str";
-    else if (tok.startsWith("ai:")) cls = "tok-ai";
-    else if (/^(human|source|group|rule):/.test(tok)) cls = "tok-ok";
-    else if (/^[GH]\d{1,5}$/.test(tok)) cls = "tok-strongs";
-    else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
-    else if (tok.startsWith("[[")) cls = "tok-ref";
-    else if (tok.startsWith("#")) cls = "tok-tag";
-    else if (/^(<->|->|!=|<=|>=|[=<>~])$/.test(tok)) cls = "tok-op";
-    else if (/^(and|or|not|in|where|verified|rel|plan|tr|by|status)$/.test(tok)) cls = "tok-kw";
-    else cls = "tok-ref";
-    out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
-    last = idx + tok.length;
-  }
-  if (last < text.length) out += escapeHtml(text.slice(last));
-  return out;
+function highlightInterleafLine(line) {
+  return renderLeafTokensHtml(tokenizeLeafLine(line));
 }
 
 function highlightQueryLine(line) {
@@ -136,7 +112,7 @@ function highlightQueryLine(line) {
     return `<span class="tok-comment">${escapeHtml(line)}</span>`;
   }
   const tokenRe =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)\b|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
+    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)\b|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule|tool):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
   let out = "";
   let last = 0;
   for (const m of line.matchAll(tokenRe)) {
@@ -147,7 +123,7 @@ function highlightQueryLine(line) {
     if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("/")) cls = "tok-str";
     else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)$/.test(tok)) cls = "tok-kw";
     else if (tok.startsWith("ai:")) cls = "tok-ai";
-    else if (/^(human|source|group|rule):/.test(tok)) cls = "tok-ok";
+    else if (/^(human|source|group|rule|tool):/.test(tok)) cls = "tok-ok";
     else if (/^[GH]\d{1,5}$/.test(tok)) cls = "tok-strongs";
     else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
     else if (tok.startsWith("#")) cls = "tok-tag";
@@ -160,10 +136,10 @@ function highlightQueryLine(line) {
 }
 
 const INLINE_QUERY_RE =
-  /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
+  /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|via|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
 
 const INLINE_LEAF_RE =
-  /^(?:@[A-Z0-9]|(?:rule|chain|mark|xref|read|by|verified|title|v11n)\s|note:(?:\s|$)|(?:human|source|group|ai|rule):[a-zA-Z0-9._*-]+$|\[(?:tr|by|rel|plan|date|verified)\s|[A-Z0-9]{3}\.\d+.*\s(?:->|<->)\s|\[\[[A-Z0-9.\s:-]+\]\]$|[GH]\d{1,5}$|#[a-zA-Z][a-zA-Z0-9_-]*$)/;
+  /^(?:@[A-Z0-9]|(?:rule|chain|mark|xref|read|by|via|verified|title|v11n)\s|note:(?:\s|$)|(?:human|source|group|ai|rule|tool):[a-zA-Z0-9._*-]+$|\[(?:tr|by|via|rel|plan|date|verified)\s|[A-Z0-9]{3}\.\d+.*\s(?:->|<->)\s|\[\[[A-Z0-9.\s:-]+\]\]$|[GH]\d{1,5}$|#[a-zA-Z][a-zA-Z0-9_-]*$)/;
 
 function highlightInlineSnippet(code) {
   const t = code.trim();
@@ -174,10 +150,6 @@ function highlightInlineSnippet(code) {
     return highlightQueryLine(code);
   }
   if (INLINE_LEAF_RE.test(t)) {
-    const stmtMatch = /^(note:(?=\s|$)|(?:mark|xref|note|read|where|tag)\b)(.*)$/.exec(code);
-    if (stmtMatch) {
-      return `<span class="tok-kw">${escapeHtml(stmtMatch[1])}</span>${highlightInterleafInline(stmtMatch[2])}`;
-    }
     return highlightInterleafLine(code);
   }
   return null;

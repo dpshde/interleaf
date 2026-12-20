@@ -1,30 +1,13 @@
+import {
+  tokenizeLeafLine,
+  tokenizeLeafScript,
+  type LeafHighlightTokenKind,
+} from "../../packages/interleaf/highlight.js";
 import { AT_REF_PATTERN, parseRef } from "./bible";
 import { isWasmReady } from "./wasm-bridge";
 
 export type TokenKind =
-  | "plain"
-  | "comment"
-  | "header-kw"
-  | "anchor"
-  | "kw"
-  | "op"
-  | "ref"
-  | "strongs"
-  | "string"
-  | "regex"
-  | "tag"
-  | "style-gold"
-  | "style-blue"
-  | "style-green"
-  | "style-pink"
-  | "style-purple"
-  | "style-orange"
-  | "style-underline"
-  | "bracket"
-  | "blame-ai"
-  | "blame-human"
-  | "blame-source"
-  | "date"
+  | LeafHighlightTokenKind
   | "md-marker"
   | "md-bold"
   | "md-italic"
@@ -36,132 +19,10 @@ export interface HighlightToken {
 }
 
 const STYLE_WORDS = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
-const HEADER_KWS = new Set(["title", "v11n", "by", "status", "date"]);
-const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "tag", "rel", "plan", "tr", "verified"]);
-const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
-
-// Single-pass deterministic regex tokenizer for syntax highlighting
-const MASTER_RE = new RegExp(
-  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
-  "g",
-);
-
-function splitComment(line: string): { code: string; comment: string } {
-  let inQuote = false;
-  let inRegex = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"' && !inRegex && line[i - 1] !== "\\") inQuote = !inQuote;
-    else if (ch === "/" && !inQuote && line[i - 1] !== "\\") inRegex = !inRegex;
-    else if (ch === "#" && !inQuote && !inRegex) {
-      const prev = i === 0 ? " " : line[i - 1];
-      const next = line[i + 1] ?? "";
-      if ((i === 0 || /\s/.test(prev)) && (next === " " || next === "\t" || next === "" || next === "#")) {
-        return { code: line.slice(0, i), comment: line.slice(i) };
-      }
-    }
-  }
-  return { code: line, comment: "" };
-}
+const CANON_BOOK_RE = /^(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)$/;
 
 export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
-  const { code, comment } = splitComment(line);
-  const tokens: HighlightToken[] = [];
-  const isTopLevel = !/^\s+/.test(line);
-  // Parse full top-level `@...` line as a single Bible ref anchor (e.g. `@HAG 1 5`, `@1 Cor 13 4-7`)
-  if (isTopLevel && code.startsWith("@") && isWasmReady()) {
-    const trimmedAnchor = code.trimEnd();
-    const rawRef = trimmedAnchor.slice(1).trim();
-    if (rawRef && parseRef(rawRef)) {
-      tokens.push({ kind: "anchor", text: trimmedAnchor });
-      if (trimmedAnchor.length < code.length) {
-        tokens.push({ kind: "plain", text: code.slice(trimmedAnchor.length) });
-      }
-      if (comment) tokens.push({ kind: "comment", text: comment });
-      return tokens;
-    }
-  }
-  let last = 0;
-  let firstWordSeen = false;
-  let prevKeyword = "";
-  let prevWordLower = "";
-
-  for (const m of code.matchAll(MASTER_RE)) {
-    const idx = m.index ?? 0;
-    if (idx > last) {
-      tokens.push({ kind: "plain", text: code.slice(last, idx) });
-    }
-    const text = m[0];
-    let kind: TokenKind = "plain";
-
-    if (m[1]) {
-      kind = "string";
-    } else if (m[2]) {
-      kind = "regex";
-    } else if (m[3]) {
-      kind = "anchor";
-    } else if (m[4]) {
-      if (text.startsWith("ai:")) kind = "blame-ai";
-      else if (text.startsWith("human:")) kind = "blame-human";
-      else kind = "blame-source";
-    } else if (m[5]) {
-      kind = "date";
-    } else if (m[6]) {
-      kind = "strongs";
-    } else if (m[7]) {
-      kind = "ref";
-    } else if (m[8]) {
-      kind = "tag";
-    } else if (m[9]) {
-      kind = "op";
-    } else if (m[10]) {
-      kind = "bracket";
-    } else if (m[11]) {
-      const lower = text.toLowerCase();
-      if (lower === "note:") {
-        kind = "kw";
-        prevKeyword = "note";
-      } else if (!firstWordSeen && isTopLevel && HEADER_KWS.has(lower)) {
-        kind = "header-kw";
-        prevKeyword = lower;
-      } else if (STMT_KWS.has(lower) && (prevKeyword !== "status" || lower === "verified")) {
-        kind = lower === "verified" ? "blame-human" : "kw";
-        prevKeyword = lower;
-      } else if (lower === "by" || lower === "via" || lower === "status") {
-        kind = "header-kw";
-        prevKeyword = lower;
-      } else if (prevKeyword === "status" && (lower === "proposed" || lower === "draft")) {
-        kind = "blame-ai";
-      } else if (prevKeyword === "status" && lower === "verified") {
-        kind = "blame-human";
-      } else if (prevKeyword === "mark" && STYLE_WORDS.has(lower)) {
-        kind = `style-${lower}` as TokenKind;
-      } else if (prevKeyword === "where" && lower === "has") {
-        kind = "kw";
-      } else if (prevKeyword === "where" && prevWordLower === "has" && lower === "no") {
-        kind = "op";
-      } else if (QUERY_OPS.has(lower)) {
-        kind = "op";
-      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT" || text === "DC") {
-        kind = "ref";
-      }
-      prevWordLower = lower;
-      firstWordSeen = true;
-    } else {
-      prevWordLower = "";
-    }
-
-    tokens.push({ kind, text });
-    last = idx + text.length;
-  }
-
-  if (last < code.length) {
-    tokens.push({ kind: "plain", text: code.slice(last) });
-  }
-  if (comment) {
-    tokens.push({ kind: "comment", text: comment });
-  }
-  return tokens;
+  return tokenizeLeafLine(line, isWasmReady() ? parseRef : null);
 }
 
 export type NoteEmphasisKind = "plain" | "marker" | "bold" | "italic" | "bold-italic";
@@ -364,7 +225,7 @@ function tokenizeNoteBodyChunk(chunk: string, baseKind: TokenKind, out: Highligh
       if (idx > 0 && /[A-Za-z0-9._%+-]/.test(chunk[idx - 1])) continue;
       const rawRef = m[2].slice(1);
       const parsed = parseRef(rawRef);
-      if (!parsed || (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef))) continue;
+      if (!parsed || (parsed.chapter === null && !CANON_BOOK_RE.test(rawRef))) continue;
     }
     if (idx > last) {
       out.push({ kind: baseKind, text: chunk.slice(last, idx) });
@@ -419,45 +280,11 @@ export function tokenizeScript(
   source: string,
   initialNoteState?: { readonly inNote: boolean; readonly noteIndent: number },
 ): ReadonlyArray<readonly HighlightToken[]> {
-  const lines = source.split(/\r?\n/);
-  const result: Array<readonly HighlightToken[]> = new Array(lines.length);
-  let inNote = initialNoteState?.inNote ?? false;
-  let noteIndent = initialNoteState?.noteIndent ?? 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    const indent = line.length - line.trimStart().length;
-
-    if (inNote) {
-      if (trimmed.length === 0) {
-        let nextIndent = 0;
-        for (let k = i + 1; k < lines.length; k++) {
-          if (lines[k].trim().length > 0) {
-            nextIndent = lines[k].length - lines[k].trimStart().length;
-            break;
-          }
-        }
-        if (nextIndent > noteIndent) {
-          result[i] = [];
-          continue;
-        }
-        inNote = false;
-      } else if (indent > noteIndent) {
-        result[i] = tokenizeNoteBodyLine(line);
-        continue;
-      } else {
-        inNote = false;
-      }
-    }
-
-    result[i] = /^-\s+\S/.test(trimmed) ? tokenizeNoteBodyLine(line) : tokenizeScriptLine(line);
-    if (/^note\s*:(?:\s|$)/i.test(trimmed)) {
-      inNote = true;
-      noteIndent = indent;
-    }
-  }
-  return result;
+  return tokenizeLeafScript(source, {
+    parseRef: isWasmReady() ? parseRef : null,
+    tokenizeNoteBodyLine: tokenizeNoteBodyLine as unknown as (line: string) => readonly { readonly kind: LeafHighlightTokenKind; readonly text: string }[],
+    initialNoteState,
+  }) as ReadonlyArray<readonly HighlightToken[]>;
 }
 
 const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters"]);
@@ -478,6 +305,7 @@ const QL_FIELDS = new Set([
   "section",
   "book",
   "by",
+  "via",
   "actor",
   "verified",
   "trusted",
@@ -493,7 +321,7 @@ const QL_FIELDS = new Set([
 ]);
 
 const QL_RE =
-  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|!~|>=|<=|[=~<>()])|(\b(?:text|word)\[[A-Za-z0-9_-]{2,12}\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|!~|>=|<=|[=~<>()])|(\b(?:text|word)\[[A-Za-z0-9_-]{2,12}\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
 
 /**
  * Highlights live Omnibox QL queries (`verses where ref in ROM and strongs = G5485 group by book`)
@@ -600,7 +428,7 @@ export function tokenizeInlineInput(input: string): readonly HighlightToken[] {
   }
   // Plain note prose: highlight only inline `#tags`, `[[REFs]]`, `@Refs`, and trailing `[meta]`
   const inlineRe = new RegExp(
-    `(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})|(#[A-Za-z][A-Za-z0-9_-]*)|(\\[(?:by|rel|verified|plan|date)[^\\]]*\\])`,
+    `(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})|(#[A-Za-z][A-Za-z0-9_-]*)|(\\[(?:by|via|rel|verified|plan|date)[^\\]]*\\])`,
     "g",
   );
   const out: HighlightToken[] = [];
@@ -612,7 +440,7 @@ export function tokenizeInlineInput(input: string): readonly HighlightToken[] {
       if (idx > 0 && /[A-Za-z0-9._%+-]/.test(input[idx - 1])) continue;
       const rawRef = m[2].slice(1);
       const parsed = parseRef(rawRef);
-      if (!parsed || (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef))) continue;
+      if (!parsed || (parsed.chapter === null && !CANON_BOOK_RE.test(rawRef))) continue;
     }
     if (idx > last) out.push({ kind: "plain", text: input.slice(last, idx) });
     if (m[1]) out.push({ kind: "ref", text: m[1] });

@@ -12,12 +12,18 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./highlight": {
+      "types": "./highlight.d.ts",
+      "default": "./highlight.js"
+    },
     "./wasm": "./interleaf_wasm.wasm",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "index.d.ts",
+    "highlight.js",
+    "highlight.d.ts",
     "interleaf_wasm.wasm",
     "README.md",
     "LICENSE"

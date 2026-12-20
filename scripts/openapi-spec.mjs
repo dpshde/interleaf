@@ -437,12 +437,14 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           required: ["by", "status", "verifiedBy"],
           properties: {
             by: { type: "string", example: "ai:study-agent" },
-            actorKind: { type: "string", enum: ["human", "ai", "source"] },
+            actorKind: { type: "string", enum: ["human", "source", "ai", "group", "rule", "tool"] },
             actorId: { type: "string" },
+            via: { type: ["string", "null"], example: "tool:capture" },
             status: { type: "string", enum: ["proposed", "verified"] },
             verifiedBy: { type: ["string", "null"] },
             verifiedDate: { type: ["string", "null"] },
             date: { type: ["string", "null"] },
+            extraMeta: { type: "array", items: { type: "string" } },
           },
         },
         Artifact: {

@@ -177,112 +177,25 @@ export function createBibleSdkSource(engine, provider = aoLabProvider) {
   };
 }
 
-// --- Display-only syntax tokenizer for Matte Sumi Ink Raw / Editable pane ---
+// --- Display-only syntax highlighting delegates to engine.tokenizeScript (single source in `interleaf`) ---
 
-const STYLE_WORDS = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
-const HEADER_KWS = new Set(["title", "v11n", "by", "date"]);
-const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "rel", "plan", "tr", "verified", "tag"]);
-const TOKEN_RE =
-  /("(?:[^"\\]|\\.)*")|(@[1-4]?[A-Za-z0-9.: -]+(?=\s*$))|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|=)|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)/g;
-
-function splitComment(line) {
-  let inQuote = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"' && line[i - 1] !== "\\") inQuote = !inQuote;
-    else if (ch === "#" && !inQuote) {
-      const prev = i === 0 ? " " : line[i - 1];
-      const next = line[i + 1] ?? "";
-      if ((i === 0 || /\s/.test(prev)) && (next === "" || next === " " || next === "\t" || next === "#")) {
-        return { code: line.slice(0, i), comment: line.slice(i) };
-      }
-    }
-  }
-  return { code: line, comment: "" };
-}
-
-function tokenizeLeafDisplay(source) {
-  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const out = [];
-  let noteIndent = null;
-
-  for (const line of lines) {
-    const indent = line.length - line.trimStart().length;
-    if (noteIndent !== null) {
-      if (line.trim() === "" || indent > noteIndent) {
-        const row = [];
-        let last = 0;
-        for (const m of line.matchAll(/(\[\[[^\]]+\]\])/g)) {
-          const idx = m.index ?? 0;
-          if (idx > last) row.push({ kind: "plain", text: line.slice(last, idx) });
-          row.push({ kind: "bracket", text: "[[" });
-          row.push({ kind: "ref", text: m[1].slice(2, -2) });
-          row.push({ kind: "bracket", text: "]]" });
-          last = idx + m[1].length;
-        }
-        if (last < line.length) row.push({ kind: "plain", text: line.slice(last) });
-        out.push(row);
-        continue;
-      }
-      noteIndent = null;
-    }
-
-    if (/^note\s*:/i.test(line.trim())) noteIndent = indent;
-
-    const { code, comment } = splitComment(line);
-    const tokens = [];
-    const isTopLevel = indent === 0;
-    let last = 0;
-    let firstWord = false;
-    let prevKw = "";
-
-    for (const m of code.matchAll(TOKEN_RE)) {
-      const idx = m.index ?? 0;
-      if (idx > last) tokens.push({ kind: "plain", text: code.slice(last, idx) });
-      const text = m[0];
-      let kind = "plain";
-      if (m[1]) kind = "string";
-      else if (m[2]) kind = "anchor";
-      else if (m[3]) kind = text.startsWith("ai:") ? "blame-ai" : text.startsWith("human:") ? "blame-human" : "blame-source";
-      else if (m[4]) kind = "date";
-      else if (m[5]) kind = "ref";
-      else if (m[6]) kind = "tag";
-      else if (m[7]) kind = "op";
-      else if (m[8]) kind = "bracket";
-      else if (m[9]) {
-        const lower = text.toLowerCase();
-        if (lower === "note:") {
-          kind = "kw";
-          prevKw = "note";
-        } else if (!firstWord && isTopLevel && HEADER_KWS.has(lower)) {
-          kind = "header-kw";
-          prevKw = lower;
-        } else if (STMT_KWS.has(lower)) {
-          kind = lower === "verified" ? "blame-human" : "kw";
-          prevKw = lower;
-        } else if (lower === "by") {
-          kind = "header-kw";
-          prevKw = lower;
-        } else if (prevKw === "mark" && STYLE_WORDS.has(lower)) {
-          kind = `style-${lower}`;
-        }
-        firstWord = true;
-      }
-      tokens.push({ kind, text });
-      last = idx + text.length;
-    }
-    if (last < code.length) tokens.push({ kind: "plain", text: code.slice(last) });
-    if (comment) tokens.push({ kind: "comment", text: comment });
-    out.push(tokens);
-  }
-  return out;
+function tokenizeLeafFallback(source) {
+  return String(source ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => (line ? [{ kind: "plain", text: line }] : []));
 }
 
 // --- Inline TreeWalker mark overlay ---
 
 function formatActorDisplay(by) {
   if (!by) return "";
-  return by.startsWith("human:") ? by.slice(6) : by;
+  if (by.startsWith("human:")) return by.slice(6);
+  if (by.startsWith("source:")) return by.slice(7);
+  if (by.startsWith("group:")) return by.slice(6);
+  if (by.startsWith("tool:")) return by.slice(5);
+  if (by.startsWith("rule:")) return "rule";
+  return by;
 }
 
 function isInsideSkipped(node, root) {
@@ -321,15 +234,36 @@ function collectTextSlices(root) {
   return { rawText, slices };
 }
 
+function isProposedBlame(blame) {
+  return blame?.status === "proposed";
+}
+
+function isMediatedOrAutomatedBlame(blame) {
+  return Boolean(
+    blame &&
+      (blame.actorKind === "ai" || blame.actorKind === "tool" || blame.via || blame.status === "proposed"),
+  );
+}
+
+function formatBlameBadge(blame) {
+  if (!blame) return "";
+  const subject = blame.via
+    ? `${formatActorDisplay(blame.by)} via ${formatActorDisplay(blame.via)}`
+    : blame.by;
+  if (blame.verifiedBy) {
+    return `${subject} · verified ${formatActorDisplay(blame.verifiedBy)}`;
+  }
+  if (isProposedBlame(blame)) {
+    return `${subject} · proposed`;
+  }
+  return subject;
+}
+
 function markTooltip(mark) {
   const parts = [];
   if (mark.tags?.length) parts.push(mark.tags.join(" "));
-  if (mark.blame?.actorKind === "ai") {
-    parts.push(
-      mark.blame.verifiedBy
-        ? `${mark.blame.by} · verified ${formatActorDisplay(mark.blame.verifiedBy)}`
-        : `${mark.blame.by} · proposed`,
-    );
+  if (isMediatedOrAutomatedBlame(mark.blame)) {
+    parts.push(formatBlameBadge(mark.blame));
   } else if (mark.blame?.actorKind && mark.blame.actorKind !== "human") {
     parts.push(mark.blame.by);
   }
@@ -349,9 +283,9 @@ function wrapTextSlice(textNode, startOffset, endOffset, mark) {
   const el = document.createElement("mark");
   el.className = `il-hl il-hl-${mark.style}`;
   el.setAttribute("part", `mark mark-${mark.style}`);
-  if (mark.blame?.actorKind === "ai" && mark.blame.status === "proposed") {
+  if (isProposedBlame(mark.blame)) {
     el.dataset.aiProposed = "true";
-  } else if (mark.blame?.actorKind === "ai" && mark.blame.verifiedBy) {
+  } else if (isMediatedOrAutomatedBlame(mark.blame) && mark.blame.verifiedBy) {
     el.dataset.aiVerified = "true";
   }
   const tip = markTooltip(mark);
@@ -371,7 +305,7 @@ function applyMarksToContainer(container, marks, engine) {
   if (wholeMarks.length > 0) {
     const primary = wholeMarks[0];
     container.dataset.wholeMark = primary.style;
-    if (primary.blame?.actorKind === "ai" && primary.blame.status === "proposed") {
+    if (isProposedBlame(primary.blame)) {
       container.dataset.wholeMarkAiProposed = "true";
     }
   }
@@ -862,10 +796,8 @@ function groupPassageBlocks(doc) {
 
 function buildProvenanceSpan(blame, headerBy) {
   if (!blame) return null;
-  if (blame.actorKind === "ai") {
-    const label = blame.verifiedBy
-      ? `${blame.by} · verified ${formatActorDisplay(blame.verifiedBy)}`
-      : `${blame.by} · proposed`;
+  if (isMediatedOrAutomatedBlame(blame)) {
+    const label = formatBlameBadge(blame);
     return el("span", `il-prov ${blame.verifiedBy ? "is-verified" : "is-ai"}`, label);
   }
   if (headerBy !== blame.by && blame.by !== "human:anonymous") {
@@ -1298,9 +1230,12 @@ export class InterleafPassageElement extends BaseHTMLElement {
     return panel;
   }
 
-  _renderHighlightedPre(pre, source, trailingSpacer) {
+  _renderHighlightedPre(pre, source, trailingSpacer, engine) {
     const frag = document.createDocumentFragment();
-    const lines = tokenizeLeafDisplay(source);
+    const lines =
+      typeof engine?.tokenizeScript === "function"
+        ? engine.tokenizeScript(source)
+        : tokenizeLeafFallback(source);
     lines.forEach((row, idx) => {
       for (const tok of row) {
         if (tok.kind === "plain") frag.append(document.createTextNode(tok.text));
@@ -1326,7 +1261,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
     if (isEditable && this._rawBuiltEditable === true && this._rawEditor && this._rawBackdrop) {
       if (this._rawEditor.value !== rawLeaf) {
         this._rawEditor.value = rawLeaf;
-        this._renderHighlightedPre(this._rawBackdrop, rawLeaf, true);
+        this._renderHighlightedPre(this._rawBackdrop, rawLeaf, true, engine);
       }
       if (this._resetBtn) this._resetBtn.hidden = !dirty;
       return;
@@ -1348,7 +1283,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
         const base = this._baselineSource ?? "";
         this._explicitLeafSource = base;
         if (this._rawEditor) this._rawEditor.value = base;
-        if (this._rawBackdrop) this._renderHighlightedPre(this._rawBackdrop, base, true);
+        if (this._rawBackdrop) this._renderHighlightedPre(this._rawBackdrop, base, true, engine);
         resetBtn.hidden = true;
         this._emitChange(base, engine);
         this._scheduleRender(true);
@@ -1380,7 +1315,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
       const backdrop = el("pre", "il-raw-backdrop");
       backdrop.setAttribute("part", "raw-code");
       backdrop.setAttribute("aria-hidden", "true");
-      this._renderHighlightedPre(backdrop, rawLeaf, true);
+      this._renderHighlightedPre(backdrop, rawLeaf, true, engine);
 
       const textarea = document.createElement("textarea");
       textarea.className = "il-raw-editor";
@@ -1394,7 +1329,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
       textarea.addEventListener("input", () => {
         const next = textarea.value;
         this._explicitLeafSource = next;
-        this._renderHighlightedPre(backdrop, next, true);
+        this._renderHighlightedPre(backdrop, next, true, engine);
         if (this._resetBtn) {
           this._resetBtn.hidden = this._baselineSource === null || next === this._baselineSource;
         }
@@ -1413,7 +1348,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
     } else {
       const pre = el("pre", "il-raw-pane");
       pre.setAttribute("part", "raw-code");
-      this._renderHighlightedPre(pre, rawLeaf, false);
+      this._renderHighlightedPre(pre, rawLeaf, false, engine);
       this._rawWrap.append(actions, pre);
     }
   }

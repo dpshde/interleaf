@@ -8,6 +8,14 @@
  * 2-way document mutations, 3-way sync merges, IntelliSense, and importers/exporters.
  */
 
+import {
+  tokenizeLeafLine,
+  tokenizeLeafNoteBodyLine,
+  tokenizeLeafScript,
+} from "./highlight.js";
+
+export { tokenizeLeafLine, tokenizeLeafNoteBodyLine, tokenizeLeafScript };
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -77,19 +85,23 @@ function buildEngine(instance) {
   let cachedBooks = null;
   let cachedEngCounts = null;
 
-  function call(fnName, input = "") {
-    const inBytes = enc.encode(input);
-    const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
-    if (inBytes.length > 0) {
-      new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+  function callBytes(fnName, inBytes) {
+    const bytes = inBytes instanceof Uint8Array ? inBytes : enc.encode(String(inBytes ?? ""));
+    const inPtr = bytes.length > 0 ? ex.alloc(bytes.length) : 0;
+    if (bytes.length > 0) {
+      new Uint8Array(ex.memory.buffer, inPtr, bytes.length).set(bytes);
     }
-    const outPtr = ex[fnName](inPtr, inBytes.length);
+    const outPtr = ex[fnName](inPtr, bytes.length);
     const outLen = ex.last_result_len();
-    if (inBytes.length > 0) ex.dealloc(inPtr, inBytes.length);
+    if (bytes.length > 0) ex.dealloc(inPtr, bytes.length);
     if (outPtr === 0 || outLen === 0) return "";
     const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
     ex.dealloc(outPtr, outLen);
     return dec.decode(outCopy);
+  }
+
+  function call(fnName, input = "") {
+    return callBytes(fnName, enc.encode(input));
   }
 
   function docRequest(sourceOrFilesOrDoc, extra = {}) {
@@ -243,6 +255,53 @@ function buildEngine(instance) {
     loadCorpus(tsvOrVerses) {
       const tsv = serializeCorpusInput(tsvOrVerses);
       return Number(call("wasm_load_corpus", tsv)) || 0;
+    },
+    loadSearchPack(jsonOrBytes) {
+      const rawBytes = typeof jsonOrBytes === "string" ? enc.encode(jsonOrBytes) : toBytes(jsonOrBytes);
+      if (!rawBytes) {
+        throw new TypeError("loadSearchPack expects a JSON string, ArrayBuffer, or ArrayBufferView");
+      }
+      const out = callBytes("wasm_load_search_pack", rawBytes);
+      return out ? JSON.parse(out) : { ok: false, error: "empty wasm response" };
+    },
+    searchScripture(query, options = {}) {
+      const out = call(
+        "wasm_search_scripture",
+        JSON.stringify({
+          query: String(query ?? ""),
+          activeTranslation: options.activeTranslation ?? "BSB",
+          limit: typeof options.limit === "number" ? options.limit : 10,
+          ignoreBookHint: Boolean(options.ignoreBookHint),
+        }),
+      );
+      return out
+        ? JSON.parse(out)
+        : { ok: false, packLoaded: false, bareBook: false, bookHint: null, chapterHint: null, snapped: [], results: [] };
+    },
+    normalizeTag(raw) {
+      const out = call("wasm_normalize_tag", String(raw ?? ""));
+      return out ? out : null;
+    },
+    tokenizeLine(line) {
+      return tokenizeLeafLine(line, (raw) => {
+        const out = call("wasm_parse_ref", String(raw ?? ""));
+        return out === "null" || !out ? null : JSON.parse(out);
+      });
+    },
+    tokenizeNoteBodyLine(line) {
+      return tokenizeLeafNoteBodyLine(line, (raw) => {
+        const out = call("wasm_parse_ref", String(raw ?? ""));
+        return out === "null" || !out ? null : JSON.parse(out);
+      });
+    },
+    tokenizeScript(source, options = {}) {
+      return tokenizeLeafScript(source, {
+        ...options,
+        parseRef: (raw) => {
+          const out = call("wasm_parse_ref", String(raw ?? ""));
+          return out === "null" || !out ? null : JSON.parse(out);
+        },
+      });
     },
     query(sourceOrFilesOrDoc, expr, options = {}) {
       const payload = docRequest(sourceOrFilesOrDoc, {

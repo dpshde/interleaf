@@ -106,6 +106,12 @@ const WEB_ORIGINS: Record<string, ClientMetadata> = {
     icon: "https://interleaf.bible/favicon.svg",
     homepage: "https://interleaf.bible",
   },
+  "https://capture.interleaf.bible": {
+    id: "interleaf-capture",
+    name: "Interleaf Capture",
+    icon: "https://interleaf.bible/favicon.svg",
+    homepage: "https://capture.interleaf.bible",
+  },
   "https://interleaf.dpshade.workers.dev": {
     id: "interleaf",
     name: "Interleaf",
@@ -164,6 +170,9 @@ const INTERLEAF_IDS = new Set([
   "https://www.interleaf.bible",
   "interleaf.dpshade.workers.dev",
   "https://interleaf.dpshade.workers.dev",
+  "interleaf-capture",
+  "capture.interleaf.bible",
+  "https://capture.interleaf.bible",
 ]);
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);

@@ -354,9 +354,12 @@ export function applyLeafMutations(
   const chains = [...parsed.chains];
   const rules = [...parsed.rules];
 
+  const isVerifiedHuman = (b: WorkerBlame): boolean =>
+    b.by.startsWith("human:") && b.status !== "proposed";
+
   const humanBlame = (date?: string | null): WorkerBlame => ({
     by: ctx.actor || docBy,
-    status: "human",
+    status: "verified",
     verifiedBy: null,
     date: date ?? ctx.todayIso,
   });
@@ -395,7 +398,7 @@ export function applyLeafMutations(
               a.kind === "mark" &&
               a.ref === ref &&
               (a.quote ?? null) === quote &&
-              a.blame.by.startsWith("human:"),
+              isVerifiedHuman(a.blame),
           );
           if (existing && existing.kind === "mark") {
             const existingTags = [...existing.tags].sort();
@@ -420,7 +423,7 @@ export function applyLeafMutations(
                 a.kind === "mark" &&
                 a.ref === ref &&
                 (a.quote ?? null) === quote &&
-                a.blame.by.startsWith("human:")
+                isVerifiedHuman(a.blame)
               ),
           );
           artifacts.push({
@@ -442,7 +445,7 @@ export function applyLeafMutations(
         );
         const nextArtifacts: WorkerArtifact[] = [];
         for (const a of artifacts) {
-          if (a.kind !== "mark" || !a.blame.by.startsWith("human:")) {
+          if (a.kind !== "mark" || !isVerifiedHuman(a.blame)) {
             nextArtifacts.push(a);
             continue;
           }
@@ -466,7 +469,7 @@ export function applyLeafMutations(
         const text = formatOutlineLinesToNoteText(op.lines);
         const existingNotes = artifacts.filter(
           (a): a is Extract<WorkerArtifact, { kind: "note" }> =>
-            a.kind === "note" && a.ref === ref && a.blame.by.startsWith("human:"),
+            a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame),
         );
         if (text && existingNotes.length === 1) {
           const cur = existingNotes[0]!;
@@ -487,9 +490,9 @@ export function applyLeafMutations(
             break;
           }
         }
-        // Remove existing human note(s) on this exact @REF
+        // Remove existing verified human note(s) on this exact @REF (preserve proposed/via notes)
         artifacts = artifacts.filter(
-          (a) => !(a.kind === "note" && a.ref === ref && a.blame.by.startsWith("human:")),
+          (a) => !(a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame)),
         );
         if (text) {
           const tags: string[] = [];
@@ -516,7 +519,7 @@ export function applyLeafMutations(
       case "note.remove": {
         const ref = op.ref.trim().toUpperCase();
         artifacts = artifacts.filter(
-          (a) => !(a.kind === "note" && a.ref === ref && a.blame.by.startsWith("human:")),
+          (a) => !(a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame)),
         );
         break;
       }
@@ -599,7 +602,7 @@ export function applyLeafMutations(
         const from = op.from.trim().toUpperCase();
         const to = op.to.trim().toUpperCase();
         artifacts = artifacts.filter(
-          (a) => !(a.kind === "xref" && a.from === from && a.to === to && a.blame.by.startsWith("human:")),
+          (a) => !(a.kind === "xref" && a.from === from && a.to === to && isVerifiedHuman(a.blame)),
         );
         break;
       }

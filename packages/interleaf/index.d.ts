@@ -245,6 +245,51 @@ export interface CorpusVerseInput {
   readonly entities?: readonly string[] | string;
 }
 
+export interface SearchPackLoadResult {
+  readonly ok: boolean;
+  readonly v?: number;
+  readonly n?: number;
+  readonly error?: string;
+}
+
+export interface ScriptureSearchOptions {
+  readonly activeTranslation?: string;
+  readonly limit?: number;
+  readonly ignoreBookHint?: boolean;
+}
+
+export interface ScriptureSearchHit {
+  readonly ref: string;
+  readonly book: string;
+  readonly chapter: number;
+  readonly verse: number;
+  readonly text: string;
+  readonly score: number;
+}
+
+export interface ScriptureSearchResponse {
+  readonly ok: boolean;
+  readonly packLoaded: boolean;
+  readonly bareBook: boolean;
+  readonly bookHint: readonly string[] | null;
+  readonly chapterHint: number | null;
+  readonly snapped: readonly string[];
+  readonly results: readonly ScriptureSearchHit[];
+}
+
+export type {
+  HighlightParsedRefLike,
+  LeafHighlightToken,
+  LeafHighlightTokenKind,
+  TokenizeScriptOptions,
+} from "./highlight.js";
+export {
+  tokenizeLeafLine,
+  tokenizeLeafNoteBodyLine,
+  tokenizeLeafScript,
+} from "./highlight.js";
+import type { LeafHighlightToken, TokenizeScriptOptions } from "./highlight.js";
+
 export interface QueryOrderBy {
   readonly field: string;
   readonly direction: "asc" | "desc";
@@ -570,6 +615,12 @@ export interface InterleafEngine {
   liftQuery(raw: string): string | null;
   parseQueryParts(raw: string): QueryParts;
   loadCorpus(tsvOrVerses: string | readonly CorpusVerseInput[]): number;
+  loadSearchPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): SearchPackLoadResult;
+  searchScripture(query: string, options?: ScriptureSearchOptions): ScriptureSearchResponse;
+  normalizeTag(raw: string): string | null;
+  tokenizeLine(line: string): readonly LeafHighlightToken[];
+  tokenizeNoteBodyLine(line: string): readonly LeafHighlightToken[];
+  tokenizeScript(source: string, options?: Omit<TokenizeScriptOptions, "parseRef">): ReadonlyArray<readonly LeafHighlightToken[]>;
   query(sourceOrFilesOrDoc: DocumentInput, expr: string, options?: QueryOptions): QueryResult;
   evaluateRules(
     sourceOrFilesOrDoc: DocumentInput,

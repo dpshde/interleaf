@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Interleaf Capture</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/ui/styles.css" />
+  </head>
+  <body>
+    <header class="ic-bar">
+      <a class="ic-brand" href="https://interleaf.bible" title="Interleaf">
+        <img class="ic-brand-mark" src="/favicon.svg" alt="" width="22" height="22" />
+        <span>INTERLEAF</span>
+      </a>
+      <div class="ic-bar-right">
+        <span class="ic-user" id="user-name" hidden></span>
+        <a class="ic-link-btn" id="auth-link" href="/auth/login" hidden>Sign in</a>
+      </div>
+    </header>
+
+    <main class="ic-canvas" id="main-canvas">
+      <section class="ic-composer" id="dropzone" aria-label="Capture input">
+        <textarea
+          id="notes-input"
+          class="ic-editor"
+          rows="7"
+          placeholder="Notes, voice, .note, .rmdoc, or photo…"
+          aria-label="Study notes"
+        ></textarea>
+
+        <div class="ic-toolbar">
+          <div class="ic-tools-left">
+            <button type="button" class="ic-icon-btn" id="record-btn" title="Voice" aria-label="Record voice">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="12" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0" />
+                <path d="M12 18v3" />
+              </svg>
+              <span id="record-label" hidden></span>
+            </button>
+
+            <label class="ic-icon-btn" for="file-input" title="Upload .note, .rmdoc, image, or text" aria-label="Upload file">
+              <input id="file-input" type="file" accept=".note,.mark,.rmdoc,.txt,.md,.png,.jpg,.jpeg,.webp" hidden />
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </label>
+
+            <input
+              id="chapter-hint"
+              class="ic-ref-input"
+              type="text"
+              placeholder="Ref"
+              aria-label="Passage hint"
+              autocomplete="off"
+            />
+
+            <button
+              type="button"
+              class="ic-ghost-icon"
+              id="options-btn"
+              title="Options"
+              aria-label="Options"
+              aria-expanded="false"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <circle cx="9" cy="7" r="2.2" fill="var(--bg)" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+                <circle cx="15" cy="17" r="2.2" fill="var(--bg)" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="ic-tools-right">
+            <button type="button" class="ic-ghost-icon" id="load-sample-btn" title="Load example" aria-label="Load example">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                <path d="M14 3v5h5" />
+                <line x1="9" y1="13" x2="15" y2="13" />
+                <line x1="9" y1="17" x2="13" y2="17" />
+              </svg>
+            </button>
+            <button type="button" class="ic-primary-btn" id="convert-btn">Convert</button>
+          </div>
+        </div>
+
+        <div id="options-panel" class="ic-options-bar" hidden>
+          <label class="ic-check">
+            <input type="checkbox" id="proposed-toggle" checked />
+            <span>Stamp as proposed for review</span>
+          </label>
+        </div>
+      </section>
+
+      <div id="status-line" class="ic-notice" role="status" hidden></div>
+      <div id="error-banner" class="ic-error" role="alert" hidden></div>
+
+      <details id="source-pages-drawer" class="ic-skipped" hidden>
+        <summary id="source-pages-summary">Pages (0)</summary>
+        <div id="source-pages-grid" class="ic-pages-grid"></div>
+      </details>
+
+      <!-- Output appears only once there is a capture -->
+      <section id="result-section" class="ic-result" aria-label="Captured Interleaf output" hidden>
+        <div class="ic-result-head">
+          <div class="ic-proof-row">
+            <details class="ic-proof-toggle">
+              <summary class="ic-proof-summary" id="proof-summary"></summary>
+              <div class="ic-proof-detail" id="proof-detail"></div>
+            </details>
+            <a id="result-signin-link" class="ic-inline-signin" href="/auth/login" title="Sign in for AI" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9L12 3z" />
+              </svg>
+              <span>AI</span>
+            </a>
+            <button type="button" id="refine-ai-btn" class="ic-inline-signin ic-inline-btn" title="Refine with AI" aria-label="Refine with AI" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9L12 3z" />
+              </svg>
+              <span id="refine-ai-label">AI</span>
+            </button>
+          </div>
+
+          <div class="ic-controls">
+            <div class="ic-seg" role="group" aria-label="Precision">
+              <button type="button" data-precision="verse" aria-pressed="true">Verse</button>
+              <button type="button" data-precision="chapter" aria-pressed="false">Chapter</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="blocks-container" class="ic-blocks"></div>
+
+        <details id="filtered-drawer" class="ic-skipped" hidden>
+          <summary id="filtered-summary">0 skipped</summary>
+          <div id="filtered-list" class="ic-skipped-list"></div>
+        </details>
+
+        <div class="ic-sumi">
+          <div class="ic-sumi-bar">
+            <span class="ic-sumi-tag">.leaf</span>
+            <div class="ic-sumi-actions">
+              <button type="button" class="ic-sumi-icon" id="copy-leaf-btn" title="Copy .leaf" aria-label="Copy .leaf">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+              </button>
+              <button type="button" class="ic-sumi-icon" id="copy-share-btn" title="Copy plain share text" aria-label="Copy plain share text">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                  <polyline points="16 6 12 2 8 6" />
+                  <line x1="12" y1="2" x2="12" y2="15" />
+                </svg>
+              </button>
+              <button type="button" class="ic-sumi-icon" id="download-leaf-btn" title="Download .leaf" aria-label="Download .leaf">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </button>
+              <button type="button" class="ic-sumi-btn ic-sumi-primary" id="push-vault-btn" hidden>Save</button>
+            </div>
+          </div>
+          <pre id="leaf-code" class="ic-sumi-code"></pre>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>

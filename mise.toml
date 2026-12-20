@@ -166,6 +166,24 @@ description = "Verify thin consumer embed package (packages/interleaf-embed) pee
 depends = ["sync:packages"]
 run = "bun run scripts/verify-embed-pkg.ts"
 
+[tasks."check:capture"]
+description = "Verify isolated Interleaf Capture Worker (capture/): TypeScript, zero-mutation & offline v6-Det tests, and Vite + Cloudflare bundle"
+depends = ["wasm", "sync:agentic"]
+dir = "capture"
+run = "bunx tsc -p tsconfig.json --noEmit && bun test tests/ && bunx vite build"
+
+[tasks."capture:dev"]
+description = "Start local Interleaf Capture Worker dev server on port 4182"
+depends = ["wasm"]
+dir = "capture"
+run = "bunx vite --host 0.0.0.0 --port 4182"
+
+[tasks."capture:deploy"]
+description = "Verify clean trunk and deploy isolated Interleaf Capture Worker (capture.interleaf.bible) to Cloudflare"
+depends = ["check:deploy", "check:capture"]
+dir = "capture"
+run = "bunx cf deploy"
+
 [tasks."check:crates"]
 description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
 depends = ["sync:packages", "check:rust"]
@@ -198,8 +216,8 @@ description = "Verify TypeScript, conformance vectors, versification, search par
 depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
-description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
-depends = ["check", "check:api", "tui:test"]
+description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
+depends = ["check", "check:capture", "check:api", "tui:test"]
 
 # --- Single Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
 

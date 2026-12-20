@@ -3,7 +3,8 @@ dist/
 exports/
 .cloudflare/
 .wrangler/
-public/
+/public/
+capture/public/interleaf_wasm.wasm
 target/
 crates/target
 crates/*/target/
