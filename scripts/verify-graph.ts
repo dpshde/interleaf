@@ -10,7 +10,12 @@ import { buildLeafAtlas, extractScopedLeafDocument, getLayerScopeIndex, parseDoc
 import type { LibraryCatalog } from "../src/core/leaf-library";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
-import { prepareAtlasLayer } from "../src/extensions/graph-atlas";
+import {
+  computeAtlasNodeScreenRadius,
+  findClosestAtlasNode,
+  prepareAtlasLayer,
+  type AtlasRenderNode,
+} from "../src/extensions/graph-atlas";
 import {
   computeSemanticLeafDiff,
   hasSemanticLeafChanges,
@@ -763,5 +768,65 @@ assert(
     graphRouteRes.headers.get("content-encoding") === "gzip",
   `Worker serves pre-built /library/graphs/<id>.graph.json with compressed JSON headers (status=${graphRouteRes.status})`,
 );
+
+// Screen-space Voronoi magnetic hover/click hit test
+{
+  const makeNode = (idx: number, id: string, x: number, y: number, radius: number): AtlasRenderNode => ({
+    idx,
+    id,
+    label: id,
+    shortLabel: id,
+    book: "ROM",
+    chapterRef: "ROM.8",
+    chapterNum: 8,
+    testament: "NT",
+    order: idx,
+    notes: 1,
+    marks: 0,
+    inDeg: 1,
+    outDeg: 1,
+    score: 1,
+    prov: "h",
+    topChild: null,
+    cx: x,
+    cy: y,
+    x,
+    y,
+    radius,
+    ringAngle: 0,
+  });
+  // scale=0.35, fitScale=0.35 -> visualR(23)=14.26px, visualR(5)=3.1px
+  const big = makeNode(0, "ROM", 0, 0, 23);
+  const near = makeNode(1, "HAG", 80, 0, 5); // screen x = 80 * 0.35 = 28px
+  const far = makeNode(2, "DEU", 400, 0, 5); // screen x = 140px
+  const sampleNodes = [big, near, far];
+  const bigVisualR = computeAtlasNodeScreenRadius(23, 0.35, 0.35, false);
+  assert(bigVisualR > 14, `large hotspot visual radius stays >14px (got ${bigVisualR.toFixed(2)})`);
+  // Outer rim of large node (13px from center, still inside 14.26px visual circle) must hit `big`
+  assert(
+    findClosestAtlasNode(sampleNodes, -13, 0, 0, 0, 0.35, 0.35)?.id === "ROM",
+    "cursor on outer rim of large hotspot hits that node",
+  );
+  // Magnetic halo 18px away from small `far` node (x=140px) snaps to `far`
+  assert(
+    findClosestAtlasNode(sampleNodes, 158, 0, 0, 0, 0.35, 0.35)?.id === "DEU",
+    "cursor within 24px magnetic halo snaps to closest node",
+  );
+  // Voronoi midpoint between `big` (rim at 14.26px) and `near` (rim at 24.9px):
+  // at x=18px -> 3.74px from big rim vs 6.9px from near rim -> picks big; at x=22px -> picks near
+  assert(
+    findClosestAtlasNode(sampleNodes, 18, 0, 0, 0, 0.35, 0.35)?.id === "ROM",
+    "Voronoi proximity favors closer surface on big-node side",
+  );
+  assert(
+    findClosestAtlasNode(sampleNodes, 22, 0, 0, 0, 0.35, 0.35)?.id === "HAG",
+    "Voronoi proximity switches smoothly to closest neighbor across bisector",
+  );
+  // Empty canvas (>24px past any rim) returns null so clicking background deselects
+  assert(
+    findClosestAtlasNode(sampleNodes, 220, 0, 0, 0, 0.35, 0.35) === null,
+    "cursor well outside magnetic capture radius returns null for background deselect",
+  );
+}
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

@@ -227,6 +227,63 @@ export function prepareAtlasLayer(
   };
 }
 
+export function computeAtlasNodeScreenRadius(
+  nodeRadius: number,
+  scale: number,
+  fitScale: number,
+  forExport = false,
+): number {
+  const zoomRel = Math.max(0.45, Math.min(2.6, Math.sqrt(scale / Math.max(0.15, fitScale))));
+  return Math.max(2.1, nodeRadius * (forExport ? 1.15 : 0.62 * zoomRel));
+}
+
+/**
+ * Screen-space Voronoi hit test for Atlas nodes:
+ * - Covers each node's full rendered circle plus a generous magnetic hover halo
+ *   (`max(visualR + magneticPadPx, minHitPx)` in CSS pixels).
+ * - Picks the closest node to the cursor (direct hits inside a node always beat outer halos;
+ *   otherwise minimizes edge distance `max(0, centerDist - visualR)` with center distance tiebreak).
+ * - Returns `null` outside every node's capture radius so clicking empty canvas still deselects.
+ */
+export function findClosestAtlasNode(
+  nodes: readonly AtlasRenderNode[],
+  sx: number,
+  sy: number,
+  panX: number,
+  panY: number,
+  scale: number,
+  fitScale: number,
+  options: { readonly magneticPadPx?: number; readonly minHitPx?: number } = {},
+): AtlasRenderNode | null {
+  const magneticPadPx = options.magneticPadPx ?? 16;
+  const minHitPx = options.minHitPx ?? 24;
+  let best: AtlasRenderNode | null = null;
+  let bestEdgeDist = Infinity;
+  let bestCenterDist = Infinity;
+
+  for (const nd of nodes) {
+    const nx = nd.x * scale + panX;
+    const ny = nd.y * scale + panY;
+    const visualR = computeAtlasNodeScreenRadius(nd.radius, scale, fitScale, false);
+    const captureR = Math.max(visualR + magneticPadPx, minHitPx);
+    const dx = sx - nx;
+    const dy = sy - ny;
+    if (Math.abs(dx) > captureR || Math.abs(dy) > captureR) continue;
+    const centerDist = Math.hypot(dx, dy);
+    if (centerDist > captureR) continue;
+    const edgeDist = Math.max(0, centerDist - visualR);
+    if (
+      edgeDist < bestEdgeDist - 0.001 ||
+      (Math.abs(edgeDist - bestEdgeDist) <= 0.001 && centerDist < bestCenterDist)
+    ) {
+      bestEdgeDist = edgeDist;
+      bestCenterDist = centerDist;
+      best = nd;
+    }
+  }
+  return best;
+}
+
 interface AtlasPalette {
   readonly bg: string;
   readonly ot: string;
@@ -550,30 +607,10 @@ export class AtlasCanvasController {
     }
   }
 
-  private screenToWorld(sx: number, sy: number): [number, number] {
-    return [(sx - this.panX) / this.scale, (sy - this.panY) / this.scale];
-  }
-
   private hitTest(sx: number, sy: number): AtlasRenderNode | null {
     const layer = this.layer;
     if (!layer) return null;
-    const [wx, wy] = this.screenToWorld(sx, sy);
-    let best: AtlasRenderNode | null = null;
-    let bestDist = Infinity;
-    const minHitWorld = 11 / this.scale;
-
-    for (const nd of layer.nodes) {
-      const hitR = Math.max(nd.radius * 1.25, minHitWorld);
-      const dx = wx - nd.x;
-      const dy = wy - nd.y;
-      if (Math.abs(dx) > hitR || Math.abs(dy) > hitR) continue;
-      const d = Math.hypot(dx, dy);
-      if (d <= hitR && d < bestDist) {
-        bestDist = d;
-        best = nd;
-      }
-    }
-    return best;
+    return findClosestAtlasNode(layer.nodes, sx, sy, this.panX, this.panY, this.scale, this.fitScale);
   }
 
   private bindEvents(): void {
@@ -852,11 +889,10 @@ export class AtlasCanvasController {
     }
 
     // 3. Draw nodes (dimmed background nodes first, then bright neighborhood + selected on top)
-    const zoomRel = Math.max(0.45, Math.min(2.6, Math.sqrt(scale / Math.max(0.15, this.fitScale))));
     const drawNode = (nd: AtlasRenderNode, alpha: number, highlight: "none" | "neighbor" | "focus") => {
       const sx = toSx(nd.x);
       const sy = toSy(nd.y);
-      const r = Math.max(2.1, nd.radius * (forExport ? 1.15 : 0.62 * zoomRel));
+      const r = computeAtlasNodeScreenRadius(nd.radius, scale, this.fitScale, forExport);
       if (sx + r < -20 || sx - r > viewW + 20 || sy + r < -20 || sy - r > viewH + 20) return;
 
       ctx.save();
@@ -991,7 +1027,7 @@ export class AtlasCanvasController {
 
       const sx = toSx(nd.x);
       const sy = toSy(nd.y);
-      const r = Math.max(2.4, nd.radius * (forExport ? 1.15 : 0.62 * zoomRel));
+      const r = Math.max(2.4, computeAtlasNodeScreenRadius(nd.radius, scale, this.fitScale, forExport));
       if (sx < 24 || sx > viewW - 24 || sy < 16 || sy > viewH - 26) continue;
 
       const text =
