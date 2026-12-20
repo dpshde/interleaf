@@ -201,9 +201,15 @@ export function tokenizeLeafNoteBodyLine(line, parseRefFn = null) {
   return tokens;
 }
 
-function tokenizeDraftFenceOpenLine(line) {
-  const tokens = [{ kind: "blame-ai", text: "```" }];
-  const rest = line.slice(3);
+function draftFenceColonLen(line) {
+  let n = 0;
+  while (n < line.length && line.charCodeAt(n) === 58) n++;
+  return n >= 3 ? n : 0;
+}
+
+function tokenizeDraftFenceOpenLine(line, colons) {
+  const tokens = [{ kind: "blame-ai", text: line.slice(0, colons) }];
+  const rest = line.slice(colons);
   if (!rest) return tokens;
   let last = 0;
   for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)/g)) {
@@ -231,17 +237,18 @@ export function tokenizeLeafScript(source, options = {}) {
   const result = new Array(lines.length);
   let inNote = Boolean(options?.initialNoteState?.inNote);
   let noteIndent = Number(options?.initialNoteState?.noteIndent ?? 0);
-  let inDraftFence = Boolean(options?.initialNoteState?.inDraftFence);
+  let draftFenceLen = options?.initialNoteState?.inDraftFence ? 3 : 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
     const indent = line.length - line.trimStart().length;
 
-    if (inDraftFence) {
-      if (line.startsWith("```") && line.slice(3).trim().length === 0) {
+    if (draftFenceLen > 0) {
+      const closeColons = draftFenceColonLen(line);
+      if (closeColons >= draftFenceLen && line.slice(closeColons).trim().length === 0) {
         result[i] = [{ kind: "blame-ai", text: line }];
-        inDraftFence = false;
+        draftFenceLen = 0;
       } else {
         result[i] = noteBodyFn(line);
       }
@@ -270,9 +277,10 @@ export function tokenizeLeafScript(source, options = {}) {
       }
     }
 
-    if (line.startsWith("```")) {
-      result[i] = tokenizeDraftFenceOpenLine(line);
-      inDraftFence = true;
+    const openColons = draftFenceColonLen(line);
+    if (openColons > 0) {
+      result[i] = tokenizeDraftFenceOpenLine(line, openColons);
+      draftFenceLen = openColons;
       continue;
     }
 

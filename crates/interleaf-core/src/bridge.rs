@@ -7,7 +7,7 @@ use crate::atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
 use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
-use crate::convert::convert_draft_blocks;
+use crate::convert::convert_draft_blocks_with_hint;
 use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
 };
@@ -144,11 +144,11 @@ impl SearchEngineCache {
             .to_json()
     }
 
-    /// Converts closed column-0 fenced draft blocks (```` ``` ... ``` ````) into proposed `@REF`
+    /// Converts closed column-0 fenced draft blocks (`::: ... :::`) into proposed `@REF`
     /// statements using explicit reference parsing and offline `v6-Det` Scripture grounding.
     pub fn convert_draft_blocks_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
         let Ok(val) = parse_json(raw) else {
-            return r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#.to_string();
+            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#.to_string();
         };
         let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         let active_tr = val
@@ -156,7 +156,8 @@ impl SearchEngineCache {
             .and_then(JsonVal::as_str)
             .unwrap_or("BSB");
         let today = val.get("today").and_then(JsonVal::as_str).unwrap_or("");
-        convert_draft_blocks(source, corpus, Some(self), active_tr, today).to_json()
+        let hint = val.get("hint").and_then(JsonVal::as_str).unwrap_or("");
+        convert_draft_blocks_with_hint(source, corpus, Some(self), active_tr, today, hint).to_json()
     }
 }
 

@@ -280,10 +280,12 @@ export interface ScriptureSearchResponse {
 export interface ConvertDraftOptions {
   readonly activeTranslation?: string;
   readonly today?: string;
+  readonly hint?: string;
 }
 
 export interface ConvertDraftResult {
   readonly source: string;
+  readonly preview: string;
   readonly convertedBlocks: number;
   readonly convertedArtifacts: number;
   readonly remainingBlocks: number;

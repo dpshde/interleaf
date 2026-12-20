@@ -164,7 +164,8 @@ export {
 let fileDropBridgeInstalled = false;
 
 async function readImportableFile(file: File): Promise<ImportedDiskFile> {
-  const isPng = file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
+  const lower = file.name.toLowerCase();
+  const isPng = file.type === "image/png" || lower.endsWith(".png");
   if (isPng) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const embedded = extractLeafFromPng(bytes);
@@ -174,9 +175,57 @@ async function readImportableFile(file: File): Promise<ImportedDiskFile> {
         content: embedded,
       };
     }
-    return { filename: file.name, content: "\u0000" };
+    return { filename: file.name, content: "\u0000image" };
+  }
+  if (/\.(jpe?g|webp|heic)$/i.test(lower)) {
+    return { filename: file.name, content: "\u0000image" };
+  }
+  if (lower.endsWith(".note") || lower.endsWith(".mark")) {
+    try {
+      const { parseSupernoteBinary } = await import("../capture/src/core/supernote");
+      const parsed = parseSupernoteBinary(await file.arrayBuffer(), { decodeBitmaps: false });
+      const lines = parsed.textElements.map((e) => e.text.trim()).filter((t) => t.length > 0);
+      if (parsed.hasRecognitionText && lines.length > 0) {
+        return { filename: file.name, content: lines.join("\n") };
+      }
+      return { filename: file.name, content: "\u0000supernote-ink" };
+    } catch {
+      return { filename: file.name, content: "\u0000supernote-ink" };
+    }
+  }
+  if (lower.endsWith(".rmdoc")) {
+    try {
+      const { parseRemarkableRmdoc } = await import("../capture/src/core/remarkable");
+      const rm = await parseRemarkableRmdoc(await file.arrayBuffer(), file.name);
+      if (rm.lines.length > 0) {
+        return { filename: file.name, content: rm.lines.join("\n") };
+      }
+      return { filename: file.name, content: "\u0000remarkable-ink" };
+    } catch {
+      return { filename: file.name, content: "\u0000remarkable-ink" };
+    }
   }
   return { filename: file.name, content: await file.text() };
+}
+
+async function readImportableFiles(fileList: FileList | readonly File[]): Promise<ImportedDiskFile | null> {
+  const files = Array.from(fileList);
+  if (files.length === 0) return null;
+  if (files.length === 1) {
+    return readImportableFile(files[0]);
+  }
+  const results = await Promise.all(
+    files.map((f) =>
+      readImportableFile(f).catch(() => ({ filename: f.name, content: "\u0000" })),
+    ),
+  );
+  const readable = results.filter((r) => r.content.trim().length > 0 && !r.content.startsWith("\u0000"));
+  if (readable.length === 0) return results[0] ?? null;
+  if (readable.length === 1) return readable[0];
+  return {
+    filename: `${readable.length} files`,
+    content: readable.map((r) => r.content.trim()).join("\n\n"),
+  };
 }
 
 /**
@@ -221,11 +270,13 @@ export function ensureFileDropBridge(): void {
     ev.preventDefault();
     dragDepth = 0;
     document.dispatchEvent(new CustomEvent("interleaf:drop-hover", { detail: false }));
-    const file = ev.dataTransfer?.files?.[0];
-    if (!file) return;
-    void readImportableFile(file).then(
+    const files = ev.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+    void readImportableFiles(files).then(
       (detail) => {
-        document.dispatchEvent(new CustomEvent("interleaf:drop-file", { detail }));
+        if (detail) {
+          document.dispatchEvent(new CustomEvent("interleaf:drop-file", { detail }));
+        }
       },
       () => {
         // Ignore unreadable dropped files
@@ -862,13 +913,14 @@ export const ConvertDraftsWithWasm = Command.make(
       source: Schema.String,
       activeTranslation: Schema.String,
       today: Schema.String,
+      hint: Schema.optional(Schema.String),
     },
   },
-  ({ source, activeTranslation, today }) =>
+  ({ source, activeTranslation, today, hint }) =>
     Effect.promise(async () => {
       await ensureWasmReady();
       await ensureMainThreadSearchReady();
-      return convertDraftBlocksWasm(source, { activeTranslation, today });
+      return convertDraftBlocksWasm(source, { activeTranslation, today, hint: hint ?? "" });
     }),
 );
 
@@ -910,6 +962,12 @@ export interface ImportWasmOutcome {
   readonly warnings: readonly string[];
   readonly details?: readonly string[];
   readonly autoMountLayer?: boolean;
+  readonly rawDraftText?: string;
+  readonly preview?: string;
+  readonly convertedBlocks?: number;
+  readonly convertedArtifacts?: number;
+  readonly remainingBlocks?: number;
+  readonly changed?: boolean;
   readonly error: string | null;
   readonly hint: string | null;
 }
@@ -958,6 +1016,17 @@ export async function saveSeparateLeafLayerToIdb(
 
 function detectBinaryFileKind(filename: string, content: string): string | null {
   const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  if (content === "\u0000supernote-ink") {
+    return "This Supernote file contains raw ink without Real-Time Recognition text. Enable Real-Time Recognition on Supernote or drop it on capture.interleaf.bible for Vision OCR.";
+  }
+  if (content === "\u0000remarkable-ink") {
+    return "This reMarkable .rmdoc contains raw vector strokes only. Export text from reMarkable first, or drop page images on capture.interleaf.bible for Vision OCR.";
+  }
+  if (content === "\u0000image") {
+    return ext === "png"
+      ? "This PNG has no embedded Interleaf .leaf metadata. Drop engraved Interleaf PNG cards here, or use capture.interleaf.bible to transcribe handwritten photos."
+      : `Photo .${ext} files require handwriting OCR — drop them on capture.interleaf.bible to transcribe into .leaf.`;
+  }
   if (content.startsWith("%PDF-") || ext === "pdf") {
     return "PDF documents cannot be imported directly. Export your highlights or notes as plain text, Markdown (.md), CSV, or .leaf first.";
   }
@@ -971,7 +1040,7 @@ function detectBinaryFileKind(filename: string, content: string): string | null 
     return "This PNG does not contain embedded Interleaf .leaf metadata. Engraved Interleaf PNG cards can be dropped directly to import their notes.";
   }
   if (["jpg", "jpeg", "gif", "webp", "heic", "mp3", "mp4", "mov", "wasm"].includes(ext)) {
-    return `Binary .${ext} files are not supported. Interleaf imports plain-text Bible study files and engraved Interleaf PNG cards.`;
+    return `Binary .${ext} files are not supported. Interleaf imports plain-text Bible study files, Supernote (.note/.mark), reMarkable (.rmdoc), and engraved Interleaf PNG cards.`;
   }
   const sample = content.slice(0, 4096);
   if (sample.includes("\u0000")) {
@@ -1009,9 +1078,10 @@ export const ImportWithWasm = Command.make(
       extraDetails: Schema.optional(Schema.Array(Schema.String)),
       extraWarnings: Schema.optional(Schema.Array(Schema.String)),
       autoMountLayer: Schema.optional(Schema.Boolean),
+      preferConvertPreview: Schema.optional(Schema.Boolean),
     },
   },
-  ({ filename, content, extraDetails, extraWarnings, autoMountLayer }) =>
+  ({ filename, content, extraDetails, extraWarnings, autoMountLayer, preferConvertPreview }) =>
     Effect.promise<ImportWasmOutcome>(async () => {
       const trimmed = content.trim();
       if (!trimmed) {
@@ -1073,26 +1143,56 @@ export const ImportWithWasm = Command.make(
         }
 
         if (totalArtifacts === 0 && !hasLeafStructures) {
-          // Offline v6-Det draft-conversion fallback for pasted or plain-text notes without explicit @REFs
+          // Offline v6-Det draft-conversion fallback for pasted, dropped, or plain-text notes without explicit @REFs
+          const lowerName = filename.toLowerCase();
           const allowDraftFallback =
             filename === "pasted-study.txt" ||
+            /\d+ files$/.test(filename) ||
+            /\.(txt|md|markdown|note|mark|rmdoc)$/i.test(lowerName) ||
             imported.format === "markdown" ||
             imported.format === "obsidian" ||
             imported.format === "leaf";
           if (allowDraftFallback) {
             await ensureMainThreadSearchReady();
-            const hasFence = /^```/m.test(trimmed);
-            const safeBody = trimmed
-              .split(/\r?\n/)
-              .map((ln) => (ln.startsWith("```") ? `  ${ln}` : ln))
-              .join("\n");
+            const hasFence = /^:::/m.test(trimmed);
+            let safeColons = 3;
+            for (const ln of trimmed.split(/\r?\n/)) {
+              const m = /^(:+)\s*$/.exec(ln);
+              if (m && m[1].length >= safeColons) safeColons = m[1].length + 1;
+            }
+            const delim = ":".repeat(safeColons);
             const wrapped = hasFence
               ? (/^\s*by\s+/im.test(trimmed) ? trimmed : `by human:reader\n\n${trimmed}\n`)
-              : `by human:reader\n\n\`\`\`\n${safeBody}\n\`\`\`\n`;
+              : `by human:reader\n\n${delim}\n${trimmed}\n${delim}\n`;
             const converted = convertDraftBlocksWasm(wrapped, {
               activeTranslation: "BSB",
               today: todayIsoDate(),
             });
+            if (preferConvertPreview) {
+              return {
+                ok: true,
+                filename,
+                format: "draft-preview",
+                leafSource: converted.source,
+                tag: "",
+                summary:
+                  converted.convertedArtifacts > 0
+                    ? `${converted.convertedArtifacts} proposed (via offline convert)`
+                    : "Ready to stage or add a passage hint",
+                warningCount: 0,
+                warnings: [],
+                details: mergedDetails,
+                autoMountLayer: false,
+                rawDraftText: trimmed,
+                preview: converted.preview || `${delim}\n${trimmed}\n${delim}`,
+                convertedBlocks: converted.convertedBlocks,
+                convertedArtifacts: converted.convertedArtifacts,
+                remainingBlocks: converted.remainingBlocks,
+                changed: converted.changed,
+                error: null,
+                hint: null,
+              };
+            }
             if (converted.convertedArtifacts > 0) {
               const convWarnings = [...mergedWarnings];
               if (converted.remainingBlocks > 0) {
@@ -2045,15 +2145,16 @@ export const ImportLeafFile = Command.make(
         new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
+          input.multiple = true;
           input.onchange = () => {
-            const file = input.files?.[0];
-            if (!file) {
+            const files = input.files;
+            if (!files || files.length === 0) {
               resolve(null);
               return;
             }
-            readImportableFile(file).then(
+            readImportableFiles(files).then(
               (result) => resolve(result),
-              () => resolve({ filename: file.name, content: "\u0000" }),
+              () => resolve({ filename: files[0]?.name ?? "file", content: "\u0000" }),
             );
           };
           input.oncancel = () => resolve(null);

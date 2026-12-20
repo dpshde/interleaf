@@ -47,7 +47,8 @@ struct RootReaderView: View {
                     RawWorkspaceView(
                         store: store,
                         dockHidden: rawDockHidden,
-                        keyboardVisible: keyboardVisible
+                        keyboardVisible: keyboardVisible,
+                        onRequestImportFile: { fileImporterPresented = true }
                     )
                     .transition(.identity)
                     .zIndex(1)
@@ -176,34 +177,11 @@ struct RootReaderView: View {
         .fileImporter(
             isPresented: $fileImporterPresented,
             allowedContentTypes: [.plainText, .html, .commaSeparatedText, .json, .png, .data],
-            allowsMultipleSelection: false
+            allowsMultipleSelection: true
         ) { result in
             switch result {
             case .success(let urls):
-                guard let url = urls.first else { return }
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let rawData = try? Data(contentsOf: url)
-                if let rawData, PngLeafMeta.isPng(rawData) {
-                    store.controlsTab = .files
-                    store.openPanel = .controls
-                    if let embeddedLeaf = PngLeafMeta.extractLeaf(from: rawData) {
-                        let baseName = url.deletingPathExtension().lastPathComponent
-                        store.prepareImport(content: embeddedLeaf, filename: "\(baseName).leaf")
-                    } else {
-                        store.importError = "\"\(url.lastPathComponent)\" is a PNG image without embedded Interleaf .leaf metadata."
-                        InterleafHaptics.warning()
-                    }
-                } else if let rawData, let content = String(data: rawData, encoding: .utf8) {
-                    store.controlsTab = .files
-                    store.openPanel = .controls
-                    store.prepareImport(content: content, filename: url.lastPathComponent)
-                } else {
-                    store.importError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text or an engraved Interleaf PNG."
-                    InterleafHaptics.warning()
-                    store.controlsTab = .files
-                    store.openPanel = .controls
-                }
+                store.importPickedURLs(urls, preferConvertPreview: store.viewMode == .raw)
             case .failure(let err):
                 store.importError = err.localizedDescription
                 InterleafHaptics.warning()

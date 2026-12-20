@@ -1238,13 +1238,14 @@ func ValidateProposal(source string) ProposalValidation {
 // ConvertDraftResult holds the output of single-source Rust draft-block conversion (`wasm_convert_draft_blocks`).
 type ConvertDraftResult struct {
 	Source             string `json:"source"`
+	Preview            string `json:"preview"`
 	ConvertedBlocks    int    `json:"convertedBlocks"`
 	ConvertedArtifacts int    `json:"convertedArtifacts"`
 	RemainingBlocks    int    `json:"remainingBlocks"`
 	Changed            bool   `json:"changed"`
 }
 
-// ConvertDraftBlocks converts closed column-0 fenced draft blocks (``` ... ```) into proposed `@REF`
+// ConvertDraftBlocks converts closed column-0 fenced draft blocks (`::: ... :::`) into proposed `@REF`
 // entries (`[via tool:convert, date YYYY-MM-DD]`) using the single-source Rust WASM engine.
 func ConvertDraftBlocks(source, activeTranslation, today string) ConvertDraftResult {
 	ensureWasmCorpusLoaded()

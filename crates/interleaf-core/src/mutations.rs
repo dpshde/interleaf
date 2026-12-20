@@ -327,7 +327,7 @@ pub fn update_human_header_actor(source: &str, actor: &str) -> String {
     for line in &mut lines {
         let trimmed = line.trim();
         if trimmed.starts_with('@')
-            || trimmed.starts_with("```")
+            || crate::parser::draft_fence_open(line).is_some()
             || trimmed.starts_with("chain ")
             || trimmed.starts_with("rule ")
         {
@@ -672,6 +672,50 @@ fn normalize_bracket_natural_dates(bracket: &str, today_iso: &str) -> (String, b
 /// unambiguous natural dates (`today`, `yesterday`, `Dec 14`, `2026/12/18`) inside explicit date slots.
 /// Designed to run once when a user finishes a line with Enter/newline; never alters
 /// hand-stamped ISO dates, incomplete lines, comments, note prose, or `rule`/`chain` blocks.
+/// Returns true when 0-based `target_idx` is the opening, body, or closing line of a column-0
+/// fenced draft block (`::: ... :::`), respecting indented `note:` bodies.
+fn is_line_on_or_inside_draft_fence(lines: &[String], target_idx: usize) -> bool {
+    let mut draft_len: Option<usize> = None;
+    let mut in_note_scan = false;
+    let mut note_indent_scan = 0usize;
+    for (li, ln) in lines.iter().enumerate().take(target_idx + 1) {
+        if let Some(min_colons) = draft_len {
+            if li == target_idx {
+                return true;
+            }
+            if crate::parser::is_draft_fence_close_with(ln, min_colons) {
+                draft_len = None;
+            }
+            continue;
+        }
+        let ind = crate::parser::leading_indent_cols(ln);
+        let tr = ln.trim();
+        if in_note_scan {
+            if !tr.is_empty() && ind <= note_indent_scan {
+                in_note_scan = false;
+            } else {
+                continue;
+            }
+        }
+        if let Some((colons, _)) = crate::parser::draft_fence_open(ln) {
+            if li == target_idx {
+                return true;
+            }
+            draft_len = Some(colons);
+            continue;
+        }
+        if ind > 0
+            && (tr.eq_ignore_ascii_case("note:")
+                || tr.to_ascii_lowercase().starts_with("note: ")
+                || tr.to_ascii_lowercase().starts_with("note :"))
+        {
+            in_note_scan = true;
+            note_indent_scan = ind;
+        }
+    }
+    false
+}
+
 pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> String {
     let clean_date = date.trim();
     if line_num == 0 || !is_valid_iso_date(clean_date) {
@@ -680,6 +724,11 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     let mut lines = split_lines_owned(source);
     let idx = line_num.saturating_sub(1);
     if idx >= lines.len() {
+        return source.to_string();
+    }
+
+    // Never auto-stamp or normalize lines on or inside a column-0 fenced draft block (::: ... :::).
+    if is_line_on_or_inside_draft_fence(&lines, idx) {
         return source.to_string();
     }
 
@@ -1833,6 +1882,11 @@ pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) ->
     if idx >= lines.len() {
         return source.to_string();
     }
+
+    // Never auto-stamp or normalize lines on or inside a column-0 fenced draft block (::: ... :::).
+    if is_line_on_or_inside_draft_fence(&lines, idx) {
+        return source.to_string();
+    }
     let orig = lines[idx].clone();
     let wire_verifier = format_actor(verifier);
     let (indent, body, bracket, comment_suffix) = split_statement_parts(&orig);
@@ -2107,7 +2161,7 @@ struct TopLevelSegment {
 }
 
 fn is_block_start(line: &str) -> bool {
-    if line.starts_with('@') || line.starts_with("```") {
+    if line.starts_with('@') || crate::parser::draft_fence_open(line).is_some() {
         return true;
     }
     let low = line.to_ascii_lowercase();
@@ -2310,7 +2364,7 @@ fn extract_scoped_fast(
         let mut fence_idx: Option<usize> = None;
         if cur.starts_with('@') {
             anchor_idx = Some(i);
-        } else if cur.starts_with("```") {
+        } else if crate::parser::draft_fence_open(cur).is_some() {
             fence_idx = Some(i);
         } else if cur.starts_with('#') {
             let mut c = i;
@@ -2319,7 +2373,7 @@ fn extract_scoped_fast(
             }
             if c < lines.len() && lines[c].starts_with('@') {
                 anchor_idx = Some(c);
-            } else if c < lines.len() && lines[c].starts_with("```") {
+            } else if c < lines.len() && crate::parser::draft_fence_open(lines[c]).is_some() {
                 fence_idx = Some(c);
             } else if c < lines.len()
                 && (lines[c].starts_with("chain ") || lines[c].starts_with("rule "))
@@ -2331,9 +2385,12 @@ fn extract_scoped_fast(
         }
 
         if let Some(f_idx) = fence_idx {
+            let min_colons = crate::parser::draft_fence_open(lines[f_idx])
+                .map(|(n, _)| n)
+                .unwrap_or(3);
             i = f_idx + 1;
             while i < lines.len() {
-                if crate::parser::is_draft_fence_close(lines[i]) {
+                if crate::parser::is_draft_fence_close_with(lines[i], min_colons) {
                     i += 1;
                     break;
                 }
@@ -2464,7 +2521,7 @@ where
         let mut fence_idx: Option<usize> = None;
         if lines[i].starts_with('@') {
             anchor_idx = Some(i);
-        } else if lines[i].starts_with("```") {
+        } else if crate::parser::draft_fence_open(&lines[i]).is_some() {
             fence_idx = Some(i);
         } else if lines[i].starts_with('#') {
             let mut c = i;
@@ -2473,15 +2530,18 @@ where
             }
             if c < lines.len() && lines[c].starts_with('@') {
                 anchor_idx = Some(c);
-            } else if c < lines.len() && lines[c].starts_with("```") {
+            } else if c < lines.len() && crate::parser::draft_fence_open(&lines[c]).is_some() {
                 fence_idx = Some(c);
             }
         }
 
         if let Some(f_idx) = fence_idx {
+            let min_colons = crate::parser::draft_fence_open(&lines[f_idx])
+                .map(|(n, _)| n)
+                .unwrap_or(3);
             i = f_idx + 1;
             while i < lines.len() {
-                if crate::parser::is_draft_fence_close(&lines[i]) {
+                if crate::parser::is_draft_fence_close_with(&lines[i], min_colons) {
                     i += 1;
                     break;
                 }
@@ -2695,7 +2755,7 @@ fn leaf_header_prefix(source: &str) -> String {
             continue;
         }
         if line.starts_with('@')
-            || line.starts_with("```")
+            || crate::parser::draft_fence_open(line).is_some()
             || line.starts_with("chain ")
             || line.starts_with("rule ")
         {
@@ -2718,7 +2778,7 @@ fn strip_leaf_header_prefix(source: &str) -> String {
     for raw_line in source.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         if line.starts_with('@')
-            || line.starts_with("```")
+            || crate::parser::draft_fence_open(line).is_some()
             || line.starts_with("chain ")
             || line.starts_with("rule ")
         {

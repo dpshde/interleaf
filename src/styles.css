@@ -10567,6 +10567,92 @@ body.is-dock-dragging * {
   }
 }
 
+.convert-modal {
+  max-width: 600px;
+}
+
+.convert-modal-summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.convert-preview-code {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: min(46vh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #1b1a18;
+  color: #f2ede2;
+  --ink: #f2ede2;
+  --ink-soft: #a8a094;
+  --ink-faint: #787167;
+  --accent: #f07867;
+  --ai: #c2a0f2;
+  --ok: #6cd09a;
+  --syn-kw: #7db4f0;
+  --syn-header: #a8a094;
+  --syn-anchor: #f07867;
+  --syn-ref: #6bd4df;
+  --syn-strongs: #e2b868;
+  --syn-str: #8fd18b;
+  --syn-op: #f0a169;
+  --syn-tag: #f07867;
+  --syn-comment: #787167;
+  --syn-date: #a8a094;
+}
+
+.convert-preview-code .code-hl-layer {
+  position: static;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: auto;
+}
+
+.convert-preview-empty {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.convert-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.convert-modal-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.convert-apply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--ai);
+  border-color: var(--ai);
+  color: var(--bg);
+}
+
+.convert-apply-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.convert-apply-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
 /* =========================================================================
    READ-ONLY SHARE LINK MODAL (DESIGN.md: zero doubled borders, flush focus)
    ========================================================================= */
@@ -10832,6 +10918,7 @@ body.is-dock-dragging * {
   .float-dock,
   .raw-pill-dock,
   .share-backdrop,
+  .convert-backdrop,
   .triage-backdrop {
     display: none !important;
   }

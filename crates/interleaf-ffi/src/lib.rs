@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(phrase_out, r#"[{"start":24,"end":26}]"#);
 
         let conv_req = CString::new(
-            r#"{"source":"by human:dylan\n\n```\nRom 8:28 - All things work together for good.\n```\n","today":"2026-12-20"}"#,
+            r#"{"source":"by human:dylan\n\n:::\nRom 8:28 - All things work together for good.\n:::\n","today":"2026-12-20"}"#,
         )
         .unwrap();
         let conv_ptr = interleaf_convert_draft_blocks(conv_req.as_ptr());

@@ -1,5 +1,5 @@
 use crate::parser::{
-    format_actor, format_document, is_draft_fence_close, is_draft_fence_open, parse_document,
+    draft_fence_open, format_actor, format_document, is_draft_fence_close_with, parse_document,
     Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
@@ -289,16 +289,16 @@ fn extract_doc_comments(source: &str) -> DocComments {
     let mut seen_any_block = false;
     let mut in_note = false;
     let mut note_indent = 0usize;
-    let mut in_draft_fence = false;
+    let mut draft_fence_len: Option<usize> = None;
     let mut cur_draft_lines: Vec<String> = Vec::new();
 
     for (idx, raw) in lines.iter().enumerate() {
-        if in_draft_fence {
-            if is_draft_fence_close(raw) {
-                cur_draft_lines.push("```".to_string());
+        if let Some(min_colons) = draft_fence_len {
+            if is_draft_fence_close_with(raw, min_colons) {
+                cur_draft_lines.push(raw.trim_end().to_string());
                 out.draft_blocks.push(cur_draft_lines.join("\n"));
                 cur_draft_lines.clear();
-                in_draft_fence = false;
+                draft_fence_len = None;
             } else {
                 cur_draft_lines.push(raw.trim_end().to_string());
             }
@@ -328,14 +328,14 @@ fn extract_doc_comments(source: &str) -> DocComments {
             in_note = false;
         }
 
-        if is_draft_fence_open(raw).is_some() {
+        if let Some((colons, _)) = draft_fence_open(raw) {
             seen_any_block = true;
             if !pending.is_empty() {
                 out.trailing.append(&mut pending);
             }
             cur_draft_lines.clear();
             cur_draft_lines.push(raw.trim_end().to_string());
-            in_draft_fence = true;
+            draft_fence_len = Some(colons);
             continue;
         }
 
@@ -972,7 +972,23 @@ pub fn combine_documents_to_source(
     files: &[LeafSourceFile],
     opts: &CombineOptions,
 ) -> CombineResult {
-    combine_documents_to_source_inner(files, opts, None)
+    let mut draft_blocks: Vec<String> = Vec::new();
+    for f in files {
+        for blk in extract_doc_comments(&f.source).draft_blocks {
+            if !draft_blocks.contains(&blk) {
+                draft_blocks.push(blk);
+            }
+        }
+    }
+    let comments = if draft_blocks.is_empty() {
+        None
+    } else {
+        Some(DocComments {
+            draft_blocks,
+            ..Default::default()
+        })
+    };
+    combine_documents_to_source_inner(files, opts, comments.as_ref())
 }
 
 fn combine_documents_to_source_inner(

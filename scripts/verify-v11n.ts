@@ -553,8 +553,8 @@ assert(
   `wasm_validate_proposal must block forged human chains (got ${JSON.stringify(propBadChain)})`,
 );
 
-// Single-source fenced draft blocks (W007 + strict proposal rejection + offline convert_draft_blocks)
-const draftSrc = "by human:dylan\n\n```Prov 16 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n```\n";
+// Single-source fenced draft blocks (::: ... ::: -> W007 + strict proposal rejection + offline convert_draft_blocks)
+const draftSrc = "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n:::\n";
 const draftParsed = JSON.parse(callWasm("wasm_parse_document", draftSrc)) as {
   diagnostics: Array<{ code: string; severity: string }>;
 };
@@ -564,7 +564,7 @@ assert(
   `closed draft fence must emit W007 warning with zero errors (got ${JSON.stringify(draftParsed.diagnostics)})`,
 );
 const propDraftReject = JSON.parse(
-  callWasm("wasm_validate_proposal", "by ai:claude\n\n```\nUnconverted draft\n```\n"),
+  callWasm("wasm_validate_proposal", "by ai:claude\n\n:::\nUnconverted draft\n:::\n"),
 ) as { ok: boolean; kind: string };
 assert(
   propDraftReject.ok === false && propDraftReject.kind === "strict_meta",
@@ -575,15 +575,34 @@ const convertedDraft = JSON.parse(
     "wasm_convert_draft_blocks",
     JSON.stringify({ source: draftSrc, activeTranslation: "BSB", today: "2026-12-20" }),
   ),
-) as { source: string; convertedBlocks: number; convertedArtifacts: number; changed: boolean };
+) as { source: string; preview: string; convertedBlocks: number; convertedArtifacts: number; changed: boolean };
 assert(
   convertedDraft.changed &&
     convertedDraft.convertedBlocks === 1 &&
     convertedDraft.convertedArtifacts >= 2 &&
-    convertedDraft.source.includes("@PRO.16") &&
+    convertedDraft.source.includes("@PRO.16.9") &&
+    convertedDraft.preview.includes("@PRO.16.9") &&
     convertedDraft.source.includes("via tool:convert") &&
     convertedDraft.source.includes("xref -> ROM.8.28"),
   `wasm_convert_draft_blocks failed to convert hinted draft block (got ${JSON.stringify(convertedDraft)})`,
+);
+const hintedDraft = JSON.parse(
+  callWasm(
+    "wasm_convert_draft_blocks",
+    JSON.stringify({
+      source: "by human:dylan\n\n:::\nSermon takeaway on grace.\n:::\n",
+      activeTranslation: "BSB",
+      today: "2026-12-20",
+      hint: "Rom 8:1 #sermon",
+    }),
+  ),
+) as { source: string; preview: string; convertedBlocks: number; convertedArtifacts: number; changed: boolean };
+assert(
+  hintedDraft.changed &&
+    hintedDraft.convertedBlocks === 1 &&
+    hintedDraft.preview.includes("@ROM.8.1") &&
+    hintedDraft.preview.includes("#sermon"),
+  `wasm_convert_draft_blocks hint override failed (got ${JSON.stringify(hintedDraft)})`,
 );
 
 console.log(

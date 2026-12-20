@@ -605,6 +605,7 @@ export function validateProposalWasm(source: string): ProposalValidation {
 
 export interface ConvertDraftResult {
   readonly source: string;
+  readonly preview: string;
   readonly convertedBlocks: number;
   readonly convertedArtifacts: number;
   readonly remainingBlocks: number;
@@ -613,7 +614,7 @@ export interface ConvertDraftResult {
 
 export function convertDraftBlocksWasm(
   source: string,
-  options: { readonly activeTranslation?: string; readonly today?: string } = {},
+  options: { readonly activeTranslation?: string; readonly today?: string; readonly hint?: string } = {},
 ): ConvertDraftResult {
   const raw = callWasm(
     "wasm_convert_draft_blocks",
@@ -621,10 +622,11 @@ export function convertDraftBlocksWasm(
       source,
       activeTranslation: options.activeTranslation ?? "BSB",
       today: options.today ?? "",
+      hint: options.hint ?? "",
     }),
   );
   if (!raw) {
-    return { source, convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
+    return { source, preview: "", convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
   }
   return JSON.parse(raw) as ConvertDraftResult;
 }

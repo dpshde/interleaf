@@ -565,11 +565,18 @@ struct BlockContext {
     in_chain_block: bool,
     seen_body: bool,
     open_note_indent: Option<usize>,
+    draft_fence_len: Option<usize>,
 }
 
 fn scan_block_context(before_line: &str) -> BlockContext {
     let mut ctx = BlockContext::default();
     for line in before_line.lines() {
+        if let Some(min_colons) = ctx.draft_fence_len {
+            if crate::parser::is_draft_fence_close_with(line, min_colons) {
+                ctx.draft_fence_len = None;
+            }
+            continue;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -580,6 +587,15 @@ fn scan_block_context(before_line: &str) -> BlockContext {
                 continue;
             }
             ctx.open_note_indent = None;
+        }
+        if let Some((colons, _)) = crate::parser::draft_fence_open(line) {
+            ctx.seen_body = true;
+            ctx.active_anchor = None;
+            ctx.in_rule_block = false;
+            ctx.in_chain_block = false;
+            ctx.open_note_indent = None;
+            ctx.draft_fence_len = Some(colons);
+            continue;
         }
         if trimmed.starts_with("//") {
             continue;

@@ -87,14 +87,15 @@ Print author, artifact counts, blame breakdown, and diagnostics:
 leaf info examples/romans-8-study.leaf
 ```
 
-### Format and Auto-Order
+### Format, Auto-Order & Convert Draft Fences
 
-Format to stdout by default, or pass `--write` (`-w`) to update files in place. Add `--order` to sort `@REF` blocks deterministically:
+Format to stdout by default, or pass `--write` (`-w`) to update files in place. Add `--order` to sort `@REF` blocks deterministically, or run `leaf convert` to ground column-0 `::: ... :::` draft containers offline against the embedded BSB corpus:
 
 ```bash
 leaf fmt study.leaf                         # print formatted .leaf to stdout
 leaf fmt --write study.leaf                 # format in place
 leaf fmt --write --order canonical studies/ # format & canonically sort a directory
+leaf convert --write study.leaf             # convert fenced draft blocks into proposed @REF entries
 ```
 
 ### Query Single or Multiple Files

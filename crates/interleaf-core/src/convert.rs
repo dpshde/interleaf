@@ -1,5 +1,5 @@
 //! Single-source offline deterministic converter for column-0 fenced draft blocks
-//! (```` ``` [optional ref / #tags] ... ``` ````) into canonical `.leaf` `@REF` proposals.
+//! (`::: [optional ref / #tags] ... :::`) into canonical `.leaf` `@REF` proposals.
 //!
 //! Zero external crates (`std` only), exposed symmetrically via WASM, C-FFI, npm, Swift, and Go:
 //! - Explicit refs (`Rom 8:28 - ...`, `Proverbs 16:9:`, `@ROM.8.1`, `v. 9`, `[[REF]]`) snap
@@ -8,13 +8,15 @@
 //!   emit `xref` lines anchored to the active passage.
 //! - Unreferenced notes/paraphrases ground offline via `v6-Det` (`SearchEngineCache` + `CorpusIndex`)
 //!   with battle-tested score, margin, and content-word overlap guards so non-Scripture lines
-//!   stay safely inside a kept ```` ``` ... ``` ```` fence rather than hallucinating a bogus verse.
+//!   stay safely inside a kept `::: ... :::` fence rather than hallucinating a bogus verse.
 //! - Every emitted artifact carries `[via tool:convert, date YYYY-MM-DD]` so strict Rust provenance
 //!   marks it `proposed` for one-key human verification in Proposal Triage.
 
 use crate::bridge::SearchEngineCache;
 use crate::json::{push_json_escaped, push_json_usize};
-use crate::parser::{format_document, is_draft_fence_close, is_draft_fence_open, parse_document};
+use crate::parser::{
+    draft_fence_open, format_document, is_draft_fence_close_with, parse_document,
+};
 use crate::query::CorpusIndex;
 use crate::refs::{extract_inline_refs, lookup_book, parse_ref, ref_in_scope, ParsedRef};
 use crate::search::ScriptureSearchHit;
@@ -24,6 +26,7 @@ use std::collections::{BTreeSet, HashSet};
 #[derive(Debug, Clone)]
 pub struct ConvertDraftResult {
     pub source: String,
+    pub preview: String,
     pub converted_blocks: usize,
     pub converted_artifacts: usize,
     pub remaining_blocks: usize,
@@ -32,9 +35,11 @@ pub struct ConvertDraftResult {
 
 impl ConvertDraftResult {
     pub fn to_json(&self) -> String {
-        let mut out = String::with_capacity(self.source.len() + 160);
+        let mut out = String::with_capacity(self.source.len() + self.preview.len() + 192);
         out.push_str("{\"source\":");
         push_json_escaped(&mut out, &self.source);
+        out.push_str(",\"preview\":");
+        push_json_escaped(&mut out, &self.preview);
         out.push_str(",\"convertedBlocks\":");
         push_json_usize(&mut out, self.converted_blocks);
         out.push_str(",\"convertedArtifacts\":");
@@ -631,7 +636,7 @@ fn render_emitted_statements(
     out
 }
 
-/// Converts all closed column-0 ```` ``` ... ``` ```` draft blocks in `source` into proposed
+/// Converts all closed column-0 `::: ... :::` draft blocks in `source` into proposed
 /// `@REF` statements (`[via tool:convert, date YYYY-MM-DD]`) using explicit reference parsing
 /// and optional offline `v6-Det` Scripture search (`corpus` + `search`).
 ///
@@ -640,9 +645,24 @@ fn render_emitted_statements(
 pub fn convert_draft_blocks(
     source: &str,
     corpus: Option<&CorpusIndex>,
+    search: Option<&mut SearchEngineCache>,
+    active_tr: &str,
+    today_iso: &str,
+) -> ConvertDraftResult {
+    convert_draft_blocks_with_hint(source, corpus, search, active_tr, today_iso, "")
+}
+
+/// Same as [`convert_draft_blocks`], with an optional fallback passage/#tag `default_hint`
+/// (e.g. `"Rom 8 #sermon"`) applied when a draft block omits its own scope hint, and returning
+/// a compact `preview` snippet containing only the newly proposed `@REF` blocks and remaining
+/// unmatched `:::` draft blocks for preview-before-apply confirmation sheets.
+pub fn convert_draft_blocks_with_hint(
+    source: &str,
+    corpus: Option<&CorpusIndex>,
     mut search: Option<&mut SearchEngineCache>,
     active_tr: &str,
     today_iso: &str,
+    default_hint: &str,
 ) -> ConvertDraftResult {
     let parsed_doc = parse_document(source);
     let header_date = parsed_doc.header.date.as_deref();
@@ -651,6 +671,7 @@ pub fn convert_draft_blocks(
     } else {
         active_tr.trim()
     };
+    let global_hint = parse_fence_hint(default_hint);
 
     let raw_lines: Vec<&str> = source
         .split('\n')
@@ -658,6 +679,7 @@ pub fn convert_draft_blocks(
         .collect();
 
     let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 16);
+    let mut preview_lines: Vec<String> = Vec::new();
     let mut converted_blocks = 0usize;
     let mut converted_artifacts = 0usize;
     let mut remaining_blocks = 0usize;
@@ -697,12 +719,12 @@ pub fn convert_draft_blocks(
             }
         }
 
-        if let Some(raw_hint) = is_draft_fence_open(raw) {
-            // Find matching column-0 closing fence
+        if let Some((fence_len, raw_hint)) = draft_fence_open(raw) {
+            // Find matching column-0 closing fence (>= opening colon count)
             let mut close_idx: Option<usize> = None;
             let mut j = i + 1;
             while j < raw_lines.len() {
-                if is_draft_fence_close(raw_lines[j]) {
+                if is_draft_fence_close_with(raw_lines[j], fence_len) {
                     close_idx = Some(j);
                     break;
                 }
@@ -718,7 +740,9 @@ pub fn convert_draft_blocks(
             };
 
             let body_lines = &raw_lines[i + 1..end_idx];
-            let hint = parse_fence_hint(raw_hint);
+            let block_hint = parse_fence_hint(raw_hint);
+            let effective_scope = block_hint.scope.clone().or_else(|| global_hint.scope.clone());
+            let effective_tags = merge_tag_slices(&block_hint.tags, &global_hint.tags);
             let items = split_draft_body_into_items(body_lines);
 
             // Empty fence -> tidy away cleanly
@@ -729,7 +753,7 @@ pub fn convert_draft_blocks(
                 continue;
             }
 
-            let mut active_ref: Option<ParsedRef> = hint.scope.clone().or_else(|| preceding_ref.clone());
+            let mut active_ref: Option<ParsedRef> = effective_scope.clone().or_else(|| preceding_ref.clone());
             let mut section_ref: Option<ParsedRef> = None;
             let mut section_tags: Vec<String> = Vec::new();
             let mut emitted: Vec<EmittedStmt> = Vec::new();
@@ -786,7 +810,7 @@ pub fn convert_draft_blocks(
                     for rest in &item_lines[1..] {
                         note_lines.push(rest.trim().to_string());
                     }
-                    let tags = merge_tag_slices(&hint.tags, &section_tags);
+                    let tags = merge_tag_slices(&effective_tags, &section_tags);
                     active_ref = Some(parsed_ref.clone());
                     emitted.push(EmittedStmt::Note {
                         ref_str: parsed_ref.canonical,
@@ -844,7 +868,7 @@ pub fn convert_draft_blocks(
                 }
 
                 if resolved_ref.is_none() {
-                    if let Some(ref fscope) = hint.scope {
+                    if let Some(ref fscope) = effective_scope {
                         if is_verse_level(fscope) {
                             resolved_ref = Some(fscope.canonical.clone());
                         } else {
@@ -869,7 +893,7 @@ pub fn convert_draft_blocks(
                     if let Some(p) = parse_ref(&canon_ref) {
                         active_ref = Some(p);
                     }
-                    let tags = merge_tag_slices(&hint.tags, &section_tags);
+                    let tags = merge_tag_slices(&effective_tags, &section_tags);
                     let note_lines: Vec<String> = if is_bullet {
                         vec![item_lines[0].trim().to_string()]
                     } else {
@@ -900,6 +924,10 @@ pub fn convert_draft_blocks(
                 converted_artifacts += emitted.len();
                 any_changed = true;
                 let rendered = render_emitted_statements(&emitted, today_iso, header_date);
+                if !preview_lines.is_empty() {
+                    preview_lines.push(String::new());
+                }
+                preview_lines.extend(rendered.iter().cloned());
                 out_lines.extend(rendered);
                 if let Some(last) = emitted.last() {
                     let last_ref = match last {
@@ -915,20 +943,38 @@ pub fn convert_draft_blocks(
                 if !emitted.is_empty() {
                     out_lines.push(String::new());
                 }
-                if hint.raw.is_empty() {
-                    out_lines.push("```".to_string());
-                } else {
-                    out_lines.push(format!("```{}", hint.raw));
+                if !preview_lines.is_empty() {
+                    preview_lines.push(String::new());
                 }
+                let mut safe_len = fence_len.max(3);
+                for chunk in &unmatched_chunks {
+                    for ln in chunk {
+                        let c = ln.bytes().take_while(|&b| b == b':').count();
+                        if c >= safe_len && ln[c..].trim().is_empty() {
+                            safe_len = c + 1;
+                        }
+                    }
+                }
+                let fence_delim = ":".repeat(safe_len);
+                let open_line = if block_hint.raw.is_empty() {
+                    fence_delim.clone()
+                } else {
+                    format!("{fence_delim} {}", block_hint.raw)
+                };
+                out_lines.push(open_line.clone());
+                preview_lines.push(open_line);
                 for (ci, chunk) in unmatched_chunks.iter().enumerate() {
                     if ci > 0 {
                         out_lines.push(String::new());
+                        preview_lines.push(String::new());
                     }
                     for ln in chunk {
                         out_lines.push(ln.clone());
+                        preview_lines.push(ln.clone());
                     }
                 }
-                out_lines.push("```".to_string());
+                out_lines.push(fence_delim.clone());
+                preview_lines.push(fence_delim);
             }
 
             i = end_idx + 1;
@@ -955,9 +1001,16 @@ pub fn convert_draft_blocks(
         i += 1;
     }
 
+    let preview = if preview_lines.is_empty() {
+        String::new()
+    } else {
+        format_document(&preview_lines.join("\n"))
+    };
+
     if !any_changed {
         return ConvertDraftResult {
             source: source.to_string(),
+            preview,
             converted_blocks: 0,
             converted_artifacts: 0,
             remaining_blocks,
@@ -969,6 +1022,7 @@ pub fn convert_draft_blocks(
     let changed = formatted != source;
     ConvertDraftResult {
         source: formatted,
+        preview,
         converted_blocks,
         converted_artifacts,
         remaining_blocks,
@@ -1000,16 +1054,16 @@ JHN.3.16\tFor God so loved the world that He gave His one and only Son, that eve
         let src = "\
 by human:dylan
 
-```
+:::
 There is now no condemnation for those who are in Christ Jesus.
 cf. Rom 5:1, John 3:18
 
 Buy groceries and call dentist Tuesday.
-```
+:::
 
-```Prov 16 #sermon
+::: Prov 16 #sermon
 - A man's heart plans his course, but God determines his steps.
-```
+:::
 ";
         let res = convert_draft_blocks(src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20");
         assert!(res.changed);
@@ -1022,7 +1076,7 @@ Buy groceries and call dentist Tuesday.
         assert!(res.source.contains("  xref -> ROM.5.1, JHN.3.18 [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
         assert!(res.source.contains("@PRO.16.9\n  note: #sermon [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
         // Errand stays safely inside remaining fence — zero hallucination, zero data loss!
-        assert!(res.source.contains("```\nBuy groceries and call dentist Tuesday.\n```"), "src:\n{}", res.source);
+        assert!(res.source.contains(":::\nBuy groceries and call dentist Tuesday.\n:::"), "src:\n{}", res.source);
 
         // Every converted artifact resolves to status "proposed" under strict provenance!
         let parsed = parse_document(&res.source);
@@ -1040,18 +1094,18 @@ Buy groceries and call dentist Tuesday.
     }
 
     #[test]
-    fn preserves_indented_code_fence_inside_note_and_leaves_unclosed_fence_alone() {
+    fn preserves_indented_fence_inside_note_and_leaves_unclosed_fence_alone() {
         let src = "\
 by human:dylan
 
 @ROM.8.1
   note:
-    Code example inside a note:
-    ```
+    Example inside a note:
+    :::
     not a draft block
-    ```
+    :::
 
-```
+:::
 Unclosed typing in progress
 ";
         let res = convert_draft_blocks(src, None, None, "BSB", "2026-12-20");
@@ -1065,14 +1119,14 @@ Unclosed typing in progress
         let src = "\
 by human:dylan
 
-```
+:::
 Rom 8:28 - All things work together for good.
 v. 1 - No condemnation in Christ Jesus.
 cf. Gal 2:16
-```
+:::
 
-```
-```
+:::
+:::
 ";
         let res = convert_draft_blocks(src, None, None, "BSB", "2026-12-20");
         assert!(res.changed);
@@ -1093,15 +1147,17 @@ cf. Gal 2:16
             OrderMode,
         };
 
-        // 1. Closed fence emits W007 warning (zero errors) and zero unanchored artifacts
-        let closed = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n```Prov 16\nPlans are good.\n```\n";
+        // 1. Closed fence emits W007 warning (zero errors) and zero unanchored artifacts; verse ref colons in header work
+        let closed = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n::: Prov 16:9 #sermon\nPlans are good.\n:::\n";
         let doc = parse_document(closed);
         assert!(doc.diagnostics.iter().all(|d| d.severity != "error"), "diags: {:?}", doc.diagnostics);
         assert!(doc.diagnostics.iter().any(|d| d.code == "W007"));
         assert_eq!(doc.artifacts.len(), 1);
+        let conv_hinted = convert_draft_blocks(closed, None, None, "BSB", "2026-12-20");
+        assert!(conv_hinted.source.contains("@PRO.16.9\n  note: #sermon [via tool:convert, date 2026-12-20]"), "src:\n{}", conv_hinted.source);
 
         // 2. Unclosed fence emits E017 error so 3-way sync defers safely mid-typing
-        let unclosed = "by human:dylan\n\n```\nHalf typed note\n";
+        let unclosed = "by human:dylan\n\n:::\nHalf typed note\n";
         let udoc = parse_document(unclosed);
         assert!(udoc.diagnostics.iter().any(|d| d.severity == "error" && d.code == "E017"));
         let deferred = merge_leaf_for_sync(unclosed, closed, Some("by human:dylan\n"));
@@ -1109,7 +1165,7 @@ cf. Gal 2:16
         assert_eq!(deferred.merged, unclosed);
 
         // 3. validate_proposal_fragment rejects W007 so agents cannot push unconverted fences
-        let bad_prop = "by ai:claude\n\n```\nUnconverted\n```\n";
+        let bad_prop = "by ai:claude\n\n:::\nUnconverted\n:::\n";
         let pv = validate_proposal_fragment(bad_prop);
         assert!(!pv.ok);
         assert_eq!(pv.kind, "strict_meta");
@@ -1117,25 +1173,104 @@ cf. Gal 2:16
         // 4. order_document, canonicalize_document, has_semantic_leaf_changes, and scoped splice preserve closed fences
         let without_fence = "by human:dylan\n\n@ROM.8.1\n  mark gold\n";
         assert!(has_semantic_leaf_changes(without_fence, closed));
-        assert!(order_document(closed, OrderMode::Canonical).contains("```Prov 16\nPlans are good.\n```"));
-        assert!(canonicalize_document(closed).contains("```Prov 16\nPlans are good.\n```"));
+        assert!(order_document(closed, OrderMode::Canonical).contains("::: Prov 16:9 #sermon\nPlans are good.\n:::"));
+        assert!(canonicalize_document(closed).contains("::: Prov 16:9 #sermon\nPlans are good.\n:::"));
         let slice = extract_scoped_script(closed, "chapter", "ROM.8");
         let spliced = splice_scoped_script(closed, "chapter", "ROM.8", &slice.text);
-        assert!(spliced.contains("```Prov 16\nPlans are good.\n```"), "spliced:\n{spliced}");
+        assert!(spliced.contains("::: Prov 16:9 #sermon\nPlans are good.\n:::"), "spliced:\n{spliced}");
 
         // 5. 3-way sync preserves newly added draft fence and respects conversion/deletion
         let remote_added = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n";
         let merged_keep = merge_leaf_for_sync(closed, remote_added, Some(without_fence));
-        assert!(merged_keep.merged.contains("```Prov 16\nPlans are good.\n```"), "merged:\n{}", merged_keep.merged);
+        assert!(merged_keep.merged.contains("::: Prov 16:9 #sermon\nPlans are good.\n:::"), "merged:\n{}", merged_keep.merged);
         assert!(merged_keep.merged.contains("@JHN.3.16"), "merged:\n{}", merged_keep.merged);
 
         // Once local converts the fence (removes it from local while remote still has old base fence + new mark),
         // 3-way sync MUST NOT resurrect the converted draft fence!
-        let local_converted = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@PRO.16\n  note: [via tool:convert]\n    Plans are good.\n";
-        let remote_with_old_fence = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n\n```Prov 16\nPlans are good.\n```\n";
+        let local_converted = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@PRO.16.9\n  note: #sermon [via tool:convert]\n    Plans are good.\n";
+        let remote_with_old_fence = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n\n::: Prov 16:9 #sermon\nPlans are good.\n:::\n";
         let merged_conv = merge_leaf_for_sync(local_converted, remote_with_old_fence, Some(closed));
-        assert!(!merged_conv.merged.contains("```Prov 16"), "converted fence resurrected:\n{}", merged_conv.merged);
-        assert!(merged_conv.merged.contains("@PRO.16"), "merged:\n{}", merged_conv.merged);
+        assert!(!merged_conv.merged.contains("::: Prov 16:9 #sermon"), "converted fence resurrected:\n{}", merged_conv.merged);
+        assert!(merged_conv.merged.contains("@PRO.16.9"), "merged:\n{}", merged_conv.merged);
         assert!(merged_conv.merged.contains("@JHN.3.16"), "merged:\n{}", merged_conv.merged);
+    }
+
+    #[test]
+    fn arbitrary_text_inside_draft_fences_is_silent_and_untouched() {
+        use crate::intellisense::{complete_leaf, IntelliSenseMode, IntelliSenseRequest};
+        use crate::mutations::stamp_statement_line_date;
+
+        // Standard ::: fence holds markdown ``` code blocks directly; :::: fence holds literal ::: lines too
+        let wild = "\
+by human:dylan
+
+::::
+date today
+@rom 8 1
+  mark gold \"unclosed quote [broken
+  note: arbitrary text
+```rust
+fn main() { println!(\"hello\"); }
+```
+:::
+::::
+";
+        let doc = parse_document(wild);
+        assert!(doc.diagnostics.iter().all(|d| d.severity != "error"), "diags: {:?}", doc.diagnostics);
+        assert_eq!(doc.diagnostics.iter().filter(|d| d.code == "W007").count(), 1);
+        assert_eq!(doc.artifacts.len(), 0);
+
+        // Formatter preserves every line inside 4-colon fence verbatim & idempotently
+        let f1 = format_document(wild);
+        let f2 = format_document(&f1);
+        assert_eq!(f1, f2);
+        assert!(f1.contains("```rust\nfn main()"), "fmt corrupted markdown fence:\n{f1}");
+        assert!(f1.contains("\n:::\n::::"), "fmt corrupted nested ::::\n{f1}");
+
+        // Enter / date-stamping NEVER mutates any line on or inside a draft fence
+        for ln in 3..=12 {
+            assert_eq!(
+                stamp_statement_line_date(wild, ln, "2026-12-20"),
+                wild,
+                "stamp_statement_line_date mutated draft fence line {ln}"
+            );
+        }
+
+        // Empty auto-closed fence emits zero diagnostics (Convert button stays calm until text is added)
+        let empty_fence = "by human:dylan\n\n:::\n\n:::\n";
+        assert!(
+            parse_document(empty_fence).diagnostics.is_empty(),
+            "empty closed draft fence should stay quiet"
+        );
+
+        // IntelliSense stays 100% silent inside a draft fence (even on keyword/ref triggers)
+        let probe = "by human:dylan\n\n:::\nmark ";
+        let req = IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: probe.to_string(),
+            cursor_utf16: probe.encode_utf16().count(),
+            manual: true,
+            current_chapter: Some("ROM.8".to_string()),
+            ..IntelliSenseRequest::default()
+        };
+        assert!(complete_leaf(&req).items.is_empty(), "IntelliSense must stay silent inside draft fence");
+
+        // Preview snippet contains ONLY the newly converted statements + remaining unmatched draft,
+        // and fallback `default_hint` grounds unhinted drafts cleanly without mutating untouched blocks.
+        let unhinted = "by human:dylan\n\n@GEN.1.1\n  mark gold\n\n:::\nSermon takeaway on perseverance.\n:::\n";
+        let no_hint = convert_draft_blocks_with_hint(unhinted, None, None, "BSB", "2026-12-20", "");
+        assert!(!no_hint.changed);
+        assert_eq!(no_hint.remaining_blocks, 1);
+        assert!(no_hint.preview.contains("Sermon takeaway on perseverance."));
+        assert!(!no_hint.preview.contains("@GEN.1.1"), "preview must exclude unrelated existing blocks");
+
+        let with_hint = convert_draft_blocks_with_hint(unhinted, None, None, "BSB", "2026-12-20", "Rom 8:28 #sermon");
+        assert!(with_hint.changed);
+        assert_eq!(with_hint.converted_blocks, 1);
+        assert_eq!(with_hint.remaining_blocks, 0);
+        assert!(with_hint.preview.contains("@ROM.8.28"));
+        assert!(with_hint.preview.contains("#sermon"));
+        assert!(!with_hint.preview.contains("@GEN.1.1"), "preview must stay focused on converted drafts");
+        assert!(with_hint.source.contains("@GEN.1.1") && with_hint.source.contains("@ROM.8.28"));
     }
 }

@@ -46,6 +46,21 @@ Lines beginning with `#` (outside a `note:` body) are comments and are preserved
 
 > Inline `#tags` follow a statement after whitespace and are distinct from `#` comments at the start of a line.
 
+## Draft Containers (`::: ... :::`)
+
+When jotting rough sermon notes or pasting thoughts without exact verse numbers yet, wrap any freeform text in a column-0 fenced draft container. Typing `:::` at column 0 in the Web or iOS Raw `.leaf` editor automatically inserts the matching closing fence so you can start typing or pasting immediately:
+
+```interleaf
+::: Prov 16 #sermon
+Plans are good, but ultimately it's God who establishes our steps.
+cf. Rom 8:28
+:::
+```
+
+- **Any text is safe inside:** quotes, brackets, `#` headings, `@` mentions, and Markdown code blocks are never flagged as syntax errors or auto-stamped on Enter. Open with four colons (`::::`) if your draft contains literal column-0 `:::` lines; indented `:::` inside a `note:` body remains ordinary note prose.
+- **Offline Convert Preview (`[via tool:convert]`):** When a closed draft block has text inside, the Raw `.leaf` toolbar's Format slot shifts to the violet **Convert** button (or run `leaf convert --write` in the CLI). Clicking **Convert**—or dragging and dropping rough note files (`.txt`, `.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc`) directly onto the Raw `.leaf` editor—runs Interleaf's deterministic `v6-Det` engine 100% offline and opens a **Convert Preview** sheet showing the exact proposed `.leaf` syntax (with an optional passage/`#tag` hint field that re-grounds live) before you click **Apply** (or **Stage in `:::`**). Non-Scripture lines stay safely inside a draft block rather than guessing a verse.
+- **Idempotent formatting & sync:** `leaf fmt` and 3-way sync preserve closed draft blocks verbatim until you convert or delete them.
+
 ## Canonical Formatting
 
 `leaf fmt` normalizes every valid `.leaf` file into canonical form:

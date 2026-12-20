@@ -115,6 +115,19 @@ leaf fmt study.leaf
 leaf fmt --write --order canonical study.leaf
 ```
 
+### `leaf convert [options] [path...]`
+
+Convert closed column-0 `::: ... :::` draft containers into proposed `@REF` notes and cross-references (`[via tool:convert, date YYYY-MM-DD]`) 100% offline using the embedded BSB corpus and deterministic `v6-Det` grounding. Unmatched non-Scripture lines stay safely inside a kept draft fence. Prints to `stdout` unless `--write` is passed.
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `--write`, `-w` | flag | Rewrite file(s) in place |
+
+```bash
+leaf convert study.leaf
+leaf convert --write study.leaf
+```
+
 ### `leaf query [path...] "<query>" [options]`
 
 Evaluate an Interleaf query across the active study, one or more `.leaf` files, or a directory without needing Bible text loaded (for `artifacts`, `marks`, `notes`, `xrefs`, `reads`, `chains`, and `chapters`).

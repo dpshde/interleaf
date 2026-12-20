@@ -430,9 +430,11 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       });
     }
     return $.run(
-      ImportWithWasm.make({ filename: file.filename, content: file.content }).pipe(
-        Command.map((pending) => Msg.ImportReady({ pending })),
-      ),
+      ImportWithWasm.make({
+        filename: file.filename,
+        content: file.content,
+        preferConvertPreview: $.model.viewMode === "raw",
+      }).pipe(Command.map((pending) => Msg.ImportReady({ pending }))),
     );
   },
   ImportReady: ($, { pending }) => {
@@ -450,6 +452,25 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         },
         openPanel: "script",
         scriptTab: "source",
+      });
+    }
+
+    if (pending.format === "draft-preview" && typeof pending.rawDraftText === "string") {
+      return $.evolve({
+        ...CLEAR_IMPORT_STATE,
+        openPanel: "none" as const,
+        pendingConvert: {
+          mode: "file" as const,
+          filename: pending.filename,
+          rawSource: pending.rawDraftText,
+          hint: "",
+          preview: pending.preview ?? "",
+          nextSource: pending.leafSource,
+          convertedBlocks: pending.convertedBlocks ?? 0,
+          convertedArtifacts: pending.convertedArtifacts ?? 0,
+          remainingBlocks: pending.remainingBlocks ?? 0,
+          changed: Boolean(pending.changed),
+        },
       });
     }
 

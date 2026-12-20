@@ -494,7 +494,7 @@ fn gen_structured_leaf_doc(rng: &mut Rng) -> String {
             2 => {
                 // Closed fenced draft block (W007 staging fence, preserved verbatim by fmt)
                 let p1 = rng.pick(&prose);
-                out.push_str(&format!("```Rom 8 {}\n{}\n\n  indented draft line\n```\n\n", rng.pick(&tags), p1));
+                out.push_str(&format!("::: Rom 8 {}\n{}\n\n  indented draft line\n:::\n\n", rng.pick(&tags), p1));
             }
             _ => {
                 // @REF block
@@ -603,7 +603,7 @@ fn law_fuzz_leaf_formatter_idempotence_and_json_roundtrip() {
 
 fn gen_adversarial_utf8(rng: &mut Rng) -> String {
     const TOKENS: &[&str] = &[
-        "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",", "```",
+        "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",", ":::", "```",
         "|", "&", "~", "=", ">", "<", " ", "\t", "\n", "\r\n", "\0", "\x07", "\x1f",
         "é", "İ", "\u{0307}", "\u{00A0}", "—", "–", "“", "”", "→", "↔", "חֶסֶד", "ἀγάπη", "ς", "📖", "🙏🏽",
         "by", "mark", "xref", "note:", "note", "read", "chain", "rule", "where",

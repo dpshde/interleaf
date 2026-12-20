@@ -2146,19 +2146,24 @@ export function guideDocumentDiagnostics(
       case "E017": {
         const fixes: GuideFix[] = [];
         if (/fenced draft block/i.test(d.message)) {
+          // Stay completely quiet while the user is actively typing at or inside an open draft fence.
+          if (options.activeLine !== undefined && options.activeLine >= d.line) {
+            break;
+          }
+          const openDelim = /^:+/.exec(rawLine)?.[0] ?? ":::";
           fixes.push({
             id: `fix:E017:fence:${d.line}`,
             label: "Close draft fence",
-            preview: "```",
+            preview: openDelim,
             startLine: lines.length,
             endLine: lines.length,
-            replacement: [lines[lines.length - 1] ?? "", "```"],
+            replacement: [lines[lines.length - 1] ?? "", openDelim],
           });
           out.push({
             line: d.line,
             code: d.code,
             tone: "suggestion",
-            message: "Close this draft block with ``` on its own line to enable Convert.",
+            message: `Close this draft block with ${openDelim} on its own line to enable Convert.`,
             fixes,
           });
           break;
@@ -2409,22 +2414,7 @@ export function guideDocumentDiagnostics(
       }
 
       case "W007": {
-        out.push({
-          line: d.line,
-          code: d.code,
-          tone: "style",
-          message: "Draft block ready — convert to proposed @REF entries offline (review in Triage).",
-          fixes: [
-            {
-              id: `fix:W007:convert:${d.line}`,
-              label: "Convert draft",
-              startLine: d.line,
-              endLine: d.line,
-              replacement: [],
-              kind: "convert",
-            },
-          ],
-        });
+        // Closed draft blocks are signaled solely by the toolbar Convert button (not a syntax suggestion).
         break;
       }
 

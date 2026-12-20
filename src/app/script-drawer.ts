@@ -18,7 +18,8 @@ import { findAllMatches } from "../core/find-replace";
 import { buildLineCursorMap } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
-import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
+import { tokenizeScript } from "../core/highlight";
+import { completeLeaf, convertDraftBlocksWasm, isWasmReady } from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
@@ -289,7 +290,11 @@ type ScriptCoreMsgTag =
   | "FormatSource"
   | "FormattedSource"
   | "ConvertDraftBlocks"
-  | "ConvertedDraftBlocks"
+  | "ConvertPreviewReady"
+  | "SetConvertHint"
+  | "ApplyPendingConvert"
+  | "StagePendingConvert"
+  | "CancelPendingConvert"
   | "ClearRawFormatNotice"
   | "ApplyOrder"
   | "OrderedSource";
@@ -419,6 +424,24 @@ function applyFormattedSource(
   return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }), clearNoticeCmd, ...extraCmds);
 }
 
+function safeDraftFenceDelim(body: string): string {
+  let colons = 3;
+  for (const ln of body.split(/\r?\n/)) {
+    const m = /^(:+)\s*$/.exec(ln);
+    if (m && m[1].length >= colons) colons = m[1].length + 1;
+  }
+  return ":".repeat(colons);
+}
+
+function wrapRawDraftDoc(rawBody: string, actor: string): string {
+  const trimmed = rawBody.trim();
+  if (/^:::/m.test(trimmed)) {
+    return /^\s*by\s+/im.test(trimmed) ? `${trimmed}\n` : `by ${actor}\n\n${trimmed}\n`;
+  }
+  const delim = safeDraftFenceDelim(trimmed);
+  return `by ${actor}\n\n${delim}\n${trimmed}\n${delim}\n`;
+}
+
 function applyConvertedDraftBlocks(
   $: AppUpdate,
   res: {
@@ -434,7 +457,8 @@ function applyConvertedDraftBlocks(
   );
   if (!res.changed || res.source === $.model.source) {
     return $.evolve({
-      rawFormatNotice: "Could not match passage — add a hint like ```Rom 8",
+      pendingConvert: null,
+      rawFormatNotice: "Could not match passage — add a hint like ::: Rom 8",
     }).run(clearNoticeCmd);
   }
   const notice =
@@ -477,6 +501,7 @@ function applyConvertedDraftBlocks(
     source: res.source,
     presetId: "saved",
     chapterEditorDraft: null,
+    pendingConvert: null,
     editorCursor: nextCur,
     editorCursors: [],
     openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
@@ -485,14 +510,18 @@ function applyConvertedDraftBlocks(
   const extraCmds: AppCmd[] =
     savedScrollTop !== null
       ? [
+          clearNoticeCmd,
           PreserveRawPosition.make({
             scrollTop: savedScrollTop,
             cursor: nextCur,
             restoreSelection: wasTextareaFocused,
           }),
         ]
-      : [];
-  return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }), clearNoticeCmd, ...extraCmds);
+      : [clearNoticeCmd];
+  return commitSourceChange($, patch, {
+    commitSummary: "Convert draft notes into proposed entries",
+    extraCmds,
+  });
 }
 
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
@@ -537,6 +566,24 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
   );
 }
 
+function isInsideDraftFenceBefore(text: string, lineStartOffset: number): boolean {
+  let openColons = 0;
+  const prefix = text.slice(0, lineStartOffset);
+  for (const rawLine of prefix.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    let colons = 0;
+    while (colons < line.length && line.charCodeAt(colons) === 58) colons++;
+    if (openColons > 0) {
+      if (colons >= openColons && line.slice(colons).trim().length === 0) {
+        openColons = 0;
+      }
+    } else if (colons >= 3) {
+      openColons = colons;
+    }
+  }
+  return openColons > 0;
+}
+
 export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ...scriptFindMcHandlers,
   ...scriptImportExportHandlers,
@@ -570,12 +617,24 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       );
     }
     if (fix.kind === "convert") {
+      const snap = $.model.source;
       return $.run(
         ConvertDraftsWithWasm.make({
-          source: $.model.source,
+          source: snap,
           activeTranslation: $.model.translation,
           today: todayIso,
-        }).pipe(Command.map((res) => Msg.ConvertedDraftBlocks(res))),
+          hint: "",
+        }).pipe(
+          Command.map((res) =>
+            Msg.ConvertPreviewReady({
+              mode: "inline",
+              filename: null,
+              rawSource: snap,
+              hint: "",
+              ...res,
+            }),
+          ),
+        ),
       );
     }
     const fixedSource = tools.applyGuideFix($.model.source, fix, undefined, todayIso);
@@ -797,10 +856,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     trackUserDateRemoval(prevActive, value, cursor);
 
     // Auto-stamp `[date YYYY-MM-DD]` once when the user finishes a valid statement line with Enter
-    // (unless they already hand-stamped a date or explicitly deleted the date from this line).
+    // (unless they already hand-stamped a date or explicitly deleted the date from this line),
+    // and auto-close column-0 `:::` into `:::\n|\n:::` so users never have to type the closing fence.
     let effectiveValue = value;
     let effectiveCursor = cursor;
-    let stampedOnNewline = false;
+    let caretRepositioned = false;
     if (
       value.length === prevActive.length + 1 &&
       cursor >= 1 &&
@@ -812,7 +872,28 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       if (stamped.stamped) {
         effectiveValue = stamped.text;
         effectiveCursor = cursor + stamped.delta;
-        stampedOnNewline = true;
+        caretRepositioned = true;
+      }
+    } else if (
+      value.length === prevActive.length + 1 &&
+      cursor >= 3 &&
+      value.charCodeAt(cursor - 1) === 58 &&
+      value.slice(0, cursor - 1) === prevActive.slice(0, cursor - 1) &&
+      value.slice(cursor) === prevActive.slice(cursor - 1)
+    ) {
+      const lineStart = value.lastIndexOf("\n", cursor - 1) + 1;
+      const lineEndIdx = value.indexOf("\n", cursor);
+      const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+      const beforeCaret = value.slice(lineStart, cursor);
+      const afterCaret = value.slice(cursor, lineEnd);
+      if (
+        beforeCaret === ":::" &&
+        afterCaret.trim().length === 0 &&
+        !isInsideDraftFenceBefore(value, lineStart)
+      ) {
+        effectiveValue = `${value.slice(0, cursor)}\n\n:::${value.slice(cursor)}`;
+        effectiveCursor = cursor + 1;
+        caretRepositioned = true;
       }
     }
 
@@ -833,7 +914,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const lenDelta = effectiveValue.length - prevActive.length;
     const insertedChar = lenDelta === 1 && effectiveCursor > 0 ? effectiveValue[effectiveCursor - 1] : "";
     const historyKind: "insert" | "delete" | "discrete" =
-      stampedOnNewline
+      caretRepositioned
         ? "discrete"
         : lenDelta === 1 && insertedChar && !/\s/.test(insertedChar)
           ? "insert"
@@ -869,7 +950,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     );
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
-    const extraCmds: AppCmd[] = stampedOnNewline
+    const extraCmds: AppCmd[] = caretRepositioned
       ? [
           HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
             start: effectiveCursor,
@@ -1145,15 +1226,166 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         rawFormatNotice: "Read-only view — switch to My notes solo to convert drafts",
       }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
     }
+    const snap = $.model.source;
     return $.run(
       ConvertDraftsWithWasm.make({
-        source: $.model.source,
+        source: snap,
         activeTranslation: $.model.translation,
         today: todayIsoDate(),
-      }).pipe(Command.map((res) => Msg.ConvertedDraftBlocks(res))),
+        hint: "",
+      }).pipe(
+        Command.map((res) =>
+          Msg.ConvertPreviewReady({
+            mode: "inline",
+            filename: null,
+            rawSource: snap,
+            hint: "",
+            ...res,
+          }),
+        ),
+      ),
     );
   },
-  ConvertedDraftBlocks: ($, res) => applyConvertedDraftBlocks($, res),
+  ConvertPreviewReady: ($, payload) =>
+    $.evolve({
+      pendingConvert: {
+        mode: payload.mode,
+        filename: payload.filename,
+        rawSource: payload.rawSource,
+        hint: payload.hint,
+        preview: payload.preview,
+        nextSource: payload.source,
+        convertedBlocks: payload.convertedBlocks,
+        convertedArtifacts: payload.convertedArtifacts,
+        remainingBlocks: payload.remainingBlocks,
+        changed: payload.changed,
+      },
+    }),
+  SetConvertHint: ($, { value }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const inputSource =
+      p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
+    try {
+      const res = convertDraftBlocksWasm(inputSource, {
+        activeTranslation: $.model.translation,
+        today: todayIsoDate(),
+        hint: value,
+      });
+      return $.evolve({
+        pendingConvert: {
+          ...p,
+          hint: value,
+          preview: res.preview,
+          nextSource: res.source,
+          convertedBlocks: res.convertedBlocks,
+          convertedArtifacts: res.convertedArtifacts,
+          remainingBlocks: res.remainingBlocks,
+          changed: res.changed,
+        },
+      });
+    } catch {
+      return $.evolve({ pendingConvert: { ...p, hint: value } }).run(
+        ConvertDraftsWithWasm.make({
+          source: inputSource,
+          activeTranslation: $.model.translation,
+          today: todayIsoDate(),
+          hint: value,
+        }).pipe(
+          Command.map((res) =>
+            Msg.ConvertPreviewReady({
+              mode: p.mode,
+              filename: p.filename,
+              rawSource: p.rawSource,
+              hint: value,
+              ...res,
+            }),
+          ),
+        ),
+      );
+    }
+  },
+  ApplyPendingConvert: ($) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    if (p.mode === "inline") {
+      return applyConvertedDraftBlocks($, {
+        source: p.nextSource,
+        convertedBlocks: p.convertedBlocks,
+        convertedArtifacts: p.convertedArtifacts,
+        remainingBlocks: p.remainingBlocks,
+        changed: p.changed,
+      });
+    }
+    const snippet = p.preview.trim();
+    if (!snippet) {
+      return $.evolve({ pendingConvert: null });
+    }
+    const base = $.model.source.trimEnd();
+    const hasHeader = /^\s*by\s+/im.test(base);
+    const mergedRaw = base.length > 0
+      ? hasHeader
+        ? `${base}\n\n${snippet}\n`
+        : `by ${activeHumanActor($.model)}\n\n${base}\n\n${snippet}\n`
+      : `by ${activeHumanActor($.model)}\n\n${snippet}\n`;
+    const formatted = formatDocument(mergedRaw);
+    return applyConvertedDraftBlocks($, {
+      source: formatted,
+      convertedBlocks: p.convertedBlocks,
+      convertedArtifacts: p.convertedArtifacts,
+      remainingBlocks: p.remainingBlocks,
+      changed: formatted !== $.model.source,
+    });
+  },
+  StagePendingConvert: ($) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const body = p.rawSource.trim();
+    if (!body) return $.evolve({ pendingConvert: null });
+    const delim = safeDraftFenceDelim(body);
+    const hintText = p.hint.trim();
+    const openLine = hintText ? `${delim} ${hintText}` : delim;
+    const fencedBlock = /^:::/m.test(body) ? body : `${openLine}\n${body}\n${delim}`;
+    const base = $.model.source.trimEnd();
+    const hasHeader = /^\s*by\s+/im.test(base);
+    const nextSource = base.length > 0
+      ? hasHeader
+        ? `${base}\n\n${fencedBlock}\n`
+        : `by ${activeHumanActor($.model)}\n\n${base}\n\n${fencedBlock}\n`
+      : `by ${activeHumanActor($.model)}\n\n${fencedBlock}\n`;
+    const prevActive = getActiveEditorText($.model);
+    const nextCur = nextSource.length;
+    recordRawHistory(
+      $.model,
+      prevActive,
+      [{ anchor: $.model.editorCursor, head: $.model.editorCursor }],
+      nextSource,
+      nextSource,
+      [{ anchor: nextCur, head: nextCur }],
+      "discrete",
+    );
+    const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
+      Command.map(() => Msg.ClearRawFormatNotice()),
+    );
+    return commitSourceChange(
+      $,
+      {
+        source: nextSource,
+        presetId: "saved",
+        scriptScope: "all" as const,
+        chapterEditorDraft: null,
+        pendingConvert: null,
+        editorCursor: nextCur,
+        editorCursors: [],
+        rawFormatNotice: "Staged in ::: draft block",
+      },
+      {
+        commitSummary: `Stage ${p.filename ?? "notes"} in draft block`,
+        extraCmds: [clearNoticeCmd],
+      },
+    );
+  },
+  CancelPendingConvert: ($) => $.evolve({ pendingConvert: null }),
   ClearRawFormatNotice: ($) => $.evolve({ rawFormatNotice: null }),
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
@@ -1374,6 +1606,19 @@ export function renderRawTopPill(
               : icon(h, I.caret, 11),
           ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
+        h.button
+          .class("pill-ico-btn raw-upload-btn")
+          .attr("type", "button")
+          .attr("disabled", isReadOnly ? "true" : undefined)
+          .attr("aria-label", "Import or drop files into study.leaf")
+          .attr(
+            "title",
+            isReadOnly
+              ? "Read-only view — switch to My notes solo to import into study.leaf"
+              : "Import or drop files (.leaf, .md, .txt, .note, .rmdoc, Logos, YouVersion, CSV)",
+          )
+          .on("click", Msg.ImportLeaf())
+          .children(icon(h, I.upload, 14)),
         h.button
           .class("pill-ico-btn raw-find-btn", model.findOpen && "is-open")
           .attr("type", "button")
@@ -2176,6 +2421,102 @@ function renderRawEditorBody(
         })()
       : null,
   );
+}
+
+export function renderConvertPreviewModal(
+  h: Html.H<Msg>,
+  model: Model,
+  tools: StudyTools | null,
+) {
+  const p = model.pendingConvert;
+  if (!p) return null;
+  const title = p.mode === "file" && p.filename ? `Convert ${p.filename}` : "Convert draft";
+  const summaryParts: string[] = [];
+  if (p.convertedArtifacts > 0) {
+    summaryParts.push(`${p.convertedArtifacts} proposed`);
+  }
+  if (p.remainingBlocks > 0) {
+    summaryParts.push(`${p.remainingBlocks} unmatched in :::`);
+  }
+  const summaryLabel =
+    summaryParts.length > 0
+      ? summaryParts.join(" · ")
+      : p.changed
+        ? "Remove empty draft"
+        : "No passage match yet";
+  const previewText = p.preview.trim();
+  const canApply = p.mode === "inline" ? p.changed : p.convertedArtifacts > 0;
+  const previewTokens = previewText
+    ? (tools ? tools.tokenizeScript(previewText) : tokenizeScript(previewText))
+    : [];
+
+  return h.div
+    .class("share-backdrop convert-backdrop")
+    .on("mousedown", Msg.CancelPendingConvert())
+    .children(
+      h.div
+        .class("share-modal convert-modal")
+        .attr("role", "dialog")
+        .attr("aria-modal", "true")
+        .attr("aria-label", title)
+        .on("mousedown", Msg.Noop())
+        .children(
+          h.div.class("share-modal-head").children(
+            h.div.class("share-modal-title-group").children(
+              h.h2.class("share-modal-title").children(title),
+              h.p.class("share-modal-sub convert-modal-summary").children(summaryLabel),
+            ),
+            h.button
+              .class("nav-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Close convert preview")
+              .on("click", Msg.CancelPendingConvert())
+              .children(icon(h, I.close, 16)),
+          ),
+          h.div.class("share-field").children(
+            h.input
+              .class("share-input convert-hint-input")
+              .attr("type", "text")
+              .attr("spellcheck", "false")
+              .attr("aria-label", "Optional passage or tag hint")
+              .attr("placeholder", "Optional passage or #tag hint (e.g. Rom 8 #sermon)")
+              .value(p.hint)
+              .on("input", ({ value }) => Msg.SetConvertHint({ value }))
+              .on("keydown", ({ key }) => {
+                if (key === "Enter" && canApply) return Msg.ApplyPendingConvert();
+                return undefined;
+              }),
+          ),
+          h.div.class("convert-preview-code").children(
+            previewText
+              ? renderCodeHighlightLayer(h, previewTokens, "", null, null)
+              : h.div.class("convert-preview-empty").children("Empty draft block will be removed."),
+          ),
+          h.div.class("convert-modal-actions").children(
+            p.mode === "file"
+              ? h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .attr("title", "Append raw text inside a ::: draft block in study.leaf")
+                  .on("click", Msg.StagePendingConvert())
+                  .children("Stage in :::")
+              : h.span(),
+            h.div.class("convert-modal-actions-right").children(
+              h.button
+                .class("drop-pill")
+                .attr("type", "button")
+                .on("click", Msg.CancelPendingConvert())
+                .children("Cancel"),
+              h.button
+                .class("drop-pill convert-apply-btn")
+                .attr("type", "button")
+                .attr("disabled", canApply ? undefined : "true")
+                .on("click", Msg.ApplyPendingConvert())
+                .children(icon(h, I.sparkles, 13), "Apply"),
+            ),
+          ),
+        ),
+    );
 }
 
 export function renderRawWorkspace(

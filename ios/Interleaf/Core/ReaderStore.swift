@@ -329,8 +329,9 @@ final class ReaderStore {
     var filterPickerOpen: Bool = false
     var filterSearch: String = ""
 
-    // Import & toast feedback
+    // Import, convert preview & toast feedback
     var pendingImport: PendingImportState?
+    var pendingConvert: PendingConvertState?
     var importError: String?
     var toastMessage: String?
 
@@ -1765,6 +1766,169 @@ final class ReaderStore {
         }
     }
 
+    nonisolated static func safeDraftFenceDelim(for body: String) -> String {
+        var colons = 3
+        for raw in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : String(raw)
+            let count = line.prefix(while: { $0 == ":" }).count
+            if count >= colons && line.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
+                colons = count + 1
+            }
+        }
+        return String(repeating: ":", count: colons)
+    }
+
+    private func wrapRawDraftDoc(_ rawBody: String) -> String {
+        let trimmed = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFence = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+            .contains { $0.hasPrefix(":::") }
+        if hasFence {
+            let hasHeader = trimmed.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
+            return hasHeader ? "\(trimmed)\n" : "by \(activeHumanActor)\n\n\(trimmed)\n"
+        }
+        let delim = Self.safeDraftFenceDelim(for: trimmed)
+        return "by \(activeHumanActor)\n\n\(delim)\n\(trimmed)\n\(delim)\n"
+    }
+
+    /// Evaluates closed `::: ... :::` draft containers offline and opens the Convert Preview sheet
+    /// so the user can inspect the proposed `.leaf` syntax (and optionally add a hint) before applying.
+    func prepareConvertDraftBlocks() {
+        guard isPrimarySolo else {
+            InterleafHaptics.soft()
+            showToast("Read-only view — switch to My notes solo to convert")
+            return
+        }
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        corpus.ensureLocalSearchPackLoaded()
+        let snap = source
+        let res = InterleafFFI.convertDraftBlocks(
+            source: snap,
+            activeTranslation: translation.rawValue,
+            today: LeafMutations.todayISO(),
+            hint: ""
+        )
+        InterleafHaptics.tap()
+        pendingConvert = PendingConvertState(
+            mode: .inline,
+            filename: nil,
+            rawSource: snap,
+            hint: "",
+            preview: res.preview,
+            nextSource: res.source,
+            convertedBlocks: res.convertedBlocks,
+            convertedArtifacts: res.convertedArtifacts,
+            remainingBlocks: res.remainingBlocks,
+            changed: res.changed
+        )
+    }
+
+    func updatePendingConvertHint(_ hint: String) {
+        guard var pending = pendingConvert else { return }
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        corpus.ensureLocalSearchPackLoaded()
+        let inputSource = pending.mode == .inline ? pending.rawSource : wrapRawDraftDoc(pending.rawSource)
+        let res = InterleafFFI.convertDraftBlocks(
+            source: inputSource,
+            activeTranslation: translation.rawValue,
+            today: LeafMutations.todayISO(),
+            hint: hint
+        )
+        pending.hint = hint
+        pending.preview = res.preview
+        pending.nextSource = res.source
+        pending.convertedBlocks = res.convertedBlocks
+        pending.convertedArtifacts = res.convertedArtifacts
+        pending.remainingBlocks = res.remainingBlocks
+        pending.changed = res.changed
+        pendingConvert = pending
+    }
+
+    @discardableResult
+    func applyPendingConvert() -> Bool {
+        guard let pending = pendingConvert else { return false }
+        let targetSource: String
+        if pending.mode == .inline {
+            guard pending.changed, pending.nextSource != source else {
+                pendingConvert = nil
+                InterleafHaptics.soft()
+                showToast("Could not match passage — add a hint like ::: Rom 8")
+                return false
+            }
+            targetSource = pending.nextSource
+        } else {
+            let snippet = pending.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !snippet.isEmpty else {
+                pendingConvert = nil
+                return false
+            }
+            let base = source.trimmingCharacters(in: .newlines)
+            let hasHeader = base.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
+            let mergedRaw: String
+            if base.isEmpty {
+                mergedRaw = "by \(activeHumanActor)\n\n\(snippet)\n"
+            } else if hasHeader {
+                mergedRaw = "\(base)\n\n\(snippet)\n"
+            } else {
+                mergedRaw = "by \(activeHumanActor)\n\n\(base)\n\n\(snippet)\n"
+            }
+            targetSource = InterleafFFI.formatDocument(mergedRaw)
+        }
+
+        if !isAccountWorkspace { presetId = "saved" }
+        source = targetSource
+        pendingConvert = nil
+        InterleafHaptics.success()
+        if pending.convertedArtifacts > 0 {
+            let noun = pending.convertedArtifacts == 1 ? "entry" : "entries"
+            if pending.remainingBlocks > 0 {
+                showToast("Proposed \(pending.convertedArtifacts) \(noun) (\(pending.remainingBlocks) unmatched kept)")
+            } else {
+                showToast("Proposed \(pending.convertedArtifacts) \(noun) — verify in Triage")
+            }
+        } else {
+            showToast("Removed empty draft block")
+        }
+        return true
+    }
+
+    @discardableResult
+    func stagePendingConvertAsDraft() -> Bool {
+        guard let pending = pendingConvert else { return false }
+        let body = pending.rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else {
+            pendingConvert = nil
+            return false
+        }
+        let hasFence = body.split(separator: "\n", omittingEmptySubsequences: false)
+            .contains { $0.hasPrefix(":::") }
+        let fencedBlock: String
+        if hasFence {
+            fencedBlock = body
+        } else {
+            let delim = Self.safeDraftFenceDelim(for: body)
+            let hintText = pending.hint.trimmingCharacters(in: .whitespacesAndNewlines)
+            let openLine = hintText.isEmpty ? delim : "\(delim) \(hintText)"
+            fencedBlock = "\(openLine)\n\(body)\n\(delim)"
+        }
+        let base = source.trimmingCharacters(in: .newlines)
+        let hasHeader = base.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
+        let nextSource: String
+        if base.isEmpty {
+            nextSource = "by \(activeHumanActor)\n\n\(fencedBlock)\n"
+        } else if hasHeader {
+            nextSource = "\(base)\n\n\(fencedBlock)\n"
+        } else {
+            nextSource = "by \(activeHumanActor)\n\n\(base)\n\n\(fencedBlock)\n"
+        }
+        if !isAccountWorkspace { presetId = "saved" }
+        source = nextSource
+        rawScope = .all
+        pendingConvert = nil
+        InterleafHaptics.success()
+        showToast("Staged in ::: draft block")
+        return true
+    }
+
     @discardableResult
     func convertDraftBlocks() -> Bool {
         guard isPrimarySolo else {
@@ -1781,7 +1945,7 @@ final class ReaderStore {
         )
         guard res.changed, res.source != source else {
             InterleafHaptics.soft()
-            showToast("Could not match passage — add a hint like ```Rom 8")
+            showToast("Could not match passage — add a hint like ::: Rom 8")
             return false
         }
         if !isAccountWorkspace { presetId = "saved" }
@@ -1824,13 +1988,17 @@ final class ReaderStore {
 
     func applyDiagnosticFix(_ diag: Diagnostic) {
         if diag.code == "W007" {
-            convertDraftBlocks()
+            prepareConvertDraftBlocks()
             return
         }
         if diag.code == "E017", diag.message.localizedCaseInsensitiveContains("fenced draft block") {
             if !isAccountWorkspace { presetId = "saved" }
+            let srcLines = source.split(separator: "\n", omittingEmptySubsequences: false)
+            let openLine = diag.line >= 1 && diag.line <= srcLines.count ? String(srcLines[diag.line - 1]) : ""
+            let openColons = max(3, openLine.prefix(while: { $0 == ":" }).count)
+            let closing = String(repeating: ":", count: openColons)
             let trimmedEnd = source.hasSuffix("\n") ? source : "\(source)\n"
-            source = "\(trimmedEnd)```\n"
+            source = "\(trimmedEnd)\(closing)\n"
             InterleafHaptics.success()
             showToast("Closed draft fence")
             return
@@ -2183,7 +2351,7 @@ final class ReaderStore {
 
     // MARK: - Import & Layers
 
-    func prepareImport(content: String, filename: String) {
+    func prepareImport(content: String, filename: String, preferConvertPreview: Bool = false) {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             importError = "\"\(filename)\" is empty."
@@ -2192,33 +2360,46 @@ final class ReaderStore {
         }
         let res = InterleafFFI.importToLeaf(content: content, filename: filename, by: activeHumanActor)
         if res.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Offline v6-Det draft-conversion fallback for pasted or unreferenced plain-text notes
+            // Offline v6-Det draft-conversion fallback for pasted, dropped, or unreferenced plain-text notes
+            let lowerName = filename.lowercased()
             let allowDraftFallback = filename == "pasted-study.txt"
+                || lowerName.hasSuffix(" files")
+                || lowerName.hasSuffix(".txt")
+                || lowerName.hasSuffix(".md")
+                || lowerName.hasSuffix(".markdown")
                 || res.format == "markdown"
                 || res.format == "plain"
                 || res.format == "leaf"
             if allowDraftFallback {
                 InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
                 corpus.ensureLocalSearchPackLoaded()
-                let hasFence = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
-                    .contains { $0.hasPrefix("```") }
-                let safeBody = trimmed
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { $0.hasPrefix("```") ? "  \($0)" : String($0) }
-                    .joined(separator: "\n")
-                let wrapped: String
-                if hasFence {
-                    let hasHeader = trimmed.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
-                    wrapped = hasHeader ? trimmed : "by \(activeHumanActor)\n\n\(trimmed)\n"
-                } else {
-                    wrapped = "by \(activeHumanActor)\n\n```\n\(safeBody)\n```\n"
-                }
+                let wrapped = wrapRawDraftDoc(trimmed)
                 let conv = InterleafFFI.convertDraftBlocks(
                     source: wrapped,
                     activeTranslation: translation.rawValue,
-                    today: LeafMutations.todayISO()
+                    today: LeafMutations.todayISO(),
+                    hint: ""
                 )
+                if preferConvertPreview {
+                    importError = nil
+                    pendingImport = nil
+                    openPanel = .none
+                    let fallbackDelim = Self.safeDraftFenceDelim(for: trimmed)
+                    pendingConvert = PendingConvertState(
+                        mode: .file,
+                        filename: filename,
+                        rawSource: trimmed,
+                        hint: "",
+                        preview: conv.preview.isEmpty ? "\(fallbackDelim)\n\(trimmed)\n\(fallbackDelim)" : conv.preview,
+                        nextSource: conv.source,
+                        convertedBlocks: conv.convertedBlocks,
+                        convertedArtifacts: conv.convertedArtifacts,
+                        remainingBlocks: conv.remainingBlocks,
+                        changed: conv.changed
+                    )
+                    InterleafHaptics.tap()
+                    return
+                }
                 if conv.convertedArtifacts > 0 {
                     importError = nil
                     InterleafHaptics.tap()
@@ -2239,6 +2420,10 @@ final class ReaderStore {
             }
             importError = res.warnings.first ?? "Could not detect Bible study annotations in \"\(filename)\"."
             InterleafHaptics.warning()
+            if preferConvertPreview {
+                controlsTab = .files
+                openPanel = .controls
+            }
             return
         }
         importError = nil
@@ -2252,6 +2437,63 @@ final class ReaderStore {
             summary: res.summary,
             warnings: res.warnings
         )
+        if preferConvertPreview {
+            controlsTab = .files
+            openPanel = .controls
+        }
+    }
+
+    func importPickedURLs(_ urls: [URL], preferConvertPreview: Bool) {
+        guard !urls.isEmpty else { return }
+        var texts: [(name: String, content: String)] = []
+        var firstError: String? = nil
+
+        for url in urls {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard let rawData = try? Data(contentsOf: url) else {
+                if firstError == nil {
+                    firstError = "Could not read \"\(url.lastPathComponent)\"."
+                }
+                continue
+            }
+            if PngLeafMeta.isPng(rawData) {
+                if let embeddedLeaf = PngLeafMeta.extractLeaf(from: rawData) {
+                    let baseName = url.deletingPathExtension().lastPathComponent
+                    texts.append(("\(baseName).leaf", embeddedLeaf))
+                } else if firstError == nil {
+                    firstError = "\"\(url.lastPathComponent)\" is a PNG without embedded Interleaf .leaf metadata. Use capture.interleaf.bible for photo OCR."
+                }
+            } else if let content = String(data: rawData, encoding: .utf8),
+                      !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                texts.append((url.lastPathComponent, content))
+            } else if firstError == nil {
+                firstError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text or an engraved Interleaf PNG."
+            }
+        }
+
+        guard !texts.isEmpty else {
+            importError = firstError ?? "Could not read selected file."
+            InterleafHaptics.warning()
+            controlsTab = .files
+            openPanel = .controls
+            return
+        }
+
+        if texts.count == 1 {
+            if !preferConvertPreview {
+                controlsTab = .files
+                openPanel = .controls
+            }
+            prepareImport(content: texts[0].content, filename: texts[0].name, preferConvertPreview: preferConvertPreview)
+        } else {
+            let combined = texts.map { $0.content.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n\n")
+            if !preferConvertPreview {
+                controlsTab = .files
+                openPanel = .controls
+            }
+            prepareImport(content: combined, filename: "\(texts.count) files", preferConvertPreview: preferConvertPreview)
+        }
     }
 
     func commitImportMerge() {

@@ -1384,17 +1384,19 @@ pub fn validate_where_expr(expr: &str) -> Result<(), String> {
 }
 
 #[inline]
-pub(crate) fn is_draft_fence_open(raw_line: &str) -> Option<&str> {
-    if raw_line.starts_with("```") {
-        Some(raw_line[3..].trim())
+pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, &str)> {
+    let colons = raw_line.bytes().take_while(|&b| b == b':').count();
+    if colons >= 3 {
+        Some((colons, raw_line[colons..].trim()))
     } else {
         None
     }
 }
 
 #[inline]
-pub(crate) fn is_draft_fence_close(raw_line: &str) -> bool {
-    raw_line.starts_with("```") && raw_line[3..].trim().is_empty()
+pub(crate) fn is_draft_fence_close_with(raw_line: &str, min_colons: usize) -> bool {
+    let colons = raw_line.bytes().take_while(|&b| b == b':').count();
+    colons >= min_colons.max(3) && raw_line[colons..].trim().is_empty()
 }
 
 fn is_shorthand_bullet_line(trimmed: &str) -> bool {
@@ -1457,7 +1459,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_actor_kind = ActorKind::Human;
     let mut block: Option<Block> = None;
     let mut open_note: Option<OpenNote<'_>> = None;
-    let mut open_draft_fence: Option<usize> = None;
+    let mut open_draft_fence: Option<(usize, usize, bool)> = None;
 
     let flush_note = |open: &mut Option<OpenNote<'_>>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
@@ -1559,15 +1561,19 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_status_lines: Vec<(usize, String)> = Vec::new();
     while let Some(raw_line) = lines.next_line() {
         line_num += 1;
-        if let Some(open_line) = open_draft_fence {
-            if is_draft_fence_close(raw_line) {
-                diags.push(Diagnostic::new(
-                    open_line,
-                    "warning",
-                    "W007",
-                    "Unconverted draft block — click Convert to propose @REF entries",
-                ));
+        if let Some((open_line, fence_len, has_content)) = open_draft_fence {
+            if is_draft_fence_close_with(raw_line, fence_len) {
+                if has_content {
+                    diags.push(Diagnostic::new(
+                        open_line,
+                        "warning",
+                        "W007",
+                        "Unconverted draft block — click Convert to propose @REF entries",
+                    ));
+                }
                 open_draft_fence = None;
+            } else if !has_content && !raw_line.trim().is_empty() {
+                open_draft_fence = Some((open_line, fence_len, true));
             }
             continue;
         }
@@ -1612,11 +1618,11 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             }
         }
 
-        // Column-0 triple-backtick staging fence (``` [optional ref / #tags] ... ```).
-        // Indented ``` inside an open note: body is consumed above as literal note prose.
-        if is_draft_fence_open(raw_line).is_some() {
+        // Column-0 fenced draft block (::: [optional ref / #tags] ... :::, or >=3 colons).
+        // Indented ::: inside an open note: body is consumed above as literal note prose.
+        if let Some((fence_len, _)) = draft_fence_open(raw_line) {
             flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
-            open_draft_fence = Some(line_num);
+            open_draft_fence = Some((line_num, fence_len, false));
             continue;
         }
 
@@ -1650,15 +1656,6 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
         if indent == 0 {
             flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
-
-    if let Some(open_line) = open_draft_fence.take() {
-        diags.push(Diagnostic::new(
-            open_line,
-            "error",
-            "E017",
-            "Unterminated fenced draft block (missing closing ```)",
-        ));
-    }
 
             if let Some(rest) = strip_kw_ci(trimmed, "title") {
                 if let Some((t, tail)) = parse_quoted_prefix(rest.trim()) {
@@ -2015,12 +2012,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
-    if let Some(open_line) = open_draft_fence.take() {
+    if let Some((open_line, _, _)) = open_draft_fence.take() {
         diags.push(Diagnostic::new(
             open_line,
             "error",
             "E017",
-            "Unterminated fenced draft block (missing closing ```)",
+            "Unterminated fenced draft block (missing closing :::)",
         ));
     }
 
@@ -2425,14 +2422,14 @@ pub fn format_document(source: &str) -> String {
     let mut in_ref = false;
     let mut in_rule = false;
     let mut in_chain = false;
-    let mut in_draft_fence = false;
+    let mut draft_fence_len: Option<usize> = None;
 
     while let Some(raw) = lines.next_line() {
-        if in_draft_fence {
-            if is_draft_fence_close(raw) {
-                w.buf.push_str("```");
+        if let Some(min_colons) = draft_fence_len {
+            if is_draft_fence_close_with(raw, min_colons) {
+                w.buf.push_str(raw.trim_end());
                 w.finish_content_line();
-                in_draft_fence = false;
+                draft_fence_len = None;
             } else {
                 let line_out = raw.trim_end();
                 if line_out.is_empty() {
@@ -2503,14 +2500,14 @@ pub fn format_document(source: &str) -> String {
             note_body_base = None;
         }
 
-        if is_draft_fence_open(raw).is_some() {
+        if let Some((colons, _)) = draft_fence_open(raw) {
             in_ref = false;
             in_rule = false;
             in_chain = false;
             w.push_blank_if_content();
             w.buf.push_str(raw.trim_end());
             w.finish_content_line();
-            in_draft_fence = true;
+            draft_fence_len = Some(colons);
             continue;
         }
 

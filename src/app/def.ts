@@ -136,9 +136,29 @@ export const PendingImport = Schema.Struct({
   warnings: Schema.Array(Schema.String),
   details: Schema.optional(Schema.Array(Schema.String)),
   autoMountLayer: Schema.optional(Schema.Boolean),
+  rawDraftText: Schema.optional(Schema.String),
+  preview: Schema.optional(Schema.String),
+  convertedBlocks: Schema.optional(Schema.Number),
+  convertedArtifacts: Schema.optional(Schema.Number),
+  remainingBlocks: Schema.optional(Schema.Number),
+  changed: Schema.optional(Schema.Boolean),
   error: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
 });
+
+export const PendingConvert = Schema.Struct({
+  mode: Schema.Literals(["inline", "file"]),
+  filename: Schema.NullOr(Schema.String),
+  rawSource: Schema.String,
+  hint: Schema.String,
+  preview: Schema.String,
+  nextSource: Schema.String,
+  convertedBlocks: Schema.Number,
+  convertedArtifacts: Schema.Number,
+  remainingBlocks: Schema.Number,
+  changed: Schema.Boolean,
+});
+export type PendingConvert = typeof PendingConvert.Type;
 
 export const LeafMergeTagModeSchema = Schema.Literals(["none", "source-tag", "custom"]);
 
@@ -241,6 +261,7 @@ export const Model = Schema.Struct({
   commits: Schema.Array(StudyCommit),
   expandedCommitId: Schema.NullOr(Schema.String),
   pendingImport: Schema.NullOr(PendingImport),
+  pendingConvert: Schema.NullOr(PendingConvert),
   importError: Schema.NullOr(ImportErrorState),
   pasteImportOpen: Schema.Boolean,
   pasteImportDraft: Schema.String,
@@ -952,13 +973,22 @@ export const Msg = UiSchema.TaggedEnum({
   DataHydrated: {},
   SkillMdLoaded: { content: Schema.String },
   FormattedSource: { source: Schema.String },
-  ConvertedDraftBlocks: {
+  ConvertPreviewReady: {
+    mode: Schema.Literals(["inline", "file"]),
+    filename: Schema.NullOr(Schema.String),
+    rawSource: Schema.String,
+    hint: Schema.String,
     source: Schema.String,
+    preview: Schema.String,
     convertedBlocks: Schema.Number,
     convertedArtifacts: Schema.Number,
     remainingBlocks: Schema.Number,
     changed: Schema.Boolean,
   },
+  SetConvertHint: { value: Schema.String },
+  ApplyPendingConvert: {},
+  StagePendingConvert: {},
+  CancelPendingConvert: {},
   OrderedSource: { source: Schema.String, mode: OrderModeSchema, openScript: Schema.Boolean },
   ImportReady: { pending: PendingImport },
   Noop: {},

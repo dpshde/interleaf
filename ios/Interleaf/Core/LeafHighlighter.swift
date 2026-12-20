@@ -453,14 +453,23 @@ enum LeafHighlighter {
         return 0
     }
 
-    private static func isDraftFenceCloseLine(_ line: String) -> Bool {
-        guard line.hasPrefix("```") else { return false }
-        return line.dropFirst(3).trimmingCharacters(in: .whitespaces).isEmpty
+    private static func draftFenceColonCount(_ line: String) -> Int {
+        var count = 0
+        for ch in line {
+            if ch == ":" { count += 1 } else { break }
+        }
+        return count >= 3 ? count : 0
     }
 
-    private static func tokenizeDraftFenceOpenLine(_ line: String) -> [HighlightToken] {
-        var tokens = [HighlightToken(kind: .blameAi, text: "```")]
-        let rest = String(line.dropFirst(3))
+    private static func isDraftFenceCloseLine(_ line: String, minColons: Int) -> Bool {
+        let colons = draftFenceColonCount(line)
+        guard colons >= max(3, minColons) else { return false }
+        return line.dropFirst(colons).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private static func tokenizeDraftFenceOpenLine(_ line: String, colons: Int) -> [HighlightToken] {
+        var tokens = [HighlightToken(kind: .blameAi, text: String(line.prefix(colons)))]
+        let rest = String(line.dropFirst(colons))
         guard !rest.isEmpty else { return tokens }
         let ns = rest as NSString
         let rx = try! NSRegularExpression(pattern: #"(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)"#)
@@ -481,26 +490,29 @@ enum LeafHighlighter {
         return tokens
     }
 
-    private static func isInsideDraftFence(before offset: Int, in ns: NSString) -> Bool {
-        guard offset > 0 else { return false }
-        var inDraft = false
+    static func draftFenceLenBefore(offset: Int, in ns: NSString) -> Int {
+        guard offset > 0 else { return 0 }
+        var openColons = 0
         var pos = 0
         while pos < offset {
             var le = 0
             var ce = 0
             ns.getLineStart(nil, end: &le, contentsEnd: &ce, for: NSRange(location: pos, length: 0))
             let lineStr = ns.substring(with: NSRange(location: pos, length: ce - pos))
-            if inDraft {
-                if isDraftFenceCloseLine(lineStr) {
-                    inDraft = false
+            if openColons > 0 {
+                if isDraftFenceCloseLine(lineStr, minColons: openColons) {
+                    openColons = 0
                 }
-            } else if lineStr.hasPrefix("```") {
-                inDraft = true
+            } else {
+                let colons = draftFenceColonCount(lineStr)
+                if colons > 0 {
+                    openColons = colons
+                }
             }
             if le <= pos { break }
             pos = le
         }
-        return inDraft
+        return openColons
     }
 
     private static func noteBodyState(before offset: Int, in ns: NSString) -> (inNote: Bool, noteIndent: Int) {
@@ -699,6 +711,16 @@ enum LeafHighlighter {
         return NSAttributedString(attributedString: storage)
     }
 
+    static func attributedScript(
+        _ source: String,
+        palette: ThemePalette,
+        fontSize: CGFloat = 13,
+        lineSpacing: CGFloat = 4.5
+    ) -> AttributedString {
+        let nsAttr = highlightSource(source, palette: palette, fontSize: fontSize, lineSpacing: lineSpacing)
+        return (try? AttributedString(nsAttr, including: \.uiKit)) ?? AttributedString(source)
+    }
+
     static func baseSourceAttributes(palette: ThemePalette, fontSize: CGFloat = 14.5) -> [NSAttributedString.Key: Any] {
         let paraStyle = NSMutableParagraphStyle()
         paraStyle.lineSpacing = 5.5
@@ -778,7 +800,7 @@ enum LeafHighlighter {
         textStorage.setAttributes(baseAttrs, range: clamped)
 
         var (inNote, noteIndent) = noteBodyState(before: clamped.location, in: ns)
-        var inDraftFence = isInsideDraftFence(before: clamped.location, in: ns)
+        var draftFenceLen = draftFenceLenBefore(offset: clamped.location, in: ns)
         var lineStart = clamped.location
         let rangeEnd = clamped.location + clamped.length
         while lineStart < rangeEnd {
@@ -788,13 +810,13 @@ enum LeafHighlighter {
             let lineLen = contentsEnd - lineStart
             if lineLen > 0 {
                 let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
-                if inDraftFence {
-                    if isDraftFenceCloseLine(lineStr) {
+                if draftFenceLen > 0 {
+                    if isDraftFenceCloseLine(lineStr, minColons: draftFenceLen) {
                         textStorage.addAttributes(
                             [.foregroundColor: palette.uiSyntaxColor(for: .blameAi), .font: boldFont],
                             range: NSRange(location: lineStart, length: lineLen)
                         )
-                        inDraftFence = false
+                        draftFenceLen = 0
                     } else {
                         applyLineAttributesInPlace(
                             lineStr,
@@ -825,9 +847,10 @@ enum LeafHighlighter {
                         inNote = false
                     }
                 }
-                if !treatAsNoteBody && lineStr.hasPrefix("```") {
+                let openColons = treatAsNoteBody ? 0 : draftFenceColonCount(lineStr)
+                if openColons > 0 {
                     var offset = lineStart
-                    for tok in tokenizeDraftFenceOpenLine(lineStr) {
+                    for tok in tokenizeDraftFenceOpenLine(lineStr, colons: openColons) {
                         let tokLen = (tok.text as NSString).length
                         let tokRange = NSRange(location: offset, length: tokLen)
                         switch tok.kind {
@@ -846,7 +869,7 @@ enum LeafHighlighter {
                         }
                         offset += tokLen
                     }
-                    inDraftFence = true
+                    draftFenceLen = openColons
                     if lineEnd <= lineStart { break }
                     lineStart = lineEnd
                     continue

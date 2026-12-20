@@ -62,7 +62,7 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
 - **`note: [#tag...] [meta]`** — canonical note block (indent body 4 spaces; supports single-line prose, multiple paragraphs, bullets, `*italic*`/`**bold**` inline emphasis, unescaped quotes, and inline `[[REF]]` links).
 - **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** — log only dates the user *actually* read the passage (never pre-fill unread future reading plan days).
 - **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside quoted phrases or indented `note:` bodies are safe literal prose.
-- **No unconverted draft fences in agent proposals (`W007`):** Humans may stage rough notes inside column-0 ` ``` [optional ref / #tags] ... ``` ` draft blocks and click **Convert** (or run `leaf convert`) to ground them offline into proposed `@REF` entries (`[via tool:convert]`). Agents authoring under `leaf_propose` must always emit anchored `@REF` blocks—`W007` draft fences are rejected by strict proposal validation.
+- **No unconverted draft fences in agent proposals (`W007`):** Humans may stage rough notes inside column-0 `::: [optional ref / #tags] ... :::` draft containers and click **Convert** (or run `leaf convert`) to ground them offline into proposed `@REF` entries (`[via tool:convert]`). Agents authoring under `leaf_propose` must always emit anchored `@REF` blocks—`W007` draft fences are rejected by strict proposal validation.
 
 ## 3. Chains & Declarative Rules
 

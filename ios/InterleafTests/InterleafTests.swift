@@ -1903,23 +1903,41 @@ by human:dylan
         XCTAssertTrue(parsedFuture.diagnostics.contains(where: { $0.code == "W004" }))
         XCTAssertTrue(InterleafFFI.formatDocument(futureMeta).contains("lemma G2631"))
 
-        // 4. Column-0 fenced draft blocks emit W007, survive formatDocument, fail strict proposals, and convert via FFI
-        let draftSrc = "by human:dylan\n\n```Prov 16 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n```\n"
+        // 4. Column-0 fenced draft blocks (::: ... :::) emit W007, survive formatDocument, fail strict proposals, and convert via FFI
+        let draftSrc = "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n:::\n"
         let parsedDraft = InterleafFFI.parseDocument(draftSrc)
         XCTAssertFalse(parsedDraft.diagnostics.contains(where: { $0.severity == "error" }))
         XCTAssertTrue(parsedDraft.diagnostics.contains(where: { $0.code == "W007" }))
-        XCTAssertTrue(InterleafFFI.formatDocument(draftSrc).contains("```Prov 16 #sermon"))
-        let propCheck = InterleafFFI.validateProposal("by ai:claude\n\n```\nUnconverted\n```\n")
+        XCTAssertTrue(InterleafFFI.formatDocument(draftSrc).contains("::: Prov 16:9 #sermon"))
+        let propCheck = InterleafFFI.validateProposal("by ai:claude\n\n:::\nUnconverted\n:::\n")
         XCTAssertFalse(propCheck.ok)
         let conv = InterleafFFI.convertDraftBlocks(source: draftSrc, activeTranslation: "BSB", today: "2026-12-20")
         XCTAssertTrue(conv.changed)
         XCTAssertEqual(conv.convertedBlocks, 1)
         XCTAssertGreaterThanOrEqual(conv.convertedArtifacts, 2)
-        XCTAssertTrue(conv.source.contains("@PRO.16"))
+        XCTAssertTrue(conv.source.contains("@PRO.16.9"))
+        XCTAssertTrue(conv.preview.contains("@PRO.16.9"))
         XCTAssertTrue(conv.source.contains("via tool:convert"))
         XCTAssertTrue(conv.source.contains("xref -> ROM.8.28"))
-        let unclosedDraft = "by human:dylan\n\n```\nStill typing\n"
-        XCTAssertTrue(InterleafFFI.parseDocument(unclosedDraft).diagnostics.contains(where: { $0.code == "E017" && $0.severity == "error" }))
+        let hintedConv = InterleafFFI.convertDraftBlocks(
+            source: "by human:dylan\n\n@GEN.1.1\n  mark gold\n\n:::\nSermon takeaway on grace.\n:::\n",
+            activeTranslation: "BSB",
+            today: "2026-12-20",
+            hint: "Rom 8:1 #sermon"
+        )
+        XCTAssertTrue(hintedConv.changed)
+        XCTAssertTrue(hintedConv.preview.contains("@ROM.8.1"))
+        XCTAssertTrue(hintedConv.preview.contains("#sermon"))
+        XCTAssertFalse(hintedConv.preview.contains("@GEN.1.1"))
+        let unclosedDraft = "by human:dylan\n\n:::\nStill typing\n"
+        let unclosedDiags = InterleafFFI.parseDocument(unclosedDraft).diagnostics
+        XCTAssertTrue(unclosedDiags.contains(where: { $0.code == "E017" && $0.severity == "error" }))
+        XCTAssertTrue(
+            RawWorkspaceView.filteredVisibleDiagnostics(parsedDraft.diagnostics, activeFullLine: 1, isEditing: false, jumpedLine: nil).isEmpty
+        )
+        XCTAssertTrue(
+            RawWorkspaceView.filteredVisibleDiagnostics(unclosedDiags, activeFullLine: 4, isEditing: true, jumpedLine: nil).isEmpty
+        )
 
         // 5. Spaced & named human/source/group actors round-trip across FFI, display, highlighter & heirloom handoff
         XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("  Dylan   Shade  "), "Dylan Shade")

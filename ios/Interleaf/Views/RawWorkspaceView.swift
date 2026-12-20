@@ -1,14 +1,17 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Layer 0B — Full-page Raw `.leaf` Workspace (alternates cleanly with Reader via the Liquid Glass FAB),
 /// with live deterministic syntax highlighting, chapter vs full-file scope, block ordering, canonical format,
-/// and live diagnostics tray with 1-tap repair actions.
+/// whole-editor file drop zone, preview-before-apply Convert sheet, and live diagnostics tray with 1-tap repairs.
 struct RawWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
+    var onRequestImportFile: (() -> Void)? = nil
+    @State private var isDropTargeted: Bool = false
     @State private var chapterDraft: String = ""
     @State private var chapterBaseSource: String = ""
     @State private var chapterLineMap: [Int?] = []
@@ -143,10 +146,30 @@ struct RawWorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                // Quiet borderless utility actions (Find, self-describing Format / Convert, and Docs)
+                // Quiet borderless utility actions (Import/Drop, Find, self-describing Format / Convert, and Docs)
                 let hasConvertDrafts = !isReadOnly && diags.contains(where: { $0.code == "W007" })
                 let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
                 HStack(spacing: 2) {
+                    if let onRequestImportFile {
+                        Button {
+                            InterleafHaptics.tap()
+                            editorBridge.resignFirstResponder()
+                            onRequestImportFile()
+                        } label: {
+                            Image(systemName: "arrow.up.doc")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .opacity(isReadOnly ? 0.35 : 1.0)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .disabled(isReadOnly)
+                        .help("Import or drop files into study.leaf")
+                        .accessibilityLabel("Import or drop files into study.leaf")
+                    }
+
                     Button {
                         InterleafHaptics.tap()
                         findOpen.toggle()
@@ -541,6 +564,50 @@ struct RawWorkspaceView: View {
             }
         }
         .background(p.bg)
+        .overlay {
+            if isDropTargeted && store.isPrimarySolo {
+                ZStack {
+                    Color.black.opacity(0.32)
+                        .ignoresSafeArea()
+                    VStack(spacing: 8) {
+                        Image(systemName: "arrow.down.doc")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundStyle(p.ai)
+                        Text("Drop into study.leaf")
+                            .font(InterleafFonts.serif(18, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                        Text("Rough notes preview for Convert · Study exports preview for Import")
+                            .font(InterleafFonts.ui(12.5))
+                            .foregroundStyle(p.inkSoft)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
+                    .background(p.bg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(p.borderStrong, lineWidth: 1)
+                    )
+                    .padding(24)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
+            handleRawDrop(providers: providers)
+        }
+        .sheet(item: $store.pendingConvert) { pending in
+            ConvertPreviewSheet(
+                store: store,
+                pending: pending,
+                onApplied: {
+                    syncChapterDraft(force: true)
+                    scheduleFormatCheck(immediate: true)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .onAppear {
             syncChapterDraft(force: true)
             if store.isPrimarySolo {
@@ -681,13 +748,60 @@ struct RawWorkspaceView: View {
     }
 
     private func applyConvertPreservingPosition() {
-        let prevText = currentActiveText()
-        if store.convertDraftBlocks() {
-            syncChapterDraft(force: true)
-            let nextText = currentActiveText()
-            cursorUTF16 = Self.mapCursorAcrossFormat(from: prevText, cursorUTF16: cursorUTF16, to: nextText)
+        editorBridge.resignFirstResponder()
+        store.prepareConvertDraftBlocks()
+    }
+
+    private func handleRawDrop(providers: [NSItemProvider]) -> Bool {
+        guard store.isPrimarySolo, !providers.isEmpty else { return false }
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        if !fileProviders.isEmpty {
+            let group = DispatchGroup()
+            var urls: [URL] = []
+            let lock = NSLock()
+            for provider in fileProviders {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
+                    let resolved: URL?
+                    if let data = item as? Data {
+                        resolved = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolved = url
+                    } else {
+                        resolved = nil
+                    }
+                    if let resolved {
+                        lock.lock()
+                        urls.append(resolved)
+                        lock.unlock()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                store.importPickedURLs(urls, preferConvertPreview: true)
+            }
+            return true
         }
-        scheduleFormatCheck(immediate: true)
+        if let textProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) {
+            textProvider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let text: String?
+                if let str = item as? String {
+                    text = str
+                } else if let data = item as? Data {
+                    text = String(data: data, encoding: .utf8)
+                } else {
+                    text = nil
+                }
+                if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Task { @MainActor in
+                        store.prepareImport(content: text, filename: "dropped-notes.txt", preferConvertPreview: true)
+                    }
+                }
+            }
+            return true
+        }
+        return false
     }
 
     private func applyFormatPreservingPosition() {
@@ -1096,7 +1210,7 @@ struct RawWorkspaceView: View {
         return NSRange(location: pos, length: max(0, lineLen))
     }
 
-    static func filteredVisibleDiagnostics(
+    nonisolated static func filteredVisibleDiagnostics(
         _ diags: [Diagnostic],
         activeFullLine: Int?,
         isEditing: Bool,
@@ -1104,8 +1218,18 @@ struct RawWorkspaceView: View {
     ) -> [Diagnostic] {
         var seenE018Lines = Set<Int>()
         return diags.filter { d in
-            if isEditing, let active = activeFullLine, d.line == active, jumpedLine != d.line {
+            // Closed draft blocks are signaled solely by the toolbar Convert button (not a syntax suggestion).
+            if d.code == "W007" {
                 return false
+            }
+            if isEditing, let active = activeFullLine, jumpedLine != d.line {
+                if d.line == active {
+                    return false
+                }
+                // Stay quiet while typing inside an unclosed draft fence.
+                if d.code == "E017", d.message.localizedCaseInsensitiveContains("fenced draft block"), active >= d.line {
+                    return false
+                }
             }
             if d.code == "E018" {
                 if seenE018Lines.contains(d.line) { return false }
@@ -3843,6 +3967,49 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 return true
             }
 
+            // Auto-close column-0 `:::` into `:::\n|\n:::` so users can immediately type or paste rough notes.
+            if text == ":", range.length == 0, range.location <= ns.length {
+                let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
+                let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: range.location - lineRange.location))
+                let afterCaretLen = max(0, (lineRange.location + lineRange.length) - range.location)
+                let trailing = ns.substring(with: NSRange(location: range.location, length: afterCaretLen))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if beforeCaret == "::",
+                   trailing.isEmpty,
+                   LeafHighlighter.draftFenceLenBefore(offset: lineRange.location, in: ns) == 0
+                {
+                    let insertion = ":\n\n:::"
+                    isUpdating = true
+                    let savedOffset = textView.contentOffset
+                    if let startPos = textView.position(from: textView.beginningOfDocument, offset: range.location),
+                       let uiRange = textView.textRange(from: startPos, to: startPos) {
+                        textView.replace(uiRange, withText: insertion)
+                    } else {
+                        textView.textStorage.replaceCharacters(in: range, with: insertion)
+                    }
+                    let updatedText = textView.text ?? ""
+                    let newCaret = min(range.location + 2, (updatedText as NSString).length)
+                    let hlRange = NSRange(
+                        location: lineRange.location,
+                        length: min((updatedText as NSString).length - lineRange.location, (beforeCaret as NSString).length + (insertion as NSString).length + 1)
+                    )
+                    LeafHighlighter.applyHighlightingInPlace(
+                        to: textView.textStorage,
+                        range: hlRange,
+                        palette: parent.palette,
+                        fontSize: 14.5
+                    )
+                    textView.selectedRange = NSRange(location: newCaret, length: 0)
+                    textView.setContentOffset(savedOffset, animated: false)
+                    lastSyncedText = updatedText
+                    parent.bridge?.lastLocalSource = updatedText
+                    isUpdating = false
+                    parent.text = updatedText
+                    parent.cursorUTF16 = newCaret
+                    return false
+                }
+            }
+
             // Auto-stamp `[date YYYY-MM-DD]` and inherit leading indentation on Return.
             guard text == "\n", range.length == 0, range.location <= ns.length else { return true }
             let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
@@ -3947,6 +4114,183 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 )
                 isUpdating = false
             }
+        }
+    }
+}
+
+/// Preview-before-apply confirmation sheet for offline draft conversion (`::: ... :::` or dropped rough notes).
+private struct ConvertPreviewSheet: View {
+    @Bindable var store: ReaderStore
+    let pending: PendingConvertState
+    let onApplied: () -> Void
+    @State private var hintDraft: String = ""
+
+    private var activePending: PendingConvertState {
+        store.pendingConvert ?? pending
+    }
+
+    private var title: String {
+        let cur = activePending
+        if cur.mode == .file, let name = cur.filename, !name.isEmpty {
+            return "Convert \(name)"
+        }
+        return "Convert draft"
+    }
+
+    private var summaryLabel: String {
+        let cur = activePending
+        var parts: [String] = []
+        if cur.convertedArtifacts > 0 {
+            parts.append("\(cur.convertedArtifacts) proposed")
+        }
+        if cur.remainingBlocks > 0 {
+            parts.append("\(cur.remainingBlocks) unmatched in :::")
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: " · ")
+        }
+        return cur.changed ? "Remove empty draft" : "No passage match yet"
+    }
+
+    private var canApply: Bool {
+        let cur = activePending
+        return cur.mode == .inline ? cur.changed : cur.convertedArtifacts > 0
+    }
+
+    var body: some View {
+        let p = store.palette
+        let cur = activePending
+        let previewText = cur.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(InterleafFonts.serif(19, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
+                    Text(summaryLabel)
+                        .font(InterleafFonts.ui(12.5))
+                        .foregroundStyle(p.inkSoft)
+                        .monospacedDigit()
+                }
+                Spacer()
+                Button {
+                    InterleafHaptics.soft()
+                    store.pendingConvert = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.inkSoft)
+                        .frame(width: 30, height: 30)
+                        .background(p.subtle, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close convert preview")
+            }
+
+            TextField("Optional passage or #tag hint (e.g. Rom 8 #sermon)", text: $hintDraft)
+                .font(InterleafFonts.ui(14))
+                .foregroundStyle(p.ink)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(canApply ? .done : .return)
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(p.border, lineWidth: 1)
+                )
+                .onChange(of: hintDraft) { _, newValue in
+                    if newValue != cur.hint {
+                        store.updatePendingConvertHint(newValue)
+                    }
+                }
+                .onSubmit {
+                    if canApply, store.applyPendingConvert() {
+                        onApplied()
+                    }
+                }
+
+            ScrollView {
+                if previewText.isEmpty {
+                    Text("Empty draft block will be removed.")
+                        .font(InterleafFonts.ui(13))
+                        .foregroundStyle(ThemePalette.ink.inkSoft)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    Text(LeafHighlighter.attributedScript(previewText, palette: .ink, fontSize: 13))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
+            .background(ThemePalette.ink.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(p.border, lineWidth: 1)
+            )
+
+            HStack(spacing: 8) {
+                if cur.mode == .file {
+                    Button {
+                        if store.stagePendingConvertAsDraft() {
+                            onApplied()
+                        }
+                    } label: {
+                        Text("Stage in :::")
+                            .font(InterleafFonts.ui(13, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(p.borderStrong, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                Button("Cancel") {
+                    InterleafHaptics.soft()
+                    store.pendingConvert = nil
+                }
+                .font(InterleafFonts.ui(13, weight: .medium))
+                .foregroundStyle(p.inkSoft)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .buttonStyle(.plain)
+
+                Button {
+                    if store.applyPendingConvert() {
+                        onApplied()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Apply")
+                            .font(InterleafFonts.ui(13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.bg)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(p.ai.opacity(canApply ? 1.0 : 0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canApply)
+            }
+        }
+        .padding(18)
+        .background(p.bg.ignoresSafeArea())
+        .onAppear {
+            hintDraft = cur.hint
         }
     }
 }

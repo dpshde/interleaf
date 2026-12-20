@@ -286,11 +286,12 @@ function buildEngine(instance) {
           source: src,
           activeTranslation: options.activeTranslation ?? "BSB",
           today: options.today ?? "",
+          hint: options.hint ?? "",
         }),
       );
       return out
         ? JSON.parse(out)
-        : { source: src, convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
+        : { source: src, preview: "", convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
     },
     normalizeTag(raw) {
       const out = call("wasm_normalize_tag", String(raw ?? ""));

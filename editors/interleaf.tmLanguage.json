@@ -19,8 +19,8 @@
   ],
   "repository": {
     "draftFence": {
-      "begin": "^(```)(.*)$",
-      "end": "^(```)\\s*$",
+      "begin": "^(:{3,})(.*)$",
+      "end": "^(:{3,})\\s*$",
       "beginCaptures": {
         "1": { "name": "punctuation.definition.draft-fence.begin.interleaf" },
         "2": { "name": "entity.name.section.anchor.interleaf" }

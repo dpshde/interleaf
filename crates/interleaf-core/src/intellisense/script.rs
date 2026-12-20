@@ -117,6 +117,11 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     let before_line = &source[..line_start_byte];
 
     let blk = scan_block_context(before_line);
+    // 0. Completely silent inside column-0 fenced draft blocks (::: ... :::) so users can write
+    //    arbitrary rough notes, markdown, or code with zero autocomplete interference.
+    if blk.draft_fence_len.is_some() || crate::parser::draft_fence_open(line_prefix).is_some() {
+        return IntelliSenseResult::empty();
+    }
     let (partial_word, word_start_u16, word_end_u16) =
         partial_word_bounds(line_prefix, line_start_u16, cursor_u16);
     let current_indent = line_prefix.len() - line_prefix.trim_start().len();

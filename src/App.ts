@@ -76,6 +76,7 @@ import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
 import { passageModalHandlers, renderPassageModal } from "./app/passage-modal";
 import {
   computeScriptDrawerState,
+  renderConvertPreviewModal,
   renderRawTopPill,
   renderRawWorkspace,
   renderScriptDrawer,
@@ -214,6 +215,7 @@ export const App = AppDef.make({
       commits: startCommits,
       expandedCommitId: null,
       pendingImport: null,
+      pendingConvert: null,
       importError: null,
       pasteImportOpen: false,
       pasteImportDraft: "",
@@ -518,6 +520,7 @@ export const App = AppDef.make({
                 ...(model.viewMode === "raw" &&
                 !model.shareModalOpen &&
                 !model.engraveOpen &&
+                model.pendingConvert === null &&
                 model.openPanel !== "omni"
                   ? [
                       {
@@ -542,26 +545,29 @@ export const App = AppDef.make({
                     model.xrefPreview !== null ||
                     model.shareModalOpen ||
                     model.engraveOpen ||
+                    model.pendingConvert !== null ||
                     (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
                   whileModal: true,
                   message:
-                    model.engraveOpen
-                      ? Msg.CloseEngraver()
-                      : model.shareModalOpen
-                        ? Msg.CloseShareModal()
-                        : model.xrefPreview !== null
-                          ? Msg.CloseXrefPreview()
-                          : model.viewMode === "raw" && model.editorCursors.length > 1
-                            ? Msg.ClearMultiCursors({})
-                            : model.viewMode === "raw" && model.findOpen
-                              ? Msg.CloseScriptFind()
-                              : model.openPanel === "triage"
-                                ? Msg.CloseTriage()
-                                : model.openPanel !== "none"
-                                  ? Msg.ClosePanels()
-                                  : model.viewMode === "raw"
-                                    ? Msg.RawEscape({})
-                                    : Msg.ClearSelection(),
+                    model.pendingConvert !== null
+                      ? Msg.CancelPendingConvert()
+                      : model.engraveOpen
+                        ? Msg.CloseEngraver()
+                        : model.shareModalOpen
+                          ? Msg.CloseShareModal()
+                          : model.xrefPreview !== null
+                            ? Msg.CloseXrefPreview()
+                            : model.viewMode === "raw" && model.editorCursors.length > 1
+                              ? Msg.ClearMultiCursors({})
+                              : model.viewMode === "raw" && model.findOpen
+                                ? Msg.CloseScriptFind()
+                                : model.openPanel === "triage"
+                                  ? Msg.CloseTriage()
+                                  : model.openPanel !== "none"
+                                    ? Msg.ClosePanels()
+                                    : model.viewMode === "raw"
+                                      ? Msg.RawEscape({})
+                                      : Msg.ClearSelection(),
                 },
                 ...(model.openPanel === "triage"
                   ? [
@@ -1342,9 +1348,13 @@ export const App = AppDef.make({
       model.fileDropActive
         ? h.div.class("file-drop-scrim").children(
             h.div.class("file-drop-card").children(
-              h.div.class("file-drop-title").children("Drop to read locally"),
+              h.div.class("file-drop-title").children(
+                model.viewMode === "raw" ? "Drop into study.leaf" : "Drop to read locally",
+              ),
               h.div.class("file-drop-sub").children(
-                "Supports Logos (.html/.txt), Olive Tree (.csv), YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
+                model.viewMode === "raw"
+                  ? "Rough notes (.txt, .md, Supernote .note, reMarkable .rmdoc) preview for Convert · Study exports (.leaf, Logos, YouVersion, Olive Tree, CSV, TSK) preview for Import."
+                  : "Supports Logos (.html/.txt), Olive Tree (.csv), YouVersion, route.bible, Obsidian/Markdown, Supernote (.note), reMarkable (.rmdoc), CSV, TSK, and .leaf — zero accounts required.",
               ),
             ),
           )
@@ -2036,6 +2046,11 @@ export const App = AppDef.make({
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)
       // =====================================================================
       renderPassageModal(h, model, ws, tools, sel, todayIso),
+
+      // =====================================================================
+      // CONVERT DRAFT PREVIEW MODAL (preview-before-apply .leaf confirmation)
+      // =====================================================================
+      renderConvertPreviewModal(h, model, tools),
 
       // =====================================================================
       // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)

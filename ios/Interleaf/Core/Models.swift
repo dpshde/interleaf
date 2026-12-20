@@ -501,3 +501,22 @@ struct PendingImportState: Sendable, Identifiable {
     let summary: String
     let warnings: [String]
 }
+
+struct PendingConvertState: Sendable, Identifiable, Equatable {
+    enum Mode: Sendable, Equatable {
+        case inline
+        case file
+    }
+
+    let id = UUID()
+    let mode: Mode
+    let filename: String?
+    let rawSource: String
+    var hint: String
+    var preview: String
+    var nextSource: String
+    var convertedBlocks: Int
+    var convertedArtifacts: Int
+    var remainingBlocks: Int
+    var changed: Bool
+}

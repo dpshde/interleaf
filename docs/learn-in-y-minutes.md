@@ -31,6 +31,7 @@ by human:dylan
 | **Search decades of notes in milliseconds** | `chapters where ref in ROM and has no read` · `notes where tag = #grace` | [Queries](/docs/query/queries) |
 | **Keep AI drafts separate from human & family notes** | `by ai:...` stays `proposed` until `verified human:dylan 2026-12-19` | [Provenance](/docs/language/provenance) |
 | **Span chapter breaks & trace Bible-wide themes** | `@ISA.52.13-53.12` · `GEN.3.15 -> ISA.53.5 -> ROM.8.3 -> REV.12.9` | [Annotations](/docs/language/annotations) |
+| **Draft rough notes without looking up verses first** | Wrap any text in `::: ... :::` and click **Convert** (offline `v6-Det` → `proposed` `@REF`s) | [Document Structure](/docs/language/document-structure) |
 | **Bring your old notes & never get locked in** | Import from YouVersion, Logos, Obsidian, or `route.bible`; plain UTF-8 forever | [Importing](/docs/workflows/importing) |
 
 Next: [Quickstart](/docs/quickstart) · [Open Reader](/) · [Embed Widget](/docs/automate/embed) · [SPEC.md](/SPEC.md)
