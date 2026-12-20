@@ -1058,7 +1058,7 @@ export default {
       const landingRes = await env.ASSETS.fetch(new Request(new URL("/landing/", url.origin), request));
       const headers = new Headers(landingRes.headers);
       headers.set("Vary", "Accept");
-      headers.set("Cache-Control", "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400");
+      headers.set("Cache-Control", "public, max-age=0, must-revalidate");
       for (const link of LANDING_PRELOAD_LINKS) {
         headers.append("Link", link);
       }

@@ -1925,7 +1925,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const action = actionEl?.dataset.action;
     if (action) {
       if (action === "focus-workbench") {
-        document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (isDesktopSnapActive()) {
+          snapToStop(0);
+        } else {
+          document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
         qbTargetEl.focus();
       } else if (action === "toggle-ql-editor") {
         stopAutoCycle();
@@ -2395,7 +2399,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             importFeedbackShowWorkbench = false;
             withWasm(() => renderPortability());
             renderLibraryShelf();
-            container.querySelector<HTMLElement>("#portability")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            focusPortabilitySection();
           })
           .catch((err) => {
             libraryBusyKey = null;
@@ -2679,9 +2683,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (!isDesktopSnapActive()) return;
       if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
 
-      // Allow tall snap sections (e.g. #portability) to scroll through their own
-      // overflow smoothly before releasing to outer section navigation.
-      const snapSection = target?.closest<HTMLElement>(".il-snap-section");
+      // Allow tall snap sections (including the closing embed + footer band) to
+      // scroll through their own overflow smoothly before releasing to outer navigation.
+      const snapSection = target?.closest<HTMLElement>(".il-snap-section, .il-close-snap");
       if (snapSection && snapSection.scrollHeight > snapSection.clientHeight + 2) {
         const atTop = snapSection.scrollTop <= 1;
         const atBottom = snapSection.scrollTop + snapSection.clientHeight >= snapSection.scrollHeight - 2;

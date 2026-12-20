@@ -136,6 +136,19 @@ body {
     contain: layout style paint;
   }
 
+  .il-section.il-snap-section {
+    padding-top: clamp(28px, 3.5dvh, 48px);
+    padding-bottom: clamp(28px, 3.5dvh, 48px);
+  }
+
+  .il-snap-section .il-section-head {
+    margin-bottom: clamp(20px, 2.8dvh, 36px);
+  }
+
+  .il-snap-section .il-lib-list {
+    max-height: min(440px, 46dvh);
+  }
+
   .il-snap-section > .il-wrap,
   .il-snap-section > .il-prov-grid {
     margin-block: auto;
@@ -171,13 +184,22 @@ body {
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
-    padding-top: clamp(32px, 4vw, 56px);
-    padding-bottom: clamp(28px, 3.5vw, 48px);
+    padding-top: clamp(24px, 3.2dvh, 44px);
+    padding-bottom: clamp(24px, 3dvh, 40px);
+  }
+
+  .il-close-snap .il-section-head {
+    margin-bottom: clamp(18px, 2.5dvh, 32px);
   }
 
   .il-close-snap .il-embed-section > .il-wrap {
     margin-block: auto;
     width: 100%;
+  }
+
+  .il-close-snap .il-footer {
+    padding-top: clamp(28px, 3.5dvh, 44px);
+    padding-bottom: clamp(32px, 4dvh, 48px);
   }
 }
 
