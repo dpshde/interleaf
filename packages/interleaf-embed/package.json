@@ -1,6 +1,6 @@
 {
   "name": "interleaf-embed",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Drop-in <interleaf-passage> Web Component rendering plain-text .leaf Scripture study snippets via interleaf (Rust/WASM) and @faith-tools/bible-sdk.",
   "license": "MIT",
   "type": "module",
@@ -34,7 +34,7 @@
   },
   "peerDependencies": {
     "@faith-tools/bible-sdk": "^0.14.1",
-    "interleaf": "^0.1.0"
+    "interleaf": "^0.1.1"
   },
   "keywords": [
     "interleaf",
