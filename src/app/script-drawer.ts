@@ -7,6 +7,7 @@ import {
   LoadSkillMd,
   LoadStudyTools,
   OrderWithWasm,
+  PreserveRawPosition,
   ScrollActiveIntelliSenseItem,
   ScrollRawToBottom,
   ScrollRawToLine,
@@ -292,6 +293,60 @@ type ScriptCoreMsgTag =
 
 export type ScriptDrawerMsgTag = ScriptCoreMsgTag | ScriptFindMcMsgTag | ScriptImportExportMsgTag;
 
+export function mapCursorAcrossFormat(prevText: string, prevCursor: number, nextText: string): number {
+  const clampedPrev = Math.max(0, Math.min(Math.floor(prevCursor), prevText.length));
+  if (nextText.length === 0 || clampedPrev === 0) return 0;
+  if (prevText === nextText) return clampedPrev;
+  if (clampedPrev === prevText.length) return nextText.length;
+
+  const prevLines = prevText.split("\n");
+  const nextLines = nextText.split("\n");
+
+  let lineIdx = 0;
+  let lineStart = 0;
+  for (let i = 0; i < clampedPrev; i++) {
+    if (prevText.charCodeAt(i) === 10) {
+      lineIdx++;
+      lineStart = i + 1;
+    }
+  }
+  const col = clampedPrev - lineStart;
+  const prevLine = prevLines[lineIdx] ?? "";
+  const prevTrim = prevLine.trim();
+  const prevNorm = prevTrim.startsWith("@") ? prevTrim.toUpperCase() : prevTrim;
+
+  let targetLineIdx = Math.min(lineIdx, nextLines.length - 1);
+  if (prevNorm.length > 0) {
+    const matches = (idx: number): boolean => {
+      if (idx < 0 || idx >= nextLines.length) return false;
+      const t = nextLines[idx].trim();
+      return (t.startsWith("@") ? t.toUpperCase() : t) === prevNorm;
+    };
+    if (!matches(targetLineIdx)) {
+      const maxDelta = Math.min(40, nextLines.length);
+      for (let d = 1; d <= maxDelta; d++) {
+        if (matches(lineIdx - d)) {
+          targetLineIdx = lineIdx - d;
+          break;
+        }
+        if (matches(lineIdx + d)) {
+          targetLineIdx = lineIdx + d;
+          break;
+        }
+      }
+    }
+  }
+
+  const targetLine = nextLines[targetLineIdx] ?? "";
+  const prevIndent = prevLine.length - prevLine.trimStart().length;
+  const nextIndent = targetLine.length - targetLine.trimStart().length;
+  const nextCol =
+    prevNorm.length > 0
+      ? Math.max(0, Math.min(col + (nextIndent - prevIndent), targetLine.length))
+      : Math.max(0, Math.min(col, targetLine.length));
+  return lineStartOffset(nextText, targetLineIdx + 1) + nextCol;
+}
+
 function applyFormattedSource(
   $: AppUpdate,
   nextSource: string,
@@ -307,18 +362,31 @@ function applyFormattedSource(
       rawFormatNotice: "Already formatted (indentation & order)",
     }).run(clearNoticeCmd);
   }
+  const liveScrollEl =
+    typeof document !== "undefined"
+      ? document.querySelector<HTMLElement>(".raw-editor-host .code-scroll")
+      : null;
+  const liveTa =
+    typeof document !== "undefined"
+      ? document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer")
+      : null;
+  const savedScrollTop = liveScrollEl ? liveScrollEl.scrollTop : null;
+  const wasTextareaFocused = Boolean(liveTa && document.activeElement === liveTa);
+  const prevCursor =
+    wasTextareaFocused && liveTa?.selectionStart !== null && liveTa?.selectionStart !== undefined
+      ? liveTa.selectionStart
+      : $.model.editorCursor;
   const prevActive = getActiveEditorText($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const activeText =
     $.model.scriptScope === "all"
       ? nextSource
       : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
-  const jumpBottom = $.model.orderMode === "recent";
-  const nextCur = jumpBottom ? activeText.length : 0;
+  const nextCur = mapCursorAcrossFormat(prevActive, prevCursor, activeText);
   recordRawHistory(
     $.model,
     prevActive,
-    [{ anchor: $.model.editorCursor, head: $.model.editorCursor }],
+    [{ anchor: prevCursor, head: prevCursor }],
     nextSource,
     activeText,
     [{ anchor: nextCur, head: nextCur }],
@@ -335,13 +403,17 @@ function applyFormattedSource(
       ? "Formatted indentation & syntax"
       : "Formatted indentation & order",
   };
-  return $.evolve(patch).run(
-    persistCmd({ ...$.model, ...patch }),
-    clearNoticeCmd,
-    jumpBottom
-      ? ScrollRawToBottom.make({ smooth: false, focus: true })
-      : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
-  );
+  const extraCmds: AppCmd[] =
+    savedScrollTop !== null
+      ? [
+          PreserveRawPosition.make({
+            scrollTop: savedScrollTop,
+            cursor: nextCur,
+            restoreSelection: wasTextareaFocused,
+          }),
+        ]
+      : [];
+  return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }), clearNoticeCmd, ...extraCmds);
 }
 
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {

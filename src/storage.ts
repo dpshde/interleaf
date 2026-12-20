@@ -1827,6 +1827,31 @@ export const ScrollRawToBottom = Command.make(
     }),
 );
 
+export const PreserveRawPosition = Command.make(
+  "PreserveRawPosition",
+  { args: { scrollTop: Schema.Number, cursor: Schema.Number, restoreSelection: Schema.Boolean } },
+  ({ scrollTop, cursor, restoreSelection }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        const apply = () => {
+          const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
+          const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+          if (ta && restoreSelection && document.activeElement === ta) {
+            const clamped = Math.max(0, Math.min(cursor, ta.value.length));
+            ta.setSelectionRange(clamped, clamped);
+          }
+          if (scrollEl) {
+            const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+            scrollEl.scrollTop = Math.max(0, Math.min(scrollTop, maxScroll));
+          }
+        };
+        queueMicrotask(apply);
+        window.requestAnimationFrame(apply);
+      }
+      return Component.noop;
+    }),
+);
+
 export const ScrollRawToLine = Command.make(
   "ScrollRawToLine",
   { args: { line: Schema.Number, smooth: Schema.Boolean } },

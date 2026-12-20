@@ -455,11 +455,7 @@ struct RawWorkspaceView: View {
                         stepFindMatch(delta: delta, matches: res.matches)
                     },
                     onFormat: {
-                        if store.formatSource() {
-                            syncChapterDraft(force: true)
-                            jumpForOrderMode(store.orderMode)
-                        }
-                        needsFormat = false
+                        applyFormatPreservingPosition()
                     },
                     onEditorBeginEditing: {
                         if activeFindField != nil {
@@ -573,11 +569,7 @@ struct RawWorkspaceView: View {
                 : "Already formatted"
 
         Button {
-            if store.formatSource() {
-                syncChapterDraft(force: true)
-                jumpForOrderMode(store.orderMode)
-            }
-            needsFormat = false
+            applyFormatPreservingPosition()
         } label: {
             HStack(spacing: showFormatDirty ? 5 : 0) {
                 LeafFormatIcon(size: iconSize)
@@ -607,6 +599,80 @@ struct RawWorkspaceView: View {
         .fixedSize(horizontal: true, vertical: false)
         .animation(reduceMotion ? nil : InterleafMotion.snap, value: showFormatDirty)
         .accessibilityLabel(a11yLabel)
+    }
+
+    private func applyFormatPreservingPosition() {
+        let prevText = currentActiveText()
+        if store.formatSource() {
+            syncChapterDraft(force: true)
+            let nextText = currentActiveText()
+            cursorUTF16 = Self.mapCursorAcrossFormat(from: prevText, cursorUTF16: cursorUTF16, to: nextText)
+        }
+        needsFormat = false
+    }
+
+    nonisolated static func mapCursorAcrossFormat(from prevText: String, cursorUTF16: Int, to nextText: String) -> Int {
+        let prevNS = prevText as NSString
+        let nextNS = nextText as NSString
+        let clampedPrev = max(0, min(cursorUTF16, prevNS.length))
+        if nextNS.length == 0 || clampedPrev == 0 { return 0 }
+        if prevText == nextText { return clampedPrev }
+        if clampedPrev == prevNS.length { return nextNS.length }
+
+        let prevLines = prevText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let nextLines = nextText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+
+        var lineIdx = 0
+        var lineStart = 0
+        for i in 0..<clampedPrev {
+            if prevNS.character(at: i) == 10 {
+                lineIdx += 1
+                lineStart = i + 1
+            }
+        }
+        let col = clampedPrev - lineStart
+
+        let prevLine = lineIdx < prevLines.count ? prevLines[lineIdx] : ""
+        let prevTrim = prevLine.trimmingCharacters(in: .whitespaces)
+        let prevNorm = prevTrim.hasPrefix("@") ? prevTrim.uppercased() : prevTrim
+
+        var targetLineIdx = min(lineIdx, max(0, nextLines.count - 1))
+        if !prevNorm.isEmpty {
+            func matches(_ idx: Int) -> Bool {
+                guard idx >= 0 && idx < nextLines.count else { return false }
+                let t = nextLines[idx].trimmingCharacters(in: .whitespaces)
+                return (t.hasPrefix("@") ? t.uppercased() : t) == prevNorm
+            }
+            if !matches(targetLineIdx) {
+                let maxDelta = min(40, nextLines.count)
+                if maxDelta >= 1 {
+                    for d in 1...maxDelta {
+                        if matches(lineIdx - d) {
+                            targetLineIdx = lineIdx - d
+                            break
+                        }
+                        if matches(lineIdx + d) {
+                            targetLineIdx = lineIdx + d
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        let targetLine = targetLineIdx < nextLines.count ? nextLines[targetLineIdx] : ""
+        let prevIndent = prevLine.prefix(while: { $0 == " " || $0 == "\t" }).utf16.count
+        let nextIndent = targetLine.prefix(while: { $0 == " " || $0 == "\t" }).utf16.count
+        let targetLen = (targetLine as NSString).length
+        let nextCol = prevNorm.isEmpty
+            ? max(0, min(col, targetLen))
+            : max(0, min(col + (nextIndent - prevIndent), targetLen))
+
+        var offset = 0
+        for i in 0..<targetLineIdx {
+            offset += (nextLines[i] as NSString).length + 1
+        }
+        return max(0, min(offset + nextCol, nextNS.length))
     }
 
     private func scheduleFormatCheck(immediate: Bool) {
@@ -2937,6 +3003,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             context.coordinator.isUpdating = true
             let savedOffset = tv.contentOffset
             let prevSelection = tv.selectedRange
+            let prevText = tv.text ?? ""
             tv.text = text
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
             context.coordinator.highlightedUTF16.removeAll()
@@ -2944,9 +3011,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             context.coordinator.lastFindSignature = nil
             context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
-            let maxLoc = (tv.text as NSString).length
-            tv.selectedRange = NSRange(location: min(prevSelection.location, maxLoc), length: 0)
-            tv.contentOffset = savedOffset
+            let mappedLoc = RawWorkspaceView.mapCursorAcrossFormat(
+                from: prevText,
+                cursorUTF16: prevSelection.location,
+                to: text
+            )
+            tv.selectedRange = NSRange(location: mappedLoc, length: 0)
+            let clampedOffset = Self.clampedContentOffset(savedOffset, in: tv)
+            tv.contentOffset = clampedOffset
             context.coordinator.lastSyncedText = text
             context.coordinator.lastIsDark = palette.isDark
             context.coordinator.isUpdating = false
@@ -2957,6 +3029,16 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             } else if let pending = bridge?.consumePendingScroll() {
                 DispatchQueue.main.async {
                     bridge?.scrollToRange(pending.range, select: pending.select)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    guard bridge?.pendingEdgeScroll == nil,
+                          bridge?.pendingScrollRange == nil,
+                          !tv.isTracking, !tv.isDragging, !tv.isDecelerating else { return }
+                    let target = Self.clampedContentOffset(savedOffset, in: tv)
+                    if abs(tv.contentOffset.y - target.y) > 1 {
+                        tv.setContentOffset(target, animated: false)
+                    }
                 }
             }
         } else if themeChanged {
@@ -2981,6 +3063,21 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 }
             }
         }
+    }
+
+    @MainActor
+    private static func clampedContentOffset(_ offset: CGPoint, in tv: UITextView) -> CGPoint {
+        guard tv.bounds.height > 0 else { return offset }
+        let minY = -tv.adjustedContentInset.top
+        let contentH: CGFloat
+        if let tlm = tv.textLayoutManager {
+            let usageH = tlm.usageBoundsForTextContainer.height
+            contentH = max(tv.contentSize.height, usageH + tv.textContainerInset.top + tv.textContainerInset.bottom)
+        } else {
+            contentH = tv.contentSize.height
+        }
+        let maxY = max(minY, contentH + tv.adjustedContentInset.bottom - tv.bounds.height)
+        return CGPoint(x: offset.x, y: max(minY, min(offset.y, maxY)))
     }
 
     @MainActor

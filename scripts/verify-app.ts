@@ -15,6 +15,7 @@ import {
   computeEditorIntelliSense,
   computeScriptDrawerState,
   lineStartOffset,
+  mapCursorAcrossFormat,
   resolveRawRefPreview,
 } from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
@@ -438,7 +439,9 @@ assert(
   !computeScriptDrawerState(formattedKeptOrder, cleanRawWs, "2026-12-19", null).needsCanonicalFormat,
   "Formatted raw script reports needsCanonicalFormat=false (collapsed disabled icon)",
 );
-const messyForFormat = { ...orderedChrono, source: "by human:dylan\n@rom.8.1\n    mark gold\n", editorCursor: 12 };
+const messySrc = "by human:dylan\n@rom.8.1\n    mark gold\n";
+const messyGoldOffset = messySrc.indexOf("gold");
+const messyForFormat = { ...orderedChrono, source: messySrc, editorCursor: messyGoldOffset };
 const messyRawWs = getDerivedWorkspace(
   messyForFormat.source,
   messyForFormat.layers,
@@ -455,6 +458,17 @@ assert(
   formattedDirty.source.includes("@ROM.8.1\n  mark gold") &&
     formattedDirty.rawFormatNotice === "Formatted indentation & order",
   "FormatSource normalizes messy indentation/anchors and surfaces Formatted notice",
+);
+assert(
+  formattedDirty.editorCursor === formattedDirty.source.indexOf("gold") &&
+    formattedDirty.editorCursor > 0 &&
+    formattedDirty.editorCursor < formattedDirty.source.length,
+  "FormatSource preserves cursor position on the edited token instead of jumping to top or bottom",
+);
+assert(
+  mapCursorAcrossFormat("by human:dylan\n@rom.8.1\n    mark gold\n", messyGoldOffset, "by human:dylan\n\n@ROM.8.1\n  mark gold\n") ===
+    "by human:dylan\n\n@ROM.8.1\n  mark gold\n".indexOf("gold"),
+  "mapCursorAcrossFormat tracks line shifts and indentation deltas accurately",
 );
 const postFormatWs = getDerivedWorkspace(
   formattedDirty.source,

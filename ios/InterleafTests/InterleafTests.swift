@@ -431,10 +431,15 @@ by human:dylan
 
         store.source = "by human:dylan\n@gen.1.1\n    mark gold\n"
         XCTAssertTrue(store.needsCanonicalFormat, "Messy indentation/lowercase anchor should mark needsCanonicalFormat")
+        let prevMessy = store.source
+        let prevGoldOffset = (prevMessy as NSString).range(of: "gold").location
         let changedDirty = store.formatSource()
         XCTAssertTrue(changedDirty, "Formatting a messy document should apply canonical indentation and return true")
         XCTAssertFalse(store.needsCanonicalFormat, "Formatted document should immediately clear needsCanonicalFormat")
         XCTAssertEqual(store.toastMessage, "Formatted indentation & order")
+        let mappedGoldOffset = RawWorkspaceView.mapCursorAcrossFormat(from: prevMessy, cursorUTF16: prevGoldOffset, to: store.source)
+        let expectedGoldOffset = (store.source as NSString).range(of: "gold").location
+        XCTAssertEqual(mappedGoldOffset, expectedGoldOffset, "Formatting must preserve cursor offset on the edited token instead of jumping to top or bottom")
         store.source = original
 
         // Insert pure reorders and a legacy mislabeled "Order script: Date added" commit whose real delta was adding a title
