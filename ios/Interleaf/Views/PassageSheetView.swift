@@ -805,7 +805,7 @@ struct PassageSheetView: View {
 
                 if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
                     Link(destination: rbURL) {
-                        RouteBibleIcon(size: 16)
+                        RouteBibleIcon(size: 19.5)
                             .foregroundStyle(p.inkSoft)
                     }
                     .accessibilityLabel("Open \(BibleCanon.humanRefLabel(selection.canonical)) in route.bible")

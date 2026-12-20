@@ -610,11 +610,13 @@ struct InterleafBrandMark: View {
 
 /// Official `route.bible` monochrome brand mark (`viewBox="16 11.5 68 68"`), rendered cleanly
 /// as a SwiftUI `Shape` or template `UIImage` for adaptive tinting across Paper and Ink themes.
+/// Applies a subtle `+2.5`-unit vertical optical nudge so the bottom-notched diamond sits dead-level
+/// alongside SF Symbols (`square.and.arrow.up`, `checkmark.circle`) in toolbars and headers.
 struct RouteBibleMarkShape: Shape {
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width, rect.height) / 68.0
         let ox = rect.midX - 34.0 * scale
-        let oy = rect.midY - 34.0 * scale
+        let oy = rect.midY - 34.0 * scale + 2.5 * scale
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
             CGPoint(x: ox + (x - 16.0) * scale, y: oy + (y - 11.5) * scale)
         }

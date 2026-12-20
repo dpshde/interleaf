@@ -611,7 +611,7 @@ struct ReaderStreamView: View {
 
                 if let rbURL = BibleCanon.routeBibleURL(for: chapKey) {
                     Link(destination: rbURL) {
-                        RouteBibleIcon(size: 16.5)
+                        RouteBibleIcon(size: 18)
                             .foregroundStyle(p.inkFaint)
                             .frame(width: 30, height: 30)
                             .contentShape(Rectangle())
