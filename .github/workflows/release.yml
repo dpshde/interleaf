@@ -98,5 +98,15 @@ jobs:
           else
             unset NODE_AUTH_TOKEN
           fi
-          (cd packages/interleaf && npm publish --provenance --access public)
-          (cd packages/interleaf-embed && npm publish --provenance --access public)
+          publish_if_needed() {
+            dir="$1"
+            name="$(node -p "JSON.parse(require('fs').readFileSync('${dir}/package.json','utf8')).name")"
+            ver="$(node -p "JSON.parse(require('fs').readFileSync('${dir}/package.json','utf8')).version")"
+            if npm view "${name}@${ver}" version >/dev/null 2>&1; then
+              echo "${name}@${ver} already published on npm; skipping."
+            else
+              (cd "$dir" && npm publish --provenance --access public)
+            fi
+          }
+          publish_if_needed packages/interleaf
+          publish_if_needed packages/interleaf-embed
