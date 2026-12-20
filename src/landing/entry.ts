@@ -123,7 +123,7 @@ const showReader = (pushHistory: boolean): void => {
   document.documentElement.dataset.ilActiveView = "reader";
   landingHost!.hidden = true;
   landingHost!.inert = true;
-  document.documentElement.classList.remove("il-landing-snap");
+  document.documentElement.classList.remove("il-landing-snap", "il-landing-snap-ready");
   if (readSavedReaderTheme() === "ink") {
     document.documentElement.classList.add("theme-ink");
   }
@@ -260,8 +260,9 @@ landingHost.addEventListener(
   true,
 );
 
-// Trigger hydration immediately if the user interacts with a select/input before idle fires
+// Trigger hydration immediately if the user interacts before idle fires
 landingHost.addEventListener("pointerdown", () => void ensureLandingHydrated(), { once: true, capture: true, passive: true });
+landingHost.addEventListener("wheel", () => void ensureLandingHydrated(), { once: true, capture: true, passive: true });
 landingHost.addEventListener("focusin", () => void ensureLandingHydrated(), { once: true, capture: true });
 
 window.addEventListener("popstate", () => {

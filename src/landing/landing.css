@@ -107,8 +107,8 @@ body {
   contain: layout style paint;
 }
 
-/* Weighted full-viewport snap scroll on desktop landing viewports */
-@media (min-width: 1121px) and (min-height: 660px) {
+/* Weighted full-viewport snap scroll on desktop fine-pointer landing viewports */
+@media (min-width: 1121px) and (min-height: 660px) and (hover: hover) and (pointer: fine) {
   html.il-landing-snap,
   html.il-landing-snap body,
   html.il-landing-snap #app {
@@ -120,8 +120,13 @@ body {
     height: 100dvh;
     overflow-y: auto;
     overflow-x: hidden;
-    scroll-snap-type: y mandatory;
     overscroll-behavior-y: none;
+  }
+
+  /* Once the JS snap controller hydrates, disable native outer scrolling so
+     uncancelable macOS trackpad momentum can never overshoot or fight animations. */
+  html.il-landing-snap.il-landing-snap-ready .il-landing {
+    overflow: hidden;
   }
 
   html.il-landing-snap .il-landing main {
@@ -131,12 +136,11 @@ body {
   .il-snap-section {
     height: 100dvh;
     min-height: 100dvh;
-    scroll-snap-align: start;
-    scroll-snap-stop: always;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     contain: layout style paint;
   }
 
@@ -176,11 +180,10 @@ body {
   .il-close-snap {
     min-height: 100dvh;
     height: 100dvh;
-    scroll-snap-align: start;
-    scroll-snap-stop: always;
     display: grid;
     grid-template-rows: 1fr auto;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     contain: layout style paint;
   }
 

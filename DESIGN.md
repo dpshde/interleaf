@@ -182,9 +182,9 @@ Four deliberate families, each with one strict job:
 - **App / Reader:** `--dur-fast: 110ms`, `--dur-base: 160ms`, `--ease: cubic-bezier(0.2, 0, 0, 1)`.
 - **Reduced Motion:** Every stylesheet MUST include `@media (prefers-reduced-motion: reduce)` disabling animations and transitions; JS auto-cycle and custom snap animation check `prefers-reduced-motion` and jump cleanly without animation.
 
-### Weighted Zero-Delay Desktop Snap Scroll (`>= 1024px && >= 660px`)
-- Desktop landing locks to `100dvh` full-section snapping (`scroll-snap-type: y mandatory; scroll-snap-stop: always`) across all 6 stops (Hero, `#one-file`, `#syntax`, `#queries`, `#portability`, `.il-close-snap`).
-- Custom wheel handler fires immediately on `|deltaY| >= 4` with **zero accumulation delay** (first frame starts moving immediately via `520ms` `easeOutQuart`, `620ms` lock to absorb trackpad inertia) and supports `ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` and in-page `#hash` anchor jumps.
+### Weighted Zero-Delay Desktop Snap Scroll (`> 1120px && >= 660px && fine pointer`)
+- Desktop fine-pointer landing locks to `100dvh` full-section snapping across all stops (Hero through `.il-close-snap`). Once hydrated (`html.il-landing-snap-ready`), `.il-landing` switches to `overflow: hidden` so Blink/WebKit compositor-driven trackpad momentum (`cancelable: false` wheel events) can never overshoot past a section boundary or trigger a CSS snap bounce-back.
+- Custom wheel handler absorbs brief brushes and trailing macOS trackpad inertia, animates monotonically on `requestAnimationFrame`'s vsync clock (`480ms` `cubic-bezier(0.25, 0.1, 0.15, 1)`), re-aligns on window resize and `Tab` focus changes, and supports `ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` / `Home` / `End` and in-page `#hash` anchor jumps.
 
 ### Scroll Isolation Contract
 - **`.il-script-pane` (top-right raw `.leaf` source):** Strictly isolated (`overscroll-behavior: contain` + boundary `preventDefault()`). Scrolling inside the raw `.leaf` pane MUST NEVER scroll or snap the outer page, even at top/bottom bounds.
