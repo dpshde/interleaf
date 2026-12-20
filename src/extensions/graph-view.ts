@@ -132,8 +132,6 @@ type SpacesSheetTab = "spaces" | "library";
 const LAYER_SOURCE_PREFIX = "layer:";
 const PACK_SOURCE_PREFIX = "pack:";
 const LARGE_BOOK_AUTO_CHAPTER_BLOCKS = 160;
-const NOTE_COLLAPSE_CHARS = 900;
-const NOTES_INITIAL_VISIBLE = 5;
 const EDGES_INITIAL_VISIBLE = 18;
 const LINK_ICON_PATH = "M6.5 9.5l3-3M5 7.5L3.8 8.7a2.5 2.5 0 0 0 3.5 3.5L8.5 11M11 8.5l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5";
 
@@ -203,6 +201,8 @@ interface ViewState {
   sharedPackError: string | null;
   copiedShareLink: boolean;
   // Inspector local disclosures
+  versesExpanded: boolean | null;
+  collapsedSections: Set<string>;
   expandedNoteIds: Set<string>;
   showAllNotesForNode: string | null;
   showAllEdgesKey: string | null;
@@ -526,6 +526,8 @@ export function mountGraphView(root: HTMLElement): void {
     sharedPackLoading: urlPackId ? formatSourceActorLabel(urlPackId) : null,
     sharedPackError: null,
     copiedShareLink: false,
+    versesExpanded: null,
+    collapsedSections: new Set<string>(),
     expandedNoteIds: new Set<string>(),
     showAllNotesForNode: null,
     showAllEdgesKey: null,
@@ -2659,13 +2661,13 @@ export function mountGraphView(root: HTMLElement): void {
 
         const rightAtlas = el("div", "gp-filter-group");
         const legend = el("div", "gp-legend");
-        for (const [dotCls, lbl] of [
-          ["gp-dot-ot", "OT"],
-          ["gp-dot-nt", "NT"],
-          ["gp-dot-human", "Selected"],
+        for (const [swCls, lbl] of [
+          ["is-ot", "OT"],
+          ["is-nt", "NT"],
+          ["is-sel", "Selected"],
         ]) {
           const it = el("span", "gp-legend-item");
-          it.append(el("span", `gp-dot ${dotCls}`), document.createTextNode(lbl));
+          it.append(el("span", `gp-legend-swatch ${swCls}`), document.createTextNode(lbl));
           legend.append(it);
         }
         rightAtlas.append(legend);
@@ -3378,6 +3380,235 @@ export function mountGraphView(root: HTMLElement): void {
     }
   };
 
+  const makeTestamentBadge = (testament: string): HTMLSpanElement => {
+    const cls =
+      testament === "NT" ? "is-nt" : testament === "DC" ? "is-dc" : "is-ot";
+    return el("span", `gp-testament-badge ${cls}`, testament);
+  };
+
+  const makeChevronSpan = (): HTMLSpanElement => {
+    const wrap = el("span", "gp-fold-chevron");
+    wrap.setAttribute("aria-hidden", "true");
+    wrap.append(svgIcon("M4 6l4 4 4-4", 12));
+    return wrap;
+  };
+
+  const appendMetricCells = (
+    parent: HTMLElement,
+    items: readonly { readonly label: string; readonly value: number }[],
+  ) => {
+    const strip = el("div", "gp-metric-strip");
+    for (const item of items) {
+      const cell = el("div", "gp-metric-cell");
+      cell.append(
+        el("span", "gp-metric-val", item.value.toLocaleString()),
+        el("span", "gp-metric-lbl", item.label),
+      );
+      strip.append(cell);
+    }
+    parent.append(strip);
+  };
+
+  const appendCollapsibleTierHeader = (
+    sec: HTMLElement,
+    title: string,
+    sectionKey: string,
+  ): boolean => {
+    const isOpen = !state.collapsedSections.has(sectionKey);
+    const btnHead = el("button", `gp-tier-toggle${isOpen ? " is-open" : ""}`);
+    btnHead.type = "button";
+    btnHead.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    btnHead.append(el("h3", "gp-section-title", title), makeChevronSpan());
+    btnHead.onclick = () => {
+      if (state.collapsedSections.has(sectionKey)) state.collapsedSections.delete(sectionKey);
+      else state.collapsedSections.add(sectionKey);
+      renderInspectorAndFooter();
+    };
+    sec.append(btnHead);
+    return isOpen;
+  };
+
+  const appendCollapsibleScripture = (
+    parent: HTMLElement,
+    opts: {
+      readonly refLabel: string;
+      readonly verses: readonly { readonly label: string; readonly text: string }[];
+      readonly marks?: readonly MarkArtifact[];
+      readonly tags?: readonly string[];
+      readonly translation: Translation;
+      readonly defaultExpanded: boolean;
+      readonly loadingText?: string;
+    },
+  ) => {
+    const isExpanded = state.versesExpanded ?? opts.defaultExpanded;
+    const wrap = el("div", "gp-scripture-fold");
+    const card = el("div", `gp-fold-card${isExpanded ? " is-open" : ""}`);
+
+    const headBtn = el("button", "gp-fold-head");
+    headBtn.type = "button";
+    headBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+    headBtn.title = isExpanded ? "Collapse verse text" : "Expand verse text";
+
+    const topRow = el("div", "gp-fold-head-top");
+    const leftPart = el("span", "gp-fold-head-left");
+    leftPart.append(
+      el("span", "gp-fold-label", "Scripture"),
+      el("span", "gp-fold-ref", opts.refLabel),
+    );
+    const rightPart = el("span", "gp-fold-head-right");
+    const countPart = opts.verses.length > 0 ? `${opts.verses.length} vv · ${opts.translation}` : opts.translation;
+    rightPart.append(el("span", "gp-tr-tag", countPart), makeChevronSpan());
+    topRow.append(leftPart, rightPart);
+    headBtn.append(topRow);
+
+    if (!isExpanded) {
+      const teaserText =
+        opts.verses.length > 0
+          ? `${opts.verses[0].label} ${opts.verses.map((v) => v.text).join(" ")}`
+          : (opts.loadingText ?? `Loading ${opts.refLabel} (${opts.translation})…`);
+      headBtn.append(el("div", "gp-fold-teaser", teaserText));
+    }
+
+    headBtn.onclick = () => {
+      state.versesExpanded = !isExpanded;
+      renderInspectorAndFooter();
+    };
+    card.append(headBtn);
+
+    if (isExpanded) {
+      const body = el("div", "gp-fold-body");
+      const matchedMarkIds = new Set<string>();
+      const marks = opts.marks ?? [];
+      if (opts.verses.length > 0) {
+        const prose = el("div", "gp-scripture-prose");
+        for (const v of opts.verses) {
+          const p = el("p", "gp-scripture-verse");
+          p.append(el("span", "gp-vnum", v.label));
+          if (marks.length > 0) {
+            appendVerseWithMarks(p, v.text, marks, matchedMarkIds);
+          } else {
+            p.append(document.createTextNode(v.text));
+          }
+          prose.append(p);
+        }
+        body.append(prose);
+      } else {
+        body.append(
+          el("p", "gp-muted-note", opts.loadingText ?? `Loading ${opts.refLabel} (${opts.translation})…`),
+        );
+      }
+
+      const unmatchedMarks = marks.filter((m) => !matchedMarkIds.has(m.id));
+      if (unmatchedMarks.length > 0) {
+        const markStrip = el("div", "gp-unmatched-marks");
+        for (const m of unmatchedMarks) {
+          const span = el("span", `gp-mark-quote gp-mark-${m.style}`, m.quote ?? `${m.style} mark`);
+          span.title = formatActorDisplay(m.blame.by);
+          markStrip.append(span);
+        }
+        body.append(markStrip);
+      }
+
+      const tags = opts.tags ?? [];
+      if (tags.length > 0) {
+        const footMeta = el("div", "gp-scripture-meta");
+        const tagsWrap = el("span", "gp-inline-tags");
+        for (const t of tags.slice(0, 12)) tagsWrap.append(el("span", "gp-tag-text", t));
+        footMeta.append(tagsWrap);
+        body.append(footMeta);
+      }
+      card.append(body);
+    }
+
+    wrap.append(card);
+    parent.append(wrap);
+  };
+
+  const appendEditorialNoteItem = (
+    parent: HTMLElement,
+    opts: {
+      readonly id: string;
+      readonly text: string;
+      readonly refBadge?: string | null;
+      readonly authorLabel: string;
+      readonly aiPill?: { readonly text: string; readonly verified: boolean } | null;
+      readonly isAiBar?: boolean;
+      readonly onGraphRefClick?: (canonicalRef: string) => boolean;
+      readonly openLayerName?: string | null;
+    },
+  ) => {
+    const rawLines = opts.text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    const allBullets = rawLines.length > 0 && rawLines.every((l) => /^[-*•]\s+/.test(l));
+    let headingLine: string | null = null;
+    let bodyText = opts.text;
+
+    if (
+      !allBullets &&
+      rawLines.length >= 2 &&
+      rawLines[0].length <= 115 &&
+      !/[.!?]$/.test(rawLines[0]) &&
+      !/^[-*•]\s+/.test(rawLines[0])
+    ) {
+      headingLine = rawLines[0];
+      bodyText = rawLines.slice(1).join("\n");
+    }
+
+    const isLong = bodyText.length > 260 || rawLines.length > 4;
+    const isExpanded = !isLong || state.expandedNoteIds.has(opts.id);
+
+    const item = el(
+      "div",
+      `gp-sidenote${opts.isAiBar ? " is-ai" : ""}${isExpanded && isLong ? " is-expanded" : ""}`,
+    );
+
+    const headRow = el("div", "gp-sidenote-head");
+    if (opts.refBadge) {
+      headRow.append(el("span", "gp-sidenote-ref", opts.refBadge));
+    }
+    if (opts.aiPill) {
+      headRow.append(
+        el("span", opts.aiPill.verified ? "gp-ai-pill is-verified" : "gp-ai-pill", opts.aiPill.text),
+      );
+    } else if (opts.authorLabel) {
+      headRow.append(el("span", "gp-sidenote-author", opts.authorLabel));
+    }
+    if (headRow.childNodes.length > 0) {
+      item.append(headRow);
+    }
+
+    if (headingLine) {
+      const h = el("h4", "gp-note-title");
+      appendTextWithAtRefs(h, headingLine, opts.onGraphRefClick, opts.openLayerName);
+      item.append(h);
+    }
+
+    const bodyWrap = el("div", `gp-note-body${!isExpanded ? " is-clamped" : ""}`);
+    appendFormattedNote(bodyWrap, bodyText, opts.onGraphRefClick, opts.openLayerName);
+    item.append(bodyWrap);
+
+    if (isLong) {
+      const foot = el("div", "gp-sidenote-foot");
+      foot.append(
+        btn(
+          "gp-note-expand-btn",
+          isExpanded ? "Show less" : "Read more",
+          () => {
+            if (state.expandedNoteIds.has(opts.id)) state.expandedNoteIds.delete(opts.id);
+            else state.expandedNoteIds.add(opts.id);
+            renderInspectorAndFooter();
+          },
+        ),
+      );
+      item.append(foot);
+    }
+
+    parent.append(item);
+  };
+
   const renderXrefInspector = (
     node: XrefGraphNode | undefined,
     graph: XrefGraph,
@@ -3491,11 +3722,17 @@ export function mountGraphView(root: HTMLElement): void {
             ? formatSourceActorLabel(firstSourceActor, state.libraryCatalog)
             : node.provenance;
     const provEl = el("span", `gp-prov-inline is-${node.provenance}`);
-    provEl.append(el("span", `gp-dot gp-dot-${node.provenance}`), document.createTextNode(provLabel));
-    kicker.append(el("span", undefined, `${node.ref} · ${node.testament}`), provEl);
+    if (node.provenance !== "source") {
+      provEl.append(el("span", `gp-dot gp-dot-${node.provenance}`));
+    }
+    provEl.append(document.createTextNode(provLabel));
+    const kickerLeft = el("span", "gp-edge-left");
+    kickerLeft.append(el("span", undefined, node.ref), makeTestamentBadge(node.testament));
+    kicker.append(kickerLeft, provEl);
 
     const actions = el("div", "gp-quiet-actions");
-    const openLink = el("a", "gp-action-link", "Open in Reader ↗");
+    const openLink = el("a", "gp-action-link");
+    openLink.append(document.createTextNode("Open in Reader"), svgIcon("M5 11L11 5M6 5h5v5", 11));
     const baseHref = readerHrefForRef(node.ref);
     openLink.href = openLayerName ? `${baseHref}&openLayer=${encodeURIComponent(openLayerName)}` : baseHref;
     openLink.onclick = (e) => {
@@ -3512,7 +3749,6 @@ export function mountGraphView(root: HTMLElement): void {
 
     if (!graph.isAnnotatedFallback) {
       actions.append(
-        el("span", "gp-action-sep", "·"),
         btn(
           `gp-action-btn${state.hopScope === "1" ? " is-active" : ""}`,
           state.hopScope === "1" ? "Show scope" : "1-hop",
@@ -3522,7 +3758,6 @@ export function mountGraphView(root: HTMLElement): void {
             renderAll();
           },
         ),
-        el("span", "gp-action-sep", "·"),
         btn(
           `gp-action-btn${state.hopScope === "2" ? " is-active" : ""}`,
           state.hopScope === "2" ? "Show scope" : "2-hop",
@@ -3535,7 +3770,6 @@ export function mountGraphView(root: HTMLElement): void {
       );
       if (graph.truncated && graph.budgetAnchorNodeId !== node.nodeId) {
         actions.append(
-          el("span", "gp-action-sep", "·"),
           btn("gp-action-btn", "Center here", () => {
             state.budgetCenterNodeId = node.nodeId;
             renderAll();
@@ -3546,173 +3780,139 @@ export function mountGraphView(root: HTMLElement): void {
     head.append(kicker, el("h2", "gp-inspector-title", node.label), actions);
     inspector.append(head);
 
-    // Tier 2: Scripture hero (borderless book prose with live phrase highlights painted directly onto verses)
-    const scriptureSec = el("div", "gp-hero-scripture");
+    // Tier 2: Expand/collapsible Scripture disclosure with inline highlights
     const verses = lookupPassageVerses(node.ref, state.translation, 4);
-    const matchedMarkIds = new Set<string>();
-
-    if (verses.length > 0) {
-      const prose = el("div", "gp-scripture-prose");
-      for (const v of verses) {
-        const p = el("p", "gp-scripture-verse");
-        p.append(el("span", "gp-vnum", v.label));
-        appendVerseWithMarks(p, v.text, node.marks, matchedMarkIds);
-        prose.append(p);
-      }
-      scriptureSec.append(prose);
-    } else {
-      ensureScriptureBookLoaded(node.book);
-      scriptureSec.append(
-        el("p", "gp-muted-note", `Loading verse text for ${node.label} (${state.translation})…`),
-      );
-    }
-
-    const unmatchedMarks = node.marks.filter((m) => !matchedMarkIds.has(m.id));
-    if (unmatchedMarks.length > 0) {
-      const markStrip = el("div", "gp-unmatched-marks");
-      for (const m of unmatchedMarks) {
-        const span = el("span", `gp-mark-quote gp-mark-${m.style}`, m.quote ?? `${m.style} mark`);
-        span.title = formatActorDisplay(m.blame.by);
-        markStrip.append(span);
-      }
-      scriptureSec.append(markStrip);
-    }
-
+    if (verses.length === 0) ensureScriptureBookLoaded(node.book);
     const allTags = [...new Set([...node.marks.flatMap((m) => m.tags), ...node.notes.flatMap((n) => n.tags)])];
-    const footMeta = el("div", "gp-scripture-meta");
-    if (allTags.length > 0) {
-      const tagsWrap = el("span", "gp-inline-tags");
-      for (const t of allTags.slice(0, 12)) tagsWrap.append(el("span", "gp-tag-text", t));
-      footMeta.append(tagsWrap);
-    }
-    footMeta.append(el("span", "gp-tr-tag", state.translation));
-    scriptureSec.append(footMeta);
-    inspector.append(scriptureSec);
+    appendCollapsibleScripture(inspector, {
+      refLabel: node.label,
+      verses,
+      marks: node.marks,
+      tags: allTags,
+      translation: state.translation,
+      defaultExpanded: verses.length <= 2 && node.notes.length <= 2,
+      loadingText: `Loading verse text for ${node.label} (${state.translation})…`,
+    });
 
-    // Tier 3: Margin Notes (clean editorial sidenotes, bounded disclosure for dense commentaries)
+    // Tier 3: Margin Notes (clean separated editorial items with smooth line-clamping)
     if (node.notes.length > 0) {
       const sec = el("div", "gp-tier");
-      sec.append(
-        el(
-          "h3",
-          "gp-section-title",
-          node.notes.length > 1 ? `Margin Notes · ${node.notes.length}` : "Margin Notes",
-        ),
+      const open = appendCollapsibleTierHeader(
+        sec,
+        node.notes.length > 1 ? `Margin Notes · ${node.notes.length}` : "Margin Notes",
+        "xref:notes",
       );
-      const showAll = state.showAllNotesForNode === node.nodeId;
-      const visibleNotes = showAll ? node.notes : node.notes.slice(0, NOTES_INITIAL_VISIBLE);
+      if (open) {
+        const stack = el("div", "gp-notes-stack");
+        const showAll = state.showAllNotesForNode === node.nodeId;
+        const visibleNotes = showAll ? node.notes : node.notes.slice(0, 4);
 
-      for (const n of visibleNotes) {
-        const isAi = classifyBlame(n.blame) === "ai";
-        const isAiOrigin = n.blame.actorKind === "ai";
-        const item = el("div", `gp-sidenote${isAi ? " is-ai" : ""}`);
-        const isLong = n.text.length > NOTE_COLLAPSE_CHARS;
-        const isExpanded = state.expandedNoteIds.has(n.id);
-        const displayText =
-          isLong && !isExpanded ? `${n.text.slice(0, NOTE_COLLAPSE_CHARS).trimEnd()}…` : n.text;
-        appendFormattedNote(item, displayText, focusGraphRef, openLayerName);
-
-        const metaRow = el("div", "gp-sidenote-meta");
-        if (isAiOrigin) {
-          const pillCls = n.blame.verifiedBy ? "gp-ai-pill is-verified" : "gp-ai-pill";
-          const actorLabel = formatActorDisplay(n.blame.by);
-          const pillText = n.blame.verifiedBy
-            ? `${actorLabel} · verified by ${formatActorDisplay(n.blame.verifiedBy)}`
-            : `${actorLabel} · proposed`;
-          metaRow.append(el("span", pillCls, pillText));
-        } else if (n.blame.actorKind === "source") {
-          metaRow.textContent = formatSourceActorLabel(n.blame.actorId, state.libraryCatalog);
-        } else {
-          metaRow.textContent = formatActorDisplay(n.blame.by);
+        for (const n of visibleNotes) {
+          const isAi = classifyBlame(n.blame) === "ai";
+          const isAiOrigin = n.blame.actorKind === "ai";
+          const aiPill = isAiOrigin
+            ? {
+                text: n.blame.verifiedBy
+                  ? `${formatActorDisplay(n.blame.by)} · verified`
+                  : `${formatActorDisplay(n.blame.by)} · proposed`,
+                verified: Boolean(n.blame.verifiedBy),
+              }
+            : null;
+          const authorLabel =
+            n.blame.actorKind === "source"
+              ? formatSourceActorLabel(n.blame.actorId, state.libraryCatalog)
+              : formatActorDisplay(n.blame.by);
+          const redundantSource =
+            !aiPill &&
+            n.blame.actorKind === "source" &&
+            !state.overlayPersonal &&
+            authorLabel === data.label;
+          appendEditorialNoteItem(stack, {
+            id: n.id,
+            text: n.text,
+            refBadge: n.ref !== node.ref ? humanRefLabel(n.ref) : null,
+            authorLabel: redundantSource ? "" : authorLabel,
+            aiPill,
+            isAiBar: isAi,
+            onGraphRefClick: focusGraphRef,
+            openLayerName,
+          });
         }
+        sec.append(stack);
 
-        if (isLong) {
-          metaRow.append(
-            el("span", "gp-action-sep", " · "),
-            btn("gp-inline-toggle", isExpanded ? "Collapse" : "Read full note", () => {
-              if (isExpanded) state.expandedNoteIds.delete(n.id);
-              else state.expandedNoteIds.add(n.id);
-              renderInspectorAndFooter();
-            }),
-          );
-        }
-        item.append(metaRow);
-        sec.append(item);
-      }
-
-      if (!showAll && node.notes.length > NOTES_INITIAL_VISIBLE) {
-        sec.append(
-          btn(
-            "gp-spaces-more-btn",
-            `Show ${node.notes.length - NOTES_INITIAL_VISIBLE} more note${node.notes.length - NOTES_INITIAL_VISIBLE === 1 ? "" : "s"}`,
-            () => {
-              state.showAllNotesForNode = node.nodeId;
-              renderInspectorAndFooter();
-            },
-          ),
-        );
-      }
-      inspector.append(sec);
-    }
-
-    // Tier 4: Chains (quiet inline trail + 1-click Isolate chain)
-    if (node.chains.length > 0) {
-      const sec = el("div", "gp-tier");
-      sec.append(
-        el(
-          "h3",
-          "gp-section-title",
-          node.chains.length > 1 ? `Chains · ${node.chains.length}` : "Chains",
-        ),
-      );
-      for (const ch of node.chains.slice(0, 12)) {
-        const block = el("div", "gp-chain-block");
-        const headRow = el("div", "gp-chain-head");
-        const isIsolated = state.chainName === ch.name;
-        const chainActor =
-          ch.blame.actorKind === "source"
-            ? formatSourceActorLabel(ch.blame.actorId, state.libraryCatalog)
-            : formatActorDisplay(ch.blame.by);
-        const rightMeta = el("span", "gp-chain-head-right");
-        rightMeta.append(
-          el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${chainActor}` : chainActor),
-          btn(
-            `gp-inline-toggle${isIsolated ? " is-active" : ""}`,
-            isIsolated ? "Clear" : "Isolate",
-            () => {
-              state.chainName = isIsolated ? null : ch.name;
-              state.hopScope = "all";
-              renderAll();
-            },
-            isIsolated ? "Show all chains" : `Isolate "${ch.name}" on graph`,
-          ),
-        );
-        headRow.append(el("span", "gp-chain-name", ch.name), rightMeta);
-
-        const stops = el("div", "gp-chain-stops");
-        ch.refs.forEach((r, idx) => {
-          if (idx > 0) stops.append(el("span", "gp-link-meta", "→"));
-          stops.append(
+        if (!showAll && node.notes.length > 4) {
+          sec.append(
             btn(
-              `gp-ref-chip${r === node.ref ? " is-current" : ""}`,
-              humanRefLabel(r),
+              "gp-spaces-more-btn",
+              `Show all ${node.notes.length} notes`,
               () => {
-                focusGraphRef(r);
+                state.showAllNotesForNode = node.nodeId;
+                renderInspectorAndFooter();
               },
-              r,
             ),
           );
-        });
-        block.append(headRow, stops);
-        sec.append(block);
+        }
       }
       inspector.append(sec);
     }
 
-    // Tier 5: Connected Passages (all scope connections, so clicking any link walks smoothly across large libraries!)
+    // Tier 4: Chains (collapsible quiet inline trail + 1-click Isolate chain)
+    if (node.chains.length > 0) {
+      const sec = el("div", "gp-tier");
+      const open = appendCollapsibleTierHeader(
+        sec,
+        node.chains.length > 1 ? `Chains · ${node.chains.length}` : "Chains",
+        "xref:chains",
+      );
+      if (open) {
+        for (const ch of node.chains.slice(0, 12)) {
+          const block = el("div", "gp-chain-block");
+          const headRow = el("div", "gp-chain-head");
+          const isIsolated = state.chainName === ch.name;
+          const chainActor =
+            ch.blame.actorKind === "source"
+              ? formatSourceActorLabel(ch.blame.actorId, state.libraryCatalog)
+              : formatActorDisplay(ch.blame.by);
+          const rightMeta = el("span", "gp-chain-head-right");
+          rightMeta.append(
+            el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${chainActor}` : chainActor),
+            btn(
+              `gp-inline-toggle${isIsolated ? " is-active" : ""}`,
+              isIsolated ? "Clear" : "Isolate",
+              () => {
+                state.chainName = isIsolated ? null : ch.name;
+                state.hopScope = "all";
+                renderAll();
+              },
+              isIsolated ? "Show all chains" : `Isolate "${ch.name}" on graph`,
+            ),
+          );
+          headRow.append(el("span", "gp-chain-name", ch.name), rightMeta);
+
+          const stops = el("div", "gp-chain-stops");
+          ch.refs.forEach((r, idx) => {
+            if (idx > 0) stops.append(el("span", "gp-link-meta", "→"));
+            stops.append(
+              btn(
+                `gp-ref-chip${r === node.ref ? " is-current" : ""}`,
+                humanRefLabel(r),
+                () => {
+                  focusGraphRef(r);
+                },
+                r,
+              ),
+            );
+          });
+          block.append(headRow, stops);
+          sec.append(block);
+        }
+      }
+      inspector.append(sec);
+    }
+
+    // Tier 5: Connected Passages (collapsible index)
     const renderEdges = (title: string, edges: readonly XrefGraphEdge[], isOutgoing: boolean) => {
       if (edges.length === 0) return;
-      // Deduplicate parallel edges to the same passage in the list
       const unique: XrefGraphEdge[] = [];
       const seenKey = new Set<string>();
       for (const e of edges) {
@@ -3730,7 +3930,11 @@ export function mountGraphView(root: HTMLElement): void {
       }
 
       const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", `${title} · ${unique.length}`));
+      const open = appendCollapsibleTierHeader(sec, `${title} · ${unique.length}`, `xref:${title}`);
+      if (!open) {
+        inspector.append(sec);
+        return;
+      }
       const list = el("div", "gp-edge-index");
       const expandKey = `${node.nodeId}:${title}`;
       const showAll = state.showAllEdgesKey === expandKey;
@@ -3999,7 +4203,6 @@ export function mountGraphView(root: HTMLElement): void {
       const actions = el("div", "gp-quiet-actions");
       actions.append(
         btn("gp-action-btn", "Fit view", () => atlasController.fit()),
-        el("span", "gp-action-sep", "·"),
         btn(
           "gp-action-btn",
           state.atlasLayout === "ring" ? "Constellation" : "Bible Ring",
@@ -4012,21 +4215,12 @@ export function mountGraphView(root: HTMLElement): void {
       head.append(kicker, el("h2", "gp-inspector-title", data.label), actions);
       inspector.append(head);
 
-      const metricStrip = el("div", "gp-metric-strip");
-      const metrics: [string, number][] = [
-        ["books", atlas.stats.books],
-        ["chapters", atlas.stats.chapters],
-        ["passages", atlas.stats.passages],
-        ["links", atlas.stats.totalLinks],
-        ...(atlas.stats.notes > 0 ? [["notes", atlas.stats.notes] as [string, number]] : []),
-      ];
-      metrics.forEach(([lbl, val], idx) => {
-        if (idx > 0) metricStrip.append(el("span", "gp-action-sep", "·"));
-        const item = el("span", "gp-metric-item");
-        item.append(el("strong", undefined, val.toLocaleString()), document.createTextNode(` ${lbl}`));
-        metricStrip.append(item);
-      });
-      inspector.append(metricStrip);
+      appendMetricCells(inspector, [
+        { label: "Books", value: atlas.stats.books },
+        { label: "Chapters", value: atlas.stats.chapters },
+        { label: "Links", value: atlas.stats.totalLinks },
+        ...(atlas.stats.notes > 0 ? [{ label: "Notes", value: atlas.stats.notes }] : []),
+      ]);
 
       // Top Hotspots ranked list
       if (prepared.rankedIndices.length > 0) {
@@ -4037,46 +4231,49 @@ export function mountGraphView(root: HTMLElement): void {
             : prepared.granularity === "chapters"
               ? "Top Hotspot Chapters"
               : "Top Hotspot Passages";
-        sec.append(el("h3", "gp-section-title", scopeName));
-        const list = el("div", "gp-edge-index");
-        for (const idx of prepared.rankedIndices.slice(0, 14)) {
-          const nd = prepared.nodes[idx];
-          const row = el("button", "gp-edge-row");
-          row.type = "button";
-          const left = el("span", "gp-edge-left");
-          const dotCls = nd.testament === "NT" ? "gp-dot-nt" : nd.testament === "DC" ? "gp-dot-dc" : "gp-dot-ot";
-          left.append(el("span", `gp-dot ${dotCls}`), el("span", "gp-edge-ref", nd.label));
-          const right = el("span", "gp-edge-right");
-          const totalDeg = nd.inDeg + nd.outDeg;
-          const badgeParts: string[] = [];
-          if (totalDeg > 0) badgeParts.push(`${totalDeg} links`);
-          if (nd.notes > 0) badgeParts.push(`${nd.notes}n`);
-          right.append(el("span", "gp-atlas-weight", badgeParts.join(" · ") || `${nd.marks}m`));
-          row.append(left, right);
-          row.onclick = () => selectAtlasNode(nd.id, true);
-          list.append(row);
+        const open = appendCollapsibleTierHeader(sec, scopeName, "atlas:hotspots");
+        if (open) {
+          const list = el("div", "gp-edge-index");
+          for (const idx of prepared.rankedIndices.slice(0, 14)) {
+            const nd = prepared.nodes[idx];
+            const row = el("button", "gp-edge-row");
+            row.type = "button";
+            const left = el("span", "gp-edge-left");
+            left.append(makeTestamentBadge(nd.testament), el("span", "gp-edge-ref", nd.label));
+            const right = el("span", "gp-edge-right");
+            const totalDeg = nd.inDeg + nd.outDeg;
+            const badgeParts: string[] = [];
+            if (totalDeg > 0) badgeParts.push(`${totalDeg} links`);
+            if (nd.notes > 0) badgeParts.push(`${nd.notes}n`);
+            right.append(el("span", "gp-atlas-weight", badgeParts.join(" · ") || `${nd.marks}m`));
+            row.append(left, right);
+            row.onclick = () => selectAtlasNode(nd.id, true);
+            list.append(row);
+          }
+          sec.append(list);
         }
-        sec.append(list);
         inspector.append(sec);
       }
 
       // Doctrinal chains (e.g. Westminster Confession, Heidelberg Catechism)
       if (atlas.chains.length > 0) {
         const sec = el("div", "gp-tier");
-        sec.append(el("h3", "gp-section-title", `Chains · ${atlas.chains.length}`));
-        const list = el("div", "gp-edge-index");
-        for (const ch of atlas.chains.slice(0, 12)) {
-          const row = el("button", "gp-edge-row");
-          row.type = "button";
-          const left = el("span", "gp-edge-left");
-          left.append(el("span", "gp-edge-ref", ch.name));
-          const right = el("span", "gp-edge-right");
-          right.append(el("span", "gp-atlas-weight", `${ch.count} stops`));
-          row.append(left, right);
-          row.onclick = () => switchToDiagramFromAtlas({ chainName: ch.name });
-          list.append(row);
+        const open = appendCollapsibleTierHeader(sec, `Chains · ${atlas.chains.length}`, "atlas:chains");
+        if (open) {
+          const list = el("div", "gp-edge-index");
+          for (const ch of atlas.chains.slice(0, 12)) {
+            const row = el("button", "gp-edge-row");
+            row.type = "button";
+            const left = el("span", "gp-edge-left");
+            left.append(el("span", "gp-edge-ref", ch.name));
+            const right = el("span", "gp-edge-right");
+            right.append(el("span", "gp-atlas-weight", `${ch.count} stops`));
+            row.append(left, right);
+            row.onclick = () => switchToDiagramFromAtlas({ chainName: ch.name });
+            list.append(row);
+          }
+          sec.append(list);
         }
-        sec.append(list);
         inspector.append(sec);
       }
       return;
@@ -4085,15 +4282,14 @@ export function mountGraphView(root: HTMLElement): void {
     // Selected Atlas node inspector
     const head = el("div", "gp-inspector-head");
     const kicker = el("div", "gp-inspector-kicker");
-    const dotCls =
-      selected.testament === "NT" ? "gp-dot-nt" : selected.testament === "DC" ? "gp-dot-dc" : "gp-dot-ot";
-    const provSpan = el("span", "gp-prov-inline");
-    provSpan.append(el("span", `gp-dot ${dotCls}`), document.createTextNode(data.label));
-    kicker.append(el("span", undefined, `${selected.id} · ${selected.testament}`), provSpan);
+    const kickerLeft = el("span", "gp-edge-left");
+    kickerLeft.append(el("span", undefined, selected.id), makeTestamentBadge(selected.testament));
+    kicker.append(kickerLeft, el("span", "gp-prov-inline", data.label));
 
     const targetRefForReader = selected.topChild ?? (selected.id.includes(".") ? selected.id : `${selected.book}.1`);
     const actions = el("div", "gp-quiet-actions");
-    const openLink = el("a", "gp-action-link", "Open in Reader ↗");
+    const openLink = el("a", "gp-action-link");
+    openLink.append(document.createTextNode("Open in Reader"), svgIcon("M5 11L11 5M6 5h5v5", 11));
     const baseHref = readerHrefForRef(targetRefForReader);
     openLink.href = openLayerName ? `${baseHref}&openLayer=${encodeURIComponent(openLayerName)}` : baseHref;
     openLink.onclick = (e) => {
@@ -4108,15 +4304,13 @@ export function mountGraphView(root: HTMLElement): void {
     };
     actions.append(
       openLink,
-      el("span", "gp-action-sep", "·"),
-      btn("gp-action-btn", "Open Diagram →", () => {
+      btn("gp-action-btn", "Open Diagram", () => {
         switchToDiagramFromAtlas({
           bookCode: selected.book,
           chapterRef: selected.chapterRef,
           ref: selected.topChild ?? (selected.id.includes(".") ? selected.id : null),
         });
       }),
-      el("span", "gp-action-sep", "·"),
       btn("gp-action-btn", "Overview", () => {
         state.atlasSelectedId = null;
         atlasController.setSelectedId(null);
@@ -4126,57 +4320,34 @@ export function mountGraphView(root: HTMLElement): void {
     head.append(kicker, el("h2", "gp-inspector-title", selected.label), actions);
     inspector.append(head);
 
-    const metricStrip = el("div", "gp-metric-strip");
-    const nodeMetrics: [string, number][] = [
-      ["incoming", selected.inDeg],
-      ["outgoing", selected.outDeg],
-      ...(selected.notes > 0 ? [["notes", selected.notes] as [string, number]] : []),
-      ...(selected.marks > 0 ? [["marks", selected.marks] as [string, number]] : []),
-    ];
-    nodeMetrics.forEach(([lbl, val], idx) => {
-      if (idx > 0) metricStrip.append(el("span", "gp-action-sep", "·"));
-      const item = el("span", "gp-metric-item");
-      item.append(el("strong", undefined, val.toLocaleString()), document.createTextNode(` ${lbl}`));
-      metricStrip.append(item);
-    });
-    inspector.append(metricStrip);
+    appendMetricCells(inspector, [
+      { label: "Incoming", value: selected.inDeg },
+      { label: "Outgoing", value: selected.outDeg },
+      ...(selected.notes > 0 ? [{ label: "Notes", value: selected.notes }] : []),
+      ...(selected.marks > 0 ? [{ label: "Marks", value: selected.marks }] : []),
+    ]);
 
-    // Scripture preview (uses top hotspot verse when viewing a book/chapter)
+    // Expand/collapsible Scripture disclosure (defaults collapsed in Atlas so Notes & Connections breathe)
     const scriptureRef =
       prepared.granularity === "passages"
         ? selected.id
         : (selected.topChild ?? (selected.chapterRef ? `${selected.chapterRef}.1` : `${selected.book}.1.1`));
-    const verses = lookupPassageVerses(scriptureRef, state.translation, 3);
-    const scriptureSec = el("div", "gp-hero-scripture");
-    if (verses.length > 0) {
-      const prose = el("div", "gp-scripture-prose");
-      for (const v of verses) {
-        const p = el("p", "gp-scripture-verse");
-        p.append(el("span", "gp-vnum", v.label), document.createTextNode(v.text));
-        prose.append(p);
-      }
-      scriptureSec.append(prose);
-      const footMeta = el("div", "gp-scripture-meta");
-      if (scriptureRef !== selected.id) {
-        footMeta.append(el("span", "gp-tag-text", `Top hotspot: ${humanRefLabel(scriptureRef)}`));
-      }
-      footMeta.append(el("span", "gp-tr-tag", state.translation));
-      scriptureSec.append(footMeta);
-      inspector.append(scriptureSec);
-    } else {
-      ensureScriptureBookLoaded(selected.book);
-    }
+    const verses = lookupPassageVerses(scriptureRef, state.translation, 4);
+    if (verses.length === 0) ensureScriptureBookLoaded(selected.book);
+    appendCollapsibleScripture(inspector, {
+      refLabel: humanRefLabel(scriptureRef),
+      verses,
+      translation: state.translation,
+      defaultExpanded: false,
+      loadingText: `Loading ${humanRefLabel(scriptureRef)} (${state.translation})…`,
+    });
 
-    // Live Margin Notes (from loaded .leaf or lazy-fetched single book shard!)
+    // Live Margin Notes (collapsible tier + clearly separated clamped note items!)
     if (selected.notes > 0) {
       const notesSrc = ensureAtlasNotesSource(data, selected.book);
       const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", `Margin Notes · ${selected.notes.toLocaleString()}`));
-      if (notesSrc === null) {
-        sec.append(
-          el("p", "gp-muted-note", `Loading ${bookDisplayName(selected.book)} notes…`),
-        );
-      } else {
+      let matchingNotes: Extract<ParsedDocument["artifacts"][number], { kind: "note" }>[] | null = null;
+      if (notesSrc !== null) {
         const scopeKind =
           prepared.granularity === "books" && selected.chapterRef
             ? "chapter"
@@ -4190,76 +4361,76 @@ export function mountGraphView(root: HTMLElement): void {
             : notesSrc;
         const parsedSlice = parseDocument(sliced);
         const targetPrefix = prepared.granularity === "passages" ? selected.id : scopeRef;
-        const matchingNotes = parsedSlice.artifacts.filter(
+        matchingNotes = parsedSlice.artifacts.filter(
           (a): a is Extract<ParsedDocument["artifacts"][number], { kind: "note" }> =>
             a.kind === "note" &&
             (a.ref === targetPrefix ||
               a.ref.startsWith(`${targetPrefix}.`) ||
               (prepared.granularity === "passages" && a.ref.startsWith(`${selected.chapterRef}.`))),
         );
-        const showAll = state.showAllNotesForNode === selected.id;
-        const visibleNotes = showAll ? matchingNotes : matchingNotes.slice(0, 4);
-        if (visibleNotes.length === 0) {
+      }
+      const headerCount = matchingNotes && matchingNotes.length > 0 ? matchingNotes.length : selected.notes;
+      const open = appendCollapsibleTierHeader(
+        sec,
+        `Margin Notes · ${headerCount.toLocaleString()}`,
+        "atlas:notes",
+      );
+      if (open) {
+        if (notesSrc === null || matchingNotes === null) {
           sec.append(
-            el("p", "gp-muted-note", `Open Diagram to browse all notes in ${selected.label}.`),
+            el("p", "gp-muted-note", `Loading ${bookDisplayName(selected.book)} notes…`),
           );
         } else {
-          for (const n of visibleNotes) {
-            const item = el("div", "gp-sidenote");
-            const isLong = n.text.length > 520;
-            const isExpanded = state.expandedNoteIds.has(n.id);
-            const displayText = isLong && !isExpanded ? `${n.text.slice(0, 520).trimEnd()}…` : n.text;
-            appendFormattedNote(
-              item,
-              displayText,
-              (refStr) => {
-                const parsed = parseRef(refStr);
-                if (!parsed) return false;
-                const candIds = [
-                  parsed.canonical,
-                  parsed.chapter !== null ? `${parsed.book}.${parsed.chapter}` : parsed.book,
-                  parsed.book,
-                ];
-                for (const cid of candIds) {
-                  if (prepared.nodeById.has(cid)) {
-                    selectAtlasNode(cid, true);
-                    return true;
-                  }
-                }
-                return false;
-              },
-              openLayerName,
+          const showAll = state.showAllNotesForNode === selected.id;
+          const visibleNotes = showAll ? matchingNotes : matchingNotes.slice(0, 3);
+          if (visibleNotes.length === 0) {
+            sec.append(
+              el("p", "gp-muted-note", `Open Diagram to browse all notes in ${selected.label}.`),
             );
-            const metaRow = el("div", "gp-sidenote-meta");
-            metaRow.textContent =
-              n.ref !== selected.id ? `${humanRefLabel(n.ref)} · ${data.label}` : data.label;
-            if (isLong) {
-              metaRow.append(
-                el("span", "gp-action-sep", " · "),
-                btn("gp-inline-toggle", isExpanded ? "Collapse" : "Read full note", () => {
-                  if (isExpanded) state.expandedNoteIds.delete(n.id);
-                  else state.expandedNoteIds.add(n.id);
+          } else {
+            const stack = el("div", "gp-notes-stack");
+            for (const n of visibleNotes) {
+              const refBadge = n.ref !== selected.id ? humanRefLabel(n.ref) : null;
+              appendEditorialNoteItem(stack, {
+                id: n.id,
+                text: n.text,
+                refBadge,
+                authorLabel: refBadge ? "" : data.label,
+                onGraphRefClick: (refStr) => {
+                  const parsed = parseRef(refStr);
+                  if (!parsed) return false;
+                  const candIds = [
+                    parsed.canonical,
+                    parsed.chapter !== null ? `${parsed.book}.${parsed.chapter}` : parsed.book,
+                    parsed.book,
+                  ];
+                  for (const cid of candIds) {
+                    if (prepared.nodeById.has(cid)) {
+                      selectAtlasNode(cid, true);
+                      return true;
+                    }
+                  }
+                  return false;
+                },
+                openLayerName,
+              });
+            }
+            sec.append(stack);
+            if (!showAll && matchingNotes.length > 3) {
+              sec.append(
+                btn("gp-spaces-more-btn", `Show all ${matchingNotes.length} notes`, () => {
+                  state.showAllNotesForNode = selected.id;
                   renderInspectorAndFooter();
                 }),
               );
             }
-            item.append(metaRow);
-            sec.append(item);
-          }
-          if (!showAll && matchingNotes.length > 4) {
-            sec.append(
-              btn("gp-spaces-more-btn", `Show all ${matchingNotes.length} notes in chapter`, () => {
-                state.showAllNotesForNode = selected.id;
-                renderInspectorAndFooter();
-              }),
-            );
           }
         }
       }
       inspector.append(sec);
     }
 
-    // Connected Passages / Chapters / Books sorted by link weight
+    // Connected Passages / Chapters / Books sorted by link weight (collapsible tiers)
     const renderAtlasEdges = (
       title: string,
       items: readonly { readonly other: AtlasRenderNode; readonly weight: number }[],
@@ -4267,7 +4438,11 @@ export function mountGraphView(root: HTMLElement): void {
     ) => {
       if (items.length === 0) return;
       const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", `${title} · ${items.length}`));
+      const open = appendCollapsibleTierHeader(sec, `${title} · ${items.length}`, `atlas:${title}`);
+      if (!open) {
+        inspector.append(sec);
+        return;
+      }
       const list = el("div", "gp-edge-index");
       const expandKey = `atlas:${selected.id}:${title}`;
       const showAll = state.showAllEdgesKey === expandKey;
@@ -4281,13 +4456,7 @@ export function mountGraphView(root: HTMLElement): void {
         if (item.weight > 1) {
           right.append(el("span", "gp-atlas-weight", `×${item.weight}`));
         }
-        const oDot =
-          item.other.testament === "NT"
-            ? "gp-dot-nt"
-            : item.other.testament === "DC"
-              ? "gp-dot-dc"
-              : "gp-dot-ot";
-        right.append(el("span", `gp-dot ${oDot}`));
+        right.append(makeTestamentBadge(item.other.testament));
         row.append(left, right);
         row.onclick = () => selectAtlasNode(item.other.id, true);
         list.append(row);
