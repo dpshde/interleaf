@@ -1801,3 +1801,59 @@ fn importer_ccel_thml_xml_calvin_catena_and_luther() {
     assert!(glued.source.contains("[by source:jerome]") && glued.source.contains("[by source:ambrose]"));
     assert_clean_idempotent_leaf(&glued.source, "catena-glued-split");
 }
+
+#[test]
+fn plain_text_shorthand_xrefs_and_prose_safety() {
+    let raw = "\
+Romans 8:1
+Forensic acquittal: no condemnation in Christ Jesus.
+cf. John 3:18, Romans 5:1.
+See also John 3:16, 36
+Compare Galatians 3:13
+-> Ephesians 2:8
+<-> Romans 5:16
+
+1 Samuel 14:6
+Nothing can hinder the Lord from saving by many or by few.
+cf 1 Samuel 17:47
+See how Paul echoes this theme in Romans 8:31.
+Compare Saul and Jonathan.
+See Ruth
+";
+    let res = import_to_leaf(
+        raw,
+        &ImportOptions {
+            format: Some("auto".into()),
+            filename: Some("study-notes.txt".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.format, "markdown");
+    assert_eq!(res.imported_notes, 3, "source:\n{}", res.source);
+    assert_eq!(res.imported_xrefs, 8, "source:\n{}", res.source);
+    assert!(res.source.contains("JHN.3.18"), "source:\n{}", res.source);
+    assert!(res.source.contains("ROM.5.1"), "source:\n{}", res.source);
+    assert!(res.source.contains("JHN.3.16"), "source:\n{}", res.source);
+    assert!(res.source.contains("JHN.3.36"), "source:\n{}", res.source);
+    assert!(res.source.contains("GAL.3.13"), "source:\n{}", res.source);
+    assert!(res.source.contains("EPH.2.8"), "source:\n{}", res.source);
+    assert!(res.source.contains("xref <-> ROM.5.16"), "source:\n{}", res.source);
+    assert!(res.source.contains("1SA.17.47"), "source:\n{}", res.source);
+    assert!(
+        res.source.contains("See how Paul echoes this theme in Romans 8:31."),
+        "Prose starting with See must stay verbatim:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("Compare Saul and Jonathan."),
+        "Prose starting with Compare must stay verbatim:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("See Ruth"),
+        "Bare book name without chapter must stay verbatim:\n{}",
+        res.source
+    );
+    assert_clean_idempotent_leaf(&res.source, "plain-text-shorthand-xrefs");
+}

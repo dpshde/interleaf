@@ -2344,6 +2344,96 @@ fn parse_md_highlight_spec(
     (style, tr, tags, by, verified_by, verified_date, date)
 }
 
+fn try_parse_plain_xref_line(trimmed: &str) -> Option<(bool, Vec<String>)> {
+    let mut s = trimmed.trim();
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = rest.trim();
+    }
+    if s.is_empty() {
+        return None;
+    }
+
+    let mut bidir = false;
+    let rest = if let Some(r) = s.strip_prefix("<->").or_else(|| s.strip_prefix("↔")) {
+        bidir = true;
+        r.trim()
+    } else if let Some(r) = s.strip_prefix("->").or_else(|| s.strip_prefix("→")) {
+        r.trim()
+    } else {
+        let low = s.to_ascii_lowercase();
+        let mut matched: Option<&str> = None;
+        for cue in ["see also", "compare", "comp.", "xref", "cf.", "cf", "see"] {
+            if low.starts_with(cue) {
+                let after = &s[cue.len()..];
+                if after.is_empty() {
+                    return None;
+                }
+                let next_ch = after.chars().next().unwrap();
+                let valid_sep = if cue.ends_with('.') {
+                    next_ch.is_whitespace() || next_ch == ':'
+                } else {
+                    next_ch.is_whitespace() || next_ch == ':' || next_ch == '-' || next_ch == '<' || next_ch == '→' || next_ch == '↔'
+                };
+                if valid_sep {
+                    let mut r = after.trim_start();
+                    if let Some(stripped) = r.strip_prefix(':') {
+                        r = stripped.trim_start();
+                    }
+                    if let Some(stripped) = r.strip_prefix("<->").or_else(|| r.strip_prefix("↔")) {
+                        bidir = true;
+                        r = stripped.trim_start();
+                    } else if let Some(stripped) = r.strip_prefix("->").or_else(|| r.strip_prefix("→")) {
+                        r = stripped.trim_start();
+                    }
+                    matched = Some(r.trim());
+                    break;
+                }
+            }
+        }
+        matched?
+    };
+
+    if rest.is_empty() {
+        return None;
+    }
+
+    let mut targets = Vec::new();
+    let mut last_book_chap: Option<(String, u16)> = None;
+    for raw_seg in rest.trim_end_matches(';').split(|c| c == ',' || c == ';') {
+        let clean = strip_md_link_or_wikilink(raw_seg)
+            .trim()
+            .trim_end_matches('.')
+            .trim();
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some((to_ref, _)) = normalize_external_ref(clean) {
+            let parsed = parse_ref(&to_ref)?;
+            let chap = parsed.chapter?;
+            last_book_chap = Some((parsed.book, chap));
+            targets.push(to_ref);
+        } else if let Some((ref bk, chap)) = last_book_chap {
+            if clean.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '–')
+                && clean.chars().any(|c| c.is_ascii_digit())
+            {
+                let qualified = format!("{bk}.{chap}.{}", clean.replace('–', "-"));
+                let parsed = parse_ref(&qualified)?;
+                targets.push(parsed.canonical);
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+
+    if targets.is_empty() {
+        None
+    } else {
+        Some((bidir, targets))
+    }
+}
+
 fn push_md_xref_group(
     raw: &str,
     active_ref: &str,
@@ -3252,6 +3342,36 @@ fn import_markdown_or_text(
                 }
                 continue;
             }
+        }
+
+        // Plain-text shorthand cross-references (`cf. John 3:18`, `see John 3:18`, `compare 1 Sam 17:47`, `-> ROM.5.1`)
+        if let Some((bidir, targets)) = try_parse_plain_xref_line(trimmed) {
+            flush_note_with(
+                &current_ref,
+                &current_tr,
+                &current_date,
+                &mut current_style,
+                &current_tags,
+                &mut note_buf,
+                Vec::new(),
+                None,
+                None,
+                None,
+                &mut entries,
+            );
+            last_mark_idx = None;
+            for to_ref in targets {
+                entries.push(RawEntry {
+                    ref_str: active_ref.clone(),
+                    kind: "xref",
+                    to: Some(to_ref),
+                    bidirectional: bidir,
+                    rel: Some("see".to_string()),
+                    date: current_date.clone(),
+                    ..Default::default()
+                });
+            }
+            continue;
         }
 
         // Blockquotes (`> "quote"` and attribution `> — *Highlight: blue · BSB · ...*`)

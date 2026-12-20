@@ -258,11 +258,11 @@ export const IMPORT_SAMPLES: readonly ImportSample[] = [
     format: "markdown",
     content: `Romans 8:1
 Forensic acquittal: no condemnation in Christ Jesus.
-See: John 3:18
+cf. John 3:18
 
 1 Samuel 14:6
 Nothing can hinder the Lord from saving by many or by few.
-See: 1 Samuel 17:47
+See 1 Samuel 17:47
 
 Psalm 23:1-3
 The LORD is my shepherd — memorized with the kids.`,
