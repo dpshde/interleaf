@@ -488,7 +488,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const exportTabEls = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-export-mode]"));
   const portCache = new Map<
     string,
-    { ok: true; filename: string; isHtml: boolean; output: string; format: string; marks: number; notes: number } | { ok: false; message: string }
+    { ok: true; filename: string; isHtml: boolean; output: string; format: string; marks: number; notes: number; xrefs: number } | { ok: false; message: string }
   >();
 
   function setStatus(msg: string): void {
@@ -1605,13 +1605,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           isHtml: !isMd,
           output: isMd
             ? exportToMarkdown(converted.source)
-            : converted.source
-                .split("\n")
-                .map((l) => renderHighlightedLine(l))
+            : tokenizeScript(converted.source)
+                .map((toks) => renderHighlightedTokens(toks))
                 .join("\n"),
           format: converted.format,
           marks: converted.importedMarks,
           notes: converted.importedNotes,
+          xrefs: converted.importedXrefs,
         };
       } catch (err) {
         cached = {
@@ -1635,8 +1635,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in to import</button>`;
       const marksLbl = `${cached.marks} ${cached.marks === 1 ? "highlight" : "highlights"}`;
       const notesLbl = `${cached.notes} ${cached.notes === 1 ? "note" : "notes"}`;
+      const xrefsPart = cached.xrefs > 0 ? ` · ${cached.xrefs} ${cached.xrefs === 1 ? "xref" : "xrefs"}` : "";
       portStatsEl.innerHTML = `
-        <span>${escapeHtml(cached.format)} · ${marksLbl} · ${notesLbl}</span>
+        <span>${escapeHtml(cached.format)} · ${marksLbl} · ${notesLbl}${xrefsPart}</span>
         ${importCta}
       `;
     } else {

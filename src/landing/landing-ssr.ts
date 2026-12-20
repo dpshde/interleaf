@@ -278,14 +278,17 @@ export async function renderLandingSsrHtml(): Promise<string> {
     filename: sample.filename,
     by: "human:dylan",
   });
-  const portOutputHtml = converted.source
-    .split("\n")
-    .map((l) => renderHighlightedLine(l))
+  const portOutputHtml = tokenizeScript(converted.source)
+    .map((toks) => renderHighlightedTokens(toks))
     .join("\n");
   const marksLbl = `${converted.importedMarks} ${converted.importedMarks === 1 ? "highlight" : "highlights"}`;
   const notesLbl = `${converted.importedNotes} ${converted.importedNotes === 1 ? "note" : "notes"}`;
+  const xrefsPart =
+    converted.importedXrefs > 0
+      ? ` · ${converted.importedXrefs} ${converted.importedXrefs === 1 ? "xref" : "xrefs"}`
+      : "";
   const portStatsHtml = `
-        <span>${escapeHtml(converted.format)} · ${marksLbl} · ${notesLbl}</span>
+        <span>${escapeHtml(converted.format)} · ${marksLbl} · ${notesLbl}${xrefsPart}</span>
         <button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in to import</button>
       `;
 
