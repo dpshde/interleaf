@@ -84,6 +84,7 @@ import {
 import { renderSpacesQuickPicker, renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
+import { renderTriageModal, triageHandlers } from "./app/triage-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
 import "./engrave/engraver.css";
 
@@ -143,6 +144,7 @@ const allHandlers: AppHandlerMap = {
   ...scriptDrawerHandlers,
   ...syncHandlers,
   ...engraverHandlers,
+  ...triageHandlers,
 };
 
 export const App = AppDef.make({
@@ -255,6 +257,11 @@ export const App = AppDef.make({
       engraveStats: "",
       engraveError: null,
       engraveNotice: null,
+      triageSkippedKeys: [],
+      triageUndoStack: [],
+      triageVerifiedCount: 0,
+      triageDismissedCount: 0,
+      triageNotice: null,
       visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
       pillHidden: false,
@@ -466,6 +473,8 @@ export const App = AppDef.make({
           return Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" });
         case "mark_read":
           return Msg.MarkReadToday({ ref: model.currentChapter });
+        case "triage":
+          return model.openPanel === "triage" ? Msg.CloseTriage() : Msg.OpenTriage();
       }
     };
 
@@ -542,16 +551,33 @@ export const App = AppDef.make({
                         ? Msg.CloseShareModal()
                         : model.xrefPreview !== null
                           ? Msg.CloseXrefPreview()
-                            : model.viewMode === "raw" && model.editorCursors.length > 1
-                              ? Msg.ClearMultiCursors({})
-                              : model.viewMode === "raw" && model.findOpen
-                                ? Msg.CloseScriptFind()
+                          : model.viewMode === "raw" && model.editorCursors.length > 1
+                            ? Msg.ClearMultiCursors({})
+                            : model.viewMode === "raw" && model.findOpen
+                              ? Msg.CloseScriptFind()
+                              : model.openPanel === "triage"
+                                ? Msg.CloseTriage()
                                 : model.openPanel !== "none"
                                   ? Msg.ClosePanels()
                                   : model.viewMode === "raw"
                                     ? Msg.RawEscape({})
                                     : Msg.ClearSelection(),
                 },
+                ...(model.openPanel === "triage"
+                  ? [
+                      { key: "v", whileTyping: false, whileModal: true, message: Msg.TriageVerifyCurrent() },
+                      { key: "Enter", whileTyping: false, whileModal: true, message: Msg.TriageVerifyCurrent() },
+                      { key: "d", whileTyping: false, whileModal: true, message: Msg.TriageDismissCurrent() },
+                      { key: "Backspace", whileTyping: false, whileModal: true, message: Msg.TriageDismissCurrent() },
+                      { key: "s", whileTyping: false, whileModal: true, message: Msg.TriageSkipCurrent() },
+                      { key: "ArrowRight", whileTyping: false, whileModal: true, message: Msg.TriageSkipCurrent() },
+                      { key: "j", whileTyping: false, whileModal: true, message: Msg.TriageSkipCurrent() },
+                      { key: "ArrowLeft", whileTyping: false, whileModal: true, message: Msg.TriagePrevSkipped() },
+                      { key: "k", whileTyping: false, whileModal: true, message: Msg.TriagePrevSkipped() },
+                      { key: "o", whileTyping: false, whileModal: true, message: Msg.TriageOpenPassage() },
+                      { key: "z", whileTyping: false, whileModal: true, message: Msg.TriageUndo() },
+                    ]
+                  : []),
                 ...(model.openPanel === "omni"
                   ? [
                       {
@@ -620,7 +646,8 @@ export const App = AppDef.make({
                   model.viewMode === "raw" &&
                   !model.shareModalOpen &&
                   !model.engraveOpen &&
-                  model.openPanel !== "omni"
+                  model.openPanel !== "omni" &&
+                  model.openPanel !== "triage"
                 ) {
                   const mod = ev.meta !== ev.ctrl;
                   const low = ev.key.toLowerCase();
@@ -705,7 +732,8 @@ export const App = AppDef.make({
       ...(!model.shareModalOpen &&
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
-      model.openPanel !== "shortcuts"
+      model.openPanel !== "shortcuts" &&
+      model.openPanel !== "triage"
         ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
         : []),
       ...(model.openPanel === "none" &&
@@ -2168,6 +2196,11 @@ export const App = AppDef.make({
       // INLINE TYPOGRAPHIC WASHI NOTE ENGRAVER STUDIO
       // =====================================================================
       renderEngraverModal(h, model, ws),
+
+      // =====================================================================
+      // PROPOSAL TRIAGE DESK
+      // =====================================================================
+      renderTriageModal(h, model, ws),
     );
   },
 });

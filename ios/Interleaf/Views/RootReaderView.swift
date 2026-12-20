@@ -376,6 +376,15 @@ struct RootReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 store.openEngraver(chapter: "GEN.1")
             }
+        case "triage-paper":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openProposalTriage()
+            }
+        case "triage-ink":
+            store.theme = .ink
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openProposalTriage()
+            }
         default:
             break
         }
@@ -393,6 +402,7 @@ struct RootReaderView: View {
         case .omnibox: return .omnibox
         case .docs: return .docs
         case .spaces: return .spaces
+        case .triage: return .triage
         }
     }
 
@@ -425,7 +435,7 @@ struct RootReaderView: View {
                 detents: [.medium, .large],
                 selected: FastDetent.fromSwiftUI(spacesDetent, fallback: .medium)
             )
-        case .controls, .omnibox, .docs, .engraver:
+        case .controls, .omnibox, .docs, .triage, .engraver:
             return FastSheetDetentSpec(detents: [.large], selected: .large)
         }
     }
@@ -459,6 +469,8 @@ struct RootReaderView: View {
             )
         case .engraver(let req):
             EngraverSheetView(store: store, request: req)
+        case .triage:
+            ProposalTriageSheetView(store: store)
         }
     }
 
@@ -478,7 +490,7 @@ struct RootReaderView: View {
             passageDetent = swiftDetent
         case .spaces:
             spacesDetent = swiftDetent
-        case .controls, .omnibox, .docs, .engraver:
+        case .controls, .omnibox, .docs, .triage, .engraver:
             break
         }
     }
@@ -508,6 +520,9 @@ struct RootReaderView: View {
             spacesDetent = .medium
         case .engraver:
             if store.engraveRequest != nil { store.engraveRequest = nil }
+        case .triage:
+            store.closeProposalTriage()
+            store.flushPendingTriageJump()
         }
         handleSheetDismissed()
     }
@@ -649,6 +664,9 @@ struct RootReaderView: View {
         case .display, .controls, .docs, .spaces:
             store.openPanel = .none
             return true
+        case .triage:
+            store.closeProposalTriage()
+            return true
         case .none:
             break
         }
@@ -711,6 +729,7 @@ enum RootSheetKind: Equatable {
     case omnibox
     case docs
     case spaces
+    case triage
     case engraver(EngraveRequest)
 }
 
@@ -765,6 +784,8 @@ enum FastSheetLayoutSpec {
             return .desktopFormSheet(CGSize(width: 620, height: 660))
         case .docs:
             return .desktopFormSheet(CGSize(width: 640, height: 680))
+        case .triage:
+            return .desktopFormSheet(CGSize(width: 600, height: 640))
         case .engraver:
             return .desktopFormSheet(CGSize(width: 660, height: 700))
         }

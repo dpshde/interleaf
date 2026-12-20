@@ -34,6 +34,7 @@
 		E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */; };
 		BEE9B35D95781580585E61EE /* DocsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19D5E05BDB746255B367557 /* DocsSheetView.swift */; };
 		FD976FEFBA2E3F5B4836FCF6 /* SpacesSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 920B2AD526C1ECECBFAFB481 /* SpacesSheetView.swift */; };
+		415CEAAFA268580BA17C315B /* ProposalTriageSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13FE2F8EB5FBA08A794F866A /* ProposalTriageSheetView.swift */; };
 		1639209ED76F61B5826EE3C8 /* RootReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */; };
 		D6F8D35A667A8D459D83E6BE /* InterleafTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */; };
 		1003C56686D9D2122DCCEF8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F5634211760CD9CE38512DF /* Assets.xcassets */; };
@@ -89,6 +90,7 @@
 		8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngraverSheetView.swift"; path = "Interleaf/Views/EngraverSheetView.swift"; sourceTree = "<group>"; };
 		A19D5E05BDB746255B367557 /* DocsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DocsSheetView.swift"; path = "Interleaf/Views/DocsSheetView.swift"; sourceTree = "<group>"; };
 		920B2AD526C1ECECBFAFB481 /* SpacesSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpacesSheetView.swift"; path = "Interleaf/Views/SpacesSheetView.swift"; sourceTree = "<group>"; };
+		13FE2F8EB5FBA08A794F866A /* ProposalTriageSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ProposalTriageSheetView.swift"; path = "Interleaf/Views/ProposalTriageSheetView.swift"; sourceTree = "<group>"; };
 		BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootReaderView.swift"; path = "Interleaf/Views/RootReaderView.swift"; sourceTree = "<group>"; };
 		800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafTests.swift"; path = "InterleafTests/InterleafTests.swift"; sourceTree = "<group>"; };
 		0F5634211760CD9CE38512DF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Interleaf/Resources/Assets.xcassets; sourceTree = "<group>"; };
@@ -168,6 +170,7 @@
 				8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */,
 				A19D5E05BDB746255B367557 /* DocsSheetView.swift */,
 				920B2AD526C1ECECBFAFB481 /* SpacesSheetView.swift */,
+				13FE2F8EB5FBA08A794F866A /* ProposalTriageSheetView.swift */,
 				BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */,
 				0F5634211760CD9CE38512DF /* Assets.xcassets */,
 				F2BE7F381111A31CC9E2E6F1 /* Info.plist */,
@@ -356,6 +359,7 @@
 				E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift */,
 				BEE9B35D95781580585E61EE /* DocsSheetView.swift */,
 				FD976FEFBA2E3F5B4836FCF6 /* SpacesSheetView.swift */,
+				415CEAAFA268580BA17C315B /* ProposalTriageSheetView.swift */,
 				1639209ED76F61B5826EE3C8 /* RootReaderView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

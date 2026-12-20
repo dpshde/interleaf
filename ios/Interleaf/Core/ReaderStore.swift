@@ -10,6 +10,50 @@ enum ActivePanel: Equatable, Sendable {
     case controls
     case omnibox
     case docs
+    case triage
+}
+
+struct TriageUndoSnapshot: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case verified
+        case dismissed
+    }
+
+    let source: String
+    let action: Action
+    let refLabel: String
+}
+
+struct TriageProposalItem: Identifiable, Hashable, Sendable {
+    enum Payload: Hashable, Sendable {
+        case note(NoteArtifact)
+        case mark(MarkArtifact)
+        case xref(XrefArtifact)
+        case read(ReadArtifact)
+        case chain(ChainDef)
+        case rule(RuleDef)
+    }
+
+    let key: String
+    let line: Int
+    let endLine: Int
+    let ref: String?
+    let refLabel: String
+    let blame: Blame
+    let payload: Payload
+
+    var id: String { key }
+
+    var kindLabel: String {
+        switch payload {
+        case .note: return "Margin note"
+        case .mark(let m): return "Highlight · \(m.style.rawValue)"
+        case .xref(let x): return "Cross-reference · \(x.rel)"
+        case .read: return "Reading log"
+        case .chain(let c): return "Chain · \(c.rel)"
+        case .rule: return "Computed rule"
+        }
+    }
 }
 
 enum SpacesTab: String, CaseIterable, Identifiable, Equatable, Sendable {
@@ -244,6 +288,7 @@ final class ReaderStore {
         case openScopeSelection(ref: String, prefillNote: String?)
         case openChapterCompare(ChapterComparePair)
         case openSpaces(tab: SpacesTab)
+        case openTriage
     }
 
     // Passage modal / sheet state
@@ -268,6 +313,15 @@ final class ReaderStore {
     var hasPresentedSheet: Bool {
         openPanel != .none || selection != nil || engraveRequest != nil
     }
+
+    var pendingJumpAfterTriage: String?
+
+    // Proposal Triage session state (queue is derived purely from primaryDoc)
+    var triageSkippedKeys: [String] = []
+    var triageUndoStack: [TriageUndoSnapshot] = []
+    var triageVerifiedCount: Int = 0
+    var triageDismissedCount: Int = 0
+    var triageNotice: String?
 
     // Omnibox state
     var omniInput: String = ""
@@ -1036,7 +1090,274 @@ final class ReaderStore {
         case .openSpaces(let tab):
             spacesTab = tab
             openPanel = .spaces
+        case .openTriage:
+            beginProposalTriageSession()
         }
+    }
+
+    func flushPendingTriageJump() {
+        guard let target = pendingJumpAfterTriage else { return }
+        pendingJumpAfterTriage = nil
+        jumpToRef(target)
+    }
+
+    // MARK: - Proposal Triage Mode (Pure Derived Queue + Bounded Session Undo)
+
+    nonisolated static func collectPrimaryProposals(from doc: ParsedDocument) -> [TriageProposalItem] {
+        var out: [TriageProposalItem] = []
+        var seenKeys: [String: Int] = [:]
+
+        func uniqueKey(_ base: String) -> String {
+            let n = seenKeys[base, default: 0]
+            seenKeys[base] = n + 1
+            return n == 0 ? base : "\(base)#\(n)"
+        }
+
+        for art in doc.artifacts {
+            guard art.blame.isUnverifiedAi else { continue }
+            switch art {
+            case .note(let n):
+                let key = uniqueKey(["note", n.ref, n.blame.by, String(n.text.prefix(80))].joined(separator: "|"))
+                out.append(TriageProposalItem(
+                    key: key,
+                    line: n.line,
+                    endLine: n.endLine,
+                    ref: n.ref,
+                    refLabel: BibleCanon.humanRefLabel(n.ref),
+                    blame: n.blame,
+                    payload: .note(n)
+                ))
+            case .mark(let m):
+                if m.ruleName != nil { continue }
+                let key = uniqueKey(["mark", m.ref, m.style.rawValue, m.quote ?? "", m.blame.by].joined(separator: "|"))
+                out.append(TriageProposalItem(
+                    key: key,
+                    line: m.line,
+                    endLine: m.endLine,
+                    ref: m.ref,
+                    refLabel: BibleCanon.humanRefLabel(m.ref),
+                    blame: m.blame,
+                    payload: .mark(m)
+                ))
+            case .xref(let x):
+                if x.id.hasPrefix("chain:") { continue }
+                let arrow = x.bidirectional ? "<->" : "->"
+                let key = uniqueKey(["xref", x.from, arrow, x.to, x.rel, x.blame.by].joined(separator: "|"))
+                out.append(TriageProposalItem(
+                    key: key,
+                    line: x.line,
+                    endLine: x.endLine,
+                    ref: x.from,
+                    refLabel: BibleCanon.humanRefLabel(x.from),
+                    blame: x.blame,
+                    payload: .xref(x)
+                ))
+            case .read(let r):
+                let key = uniqueKey(["read", r.ref, r.date, r.plan ?? "", r.blame.by].joined(separator: "|"))
+                out.append(TriageProposalItem(
+                    key: key,
+                    line: r.line,
+                    endLine: r.endLine,
+                    ref: r.ref,
+                    refLabel: BibleCanon.humanRefLabel(r.ref),
+                    blame: r.blame,
+                    payload: .read(r)
+                ))
+            }
+        }
+
+        for chain in doc.chains where chain.blame.isUnverifiedAi {
+            let firstRef = chain.refs.first
+            let key = uniqueKey(["chain", chain.name, chain.refs.joined(separator: ","), chain.blame.by].joined(separator: "|"))
+            out.append(TriageProposalItem(
+                key: key,
+                line: chain.line,
+                endLine: chain.endLine,
+                ref: firstRef,
+                refLabel: chain.name.isEmpty ? (firstRef.map(BibleCanon.humanRefLabel) ?? "Chain") : chain.name,
+                blame: chain.blame,
+                payload: .chain(chain)
+            ))
+        }
+
+        for rule in doc.rules where rule.blame.isUnverifiedAi {
+            let key = uniqueKey(["rule", rule.name, rule.whereExpr, rule.blame.by].joined(separator: "|"))
+            out.append(TriageProposalItem(
+                key: key,
+                line: rule.line,
+                endLine: rule.endLine,
+                ref: nil,
+                refLabel: rule.name.isEmpty ? "Rule" : rule.name,
+                blame: rule.blame,
+                payload: .rule(rule)
+            ))
+        }
+
+        out.sort { $0.line < $1.line }
+        return out
+    }
+
+    nonisolated static func orderTriageQueue(
+        _ items: [TriageProposalItem],
+        skippedKeys: [String]
+    ) -> [TriageProposalItem] {
+        guard !skippedKeys.isEmpty else { return items }
+        let skippedSet = Set(skippedKeys)
+        var byKey: [String: TriageProposalItem] = [:]
+        var unskipped: [TriageProposalItem] = []
+        for item in items {
+            byKey[item.key] = item
+            if !skippedSet.contains(item.key) {
+                unskipped.append(item)
+            }
+        }
+        var deferred: [TriageProposalItem] = []
+        for k in skippedKeys {
+            if let item = byKey[k] {
+                deferred.append(item)
+            }
+        }
+        return unskipped + deferred
+    }
+
+    var primaryProposals: [TriageProposalItem] {
+        Self.collectPrimaryProposals(from: primaryDoc)
+    }
+
+    var orderedTriageQueue: [TriageProposalItem] {
+        Self.orderTriageQueue(primaryProposals, skippedKeys: triageSkippedKeys)
+    }
+
+    var activeTriageProposal: TriageProposalItem? {
+        orderedTriageQueue.first
+    }
+
+    var canTriageGoBack: Bool {
+        let valid = Set(primaryProposals.map(\.key))
+        return triageSkippedKeys.contains(where: { valid.contains($0) })
+    }
+
+    func openProposalTriage() {
+        if openPanel == .omnibox {
+            pendingSheetAction = .openTriage
+            filterPickerOpen = false
+            openPanel = .none
+            return
+        }
+        beginProposalTriageSession()
+    }
+
+    private func beginProposalTriageSession() {
+        resetTriageSession()
+        if !corpus.isFullCorpusLoaded {
+            corpus.loadFullCorpusIfNeeded()
+        }
+        openPanel = .triage
+    }
+
+    func resetTriageSession() {
+        triageSkippedKeys = []
+        triageUndoStack = []
+        triageVerifiedCount = 0
+        triageDismissedCount = 0
+        triageNotice = nil
+    }
+
+    func closeProposalTriage() {
+        if openPanel == .triage {
+            openPanel = .none
+        }
+        resetTriageSession()
+    }
+
+    func triageVerifyCurrent() {
+        guard let current = activeTriageProposal else { return }
+        let prevSource = source
+        let next = LeafMutations.verifyLine(in: prevSource, lineNum: current.line, verifier: activeHumanActor)
+        guard next != prevSource else { return }
+        presetId = "saved"
+        source = next
+        triageSkippedKeys.removeAll { $0 == current.key }
+        triageUndoStack.append(TriageUndoSnapshot(source: prevSource, action: .verified, refLabel: current.refLabel))
+        if triageUndoStack.count > 30 {
+            triageUndoStack.removeFirst(triageUndoStack.count - 30)
+        }
+        triageVerifiedCount += 1
+        triageNotice = "Verified \(current.refLabel) as \(BibleCanon.formatActorDisplay(activeHumanActor))"
+        appendCommit(message: "Verify AI proposal (\(current.refLabel))")
+        InterleafHaptics.success()
+    }
+
+    func triageDismissCurrent() {
+        guard let current = activeTriageProposal else { return }
+        let prevSource = source
+        let next = LeafMutations.deleteLines(from: prevSource, startLine: current.line, endLine: current.endLine)
+        guard next != prevSource else { return }
+        presetId = "saved"
+        source = next
+        triageSkippedKeys.removeAll { $0 == current.key }
+        triageUndoStack.append(TriageUndoSnapshot(source: prevSource, action: .dismissed, refLabel: current.refLabel))
+        if triageUndoStack.count > 30 {
+            triageUndoStack.removeFirst(triageUndoStack.count - 30)
+        }
+        triageDismissedCount += 1
+        triageNotice = "Dismissed \(current.refLabel)"
+        appendCommit(message: "Dismiss AI proposal (\(current.refLabel))")
+        InterleafHaptics.warning()
+    }
+
+    func triageSkipCurrent() {
+        let queue = orderedTriageQueue
+        guard let current = queue.first else { return }
+        guard queue.count > 1 else {
+            triageNotice = "Last remaining proposal"
+            InterleafHaptics.soft()
+            return
+        }
+        triageSkippedKeys.removeAll { $0 == current.key }
+        triageSkippedKeys.append(current.key)
+        triageNotice = "Deferred \(current.refLabel)"
+        InterleafHaptics.select()
+    }
+
+    func triagePrevSkipped() {
+        let items = primaryProposals
+        let validKeys = Set(items.map(\.key))
+        let pruned = triageSkippedKeys.filter { validKeys.contains($0) }
+        guard let restoredKey = pruned.last else {
+            triageSkippedKeys = []
+            return
+        }
+        triageSkippedKeys = Array(pruned.dropLast())
+        if let restored = items.first(where: { $0.key == restoredKey }) {
+            triageNotice = "Returned to \(restored.refLabel)"
+        }
+        InterleafHaptics.soft()
+    }
+
+    func triageUndo() {
+        guard let snap = triageUndoStack.popLast() else { return }
+        presetId = "saved"
+        source = snap.source
+        switch snap.action {
+        case .verified:
+            triageVerifiedCount = max(0, triageVerifiedCount - 1)
+            triageNotice = "Undid verify on \(snap.refLabel)"
+        case .dismissed:
+            triageDismissedCount = max(0, triageDismissedCount - 1)
+            triageNotice = "Undid dismiss on \(snap.refLabel)"
+        }
+        appendCommit(message: "Undo triage (\(snap.refLabel))")
+        InterleafHaptics.soft()
+    }
+
+    func triageOpenCurrentPassage() {
+        guard let current = activeTriageProposal, let ref = current.ref else {
+            closeProposalTriage()
+            return
+        }
+        pendingJumpAfterTriage = ref
+        closeProposalTriage()
     }
 
     func restoreChapterStarter(_ chapKey: String) {

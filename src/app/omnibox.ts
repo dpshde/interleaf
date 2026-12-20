@@ -87,6 +87,7 @@ import {
   withActiveActor,
 } from "./def";
 import { extractScopedScript } from "./script-scope";
+import { collectPrimaryProposals } from "./triage-modal";
 
 interface FilterOption {
   readonly id: string;
@@ -391,6 +392,8 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   const layoutKey = formatShortcutCombo(resolveShortcutCombo("layout", model.keybindings));
   const graphKey = formatShortcutCombo(resolveShortcutCombo("graph", model.keybindings));
   const markReadKey = formatShortcutCombo(resolveShortcutCombo("mark_read", model.keybindings));
+  const triageKey = formatShortcutCombo(resolveShortcutCombo("triage", model.keybindings));
+  const primaryProposalCount = collectPrimaryProposals(ws.primaryDoc).length;
 
   const switchTrEntry: OmniEntry = {
     id: `a:${nextTr.toLowerCase()}`,
@@ -438,18 +441,31 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     const xrefCount = doc.artifacts.filter((a) => a.kind === "xref").length;
 
     const firstTutorialEntry: OmniEntry =
-      aiUnverifiedCount > 0
+      primaryProposalCount > 0
         ? {
             id: "q:ai",
-            kind: "query",
+            kind: "action",
             badge: "",
             icon: "sparkles",
-            ctaLabel: "Review",
+            ctaLabel: "Triage",
             tone: "ai",
-            title: "Unverified AI suggestions",
-            subtitle: "artifacts where by = ai:* and verified = none",
-            action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
+            shortcut: triageKey || undefined,
+            title: `Triage proposed AI (${primaryProposalCount})`,
+            subtitle: "Review, verify, or dismiss AI suggestions one by one",
+            action: Msg.OpenTriage(),
           }
+        : aiUnverifiedCount > 0
+          ? {
+              id: "q:ai",
+              kind: "query",
+              badge: "",
+              icon: "sparkles",
+              ctaLabel: "Review",
+              tone: "ai",
+              title: "Unverified AI suggestions",
+              subtitle: "artifacts where by = ai:* and verified = none",
+              action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
+            }
         : humanArtCount > 0
           ? {
               id: "q:human",
@@ -776,6 +792,25 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   }
 
   const actions: Array<{ match: string[]; entry: OmniEntry }> = [
+    {
+      match: ["triage", "propose", "proposed", "review", "verify", "ai"],
+      entry: {
+        id: "a:triage",
+        kind: "action",
+        badge: "",
+        icon: "sparkles",
+        ctaLabel: "Triage",
+        tone: "ai",
+        section: "Actions",
+        shortcut: triageKey || undefined,
+        title: primaryProposalCount > 0 ? `Triage proposed AI (${primaryProposalCount})` : "Triage AI proposals",
+        subtitle:
+          primaryProposalCount > 0
+            ? "Review, verify, or dismiss unverified AI suggestions"
+            : "All AI proposals in your .leaf file are verified",
+        action: Msg.OpenTriage(),
+      },
+    },
     {
       match: ["kjv", "king james", "translation"],
       entry:
@@ -2492,6 +2527,11 @@ export function renderOmniboxModal(
       : [];
   const omniData = buildOmniEntries(model);
   const omniHighlightSpec = extractOmniHighlightSpec(model.omniInput);
+  const primaryProposals = collectPrimaryProposals(ws.primaryDoc);
+  const endLineByLine = new Map<number, number>();
+  for (const p of primaryProposals) endLineByLine.set(p.line, p.endLine);
+  const hasVisibleUnverifiedAi =
+    !omniData.isEmpty && omniData.entries.some((e) => Boolean(e.blame && isUnverifiedAi(e.blame)));
   return (
       model.openPanel === "omni" && omniData
         ? h.div
@@ -2578,6 +2618,14 @@ export function renderOmniboxModal(
                         ),
                     ),
                     h.div.class("omni-head-actions").children(
+                      hasVisibleUnverifiedAi && primaryProposals.length > 0
+                        ? h.button
+                            .class("omni-head-btn omni-triage-btn")
+                            .attr("type", "button")
+                            .attr("title", "Open focused Proposal Triage mode (P)")
+                            .on("click", Msg.OpenTriage())
+                            .children(icon(h, I.sparkles, 13), `Triage ${primaryProposals.length}`)
+                        : null,
                       h.button
                         .class("omni-head-btn omni-mode-btn", model.filterPickerOpen && "is-active")
                         .attr("type", "button")
@@ -3153,7 +3201,17 @@ export function renderOmniboxModal(
                                                       `ot:${hero.id}`,
                                                     ),
                                                   ),
-                                                hero.blame ? blamePill(h, hero.blame, hero.sourceLine, undefined, hero.sourceFile) : null,
+                                                hero.blame
+                                                  ? blamePill(
+                                                      h,
+                                                      hero.blame,
+                                                      hero.sourceLine,
+                                                      hero.sourceLine !== undefined && isUnverifiedAi(hero.blame)
+                                                        ? endLineByLine.get(hero.sourceLine)
+                                                        : undefined,
+                                                      hero.sourceFile,
+                                                    )
+                                                  : null,
                                               ),
                                               hero.subtitle || hero.meta
                                                 ? h.div
@@ -3298,7 +3356,17 @@ export function renderOmniboxModal(
                                                             .class("omni-title-lemma")
                                                             .children(entry.titleLemma)
                                                         : null,
-                                                      entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
+                                                      entry.blame
+                                                        ? blamePill(
+                                                            h,
+                                                            entry.blame,
+                                                            entry.sourceLine,
+                                                            entry.sourceLine !== undefined && isUnverifiedAi(entry.blame)
+                                                              ? endLineByLine.get(entry.sourceLine)
+                                                              : undefined,
+                                                            entry.sourceFile,
+                                                          )
+                                                        : null,
                                                     ),
                                                     snippetText && !entry.compact
                                                       ? h.div

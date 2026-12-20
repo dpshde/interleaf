@@ -644,11 +644,13 @@ struct OmniboxView: View {
         let tint: Color
         let emphasizeCount: Bool
         let query: String
+        let opensTriage: Bool
     }
 
     @ViewBuilder
     private func emptyLaunchpad(palette p: ThemePalette) -> some View {
         let artifacts = store.mergedDoc.artifacts
+        let primaryProposalCount = store.primaryProposals.count
         let aiUnverified = artifacts.filter { $0.blame.isUnverifiedAi }.count
         let noteCount = artifacts.filter { $0.kind == "note" }.count
         let markCount = artifacts.filter { $0.kind == "mark" }.count
@@ -657,7 +659,19 @@ struct OmniboxView: View {
 
         let rows: [StudyIndexRow] = {
             var list: [StudyIndexRow] = []
-            if aiUnverified > 0 {
+            if primaryProposalCount > 0 {
+                list.append(StudyIndexRow(
+                    id: "ai",
+                    icon: "sparkles",
+                    title: "Triage proposed AI",
+                    detail: "Review, verify, or dismiss",
+                    count: primaryProposalCount,
+                    tint: p.ai,
+                    emphasizeCount: true,
+                    query: "artifacts where by = ai:* and verified = none",
+                    opensTriage: true
+                ))
+            } else if aiUnverified > 0 {
                 list.append(StudyIndexRow(
                     id: "ai",
                     icon: "sparkles",
@@ -666,7 +680,8 @@ struct OmniboxView: View {
                     count: aiUnverified,
                     tint: p.ai,
                     emphasizeCount: true,
-                    query: "artifacts where by = ai:* and verified = none"
+                    query: "artifacts where by = ai:* and verified = none",
+                    opensTriage: false
                 ))
             }
             list.append(StudyIndexRow(
@@ -677,7 +692,8 @@ struct OmniboxView: View {
                 count: noteCount,
                 tint: p.accent,
                 emphasizeCount: false,
-                query: "notes"
+                query: "notes",
+                opensTriage: false
             ))
             list.append(StudyIndexRow(
                 id: "xrefs",
@@ -687,7 +703,8 @@ struct OmniboxView: View {
                 count: xrefCount,
                 tint: p.inkSoft,
                 emphasizeCount: false,
-                query: xrefCount > 0 ? "xrefs where NT -> OT" : "xrefs"
+                query: xrefCount > 0 ? "xrefs where NT -> OT" : "xrefs",
+                opensTriage: false
             ))
             list.append(StudyIndexRow(
                 id: "marks",
@@ -697,7 +714,8 @@ struct OmniboxView: View {
                 count: markCount,
                 tint: p.inkSoft,
                 emphasizeCount: false,
-                query: "marks"
+                query: "marks",
+                opensTriage: false
             ))
             list.append(StudyIndexRow(
                 id: "reads",
@@ -707,7 +725,8 @@ struct OmniboxView: View {
                 count: readCount,
                 tint: p.ok,
                 emphasizeCount: false,
-                query: "reads"
+                query: "reads",
+                opensTriage: false
             ))
             return list
         }()
@@ -848,7 +867,11 @@ struct OmniboxView: View {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                             Button {
                                 InterleafHaptics.tap()
-                                store.omniInput = row.query
+                                if row.opensTriage {
+                                    store.openProposalTriage()
+                                } else {
+                                    store.omniInput = row.query
+                                }
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: row.icon)
@@ -953,6 +976,7 @@ struct OmniboxView: View {
         case routeBibleAuth
         case openLibrary
         case openURL(URL)
+        case openTriage
     }
 
     private struct OmniResults {
@@ -984,6 +1008,9 @@ struct OmniboxView: View {
     @ViewBuilder
     private func activeResultsList(results: OmniResults, palette p: ThemePalette) -> some View {
         let groups = groupBySection(results.entries)
+        let primaryProposals = store.primaryProposals
+        let endLineByLine = Dictionary(uniqueKeysWithValues: primaryProposals.map { ($0.line, $0.endLine) })
+        let hasUnverifiedResults = results.entries.contains(where: { $0.blame?.isUnverifiedAi == true })
         let safeSelectedIdx = results.entries.isEmpty
             ? 0
             : max(0, min(selectedIndex, results.entries.count - 1))
@@ -994,6 +1021,34 @@ struct OmniboxView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if hasUnverifiedResults && !primaryProposals.isEmpty {
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openProposalTriage()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.ai)
+                                Text("Triage \(primaryProposals.count) proposed AI")
+                                    .font(InterleafFonts.ui(14, weight: .semibold))
+                                    .foregroundStyle(p.ai)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.ai.opacity(0.7))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(p.aiSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(p.ai.opacity(0.28), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     if let err = results.error {
                         HStack(spacing: 8) {
                             Image(systemName: "info.circle")
@@ -1043,7 +1098,7 @@ struct OmniboxView: View {
 
                             VStack(spacing: 0) {
                                 ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
-                                    resultRow(entry, isActive: entry.id == activeEntryId, palette: p)
+                                    resultRow(entry, isActive: entry.id == activeEntryId, endLineByLine: endLineByLine, palette: p)
                                         .id(entry.id)
                                     if idx + 1 < group.entries.count {
                                         Rectangle()
@@ -1081,12 +1136,11 @@ struct OmniboxView: View {
     }
 
     @ViewBuilder
-    private func resultRow(_ entry: OmniEntry, isActive: Bool, palette p: ThemePalette) -> some View {
+    private func resultRow(_ entry: OmniEntry, isActive: Bool, endLineByLine: [Int: Int], palette p: ThemePalette) -> some View {
         let isHovered = hoveredRowId == "res:\(entry.id)"
         let rowBg: Color = isActive
             ? (entry.blame?.isUnverifiedAi == true ? p.aiSoft : p.accentSoft)
             : (isHovered ? p.hover.opacity(0.6) : Color.clear)
-
         HStack(alignment: .top, spacing: 11) {
             Button {
                 executeEntry(entry)
@@ -1138,17 +1192,32 @@ struct OmniboxView: View {
             .buttonStyle(.plain)
 
             if let b = entry.blame, b.isUnverifiedAi, let ln = entry.line {
-                Button {
-                    store.verifyLine(ln)
-                } label: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(p.ok)
-                        .frame(width: 32, height: 32)
+                HStack(spacing: 6) {
+                    if let endLn = endLineByLine[ln] {
+                        Button {
+                            store.deleteLines(startLine: ln, endLine: endLn)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(p.inkFaint)
+                                .frame(width: 30, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss AI suggestion")
+                    }
+
+                    Button {
+                        store.verifyLine(ln)
+                    } label: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(p.ok)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("Verify AI suggestion")
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("Verify AI suggestion")
             }
         }
         .padding(.horizontal, 14)
@@ -1630,6 +1699,22 @@ struct OmniboxView: View {
             }
             return keywords.contains(where: { $0.contains(lower) })
         }
+        if matchesCommand(["triage", "proposed", "review", "unverified", "ai"]) {
+            let count = store.primaryProposals.count
+            entries.append(OmniEntry(
+                id: "act:triage",
+                section: "Study",
+                icon: "sparkles",
+                title: count > 0 ? "Triage proposed AI (\(count))" : "Triage AI proposals",
+                subtitle: count > 0
+                    ? "Swipe or tap to verify, dismiss, or skip proposals"
+                    : "All AI proposals in your .leaf file are verified",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openTriage
+            ))
+        }
         if matchesCommand(["unverified", "ai", "proposed"]) {
             entries.append(OmniEntry(
                 id: "nl:ai",
@@ -1750,6 +1835,8 @@ struct OmniboxView: View {
         case .openURL(let url):
             closeOmnibox()
             openURL(url)
+        case .openTriage:
+            store.openProposalTriage()
         }
     }
 

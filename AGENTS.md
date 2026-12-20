@@ -19,6 +19,7 @@
 ## Brand & Design Decisions
 - Before changing UI, CSS, layout, or visual components, read `DESIGN.md` — its tokens, contrast, accessibility, and component rules are mandatory across Landing, Reader, Omnibox, Graph View, Docs, and the native iOS app (`ios/`).
 - Before writing copy, docs, UI, or visuals, read `brand/INDEX.md` and open only the files whose `for` line matches your task.
+- **Icons over text; zero verbose chrome:** Across Web and iOS modals, sheets, toolbars, and action bars, use clean icons alone for universal window/nav controls (`×`, `↺`, `↗`, `‹`, with `aria-label` + `title` shortcut hints) and icon + 1 crisp word when a domain action would otherwise be ambiguous (`Dismiss`, `Skip`, `Verify`). Cut redundant kickers/headers, repeated context labels, `RAW .LEAF` code-pane title bars, and explanatory footer sentences — let Scripture, the study artifact, and the material ground (Paper vs. Matte Sumi Ink) speak for themselves (`DESIGN.md` §1).
 
 ## Cross-Platform UI/UX Parity (Web & Native iOS)
 - Every time you make a Web Reader, Omnibox, Raw `.leaf`, or Study Controls UI/UX change (`src/`), explicitly evaluate whether the same design improvement, feature, or interaction should also be ported to the native SwiftUI iOS app (`ios/Interleaf/`) — and vice versa.

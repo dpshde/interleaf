@@ -10811,7 +10811,8 @@ body.is-dock-dragging * {
   .prev-chapter-wrap,
   .float-dock,
   .raw-pill-dock,
-  .share-backdrop {
+  .share-backdrop,
+  .triage-backdrop {
     display: none !important;
   }
   .book-main {
@@ -10841,5 +10842,657 @@ body.is-dock-dragging * {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* =====================================================================
+ * PROPOSAL TRIAGE MODE (Uncut Washi Paper & Matte Sumi Ink)
+ * ===================================================================== */
+
+.omni-triage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--ai) 38%, transparent);
+  background: var(--ai-soft);
+  color: var(--ai);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.omni-triage-btn:hover {
+  border-color: var(--ai);
+  background: color-mix(in srgb, var(--ai) 16%, transparent);
+}
+
+.omni-triage-btn:focus-visible {
+  outline: none;
+  border-color: var(--ai);
+  box-shadow: inset 0 0 0 1px var(--ai);
+}
+
+.triage-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: rgba(20, 19, 17, 0.44);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.triage-modal {
+  width: 100%;
+  max-width: 600px;
+  max-height: min(86vh, 720px);
+  background: var(--bg);
+  color: var(--ink);
+  border: none;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.theme-ink .triage-modal {
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.triage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.triage-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.triage-head-left .blame-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.triage-kicker {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ai);
+}
+
+.triage-counter {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-tally,
+.triage-done-tally {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-tally-ok,
+.triage-tally-del {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.triage-tally-ok {
+  color: var(--ok);
+}
+
+.triage-tally-del {
+  color: var(--ink-faint);
+}
+
+.triage-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.triage-progress-track {
+  height: 3px;
+  width: 100%;
+  background: var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.triage-progress-fill {
+  height: 100%;
+  background: var(--ok);
+  transition: width var(--dur-base) var(--ease);
+}
+
+.triage-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.triage-rule {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.triage-date-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-scripture {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.triage-scripture-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.triage-verse-ref {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.triage-tr-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
+}
+
+.triage-verse-text {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 16.5px;
+  line-height: 1.58;
+  color: var(--ink);
+}
+
+.triage-verse-loading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.triage-verse-muted {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+
+.triage-vnum {
+  font-family: var(--font-mono);
+  font-size: 0.68em;
+  font-weight: 600;
+  color: var(--ink-faint);
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-quote-hl {
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.triage-artifact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.triage-note-prose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.triage-note-p {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  line-height: 1.56;
+  color: var(--ink);
+}
+
+.triage-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.triage-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-ink);
+}
+
+.triage-meta-chip {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--subtle);
+}
+
+.triage-mark-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.triage-mark-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+}
+
+.triage-mark-desc {
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  color: var(--ink);
+}
+
+.triage-xref-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.triage-xref-ref {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.triage-xref-arrow {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-ink);
+}
+
+.triage-xref-rel {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--subtle);
+}
+
+.triage-xref-preview {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.54;
+  color: var(--ink-soft);
+}
+
+.triage-read-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-soft);
+}
+
+.triage-mono-val {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-chain-title {
+  font-family: var(--font-ui);
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.triage-chain-stops {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.triage-chain-stop {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--subtle);
+}
+
+.triage-rule-where {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+/* Full-bleed Matte Sumi Ink raw .leaf ground (DESIGN.md §1–2: never nest a code card inside paper) */
+.triage-raw-pane {
+  background: #1b1a18;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  color: #f2ede2;
+  flex-shrink: 0;
+}
+
+.theme-ink .triage-raw-pane {
+  background: #141311;
+}
+
+.triage-raw-code {
+  margin: 0;
+  padding: 10px 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  --ink: #f2ede2;
+  --ink-soft: #a8a094;
+  --ink-faint: #787167;
+  --accent: #f07867;
+  --ai: #c2a0f2;
+  --ok: #6cd09a;
+  --syn-kw: #7db4f0;
+  --syn-header: #a8a094;
+  --syn-anchor: #f07867;
+  --syn-ref: #6bd4df;
+  --syn-strongs: #e2b868;
+  --syn-str: #8fd18b;
+  --syn-op: #f0a169;
+  --syn-tag: #f07867;
+  --syn-comment: #787167;
+  --syn-date: #a8a094;
+}
+
+.triage-raw-line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 1px 18px;
+}
+
+.triage-raw-line.is-focus {
+  background: rgba(194, 160, 242, 0.14);
+}
+
+.triage-raw-ln {
+  flex: 0 0 24px;
+  text-align: right;
+  font-size: 10.5px;
+  color: #787167;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-raw-src {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Flush hairline-divided architectural action bar (DESIGN.md Uncut Washi Sheet) */
+.triage-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.triage-actions.has-back {
+  grid-template-columns: 52px repeat(3, minmax(0, 1fr));
+}
+
+.triage-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 46px;
+  padding: 0 10px;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.triage-act:last-child {
+  border-right: none;
+}
+
+.triage-act:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.triage-act.is-dismiss:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.triage-act.is-verify {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.triage-act.is-verify:hover {
+  background: var(--ok);
+  color: var(--bg);
+}
+
+.triage-act:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.triage-act:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.triage-act.is-verify:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ok);
+}
+
+.triage-solid-ok-btn,
+.triage-outline-icon-btn,
+.triage-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.triage-solid-ok-btn {
+  min-width: 56px;
+  padding: 0 16px;
+  background: var(--ok);
+  border: 1px solid var(--ok);
+  color: var(--bg);
+}
+
+.triage-solid-ok-btn:hover {
+  filter: brightness(0.94);
+}
+
+.triage-solid-ok-btn:focus-visible {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+.triage-outline-icon-btn {
+  min-width: 44px;
+  padding: 0 12px;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-soft);
+}
+
+.triage-outline-icon-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.triage-outline-icon-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.triage-icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-soft);
+}
+
+.triage-icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.triage-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.triage-icon-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Completion / empty state */
+.triage-done {
+  padding: 36px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.triage-done-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--ok-soft);
+  color: var(--ok);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.triage-done-title {
+  margin: 2px 0 0;
+  font-family: var(--font-serif);
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.triage-done-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .triage-backdrop {
+    padding: 0;
+    align-items: flex-end;
+  }
+
+  .triage-modal {
+    max-width: none;
+    max-height: 100dvh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .triage-body {
+    padding: 16px;
+  }
+
+  .triage-act {
+    height: 52px;
   }
 }

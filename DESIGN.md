@@ -15,7 +15,7 @@ Interleaf is modeled on **historic interleaved Bibles**—printed Scripture boun
 
 ### Core Principles
 - **Prove permanence in one glance.** Never use SaaS phone mockups, stock photography, dashboard card walls, neon gradients, or developer-terminal clichés. Let paper texture, typography, hairlines, and live `.leaf` artifacts carry the page.
-- **Scripture is the page; UI is whisper-quiet.** Chrome recedes into warm paper/sumi margins. Keep controls compact, low-verbosity, and free of filler words or duplicate labels.
+- **Scripture is the page; UI is whisper-quiet (icons > text).** Chrome recedes into warm paper/sumi margins. Use clean inline SVG / SF Symbol icons alone for universal controls (`×`, `↺`, `↗`, `‹`, with `aria-label` and `title` keyboard hints) and icon + 1 word for primary domain decisions (`Dismiss`, `Skip`, `Verify`) so actions stay unmistakable without prose. Collapse stacked chrome bars into one quiet row, never repeat visible context (no `RAW .LEAF` header bar over a Sumi Ink snippet, no repeated refs or redundant status suffixes), and never add explanatory footer sentences.
 - **Clear separation of raw text and reading UI.** Raw `.leaf` source sits on full-bleed **Matte Sumi Ink (`#1B1A18`)**; calm reading, querying, and inspection sit on **Fold White / Washi Cream (`#F7F4EA`)**. Never nest a grey code card inside a paper card.
 - **Strict human–AI boundary:** Raw `.leaf` syntax stays strictly explicit (`by human:<id>`, `by ai:<model>`, `verified human:<id> YYYY-MM-DD`). In rendered UIs, humans are the default and render simply as their name (`dylan`, `clara`, `pastor-mark`)—never prefixing human names with `human:`. Reserve explicit prefixed syntax (`ai:<model>`) and prominent semantic pills (`--w-ai` / `--ai` violet for AI-proposed, `--w-ok` / `--ok` green for human-`verified`) strictly for AI-authored artifacts. Verifying never erases original `by ai:...` attribution.
 - **Zero-layout-shift interactivity.** Hovering, focusing, expanding rows, or switching active states must never jump, wrap toolbars, widen chips, or reflow neighboring columns.
@@ -29,6 +29,7 @@ Interleaf is modeled on **historic interleaved Bibles**—printed Scripture boun
 6. **No `border-left` accent stripes on rounded cards.** Use uniform `1px` borders (or square unrounded rules on margin callouts only).
 7. **No staggered right-edge toolbar columns.** Stacked right-aligned actions within a single pane (e.g. `+ Note`, `QL`, `Reset`, `Highlighted`) must share an exact `0px` right edge; keep toggle button labels invariant in width across collapsed/expanded states.
 8. **Use `WASM`, not `WebAssembly`**, in UI and landing copy.
+9. **No verbose chrome or redundant captions.** Never add explanatory footer sentences, redundant kickers/status suffixes, `RAW .LEAF` code-box title bars, or wordy action buttons when a clean icon (`aria-label` + `title`) and the surface ground (Paper vs. Matte Sumi Ink) already make the meaning unmistakable.
 
 ---
 

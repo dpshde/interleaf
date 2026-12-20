@@ -15,7 +15,8 @@ export type ShortcutId =
   | "translation"
   | "theme"
   | "layout"
-  | "mark_read";
+  | "mark_read"
+  | "triage";
 
 export interface ShortcutCommandDef {
   readonly id: ShortcutId;
@@ -147,6 +148,13 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
     description: "Log today's read date on the current chapter",
     category: "Study",
     defaultKey: "m",
+  },
+  {
+    id: "triage",
+    label: "Triage AI proposals",
+    description: "Review unverified AI suggestions one by one",
+    category: "Study",
+    defaultKey: "p",
   },
 ];
 

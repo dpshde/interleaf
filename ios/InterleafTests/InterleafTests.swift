@@ -2992,4 +2992,65 @@ by human:dylan
         XCTAssertEqual(hub.onHandleEscape?(), true)
         XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty)
     }
+
+    @MainActor
+    func testProposalTriageFlow() {
+        let seed = """
+by human:dylan
+
+@ROM.8.1
+  mark blue "no condemnation" [by ai:claude-sonnet-4]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification [by ai:claude-sonnet-4]
+    Forensic acquittal in Christ.
+
+chain "Gospel Spine" [rel fulfills, by ai:gemini-4-neon]
+  GEN.3.15 -> ISA.53.5 -> ROM.8.3
+"""
+        let store = ReaderStore()
+        store.authorId = "dylan"
+        store.source = seed
+
+        let collected = store.primaryProposals
+        XCTAssertEqual(collected.count, 4, "Collects mark, xref, note, and chain once without synthetic chain xrefs")
+
+        store.openProposalTriage()
+        XCTAssertEqual(store.openPanel, .triage)
+        XCTAssertEqual(store.triageVerifiedCount, 0)
+        XCTAssertEqual(store.triageDismissedCount, 0)
+
+        // Skip -> Prev restores original front item
+        let firstKey = store.activeTriageProposal?.key
+        store.triageSkipCurrent()
+        XCTAssertNotEqual(store.activeTriageProposal?.key, firstKey)
+        XCTAssertTrue(store.canTriageGoBack)
+        store.triagePrevSkipped()
+        XCTAssertEqual(store.activeTriageProposal?.key, firstKey)
+
+        // Verify preserves original by ai:* and stamps verified human:dylan
+        store.triageVerifyCurrent()
+        XCTAssertEqual(store.triageVerifiedCount, 1)
+        XCTAssertEqual(store.primaryProposals.count, 3)
+        XCTAssertTrue(store.source.contains("by ai:claude-sonnet-4, verified human:dylan"))
+
+        // Dismiss removes lines and records undo snapshot
+        store.triageDismissCurrent()
+        XCTAssertEqual(store.triageDismissedCount, 1)
+        XCTAssertEqual(store.primaryProposals.count, 2)
+        XCTAssertFalse(store.source.contains("ISA.53.5 [rel fulfills"))
+
+        // Undo restores dismissed proposal
+        store.triageUndo()
+        XCTAssertEqual(store.triageDismissedCount, 0)
+        XCTAssertEqual(store.primaryProposals.count, 3)
+        XCTAssertTrue(store.source.contains("ISA.53.5 [rel fulfills"))
+
+        // Open passage closes triage and queues jump
+        store.triageOpenCurrentPassage()
+        XCTAssertEqual(store.openPanel, .none)
+        XCTAssertEqual(store.pendingJumpAfterTriage, "ROM.8.1")
+        store.flushPendingTriageJump()
+        XCTAssertNil(store.pendingJumpAfterTriage)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+    }
 }

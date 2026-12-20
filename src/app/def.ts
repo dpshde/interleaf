@@ -60,7 +60,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "spaces", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order"]);
+export const Panel = Schema.Literals(["none", "spaces", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);
@@ -219,6 +219,13 @@ export const EngraveSlideView = Schema.Struct({
 });
 export type EngraveSlideView = typeof EngraveSlideView.Type;
 
+export const TriageUndoEntry = Schema.Struct({
+  source: Schema.String,
+  action: Schema.Literals(["verified", "dismissed"]),
+  refLabel: Schema.String,
+});
+export type TriageUndoEntry = typeof TriageUndoEntry.Type;
+
 export const Model = Schema.Struct({
   presetId: Schema.String,
   source: Schema.String,
@@ -276,6 +283,12 @@ export const Model = Schema.Struct({
   engraveStats: Schema.String,
   engraveError: Schema.NullOr(Schema.String),
   engraveNotice: Schema.NullOr(Schema.String),
+  // Proposal Triage session state (queue is derived purely from primaryDoc)
+  triageSkippedKeys: Schema.Array(Schema.String),
+  triageUndoStack: Schema.Array(TriageUndoEntry),
+  triageVerifiedCount: Schema.Number,
+  triageDismissedCount: Schema.Number,
+  triageNotice: Schema.NullOr(Schema.String),
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
@@ -563,6 +576,15 @@ export const Msg = UiSchema.TaggedEnum({
   // Strict blame verification, deletion & gentle syntax fixes
   VerifyLine: { line: Schema.Number },
   DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
+  // Proposal Triage mode
+  OpenTriage: {},
+  CloseTriage: {},
+  TriageVerifyCurrent: {},
+  TriageDismissCurrent: {},
+  TriageSkipCurrent: {},
+  TriagePrevSkipped: {},
+  TriageUndo: {},
+  TriageOpenPassage: {},
   ApplyGuideFix: { line: Schema.Number, code: Schema.String, fixId: Schema.String },
   ApplyAllGuideFixes: {},
   JumpToScriptLine: { line: Schema.Number },
@@ -1146,6 +1168,8 @@ export const I = {
     "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
   play:
     "M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z",
+  skipForward:
+    "M208,40V216a8,8,0,0,1-16,0V145.43L72.77,221.56A15.95,15.95,0,0,1,48,208.12V47.88A15.95,15.95,0,0,1,72.77,34.44L192,110.57V40a8,8,0,0,1,16,0ZM184.88,128,64,51.28V204.72Z",
   link:
     "M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z",
   fileText:

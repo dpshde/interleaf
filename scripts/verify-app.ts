@@ -4,6 +4,7 @@ import zlib from "node:zlib";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App, resolveNearestDockEdge } from "../src/App";
+import { collectPrimaryProposals, orderTriageQueue } from "../src/app/triage-modal";
 import {
   collectLinkedNotesForPair,
   collectPassageTags,
@@ -281,10 +282,15 @@ assert(
   "NavForward to specific verse activates arrival spotlight",
 );
 
-// OmniSetQuery via OmniConfirm keeps omnibox open and selects query text
+// OmniConfirmAt executes top entry cleanly (opens Triage when proposals exist, or runs query/action)
 m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const afterSetQ = step(m, { _tag: "OmniConfirmAt", index: 0 });
-assert(afterSetQ.model.openPanel === "omni" || afterSetQ.model.openPanel === "none", "OmniConfirmAt executes top entry cleanly");
+assert(
+  afterSetQ.model.openPanel === "omni" ||
+    afterSetQ.model.openPanel === "none" ||
+    afterSetQ.model.openPanel === "triage",
+  "OmniConfirmAt executes top entry cleanly",
+);
 
 // OpenPasteImport from Omnibox opens script/source with pasteImportOpen: true
 m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;
@@ -3184,6 +3190,134 @@ assert(
       engRuns.some((r) => r.text === "katakrima" && r.italic === true) &&
       engRuns.some((r) => r.kind === "ref" && r.text === "Romans 8:1"),
     `Engraver tokenizeNoteInline must strip markers and set bold/italic: ${JSON.stringify(engRuns)}`,
+  );
+}
+
+// Proposal Triage Mode: pure queue derivation, skip/prev, verify, dismiss, undo, open passage & completion
+{
+  const triageSeedSource = [
+    "by human:dylan",
+    "",
+    "@ROM.8.1",
+    '  mark blue "no condemnation" [by ai:claude-sonnet-4]',
+    "  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]",
+    "  note: #justification [by ai:claude-sonnet-4]",
+    "    Forensic acquittal in Christ.",
+    "",
+    'chain "Gospel Spine" [rel fulfills, by ai:gemini-4-neon]',
+    "  GEN.3.15 -> ISA.53.5 -> ROM.8.3",
+    "",
+  ].join("\n");
+
+  const seeded = { ...booted.model, source: triageSeedSource, authorId: "dylan" };
+  const initialItems = collectPrimaryProposals(parseDocument(triageSeedSource));
+  assert(
+    initialItems.length === 4 &&
+      initialItems[0]!.kind === "mark" &&
+      initialItems[1]!.kind === "xref" &&
+      initialItems[2]!.kind === "note" &&
+      initialItems[3]!.kind === "chain",
+    "collectPrimaryProposals collects mark, xref, note, and chain once (excluding synthetic chain xrefs)",
+  );
+
+  // Omnibox surfaces Triage action when primary unverified proposals exist
+  const omniWithProposals = step(seeded, { _tag: "TogglePanel", panel: "omni" }).model;
+  const omniWithProposalsHtml = JSON.stringify(App.view(omniWithProposals, {}));
+  assert(
+    omniWithProposalsHtml.includes("Triage proposed AI (4)"),
+    "Omnibox launchpad surfaces Triage proposed AI with live primary proposal count",
+  );
+
+  // Open Triage mode
+  let tm = step(seeded, { _tag: "OpenTriage" }).model;
+  assert(
+    tm.openPanel === "triage" &&
+      tm.triageVerifiedCount === 0 &&
+      tm.triageDismissedCount === 0 &&
+      tm.triageUndoStack.length === 0,
+    "OpenTriage opens triage panel with clean session counters",
+  );
+  const triageHtml = JSON.stringify(App.view(tm, {}));
+  assert(
+    triageHtml.includes("1 / 4") &&
+      triageHtml.includes("ai:claude") &&
+      triageHtml.includes("triage-raw-pane") &&
+      !triageHtml.includes("PROPOSED TRIAGE") &&
+      !triageHtml.includes("RAW .LEAF"),
+    "Triage modal stays quiet: compact 1 / 4 counter, ai:claude pill, and silent Matte Sumi Ink raw .leaf strip",
+  );
+
+  // Skip first item (mark) -> xref surfaces, Prev restores mark to front
+  tm = step(tm, { _tag: "TriageSkipCurrent" }).model;
+  const afterSkipQueue = orderTriageQueue(collectPrimaryProposals(parseDocument(tm.source)), tm.triageSkippedKeys);
+  assert(
+    afterSkipQueue[0]!.kind === "xref" && afterSkipQueue[afterSkipQueue.length - 1]!.kind === "mark",
+    "TriageSkipCurrent rotates active proposal to end of queue",
+  );
+  tm = step(tm, { _tag: "TriagePrevSkipped" }).model;
+  const afterPrevQueue = orderTriageQueue(collectPrimaryProposals(parseDocument(tm.source)), tm.triageSkippedKeys);
+  assert(afterPrevQueue[0]!.kind === "mark", "TriagePrevSkipped restores previously skipped proposal to front");
+
+  // Verify active item (mark) -> preserves original by ai:* and stamps verified human:dylan
+  tm = step(tm, { _tag: "TriageVerifyCurrent" }).model;
+  assert(
+    tm.triageVerifiedCount === 1 &&
+      tm.triageUndoStack.length === 1 &&
+      tm.source.includes("by ai:claude-sonnet-4, verified human:dylan") &&
+      collectPrimaryProposals(parseDocument(tm.source)).length === 3,
+    "TriageVerifyCurrent stamps human verification while preserving original AI attribution",
+  );
+
+  // Dismiss next active item (xref) -> removes xref line cleanly
+  tm = step(tm, { _tag: "TriageDismissCurrent" }).model;
+  assert(
+    tm.triageDismissedCount === 1 &&
+      tm.triageUndoStack.length === 2 &&
+      !tm.source.includes("ISA.53.5 [rel fulfills") &&
+      collectPrimaryProposals(parseDocument(tm.source)).length === 2,
+    "TriageDismissCurrent removes dismissed proposal lines and records undo snapshot",
+  );
+
+  // Undo dismiss -> restores xref line and decrements dismissed count
+  tm = step(tm, { _tag: "TriageUndo" }).model;
+  assert(
+    tm.triageDismissedCount === 0 &&
+      tm.triageVerifiedCount === 1 &&
+      tm.source.includes("ISA.53.5 [rel fulfills") &&
+      collectPrimaryProposals(parseDocument(tm.source)).length === 3,
+    "TriageUndo restores exact previous .leaf source and decrements tally",
+  );
+
+  // Open passage from triage jumps to ROM.8.1 and closes triage cleanly
+  const jumpedFromTriage = step(tm, { _tag: "TriageOpenPassage" }).model;
+  assert(
+    jumpedFromTriage.openPanel === "none" &&
+      jumpedFromTriage.currentChapter === "ROM.8" &&
+      jumpedFromTriage.selAnchor === "ROM.8.1",
+    "TriageOpenPassage jumps directly to active proposal's verse and closes triage",
+  );
+
+  // Verify remaining 3 items -> reaches calm All caught up completion view
+  let finish = tm;
+  finish = step(finish, { _tag: "TriageVerifyCurrent" }).model;
+  finish = step(finish, { _tag: "TriageDismissCurrent" }).model;
+  finish = step(finish, { _tag: "TriageVerifyCurrent" }).model;
+  assert(
+    collectPrimaryProposals(parseDocument(finish.source)).length === 0 &&
+      finish.triageVerifiedCount === 3 &&
+      finish.triageDismissedCount === 1,
+    "Completing all proposals leaves zero unverified items with accurate session counts",
+  );
+  const doneHtml = JSON.stringify(App.view(finish, {}));
+  assert(
+    doneHtml.includes("All reviewed") && doneHtml.includes("triage-done-tally"),
+    "Triage completion state renders quiet All reviewed view with icon tally",
+  );
+
+  const closed = step(finish, { _tag: "CloseTriage" }).model;
+  assert(
+    closed.openPanel === "none" && closed.triageUndoStack.length === 0 && closed.triageVerifiedCount === 0,
+    "CloseTriage closes modal and clears in-session undo stack",
   );
 }
 
