@@ -105,7 +105,7 @@ function highlightInterleafLine(line) {
 
 function highlightInterleafInline(text) {
   const tokenRe =
-    /("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:ai:[a-zA-Z0-9._-]+)\b|\b(?:human|source|group|rule):[a-zA-Z0-9._-]+\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|\[\[[A-Z0-9.\s:-]+\]\]|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|JOS|JDG|RUT|1SA|2SA|1KI|2KI|1CH|2CH|EZR|NEH|EST|JOB|PSA|PRO|ECC|SNG|ISA|JER|LAM|EZK|DAN|HOS|JOL|AMO|OBA|JON|MIC|NAM|HAB|ZEP|HAG|ZEC|MAL|MAT|MRK|LUK|JHN|ACT|ROM|1CO|2CO|GAL|EPH|PHP|COL|1TH|2TH|1TI|2TI|TIT|PHM|HEB|JAS|1PE|2PE|1JN|2JN|3JN|JUD|REV|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?\b|#[a-zA-Z0-9_-]+|<->|->|\b(?:and|or|not|in|where|verified|rel|plan|tr|by|status)\b)/g;
+    /("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/[a-z]*|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|\[\[[A-Z0-9.\s:-]+\]\]|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|JOS|JDG|RUT|1SA|2SA|1KI|2KI|1CH|2CH|EZR|NEH|EST|JOB|PSA|PRO|ECC|SNG|ISA|JER|LAM|EZK|DAN|HOS|JOL|AMO|OBA|JON|MIC|NAM|HAB|ZEP|HAG|ZEC|MAL|MAT|MRK|LUK|JHN|ACT|ROM|1CO|2CO|GAL|EPH|PHP|COL|1TH|2TH|1TI|2TI|TIT|PHM|HEB|JAS|1PE|2PE|1JN|2JN|3JN|JUD|REV|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?\b|#[a-zA-Z0-9_-]+|<->|->|!=|<=|>=|[=<>~]|\b(?:and|or|not|in|where|verified|rel|plan|tr|by|status)\b)/g;
 
   let out = "";
   let last = 0;
@@ -121,7 +121,7 @@ function highlightInterleafInline(text) {
     else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
     else if (tok.startsWith("[[")) cls = "tok-ref";
     else if (tok.startsWith("#")) cls = "tok-tag";
-    else if (tok === "->" || tok === "<->") cls = "tok-op";
+    else if (/^(<->|->|!=|<=|>=|[=<>~])$/.test(tok)) cls = "tok-op";
     else if (/^(and|or|not|in|where|verified|rel|plan|tr|by|status)$/.test(tok)) cls = "tok-kw";
     else cls = "tok-ref";
     out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
@@ -136,7 +136,7 @@ function highlightQueryLine(line) {
     return `<span class="tok-comment">${escapeHtml(line)}</span>`;
   }
   const tokenRe =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc)\b|\b(?:ai:[a-zA-Z0-9._*-]+)\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
+    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)\b|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
   let out = "";
   let last = 0;
   for (const m of line.matchAll(tokenRe)) {
@@ -145,8 +145,9 @@ function highlightQueryLine(line) {
     const tok = m[0];
     let cls = "tok-ref";
     if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("/")) cls = "tok-str";
-    else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc)$/.test(tok)) cls = "tok-kw";
+    else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)$/.test(tok)) cls = "tok-kw";
     else if (tok.startsWith("ai:")) cls = "tok-ai";
+    else if (/^(human|source|group|rule):/.test(tok)) cls = "tok-ok";
     else if (/^[GH]\d{1,5}$/.test(tok)) cls = "tok-strongs";
     else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
     else if (tok.startsWith("#")) cls = "tok-tag";
@@ -156,6 +157,30 @@ function highlightQueryLine(line) {
   }
   if (last < line.length) out += escapeHtml(line.slice(last));
   return out;
+}
+
+const INLINE_QUERY_RE =
+  /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
+
+const INLINE_LEAF_RE =
+  /^(?:@[A-Z0-9]|(?:rule|chain|mark|xref|read|by|verified|title|v11n)\s|note:(?:\s|$)|(?:human|source|group|ai|rule):[a-zA-Z0-9._*-]+$|\[(?:tr|by|rel|plan|date|verified)\s|[A-Z0-9]{3}\.\d+.*\s(?:->|<->)\s|\[\[[A-Z0-9.\s:-]+\]\]$|[GH]\d{1,5}$|#[a-zA-Z][a-zA-Z0-9_-]*$)/;
+
+function highlightInlineSnippet(code) {
+  const t = code.trim();
+  if (!t || /^(?:leaf|curl|mise|npm|bun|git|cargo|go|https?:|\/|<|--|-)/.test(t)) {
+    return null;
+  }
+  if (INLINE_QUERY_RE.test(t)) {
+    return highlightQueryLine(code);
+  }
+  if (INLINE_LEAF_RE.test(t)) {
+    const stmtMatch = /^(note:(?=\s|$)|(?:mark|xref|note|read|where|tag)\b)(.*)$/.exec(code);
+    if (stmtMatch) {
+      return `<span class="tok-kw">${escapeHtml(stmtMatch[1])}</span>${highlightInterleafInline(stmtMatch[2])}`;
+    }
+    return highlightInterleafLine(code);
+  }
+  return null;
 }
 
 function highlightBashLine(line) {
@@ -254,7 +279,8 @@ function renderInline(md) {
   const codeSpans = [];
   let text = md.replace(/`([^`]+)`/g, (_, code) => {
     const idx = codeSpans.length;
-    codeSpans.push(`<code>${escapeHtml(code)}</code>`);
+    const hl = highlightInlineSnippet(code);
+    codeSpans.push(hl ? `<code class="code-hl">${hl}</code>` : `<code>${escapeHtml(code)}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
 

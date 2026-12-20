@@ -143,6 +143,19 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
   --syn-flag: #7db4f0;
   --syn-ai: #c2a0f2;
   --syn-ok: #6cd09a;
+
+  /* Inline syntax tokens on Paper ground (WCAG AA >= 5.4:1 on #f4f4f2) */
+  --isyn-kw: #1f5a99;
+  --isyn-header: #5c5851;
+  --isyn-anchor: #9d2b1b;
+  --isyn-ref: #0f6a74;
+  --isyn-strongs: #8c5c19;
+  --isyn-str: #25683a;
+  --isyn-op: #9c4b14;
+  --isyn-tag: #9d2b1b;
+  --isyn-date: #5c5851;
+  --isyn-ai: #683ea1;
+  --isyn-ok: #1d6840;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -173,6 +186,17 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
       0 12px 28px -8px rgba(0, 0, 0, 0.45),
       0 32px 60px -16px rgba(0, 0, 0, 0.65);
     --code-bg: #141311;
+    --isyn-kw: var(--syn-kw);
+    --isyn-header: var(--syn-header);
+    --isyn-anchor: var(--syn-anchor);
+    --isyn-ref: var(--syn-ref);
+    --isyn-strongs: var(--syn-strongs);
+    --isyn-str: var(--syn-str);
+    --isyn-op: var(--syn-op);
+    --isyn-tag: var(--syn-tag);
+    --isyn-date: var(--syn-date);
+    --isyn-ai: var(--syn-ai);
+    --isyn-ok: var(--syn-ok);
   }
 }
 
@@ -935,6 +959,8 @@ h1, h2, h3 {
 
 .article :not(pre) > code {
   overflow-wrap: break-word;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* Matte Sumi Ink code blocks & warm paper table panels (DESIGN.md §1–2) */
@@ -1100,6 +1126,19 @@ h1, h2, h3 {
 .tok-flag { color: var(--syn-flag); }
 .tok-ai { color: var(--syn-ai); }
 .tok-ok { color: var(--syn-ok); }
+
+/* Inline syntax-highlighted .leaf / query spans on Paper & Ink */
+.article code.code-hl .tok-kw { color: var(--isyn-kw); }
+.article code.code-hl .tok-header { color: var(--isyn-header); }
+.article code.code-hl .tok-anchor { color: var(--isyn-anchor); }
+.article code.code-hl .tok-ref { color: var(--isyn-ref); }
+.article code.code-hl .tok-strongs { color: var(--isyn-strongs); }
+.article code.code-hl .tok-str { color: var(--isyn-str); }
+.article code.code-hl .tok-op { color: var(--isyn-op); }
+.article code.code-hl .tok-tag { color: var(--isyn-tag); }
+.article code.code-hl .tok-date { color: var(--isyn-date); }
+.article code.code-hl .tok-ai { color: var(--isyn-ai); }
+.article code.code-hl .tok-ok { color: var(--isyn-ok); }
 
 /* Tables */
 .article .table-panel {
