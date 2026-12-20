@@ -58,6 +58,7 @@ struct SpacesSheetView: View {
                     selection: $store.spacesTab,
                     palette: p,
                     height: 36,
+                    onSheetSurface: true,
                     options: [
                         (.spaces, { Text("Spaces") }),
                         (.library, { Text("Library") }),

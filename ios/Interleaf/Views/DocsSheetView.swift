@@ -57,47 +57,39 @@ struct DocsSheetView: View {
 
     @ViewBuilder
     private func contentView(palette p: ThemePalette) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                switch topic {
-                case .syntax:
-                    syntaxSection(palette: p)
-                case .queries:
-                    queriesSection(palette: p)
-                case .ai:
-                    aiSection(palette: p)
-                case .guide:
-                    guideSection(palette: p)
-                }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch topic {
+                    case .syntax:
+                        syntaxSection(palette: p)
+                    case .queries:
+                        queriesSection(palette: p)
+                    case .ai:
+                        aiSection(palette: p)
+                    case .guide:
+                        guideSection(palette: p)
+                    }
 
-                // Footer link to full web documentation
-                fullDocsFooter(palette: p)
+                    // Footer link to full web documentation
+                    fullDocsFooter(palette: p)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
+                .id("docs-top")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 84)
+            .onChange(of: topic) { _, _ in
+                proxy.scrollTo("docs-top", anchor: .top)
+            }
         }
-        .safeAreaInset(edge: .bottom) {
-            LiquidGlassSegmentedControl(
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SheetBottomTabBar(
                 selection: $topic,
                 palette: p,
-                height: 40,
-                compact: true,
                 options: Topic.allCases.map { item in
                     (item, { Text(item.rawValue) })
                 }
-            )
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .background(
-                LinearGradient(
-                    colors: [p.sheetBg.opacity(0), p.sheetBg.opacity(0.92), p.sheetBg],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
             )
         }
         .background(p.sheetBg.ignoresSafeArea())
@@ -163,9 +155,11 @@ struct DocsSheetView: View {
         referenceCard(
             rows: [
                 ("by human:<id>", "Required top-level actor header. Humans render cleanly by name (dylan) in the UI."),
-                ("v11n eng", "Canonical 1,189-chapter Protestant verse bounds validated offline by the Rust core."),
-                ("by ai:<model>", "Marks an artifact as AI-authored (always proposed until a human verifies it)."),
-                ("verified ...", "Human sign-off stamp: [by ai:claude, verified human:dylan 2026-12-15]."),
+                ("v11n eng", "Canonical 85-book Paratext eng verse bounds validated offline by the Rust core."),
+                ("by source:<id>", "Named reference work, commentary, or curated export (by source:tsk, by source:calvin) — trusted by default."),
+                ("by ai:<model> / tool:<id>", "Marks an artifact as AI- or tool-authored (always proposed until a human verifies it)."),
+                ("via <actor>", "Records what placed or transcribed human words without changing by: via tool:capture / via ai:* stay proposed until verified; via source:* stays verified."),
+                ("verified ...", "Human sign-off stamp preserving origin & mediation: [by ai:claude, verified human:dylan 2026-12-15]."),
             ],
             palette: p
         )
@@ -185,8 +179,8 @@ struct DocsSheetView: View {
         sectionHeader("TAP TO TRY IN SEARCH", palette: p)
         VStack(spacing: 8) {
             tryQueryRow(
-                query: "artifacts where by = ai:* and verified = none",
-                caption: "Audit unverified AI-proposed notes & cross-references",
+                query: "artifacts where trusted = false",
+                caption: "Audit unverified AI- or tool-authored and mediated proposals",
                 palette: p
             )
             tryQueryRow(
@@ -220,7 +214,7 @@ struct DocsSheetView: View {
         referenceCard(
             rows: [
                 ("Targets", "verses, chapters, marks, xrefs, notes, reads, artifacts, chains"),
-                ("Predicates", "ref in <scope>, tag = #name, strongs = G4151, color = blue, by = ai:*, verified = none, text ~ \"grace\""),
+                ("Predicates", "ref in <scope>, tag = #name, strongs = G4151, color = blue, by = ai:*, via = tool:*, verified = none, trusted = false, text ~ \"grace\""),
                 ("Presence", "has mark, has note, has question, has xref, has read, or negated with has no <kind>"),
                 ("Boolean", "Combine clauses with and, or, not, and parentheses ( ... )"),
                 ("Ordering", "order by ref asc | date desc and limit 25"),
@@ -237,7 +231,7 @@ struct DocsSheetView: View {
         introCard(
             eyebrow: "STRICT HUMAN–AI BOUNDARY",
             title: "Collaborate with AI without blurring authorship",
-            body: "Every AI-authored artifact stays tagged with its model (by ai:<model>) and marked proposed until you explicitly verify it. Verifying stamps your name and date without ever erasing original AI attribution.",
+            body: "Every AI- or tool-authored artifact (by ai:<model>, by tool:<id>)—or human note transcribed via tool:capture / via ai:<model>—stays proposed until you explicitly verify it. Verifying stamps your name and date without ever erasing original authorship or mediation.",
             palette: p
         )
 

@@ -138,11 +138,11 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Targetless shorthand:** Standalone `where` expressions (such as `ref in ROM.8 contains "condemnation"`, `NT -> OT`, `style = gold`, or `by = ai:*`) lift deterministically to `xrefs`, `marks`, `reads`, `verses`, `chapters`, or `artifacts` across Web `⌘K`, CLI, TUI, and MCP.
 * **Core fields:**
   * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book` (USFM code or book name), `testament` (`OT | NT | DC`), `section` (`Torah` / `Pentateuch`, `History`, `Wisdom` / `Poetry`, `Prophets` / `Major Prophets` / `Minor Prophets`, `Gospels`, `Acts`, `Epistles` / `Pauline Epistles` / `General Epistles`, `Apocalyptic`, `Deuterocanon` / `Apocrypha`).
-  * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
+  * Provenance & artifact: `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
   * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
-  * `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
+  * `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
   * `order by`: `ref | date | by | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
 * **Strict validation:** Unknown fields, out-of-bounds references, invalid `has` / enum / `date` / `strongs` / `group by` / `order by` values, or illegal field-operator pairs (such as `date ~ "2026"` or `ref ~ ROM`) MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
 * **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `leaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`leaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`leaf merge`) are opt-in and require no special syntax inside `.leaf` files.
@@ -170,7 +170,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
 | `W004` | warning | Unrecognized `[key value]` bracket metadata (preserved losslessly on read/fmt/merge; rejected by `--strict` and `leaf:propose`) |
-| `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |
+| `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `via` + `verified`) |
 
 ## 9. Conformance & Round-Trip Contract
 

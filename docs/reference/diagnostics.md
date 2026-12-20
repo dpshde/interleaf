@@ -14,9 +14,9 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
-| `E001` | Missing required top-level `by <actor>` header | Add `by human:<id>`, `by source:<id>`, `by ai:<model>`, or `by group:<id>` at top of file |
-| `E002` | Invalid actor format | Use one of the four valid prefixes (`human:`, `source:`, `ai:`, `group:`) with a non-empty slug |
-| `E003` | AI actor attempted `status verified` without human verification | Remove `status verified`; leave AI artifacts `proposed` until a human stamps `verified human:<id> YYYY-MM-DD` |
+| `E001` | Missing required top-level `by <actor>` header | Add `by human:<id>`, `by source:<id>`, `by ai:<model>`, `by group:<id>`, or `by tool:<id>` at top of file |
+| `E002` | Invalid actor format (`by` or `via`) | Use one of the five valid prefixes (`human:`, `source:`, `ai:`, `group:`, `tool:`) with a non-empty slug |
+| `E003` | Unverified AI/tool actor or mediator attempted `status verified` | Remove `status verified`; leave `ai:*`/`tool:*` authored or mediated artifacts `proposed` until a human stamps `verified human:<id> YYYY-MM-DD` |
 | `E004` | Invalid Bible reference or verse out of canonical `v11n: eng` bounds | Fix book code, reversed range, or out-of-bounds chapter/verse (e.g. `ROM.13.15` exceeds Romans 13's 14 verses) |
 | `E005` | Non-human actor listed in `verified` | Only `human:<id>` actors may verify an artifact (`verified human:dylan 2026-12-16`) |
 | `E006` | Incomplete `rule` block | Include both a `where <expr>` line and at least one `mark` or `tag` line inside `rule` |
@@ -38,27 +38,39 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | `W002` | Deprecated file-level `translation` header | Stripped by `leaf fmt`; use per-statement `[tr <CODE>]` instead |
 | `W003` | Non-canonical reference alias (such as `Rom 8:1-4`) | Rewritten to canonical USFM form (`ROM.8.1-4`) |
 | `W004` | Unrecognized `[key value]` bracket metadata | Preserved losslessly across `leaf fmt` and 3-way sync merges for forward compatibility; rejected by `leaf check --strict` and `leaf:propose` |
-| `W005` | Redundant `status` keyword (`status proposed` or `status verified` on human/source) | Stripped by `leaf fmt` (trust is derived from `by` + `verified`) |
+| `W005` | Redundant `status` keyword (`status proposed` or `status verified` on trusted entries) | Stripped by `leaf fmt` (trust is derived from `by` + `via` + `verified`) |
 
 ## Common Mistakes and Fixes
 
-### Forged AI Verification (`E003` / `E005`)
+### Forged AI / Tool Verification (`E003` / `E005`)
 
 ```interleaf
-# Fails E003 — AI actors cannot carry status verified
+# Fails E003 — AI/tool actors and mediators cannot claim status verified
 @ROM.8.1
   note: [by ai:claude-sonnet-4, status verified]
     Forensic acquittal.
 
-# Valid — AI draft stays proposed until human verification
+@PRO.16.9
+  note: [via tool:capture, status verified]
+    Plans are good, but God establishes our steps.
+
+# Valid — stays proposed until human verification
 @ROM.8.1
   note: [by ai:claude-sonnet-4]
     Forensic acquittal.
 
-# Valid — human verified while preserving original AI attribution
+@PRO.16.9
+  note: [via tool:capture, date 2026-12-20]
+    Plans are good, but God establishes our steps.
+
+# Valid — human verified while preserving original origin and mediation
 @ROM.8.1
   note: [by ai:claude-sonnet-4, verified human:dylan 2026-12-16]
     Forensic acquittal.
+
+@PRO.16.9
+  note: [via tool:capture, verified human:dylan 2026-12-20, date 2026-12-20]
+    Plans are good, but God establishes our steps.
 ```
 
 ### Out-of-Bounds Verse Reference (`E004`)

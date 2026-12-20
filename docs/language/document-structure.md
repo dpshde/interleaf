@@ -22,7 +22,7 @@ date 2026-12-16
 
 | Directive | Required | Values | Purpose |
 | --- | --- | --- | --- |
-| `by` | Yes (`E001`) | `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>` | Default author for every artifact in the file unless overridden per line |
+| `by` | Yes (`E001`) | `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>`, `tool:<id>` | Default author for every artifact in the file unless overridden per line |
 | `title` | No | Double-quoted string | Human-readable title for the study file |
 | `v11n` | No | `eng` (default) | Canonical Paratext `eng` versification covering all 85 books (66 Protestant + 19 USFM 3.0 Deuterocanonical); translate other versifications at the display edge (`E007`) |
 | `date` | No | ISO-8601 `YYYY-MM-DD` | Document date or default timestamp |
@@ -30,7 +30,7 @@ date 2026-12-16
 Two legacy directives are intentionally excluded from canonical v0.1 syntax:
 
 - **`translation` at top level** emits warning `W002` and is removed by `leaf fmt`. A `.leaf` file is translation-agnostic across a lifetime; record translation wording per statement with `[tr BSB]` instead.
-- **`status` at top level or per line** emits warning `W005`, and writing `status verified` on an `ai:*` actor fails with `E003`. Trust is derived strictly from `by` and `verified`. See [Human–AI Provenance](/docs/language/provenance).
+- **`status` at top level or per line** emits warning `W005`, and writing `status verified` on an unverified `ai:*`/`tool:*` actor or `via ai:*`/`via tool:*` mediator fails with `E003`. Trust is derived strictly from `by`, `via`, and `verified`. See [Human–AI Provenance](/docs/language/provenance).
 
 ## Indentation and Comments
 

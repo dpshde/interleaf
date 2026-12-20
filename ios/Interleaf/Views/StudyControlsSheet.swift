@@ -126,26 +126,13 @@ struct StudyControlsSheet: View {
                     skillTab(palette: p)
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                LiquidGlassSegmentedControl(
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                SheetBottomTabBar(
                     selection: $store.controlsTab,
                     palette: p,
-                    height: 40,
                     options: ControlsTab.allCases.map { tab in
                         (tab, { Text(tab.rawValue) })
                     }
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
-                .background(
-                    LinearGradient(
-                        colors: [p.sheetBg.opacity(0), p.sheetBg.opacity(0.92), p.sheetBg],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .bottom)
-                    .allowsHitTesting(false)
                 )
             }
             .background(p.sheetBg.ignoresSafeArea())

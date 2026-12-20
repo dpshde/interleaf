@@ -129,7 +129,7 @@ The server executes `ops` through Interleaf's line-preserving Rust core—preser
 
 ## Non-Negotiable Agent Rules
 
-1. **Always attribute AI lines:** When adding suggestions into a human-owned file (`by human:<id>`), attach `[by ai:<model>]` to every AI-authored `mark`, `xref`, `note`, `chain`, or `rule`.
-2. **Never self-verify:** Never write `verified human:<id>` unless the human explicitly told you to verify a specific artifact, and never write `status verified` on an `ai:*` actor (`E003`).
+1. **Always attribute AI and tool lines:** When adding suggestions into a human-owned file (`by human:<id>`), attach `[by ai:<model>]` (or `[by tool:<id>]`) to every newly generated `mark`, `xref`, `note`, `chain`, or `rule`. When transcribing or placing the human's own words, keep `by human:<id>` and attach `[via tool:<id>]` or `[via ai:<model>]`.
+2. **Never self-verify:** Never write `verified human:<id>` unless the human explicitly told you to verify a specific artifact, and never write `status verified` on an unverified `ai:*`/`tool:*` actor or mediator (`E003`).
 3. **Never fabricate unread `read` entries:** `read` statements record completed reading touches only—never pre-populate future schedule dates.
 4. **Never lock a file to one translation:** Omit top-level `translation` (`W002`); use local `[tr <CODE>]` only on phrase-quoted marks or reads where translation wording matters.

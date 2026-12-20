@@ -82,8 +82,9 @@ Trailing metadata brackets `[...]` are lexed strictly **outside** quoted strings
 
 | Metadata Key | Example | Applies To |
 | --- | --- | --- |
-| `by` | `by source:tsk`, `by ai:claude-sonnet-4` | Any statement, `chain`, `rule` |
-| `verified` | `verified human:dylan 2026-12-16` | Any AI-authored artifact or `rule` |
+| `by` | `by source:tsk`, `by ai:claude-sonnet-4`, `by tool:capture` | Any statement, `chain`, `rule` |
+| `via` | `via tool:capture`, `via ai:cf-gemma-4-26b`, `via source:youversion` | Any statement, `chain`, `rule` (records placement/OCR/import mediator without overwriting `by`) |
+| `verified` | `verified human:dylan 2026-12-16` | Any AI- or tool-authored or mediated artifact or `rule` |
 | `rel` | `rel fulfills` | `xref`, `chain` |
 | `plan` | `plan "Church 2026"` | `read` |
 | `date` | `date 2026-12-16` | Any statement |

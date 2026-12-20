@@ -73,10 +73,11 @@ Operator precedence from lowest to highest:
 
 | Field | Values / Behavior |
 | --- | --- |
-| `by` | Full actor string (`human:dylan`, `ai:gemini-4-neon`, `source:tsk`) |
-| `actor` | Namespace prefix (`human`, `source`, `ai`, `group`, `rule`) |
+| `by` | Full actor string (`human:dylan`, `ai:gemini-4-neon`, `source:tsk`, `tool:capture`) |
+| `actor` | Namespace prefix (`human`, `source`, `ai`, `group`, `tool`, `rule`) |
+| `via` | Optional mediator actor (`tool:capture`, `ai:cf-gemma-4-26b`, `source:youversion`) or `none` |
 | `verified` | Verifier actor (`human:dylan`) or `none` |
-| `trusted` | `true` (human/source/group or human-verified AI) or `false` (`proposed` AI) |
+| `trusted` | `true` (trusted author without unverified mediation, or human-verified AI/tool) or `false` (`proposed` AI/tool authorship or mediation) |
 | `kind` | `mark`, `note`, `xref`, `read`, `chain` |
 | `style` | `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline` |
 | `tag` | Any `#tag` on the artifact (including deterministic tags from `rule` blocks) |
@@ -94,13 +95,13 @@ Operator precedence from lowest to highest:
 | `text` | Note body, quoted highlight phrase, chain title, or verse text (on `verses`). Default subject for prefix `contains "..."` / `not contains "..."` |
 | `text[<TR>]` | Translation-specific verse text when a multi-translation provider is loaded (e.g. `text[KJV] contains "charity"`) |
 | `word` / `word[<TR>]` | Whole-word tokenized text matching without substring false positives (`word = "sin"` never matches *sing* or *basin*; supports `word = sin*` and `word in (faith, works)`) |
-| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `question` (notes with a `?` study question, excluding URLs and `(?)`/`[?]`), `xref`, `read`, `ai`, `unverified`, `backlink`, `chain`, `tag`, `quote`, `plan`, `date`, `tr` |
+| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `question` (notes with a `?` study question, excluding URLs and `(?)`/`[?]`), `xref`, `read`, `ai`, `unverified` (any `proposed` artifact—whether `by` or `via` `ai:*` / `tool:*`), `backlink`, `chain`, `tag`, `quote`, `plan`, `date`, `tr` |
 | `strongs` | Greek/Hebrew Strong's code (`G4151`, `H2617`), supplied by a host `StudyProvider` |
 | `entity` | Named biblical person, place, or concept supplied by a host `StudyProvider` |
 
 ## Grouping, Ordering & Limits
 
-- **`group by`**: `book`, `chapter`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `rel`, `plan`, `tr`, `date`, `tag`, `kind`, `file`
+- **`group by`**: `book`, `chapter`, `testament`, `section`, `by`, `actor`, `via`, `verified`, `trusted`, `style`, `rel`, `plan`, `tr`, `date`, `tag`, `kind`, `file`
 - **`order by`**: `ref`, `date`, `by`, `book`, `kind`, `line`, `title`, `file` with optional `asc` (default) or `desc`
 - **`limit <n>`**: positive integer (`n >= 1`)
 
@@ -127,8 +128,12 @@ ref in "Pauline Epistles" contains "adoption"
 # Match whole words cleanly (matches "sin", never "sing" or "basin")
 verses where ref in ROM.8 and word = "sin"
 
-# Audit every unverified AI proposal across all files
-artifacts where by = ai:* and verified = none group by file
+# Audit every unverified AI or tool proposal across all files
+artifacts where trusted = false group by file
+
+# Audit tool-mediated captures awaiting review (or group mediated notes by pipeline)
+artifacts where via = tool:* and verified = none
+notes where via != none group by via
 
 # Pull study questions directly from margin notes (`?`) for Bible study prep
 notes where ref in ROM.8 and has question

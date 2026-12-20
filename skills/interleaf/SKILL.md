@@ -24,12 +24,13 @@ date 2026-12-15
 ```
 
 **Hard blame rules (enforced by parser):**
-1. **Valid actor prefixes:** `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>` (`E002`).
-2. **Never write `status verified` on an `ai:` actor (`E003`).** Omit `status` entirely—trust is derived structurally:
-   - `human:*`, `source:*`, `group:*` are trusted by default.
-   - `ai:*` is **always** `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`.
-3. **Never forge `verified human:<id>`** unless the human explicitly instructed you to verify a specific item (`E005` rejects non-human verifiers).
-4. When adding AI suggestions into a human-owned file (`by human:<id>` header), attach `[by ai:<model>]` to every AI-authored line.
+1. **Valid actor prefixes:** `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>`, `tool:<id>` (`E002`, applies to both `by` and `via`).
+2. **Optional mediation (`via <actor>`):** Separates who authored the words (`by`) from what tool, model, or export placed/transcribed them (`via`), e.g. `note: [via tool:capture, date 2026-12-20]` under `by human:dylan`.
+3. **Never write `status verified` on an unverified `ai:`/`tool:` actor or mediator (`E003`).** Omit `status` entirely—trust is derived structurally from `by` + `via` + `verified`:
+   - `human:*`, `source:*`, `group:*` (and `via source:*` curated exports) are trusted by default.
+   - `by ai:*`, `by tool:*`, `via ai:*`, and `via tool:*` are **always** `proposed` until a human stamps `verified human:<id> YYYY-MM-DD` (preserving both `by` and `via`).
+4. **Never forge `verified human:<id>`** unless the human explicitly instructed you to verify a specific item (`E005` rejects non-human verifiers).
+5. When adding AI suggestions into a human-owned file (`by human:<id>` header), attach `[by ai:<model>]` to every AI-authored line (or `[via ai:<model>]` / `[via tool:<id>]` when transcribing/placing the human's own words).
 
 ## 2. Canonical Passage Blocks (`@REF`)
 
@@ -85,8 +86,8 @@ rule "Auto-tag covenant notes" [by human:dylan]
 
 - Precedence: `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
 - Operators & predicates: `=` / `!=` (exact ref, `*` suffix wildcard, or `none` for missing optional fields), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref — including unquoted human refs like `ref in Rom 8` — or list `(a, b)`), `contains` / `not contains` and `~` / `!~` (Unicode case-insensitive substring `"..."` or regex `/.../i`; prefix `[not] contains` defaults to `text`, e.g. `ref in ROM.8 contains "condemnation"`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)`, and xref arrows `A -> B`, `A <-> B`, `A -- B`.
-- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
-- `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
+- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
+- `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
 - `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).
 
