@@ -520,7 +520,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               The last home for your Bible annotations outside a physical Bible. One plain-text <code>.leaf</code> file—no lock-in, readable in a hundred years.
             </p>
             <div class="il-hero-actions">
-              <button type="button" class="il-btn-primary" data-action="focus-workbench">Unfold a .leaf file</button>
+              <a class="il-btn-primary" href="/">Open Web Reader</a>
               <a class="il-btn-outline-light" href="#portability">Import your notes</a>
             </div>
           </div>

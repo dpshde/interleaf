@@ -1926,14 +1926,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const actionEl = target.closest<HTMLElement>("[data-action]");
     const action = actionEl?.dataset.action;
     if (action) {
-      if (action === "focus-workbench") {
-        if (isDesktopSnapActive()) {
-          snapToStop(0);
-        } else {
-          document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-        qbTargetEl.focus();
-      } else if (action === "toggle-ql-editor") {
+      if (action === "toggle-ql-editor") {
         stopAutoCycle();
         qlEditorOpen = !qlEditorOpen;
         if (qlEditorOpen && customQlQuery === null) {

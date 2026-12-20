@@ -201,7 +201,7 @@ Every button across Landing, Reader, Graph View, and Docs obeys one normalized s
 - **3-step height scale:**
   - `sm` (`--w-btn-h-sm: 28px`): `0 10px` padding, `12px` UI text — compact toolbar controls, `+ Note`, `QL`, `Copy`, `Download .leaf`, `Highlight`, `Sign in`, `Create account`, tabs.
   - `md` (`--w-btn-h-md: 36px`): `0 14px` padding, `12.5px–13px` UI text — header CTA (`OPEN READER`), modal/form submits.
-  - `lg` (`--w-btn-h-lg: 44px`): `0 20px` padding, `13.5px` UI text — primary hero & footer CTAs (`UNFOLD A .LEAF FILE`, `IMPORT YOUR NOTES`, `OPEN WEB READER`).
+  - `lg` (`--w-btn-h-lg: 44px`): `0 20px` padding, `13.5px` UI text — primary hero & footer CTAs (`OPEN WEB READER`, `IMPORT YOUR NOTES`).
 - **3-variant hierarchy:**
   - `solid`: Primary emphasis fill + `1px solid` matching border with AA+ foreground (`--w-fold-white` on vermilion, `--w-vermilion` on washi, `var(--accent)` + `color: var(--bg)` in Reader).
   - `outline`: Secondary emphasis `1px solid` hairline border on transparent/canvas fill.
