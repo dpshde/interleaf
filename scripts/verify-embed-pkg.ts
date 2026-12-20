@@ -247,8 +247,11 @@ export async function run(): Promise<readonly string[]> {
       { cwd: tmpDir },
     ),
     execFileAsync("npm", ["pack", "--dry-run", "--json"], { cwd: PKG_DIR }).then(({ stdout }) => {
-      const packInfo = JSON.parse(stdout);
-      const files = (packInfo[0]?.files ?? []).map((f: { path: string }) => f.path);
+      const parsed = JSON.parse(stdout) as
+        | Array<{ files?: Array<{ path: string }> }>
+        | Record<string, { files?: Array<{ path: string }> }>;
+      const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+      const files = (entry?.files ?? []).map((f) => f.path);
       for (const req of ["index.js", "index.d.ts", "core.js", "core.d.ts", "README.md", "LICENSE", "package.json"]) {
         assert(files.includes(req), `npm pack output missing ${req}`);
       }

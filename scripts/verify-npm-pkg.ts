@@ -222,8 +222,11 @@ void check;
 
   const npmPackRun = execFileAsync("npm", ["pack", "--dry-run", "--json"], { cwd: PKG_DIR })
     .then(({ stdout }) => {
-      const packed = JSON.parse(stdout) as Array<{ files: Array<{ path: string }>; size: number }>;
-      const paths = new Set((packed[0]?.files ?? []).map((f) => f.path));
+      const parsed = JSON.parse(stdout) as
+        | Array<{ files?: Array<{ path: string }> }>
+        | Record<string, { files?: Array<{ path: string }> }>;
+      const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+      const paths = new Set((entry?.files ?? []).map((f) => f.path));
       for (const expected of ["package.json", "index.js", "index.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
         assert(paths.has(expected), `npm pack tarball missing ${expected} (got ${Array.from(paths).join(", ")})`);
       }
