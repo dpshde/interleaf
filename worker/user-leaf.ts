@@ -1075,6 +1075,7 @@ export class UserLeafEngine {
     originClientId?: string | null;
   }): {
     ok: boolean;
+    error?: string;
     duplicate?: boolean;
     rev: number;
     snapshot: UserLeafSnapshot;
@@ -1100,8 +1101,17 @@ export class UserLeafEngine {
     if (input.ops.length > 0) {
       const prevDoc = this.getParsedDoc(currentSource);
       const res = applyLeafMutations(currentSource, input.ops, { actor, todayIso, parsedDoc: prevDoc });
+      if (res.error) {
+        return {
+          ok: false,
+          error: res.error,
+          rev,
+          snapshot: this.buildSnapshot(input.userId, prevDoc),
+          acceptedSidecar: 0,
+        };
+      }
       const parsedNext = res.source === currentSource ? prevDoc : parseDocumentWasm(res.source);
-      if (hasSemanticLeafChanges(currentSource, res.source, { prevDoc, nextDoc: parsedNext })) {
+      if (res.changed) {
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
@@ -1697,10 +1707,160 @@ export class UserLeafEngine {
     }
 
     if (method === "PATCH") {
-      if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
-      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
+      const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+      const isJsonOps = contentType.includes("application/json");
       const wantPlain = wantsPlainTextResponse(request.headers.get("accept"));
       const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null;
+
+      if (isJsonOps) {
+        const rawBody = await request.text();
+        if (new TextEncoder().encode(rawBody).length > MAX_LEAF_BYTES) {
+          return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
+        }
+        let body: { ops?: unknown } | null = null;
+        try {
+          body = JSON.parse(rawBody) as { ops?: unknown };
+        } catch {
+          return jsonResp({ ok: false, error: "Request body must be valid JSON." }, 400);
+        }
+        if (!body || !Array.isArray(body.ops) || body.ops.length === 0) {
+          return jsonResp({ ok: false, error: "JSON PATCH /v1/leaf requires a non-empty 'ops' array." }, 400);
+        }
+        const ops = body.ops as LeafMutationOp[];
+        for (const op of ops) {
+          if (!op || typeof op !== "object" || typeof op.op !== "string") {
+            return jsonResp({ ok: false, error: "Each item in 'ops' must be an object with a string 'op' field." }, 422);
+          }
+          if (!opAllowedByScopes(token.scopes, op)) {
+            return jsonResp(
+              {
+                ok: false,
+                error: "insufficient_scope",
+                detail: `Token lacks write scope for structured op '${op.op}'. Use Content-Type: text/plain for leaf:propose fragments.`,
+              },
+              403,
+            );
+          }
+        }
+
+        const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
+        if (idempotencyKey) {
+          const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
+          if (dup.length > 0) {
+            if (wantPlain) {
+              return new Response(currentSource, {
+                status: 200,
+                headers: {
+                  ...CORS_HEADERS,
+                  "content-type": "text/plain; charset=utf-8",
+                  etag: formatLeafEtag(currentLeafRev),
+                  "x-leaf-strategy": "duplicate",
+                  "cache-control": "no-store",
+                  "referrer-policy": "no-referrer",
+                },
+              });
+            }
+            return jsonResp(
+              { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
+              200,
+              { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
+            );
+          }
+        }
+
+        const ownerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+        const todayIso = new Date(this.now()).toISOString().slice(0, 10);
+        const prevDoc = this.getParsedDoc(currentSource);
+        const res = applyLeafMutations(currentSource, ops, {
+          actor: ownerActor,
+          todayIso,
+          parsedDoc: prevDoc,
+        });
+        if (res.error) {
+          return jsonResp({ ok: false, error: res.error }, 422);
+        }
+        if (!res.changed) {
+          if (wantPlain) {
+            return new Response(currentSource, {
+              status: 200,
+              headers: {
+                ...CORS_HEADERS,
+                "content-type": "text/plain; charset=utf-8",
+                etag: formatLeafEtag(currentLeafRev),
+                "x-leaf-strategy": "unchanged",
+                "cache-control": "no-store",
+                "referrer-policy": "no-referrer",
+              },
+            });
+          }
+          return jsonResp(
+            { ok: true, rev: currentLeafRev, changed: false, added: 0, strategy: "unchanged" },
+            200,
+            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
+          );
+        }
+
+        const parsedNext = res.source === currentSource ? prevDoc : parseDocumentWasm(res.source);
+        const nextRev = this.bumpRev();
+        const nextLeafRev = this.bumpLeafRev();
+        const entryCount = countParsedEntries(parsedNext);
+        const opId = idempotencyKey || `v1-patch-ops-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+        if (res.libraryName) {
+          this.setMeta("library_name", res.libraryName);
+        }
+        this.setMeta("source", res.source);
+        this.cacheParsedDoc(res.source, parsedNext);
+        this.recordLeafRev(nextLeafRev, res.source);
+        this.setMeta("last_direct_leaf_rev", String(nextRev));
+        this.markColdBackupDirty();
+        this.sql.exec(
+          "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          opId,
+          ownerActor,
+          "v1-patch-ops",
+          JSON.stringify({ strategy: "ops", opCount: ops.length, entryCount }),
+          this.now(),
+        );
+
+        const snapshot = this.buildSnapshot(userId, parsedNext);
+        this.broadcastFn({
+          rev: nextRev,
+          leafRev: nextLeafRev,
+          leafChanged: true,
+          actor: ownerActor,
+          snapshot,
+          originClientId: token.clientId,
+        });
+        if (wantPlain) {
+          return new Response(res.source, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(nextLeafRev),
+              "x-leaf-strategy": "ops",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        return jsonResp(
+          {
+            ok: true,
+            rev: nextLeafRev,
+            changed: true,
+            added: 0,
+            applied: ops.length,
+            strategy: "ops",
+          },
+          200,
+          { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": "ops" },
+        );
+      }
+
+      if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
       if (idempotencyKey) {
         const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
         if (dup.length > 0) {
@@ -2180,7 +2340,7 @@ export class UserLeafEngine {
         sidecarEvents,
         originClientId: typeof body.clientId === "string" ? body.clientId : null,
       });
-      return jsonResp(res);
+      return jsonResp(res, res.ok ? 200 : 422);
     }
 
     // 7. Universal 1-click import (`POST /api/me/import` or `POST /v2/import`)

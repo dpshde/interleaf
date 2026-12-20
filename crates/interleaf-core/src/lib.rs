@@ -36,13 +36,13 @@ pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
     apply_gui_mark_dated, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
     apply_gui_xref_dated, apply_mutation_json, apply_mutation_json_with_corpus, apply_rule,
-    batch_apply_lines, chain_hops_to_json, chains_containing_verse, delete_lines,
-    extract_scoped_script, extract_scoped_script_with_corpus, insert_into_ref_block,
-    passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
-    splice_scoped_script_with_corpus, split_trailing_bracket,
-    resolve_natural_date, stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
+    apply_structured_ops, batch_apply_lines, chain_hops_to_json, chains_containing_verse,
+    delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, insert_into_ref_block,
+    passage_touch_history, resolve_natural_date, sanitize_author_slug, set_gui_xref_direction,
+    splice_scoped_script, splice_scoped_script_with_corpus, split_trailing_bracket,
+    stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
     verify_line, ChainHop, LayerIndexStore, LeafSpanIndex, ScopedScriptSlice, SendArtifactRequest,
-    SendArtifactResult, TouchEvent,
+    SendArtifactResult, StructuredOpsResult, TouchEvent,
 };
 pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
@@ -2322,5 +2322,92 @@ rule "Highlight verses with study questions" [by human:dylan]
             ..IntelliSenseRequest::default()
         });
         assert!(res_has_no.items.iter().any(|i| i.label == "question"));
+    }
+
+    #[test]
+    fn structured_ops_preserve_comments_order_and_proposed_via_items() {
+        let src = concat!(
+            "# Top header comment\n",
+            "title \"My Study\"\n",
+            "v11n eng\n",
+            "by human:dylan\n",
+            "date 2026-10-01\n\n",
+            "# Favorite section comment\n",
+            "@ISA.52.13-53.2\n",
+            "  mark gold #servant # inline note\n\n",
+            "@4MA.1.1-3\n",
+            "  note: #deuterocanon\n",
+            "    Reason over passions.\n\n",
+            "@ROM.8.1\n",
+            "  mark blue \"no condemnation\" [tr BSB]\n",
+            "  note: #capture [by human:dylan, via tool:capture, date 2026-10-01]\n",
+            "    Handwritten margin note.\n",
+        );
+
+        let payload = concat!(
+            "{\"op\":\"applyStructuredOps\",\"actor\":\"human:dylan\",\"todayIso\":\"2026-10-02\",\"source\":",
+            "\"# Top header comment\\ntitle \\\"My Study\\\"\\nv11n eng\\nby human:dylan\\ndate 2026-10-01\\n\\n# Favorite section comment\\n@ISA.52.13-53.2\\n  mark gold #servant # inline note\\n\\n@4MA.1.1-3\\n  note: #deuterocanon\\n    Reason over passions.\\n\\n@ROM.8.1\\n  mark blue \\\"no condemnation\\\" [tr BSB]\\n  note: #capture [by human:dylan, via tool:capture, date 2026-10-01]\\n    Handwritten margin note.\\n\",",
+            "\"ops\":[",
+            "{\"op\":\"library.rename\",\"name\":\"Romans & Isaiah\"},",
+            "{\"op\":\"mark.set\",\"refs\":[\"ISA.52.13-53.2\"],\"style\":\"green\"},",
+            "{\"op\":\"mark.remove\",\"refs\":[\"ISA.52.15\"]},",
+            "{\"op\":\"note.set\",\"ref\":\"ROM.8.1\",\"text\":\"Verified personal note.\",\"tags\":[\"#Study/Rom:8\"]},",
+            "{\"op\":\"read.set\",\"refs\":[\"ROM.8\"],\"plan\":\"Year Plan\"},",
+            "{\"op\":\"xref.add\",\"from\":\"ROM.8.1\",\"to\":\"ISA.53.5\",\"bidirectional\":true,\"rel\":\"fulfills\"}",
+            "]}"
+        );
+        let raw_out = apply_mutation_json(payload);
+        let parsed_out = parse_json(&raw_out).expect("valid JSON");
+        assert_eq!(parsed_out.get("error").and_then(JsonVal::as_str), None);
+        assert_eq!(parsed_out.get("changed").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(
+            parsed_out.get("libraryName").and_then(JsonVal::as_str),
+            Some("Romans & Isaiah")
+        );
+        let next = parsed_out.get("source").and_then(JsonVal::as_str).unwrap();
+        let doc = parse_document(next);
+        assert!(
+            doc.diagnostics.iter().all(|d| d.severity != "error"),
+            "unexpected errors: {:?}\n{}",
+            doc.diagnostics,
+            next
+        );
+        assert!(next.contains("# Top header comment"), "lost top comment:\n{next}");
+        assert!(next.contains("# Favorite section comment"), "lost section comment:\n{next}");
+        assert!(next.contains("title \"Romans & Isaiah\""), "title not updated:\n{next}");
+        assert!(next.contains("@4MA.1.1-3"), "lost DC block:\n{next}");
+        assert!(next.contains("via tool:capture"), "lost proposed capture note:\n{next}");
+        assert!(next.contains("Handwritten margin note."), "lost capture note text:\n{next}");
+        assert!(next.contains("Verified personal note."), "missing new note:\n{next}");
+        assert!(next.contains("#study-rom-8"), "tag not normalized:\n{next}");
+        assert!(next.contains("mark blue \"no condemnation\""), "phrase mark clobbered:\n{next}");
+        assert!(next.contains("@ISA.52.13\n  mark green #servant"), "split range missing 52.13:\n{next}");
+        assert!(next.contains("@ISA.52.14\n  mark green #servant"), "split range missing 52.14:\n{next}");
+        assert!(!next.contains("@ISA.52.15"), "52.15 should be removed:\n{next}");
+        assert!(next.contains("@ISA.53.1\n  mark green #servant"), "split range missing 53.1:\n{next}");
+        assert!(next.contains("@ISA.53.2\n  mark green #servant"), "split range missing 53.2:\n{next}");
+        assert!(next.contains("xref <-> ISA.53.5"), "missing xref:\n{next}");
+        assert!(next.contains("read 2026-10-02 [plan \"Year Plan\"]"), "missing read:\n{next}");
+
+        // Invalid ref returns structured error without modifying document
+        let bad = parse_json(&apply_mutation_json(
+            "{\"op\":\"applyStructuredOps\",\"source\":\"by human:dylan\\n\",\"ops\":[{\"op\":\"mark.set\",\"refs\":[\"MAT.99.1\"],\"style\":\"gold\"}]}",
+        ))
+        .unwrap();
+        assert!(bad.get("error").and_then(JsonVal::as_str).is_some());
+        assert_eq!(bad.get("changed").and_then(JsonVal::as_bool), Some(false));
+
+        // Original comments preserved when replacing a mark in-place
+        let inline_out = parse_json(&apply_mutation_json(&format!(
+            "{{\"op\":\"applyStructuredOps\",\"actor\":\"human:dylan\",\"todayIso\":\"2026-10-01\",\"source\":{},\"ops\":[{{\"op\":\"mark.set\",\"refs\":[\"ISA.52.13-53.2\"],\"style\":\"blue\"}}]}}",
+            {
+                let mut s = String::new();
+                push_json_escaped(&mut s, src);
+                s
+            }
+        )))
+        .unwrap();
+        let inline_src = inline_out.get("source").and_then(JsonVal::as_str).unwrap();
+        assert!(inline_src.contains("mark blue #servant # inline note"), "inline comment lost:\n{inline_src}");
     }
 }

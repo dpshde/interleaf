@@ -27,6 +27,7 @@ interface WorkerWasmExports {
   wasm_human_ref_label(ptr: number, len: number): number;
   wasm_expand_ref(ptr: number, len: number): number;
   wasm_normalize_tag(ptr: number, len: number): number;
+  wasm_apply_mutation(ptr: number, len: number): number;
 }
 
 type WorkerWasmFn =
@@ -42,7 +43,8 @@ type WorkerWasmFn =
   | "wasm_import_to_leaf"
   | "wasm_human_ref_label"
   | "wasm_expand_ref"
-  | "wasm_normalize_tag";
+  | "wasm_normalize_tag"
+  | "wasm_apply_mutation";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -342,4 +344,30 @@ export function expandRefWasm(ref: string): string[] {
 export function normalizeTagWasm(raw: string): string | null {
   const out = callWorkerWasm("wasm_normalize_tag", raw);
   return out || null;
+}
+
+export interface WorkerStructuredOpsResult {
+  readonly source: string;
+  readonly changed: boolean;
+  readonly libraryName: string;
+  readonly error: string | null;
+}
+
+export function applyStructuredOpsWasm(
+  source: string,
+  ops: readonly unknown[],
+  ctx: { actor: string; todayIso: string },
+): WorkerStructuredOpsResult {
+  return JSON.parse(
+    callWorkerWasm(
+      "wasm_apply_mutation",
+      JSON.stringify({
+        op: "applyStructuredOps",
+        source,
+        actor: ctx.actor,
+        todayIso: ctx.todayIso,
+        ops,
+      }),
+    ),
+  ) as WorkerStructuredOpsResult;
 }

@@ -7,12 +7,11 @@
 
 import type { ColdBackupStatus } from "./cold-backup";
 import {
+  applyStructuredOpsWasm,
   expandRefWasm,
-  normalizeTagWasm,
   parseDocumentWasm,
   serializeDocumentWasm,
   type WorkerArtifact,
-  type WorkerBlame,
   type WorkerParsedDoc,
 } from "./wasm";
 
@@ -36,7 +35,8 @@ export interface NoteLineInput {
 export type LeafMutationOp =
   | {
       op: "mark.set";
-      refs: string[];
+      refs?: string[];
+      ref?: string;
       style: string;
       quote?: string | null;
       date?: string | null;
@@ -45,12 +45,14 @@ export type LeafMutationOp =
     }
   | {
       op: "mark.remove";
-      refs: string[];
+      refs?: string[];
+      ref?: string;
     }
   | {
       op: "note.set";
       ref: string;
-      lines: NoteLineInput[];
+      text?: string;
+      lines?: NoteLineInput[];
       tags?: string[];
       date?: string | null;
     }
@@ -60,11 +62,12 @@ export type LeafMutationOp =
     }
   | {
       op: "read.set";
-      refs: string[];
-      date: string;
+      refs?: string[];
+      ref?: string;
+      date?: string;
       plan?: string | null;
       tr?: string | null;
-      done: boolean;
+      done?: boolean;
     }
   | {
       op: "read.clearPlan";
@@ -162,15 +165,6 @@ const VALID_LEAF_STYLES = new Set([
   "purple",
   "orange",
   "underline",
-]);
-
-const VALID_XREF_RELS = new Set([
-  "quotes",
-  "alludes",
-  "fulfills",
-  "parallel",
-  "contrasts",
-  "see",
 ]);
 
 const BUILTIN_COLOR_NAMES: Record<string, string> = {
@@ -280,19 +274,6 @@ export function serializeParsedDocToLeaf(doc: {
   return serializeDocumentWasm(doc);
 }
 
-function formatOutlineLinesToNoteText(lines: readonly NoteLineInput[]): string {
-  const out: string[] = [];
-  for (const row of lines) {
-    const clean = row.text.replace(/\r?\n/g, " ").trim();
-    if (!clean) continue;
-    const depth = Math.max(0, Math.min(8, Math.trunc(row.depth ?? 0)));
-    const indent = "  ".repeat(depth);
-    const bullet = row.bullet !== false;
-    out.push(bullet ? `${indent}- ${clean}` : `${indent}${clean}`);
-  }
-  return out.join("\n");
-}
-
 function parseNoteTextToOutlineBlocks(
   outlineId: string,
   text: string,
@@ -336,293 +317,20 @@ function parseNoteTextToOutlineBlocks(
 }
 
 /**
- * Applies structured `.leaf` mutations onto `currentSource` using Rust WASM
- * parsing & formatting. Preserves all other artifacts (`xref`, `chain`, `rule`,
- * AI/source provenance) untouched.
+ * Applies structured `.leaf` mutations onto `currentSource` via the single-source
+ * line-preserving Rust WASM engine (`applyStructuredOps`), preserving `#` comments,
+ * original `@REF` block order, `chain`/`rule` definitions, and `via`/`ai:*`/`source:*`
+ * proposals without AST re-serialization.
  */
 export function applyLeafMutations(
   currentSource: string,
   ops: readonly LeafMutationOp[],
   ctx: { actor: string; todayIso: string; parsedDoc?: WorkerParsedDoc },
-): { source: string; changed: boolean; libraryName: string } {
-  const parsed = ctx.parsedDoc ?? parseDocumentWasm(currentSource);
-  let title = parsed.header.title ?? "Personal";
-  const v11n = parsed.header.v11n || "eng";
-  const docBy = parsed.header.by || ctx.actor || "human:reader";
-  const docDate = parsed.header.date || ctx.todayIso;
-  let artifacts: WorkerArtifact[] = [...parsed.artifacts];
-  const chains = [...parsed.chains];
-  const rules = [...parsed.rules];
-
-  const isVerifiedHuman = (b: WorkerBlame): boolean =>
-    b.by.startsWith("human:") && b.status !== "proposed";
-
-  const humanBlame = (date?: string | null): WorkerBlame => ({
-    by: ctx.actor || docBy,
-    status: "verified",
-    verifiedBy: null,
-    date: date ?? ctx.todayIso,
+): { source: string; changed: boolean; libraryName: string; error: string | null } {
+  return applyStructuredOpsWasm(currentSource, ops, {
+    actor: ctx.actor,
+    todayIso: ctx.todayIso,
   });
-
-  for (const op of ops) {
-    switch (op.op) {
-      case "library.rename": {
-        const next = op.name.trim().slice(0, 80);
-        if (next) title = next;
-        break;
-      }
-      case "mark.set": {
-        const { style, customTag } = routeColorToLeafStyle(op.style);
-        const tags: string[] = [];
-        for (const t of op.tags ?? []) {
-          const nt = normalizeTagWasm(t);
-          if (nt && !tags.includes(nt)) tags.push(nt);
-        }
-        if (customTag && !tags.includes(customTag)) tags.push(customTag);
-        tags.sort();
-        const quote = typeof op.quote === "string" && op.quote.trim() ? op.quote.trim() : null;
-        const tr =
-          typeof op.tr === "string" && /^[A-Z0-9_-]{2,12}$/i.test(op.tr.trim())
-            ? op.tr.trim().toUpperCase()
-            : null;
-        const date =
-          typeof op.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(op.date)
-            ? op.date
-            : ctx.todayIso;
-
-        for (const rawRef of op.refs) {
-          const ref = rawRef.trim().toUpperCase();
-          if (!ref) continue;
-          const existing = artifacts.find(
-            (a) =>
-              a.kind === "mark" &&
-              a.ref === ref &&
-              (a.quote ?? null) === quote &&
-              isVerifiedHuman(a.blame),
-          );
-          if (existing && existing.kind === "mark") {
-            const existingTags = [...existing.tags].sort();
-            const nextTags = op.tags !== undefined || customTag ? tags : existingTags;
-            const sameTags =
-              existingTags.length === nextTags.length &&
-              existingTags.every((t, idx) => t === nextTags[idx]);
-            if (existing.style === style && (existing.tr ?? null) === tr && sameTags) {
-              continue;
-            }
-          }
-          // Replace any prior human mark on this exact ref + quote
-          const nextTags =
-            op.tags !== undefined || customTag
-              ? tags
-              : existing && existing.kind === "mark"
-                ? [...existing.tags].sort()
-                : tags;
-          artifacts = artifacts.filter(
-            (a) =>
-              !(
-                a.kind === "mark" &&
-                a.ref === ref &&
-                (a.quote ?? null) === quote &&
-                isVerifiedHuman(a.blame)
-              ),
-          );
-          artifacts.push({
-            kind: "mark",
-            id: `mark:mut:${ref}`,
-            ref,
-            style,
-            quote,
-            tr,
-            tags: nextTags,
-            blame: humanBlame(date),
-          });
-        }
-        break;
-      }
-      case "mark.remove": {
-        const removeSet = new Set(
-          op.refs.flatMap((r) => expandVerseRangeRef(r)),
-        );
-        const nextArtifacts: WorkerArtifact[] = [];
-        for (const a of artifacts) {
-          if (a.kind !== "mark" || !isVerifiedHuman(a.blame)) {
-            nextArtifacts.push(a);
-            continue;
-          }
-          if (removeSet.has(a.ref)) continue;
-          const expanded = expandVerseRangeRef(a.ref);
-          if (expanded.length > 1 && expanded.some((v) => removeSet.has(v))) {
-            const remaining = expanded.filter((v) => !removeSet.has(v));
-            for (const v of remaining) {
-              nextArtifacts.push({ ...a, id: `mark:split:${v}`, ref: v });
-            }
-            continue;
-          }
-          nextArtifacts.push(a);
-        }
-        artifacts = nextArtifacts;
-        break;
-      }
-      case "note.set": {
-        const ref = op.ref.trim().toUpperCase();
-        if (!ref) break;
-        const text = formatOutlineLinesToNoteText(op.lines);
-        const existingNotes = artifacts.filter(
-          (a): a is Extract<WorkerArtifact, { kind: "note" }> =>
-            a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame),
-        );
-        if (text && existingNotes.length === 1) {
-          const cur = existingNotes[0]!;
-          const curText = cur.text.replace(/\r\n/g, "\n").trim();
-          const curTags = [...cur.tags].sort();
-          const reqTags: string[] = [];
-          if (op.tags !== undefined) {
-            for (const t of op.tags) {
-              const nt = normalizeTagWasm(t);
-              if (nt && !reqTags.includes(nt)) reqTags.push(nt);
-            }
-            reqTags.sort();
-          }
-          const sameTags =
-            op.tags === undefined ||
-            (curTags.length === reqTags.length && curTags.every((t, idx) => t === reqTags[idx]));
-          if (curText === text.trim() && sameTags) {
-            break;
-          }
-        }
-        // Remove existing verified human note(s) on this exact @REF (preserve proposed/via notes)
-        artifacts = artifacts.filter(
-          (a) => !(a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame)),
-        );
-        if (text) {
-          const tags: string[] = [];
-          if (op.tags !== undefined) {
-            for (const t of op.tags) {
-              const nt = normalizeTagWasm(t);
-              if (nt && !tags.includes(nt)) tags.push(nt);
-            }
-          } else if (existingNotes.length === 1) {
-            tags.push(...existingNotes[0]!.tags);
-          }
-          tags.sort();
-          artifacts.push({
-            kind: "note",
-            id: `note:mut:${ref}`,
-            ref,
-            text,
-            tags,
-            blame: humanBlame(op.date),
-          });
-        }
-        break;
-      }
-      case "note.remove": {
-        const ref = op.ref.trim().toUpperCase();
-        artifacts = artifacts.filter(
-          (a) => !(a.kind === "note" && a.ref === ref && isVerifiedHuman(a.blame)),
-        );
-        break;
-      }
-      case "read.set": {
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(op.date) ? op.date : ctx.todayIso;
-        const plan = typeof op.plan === "string" && op.plan.trim() ? op.plan.trim().slice(0, 120) : null;
-        const tr =
-          typeof op.tr === "string" && /^[A-Z0-9_-]{2,12}$/i.test(op.tr.trim())
-            ? op.tr.trim().toUpperCase()
-            : null;
-        for (const rawRef of op.refs) {
-          const ref = rawRef.trim().toUpperCase();
-          if (!ref) continue;
-          if (op.done) {
-            const exists = artifacts.some(
-              (a) =>
-                a.kind === "read" &&
-                a.ref === ref &&
-                a.date === date &&
-                (a.plan ?? null) === plan,
-            );
-            if (!exists) {
-              artifacts.push({
-                kind: "read",
-                id: `read:mut:${ref}:${date}`,
-                ref,
-                date,
-                plan,
-                tr,
-                blame: humanBlame(date),
-              });
-            }
-          } else {
-            artifacts = artifacts.filter(
-              (a) =>
-                !(
-                  a.kind === "read" &&
-                  a.ref === ref &&
-                  (a.date === date || (plan !== null && a.plan === plan))
-                ),
-            );
-          }
-        }
-        break;
-      }
-      case "read.clearPlan": {
-        const plan = op.plan.trim();
-        if (!plan) break;
-        artifacts = artifacts.filter((a) => !(a.kind === "read" && a.plan === plan));
-        break;
-      }
-      case "xref.add": {
-        const from = op.from.trim().toUpperCase();
-        const to = op.to.trim().toUpperCase();
-        if (!from || !to) break;
-        const bidirectional = Boolean(op.bidirectional);
-        const rel = op.rel && VALID_XREF_RELS.has(op.rel) ? op.rel : "see";
-        const dup = artifacts.some(
-          (a) =>
-            a.kind === "xref" &&
-            a.from === from &&
-            a.to === to &&
-            a.bidirectional === bidirectional &&
-            a.rel === rel,
-        );
-        if (!dup) {
-          artifacts.push({
-            kind: "xref",
-            id: `xref:mut:${from}:${to}`,
-            from,
-            to,
-            bidirectional,
-            rel,
-            blame: humanBlame(ctx.todayIso),
-          });
-        }
-        break;
-      }
-      case "xref.remove": {
-        const from = op.from.trim().toUpperCase();
-        const to = op.to.trim().toUpperCase();
-        artifacts = artifacts.filter(
-          (a) => !(a.kind === "xref" && a.from === from && a.to === to && isVerifiedHuman(a.blame)),
-        );
-        break;
-      }
-    }
-  }
-
-  const nextSource = serializeParsedDocToLeaf({
-    title,
-    v11n,
-    by: docBy,
-    date: docDate,
-    artifacts,
-    chains,
-    rules,
-  });
-  return {
-    source: nextSource,
-    changed: nextSource.trim() !== currentSource.trim(),
-    libraryName: title,
-  };
 }
 
 /** Deterministic `(ts, id)` LWW order comparator matching Selah Vault & ProofsCore. */
@@ -987,10 +695,18 @@ export function projectUserSnapshot(input: {
   let noteCounter = 0;
   for (const a of parsed.artifacts) {
     if (a.kind === "mark") {
+      // Never project unverified AI/source/tool proposals as the user's own verified highlights
+      const isPersonalVerified =
+        a.blame.status !== "proposed" &&
+        (a.blame.by.startsWith("human:") || Boolean(a.blame.verifiedBy));
+      if (!isPersonalVerified) continue;
       const ts = isoDateToMs(a.blame.date, fallbackTs);
       const color = leafStyleToRouteColor(a.style, a.tags);
       const expanded = expandVerseRangeRef(a.ref);
       for (const verseRef of expanded) {
+        const existing = highlightsByVerse.get(verseRef);
+        // Preserve whole-verse highlight over a partial phrase mark on the same verse
+        if (existing && existing.quote === null && a.quote !== null) continue;
         highlightsByVerse.set(verseRef, {
           ref: verseRef,
           color,

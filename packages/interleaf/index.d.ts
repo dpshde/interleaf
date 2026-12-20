@@ -492,7 +492,61 @@ export type MutationPayload =
       readonly verifiedBy?: string | null;
       readonly verifiedDate?: string | null;
       readonly originFile?: string | null;
+    }
+  | {
+      readonly op: "applyStructuredOps";
+      readonly source: string;
+      readonly actor?: string;
+      readonly todayIso?: string;
+      readonly ops: readonly StructuredLeafOp[];
     };
+
+export interface StructuredLeafNoteLine {
+  readonly text: string;
+  readonly depth?: number;
+  readonly bullet?: boolean;
+}
+
+export type StructuredLeafOp =
+  | {
+      readonly op: "mark.set";
+      readonly refs?: readonly string[];
+      readonly ref?: string;
+      readonly style: string;
+      readonly quote?: string | null;
+      readonly date?: string | null;
+      readonly tr?: string | null;
+      readonly tags?: readonly string[];
+    }
+  | { readonly op: "mark.remove"; readonly refs?: readonly string[]; readonly ref?: string }
+  | {
+      readonly op: "note.set";
+      readonly ref: string;
+      readonly text?: string;
+      readonly lines?: readonly StructuredLeafNoteLine[];
+      readonly tags?: readonly string[];
+      readonly date?: string | null;
+    }
+  | { readonly op: "note.remove"; readonly ref: string }
+  | {
+      readonly op: "read.set";
+      readonly refs?: readonly string[];
+      readonly ref?: string;
+      readonly date?: string;
+      readonly plan?: string | null;
+      readonly tr?: string | null;
+      readonly done?: boolean;
+    }
+  | { readonly op: "read.clearPlan"; readonly plan: string }
+  | {
+      readonly op: "xref.add";
+      readonly from: string;
+      readonly to: string;
+      readonly bidirectional?: boolean;
+      readonly rel?: XrefRel;
+    }
+  | { readonly op: "xref.remove"; readonly from: string; readonly to: string }
+  | { readonly op: "library.rename"; readonly name: string };
 
 export interface IntelliSenseItem {
   readonly label: string;

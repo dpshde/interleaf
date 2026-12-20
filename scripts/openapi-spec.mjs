@@ -155,10 +155,17 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         patch: {
           tags: ["Leaf"],
           operationId: "patchLeaf",
-          summary: "Additively merge a .leaf fragment (union merge)",
+          summary: "Merge a .leaf fragment (text/plain) or apply structured line-preserving edits (application/json)",
           description:
-            "Performs a deterministic additive union merge of a `.leaf` fragment into the user's file without needing a prior `GET`. Under `leaf:propose`, every artifact MUST carry `by ai:<id>` or `by source:<id>` with no `verified` stamp (`403` otherwise). Under `leaf:write`, top-level `by` may be omitted and defaults to the owner's actor.",
-          security: [{ bearerAuth: [] }, { oauth2: ["leaf:propose"] }, { oauth2: ["leaf:write"] }],
+            "Supports two content-negotiated write modes without requiring a prior `GET` or client-side `.leaf` serialization: (1) `Content-Type: text/plain` performs a deterministic additive union merge of a `.leaf` fragment (`leaf:propose` requires `by ai:<id>` or `by source:<id>` with no `verified` stamp; `leaf:write` defaults omitted `by` to the owner). (2) `Content-Type: application/json` applies structured `ops` (`mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename`) via Interleaf's line-preserving Rust core—preserving `#` comments, original block order, and unverified/AI/capture proposals—requiring `leaf:write` or matching granular write scope (`highlights:write`, `notes:write`, `schedules:write`).",
+          security: [
+            { bearerAuth: [] },
+            { oauth2: ["leaf:propose"] },
+            { oauth2: ["leaf:write"] },
+            { oauth2: ["highlights:write"] },
+            { oauth2: ["notes:write"] },
+            { oauth2: ["schedules:write"] },
+          ],
           parameters: [
             {
               name: "Idempotency-Key",
@@ -171,7 +178,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
               name: "Accept",
               in: "header",
               required: false,
-              description: "Use `application/json` (default) for metadata or `text/plain` to receive the merged `.leaf` source.",
+              description: "Use `application/json` (default) for metadata or `text/plain` to receive the updated `.leaf` source.",
               schema: { type: "string", enum: ["application/json", "text/plain"] },
             },
           ],
@@ -182,25 +189,37 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
                 schema: { type: "string" },
                 example: 'by ai:study-agent\n\n@ROM.8.28\n  xref -> GEN.50.20 [rel parallel]\n  note "Echoes Joseph\'s confession of providence."\n',
               },
+              "application/json": {
+                schema: { $ref: "#/components/schemas/PatchOpsRequest" },
+                example: {
+                  ops: [
+                    { op: "mark.set", refs: ["ROM.8.1"], style: "gold", tags: ["#assurance"] },
+                    { op: "note.set", ref: "ROM.8.1", text: "Forensic acquittal in Christ." },
+                  ],
+                },
+              },
             },
           },
           responses: {
             "200": {
-              description: "Fragment merged.",
+              description: "Fragment merged or structured operations applied.",
               headers: {
                 ETag: { schema: { type: "string", example: '"15"' } },
-                "X-Leaf-Strategy": { schema: { type: "string", example: "union" } },
+                "X-Leaf-Strategy": {
+                  description: "`union` (text/plain merge), `ops` (JSON structured edits), `unchanged`, or `duplicate`.",
+                  schema: { type: "string", example: "ops" },
+                },
               },
               content: {
                 "application/json": { schema: { $ref: "#/components/schemas/PatchResponse" } },
                 "text/plain": { schema: { type: "string" } },
               },
             },
-            "400": { description: "Empty fragment.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+            "400": { description: "Empty fragment or malformed JSON body.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
             "401": { description: "Unauthorized." },
-            "403": { description: "Insufficient scope or `leaf:propose` blame violation (e.g., forging `human:*` or stamping `verified`).", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+            "403": { description: "Insufficient scope or `leaf:propose` blame violation (e.g., forging `human:*`, stamping `verified`, or calling JSON `ops` with `leaf:propose` only).", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
             "413": { description: "Payload exceeds 8 MB limit." },
-            "422": { description: "`.leaf` syntax or validation error (includes `diagnostics`).", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+            "422": { description: "`.leaf` syntax/validation error or invalid reference/operation in `ops`.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           },
         },
         put: {
@@ -530,6 +549,67 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             error: { type: "string" },
           },
         },
+        PatchOpsRequest: {
+          type: "object",
+          required: ["ops"],
+          properties: {
+            ops: {
+              type: "array",
+              minItems: 1,
+              items: { $ref: "#/components/schemas/StructuredLeafOp" },
+            },
+          },
+        },
+        StructuredLeafOp: {
+          type: "object",
+          required: ["op"],
+          description:
+            "Line-preserving structured mutation applied server-side by Interleaf's Rust core (`mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename`). Only verified human artifacts are updated/removed; `#` comments, block order, and `proposed`/`via`/`ai:*`/`source:*` items are preserved.",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "mark.set",
+                "mark.remove",
+                "note.set",
+                "note.remove",
+                "read.set",
+                "read.clearPlan",
+                "xref.add",
+                "xref.remove",
+                "library.rename",
+              ],
+            },
+            ref: { type: "string", description: "Single canonical or human Scripture reference." },
+            refs: { type: "array", items: { type: "string" }, description: "One or more Scripture references." },
+            style: { type: "string", description: "Highlight style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`, or `c-<slug>`)." },
+            quote: { type: ["string", "null"] },
+            text: { type: "string", description: "Plain multi-line note body for `note.set`." },
+            lines: {
+              type: "array",
+              description: "Structured outline lines for `note.set` (alternative to `text`).",
+              items: {
+                type: "object",
+                required: ["text"],
+                properties: {
+                  text: { type: "string" },
+                  depth: { type: "integer", minimum: 0, maximum: 8 },
+                  bullet: { type: "boolean" },
+                },
+              },
+            },
+            tags: { type: "array", items: { type: "string" } },
+            date: { type: ["string", "null"], format: "date" },
+            tr: { type: ["string", "null"] },
+            plan: { type: ["string", "null"] },
+            done: { type: "boolean" },
+            from: { type: "string" },
+            to: { type: "string" },
+            bidirectional: { type: "boolean" },
+            rel: { type: "string", enum: ["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"] },
+            name: { type: "string" },
+          },
+        },
         PatchResponse: {
           type: "object",
           required: ["ok", "rev", "changed", "added", "strategy"],
@@ -539,6 +619,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             changed: { type: "boolean" },
             duplicate: { type: "boolean" },
             added: { type: "integer" },
+            applied: { type: "integer" },
             strategy: { type: "string" },
           },
         },

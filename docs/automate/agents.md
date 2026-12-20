@@ -111,7 +111,21 @@ curl -X PATCH https://account.route.bible/v1/leaf \
   --data-binary $'by ai:study-assistant\n\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]\n'
 ```
 
-Tokens scoped to `leaf:propose` are structurally enforced by the server: `PUT /v1/leaf`, `by human:*` statements, and `verified human:*` stamps are rejected (`403`), and syntax or verse-bound errors return `422` with structured `diagnostics` for automated repair.
+Tokens scoped to `leaf:propose` are structurally enforced by the server: `PUT /v1/leaf`, JSON structured edits, `by human:*` statements, and `verified human:*` stamps are rejected (`403`), and syntax or verse-bound errors return `422` with structured `diagnostics` for automated repair.
+
+### Structured Edits Without Client-Side `.leaf` Serialization (`PATCH /v1/leaf`, `application/json`)
+
+Thin HTTP clients and third-party apps with `leaf:write` (or granular `highlights:write`, `notes:write`, `schedules:write`) can update or delete highlights, notes, reads, and cross-references in one round-trip without re-implementing a `.leaf` serializer or shipping WASM:
+
+```bash
+curl -X PATCH https://account.route.bible/v1/leaf \
+  -H "Authorization: Bearer $INTERLEAF_WRITE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: rom8-mark-1" \
+  --data '{"ops":[{"op":"mark.set","refs":["ROM.8.1"],"style":"gold","tags":["#assurance"]},{"op":"note.set","ref":"ROM.8.1","text":"Forensic acquittal in Christ."}]}'
+```
+
+The server executes `ops` through Interleaf's line-preserving Rust core—preserving `#` comments, original `@REF` block order, and unverified/AI/capture proposals—and returns the updated `ETag` with `X-Leaf-Strategy: ops`. Full schema: [`/openapi.json`](/openapi.json).
 
 ## Non-Negotiable Agent Rules
 

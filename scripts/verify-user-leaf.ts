@@ -2393,6 +2393,178 @@ async function run() {
     `POST /auth/passkey/register/options must default to users.name instead of .leaf libraryName (got ${pkOpts.user?.displayName})`,
   );
 
+  // 10b. Public `PATCH /v1/leaf` (Content-Type: application/json) — comment-preserving structured ops for external & first-party clients
+  {
+    const hlPatRes = await workerDefault.fetch(
+      new Request("https://account.route.bible/api/me/grants", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: "external-highlights-app", scopes: ["leaf:read", "highlights:write"], ttlDays: 7 }),
+      }),
+      workerEnv,
+    );
+    assert(hlPatRes.status === 201, "must mint highlights:write PAT");
+    const hlPat = (await hlPatRes.json()) as { token: string };
+
+    // Seed a commented .leaf file with a mediated capture note via PUT /v1/leaf
+    const beforeGet = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        headers: { authorization: `Bearer ${ownerToken}`, accept: "text/plain" },
+      }),
+      workerEnv,
+    );
+    const seedEtag = beforeGet.headers.get("etag")!;
+    const seededLeaf = [
+      "# Keep this header comment",
+      'title "External API Study"',
+      "v11n eng",
+      "by human:dylan",
+      "date 2026-12-19",
+      "",
+      "# Keep this section comment",
+      "@ROM.8.1",
+      "  mark gold #assurance # keep inline comment",
+      '  mark blue "no condemnation" [tr BSB]',
+      "  note: #capture [by human:dylan, via tool:capture, date 2026-12-19]",
+      "    Handwritten margin reflection.",
+      "",
+      "@4MA.1.1-3",
+      "  note: #dc",
+      "    Deuterocanonical anchor.",
+      "",
+    ].join("\n");
+    const putSeed = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${ownerToken}`,
+          "content-type": "text/plain; charset=utf-8",
+          "if-match": seedEtag,
+        },
+        body: seededLeaf,
+      }),
+      workerEnv,
+    );
+    assert(putSeed.status === 200, `seed PUT /v1/leaf must succeed, got ${putSeed.status}`);
+
+    // 1. leaf:propose-only token MUST be rejected (403) on JSON PATCH /v1/leaf
+    const propJsonRes = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${proposePat.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ ops: [{ op: "mark.set", refs: ["ROM.8.1"], style: "green" }] }),
+      }),
+      workerEnv,
+    );
+    assert(propJsonRes.status === 403, `leaf:propose token must get 403 on JSON PATCH /v1/leaf, got ${propJsonRes.status}`);
+
+    // 2. highlights:write PAT can mark.set (200) but gets 403 on note.set
+    const hlDenied = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${hlPat.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.1", text: "Should fail" }] }),
+      }),
+      workerEnv,
+    );
+    assert(hlDenied.status === 403, `highlights:write PAT must get 403 on note.set, got ${hlDenied.status}`);
+
+    const hlOk = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${hlPat.token}`,
+          "content-type": "application/json",
+          "idempotency-key": "ext-hl-1",
+          accept: "text/plain",
+        },
+        body: JSON.stringify({
+          ops: [{ op: "mark.set", refs: ["ROM.8.1"], style: "green" }],
+        }),
+      }),
+      workerEnv,
+    );
+    assert(
+      hlOk.status === 200 && hlOk.headers.get("x-leaf-strategy") === "ops" && Boolean(hlOk.headers.get("etag")),
+      `highlights:write JSON PATCH /v1/leaf must succeed with X-Leaf-Strategy: ops (got ${hlOk.status}, ${hlOk.headers.get("x-leaf-strategy")})`,
+    );
+    const afterHlText = await hlOk.text();
+    assert(
+      afterHlText.includes("# Keep this header comment") &&
+        afterHlText.includes("# Keep this section comment") &&
+        /mark green #assurance(?:\s+\[date \d{4}-\d{2}-\d{2}\])? # keep inline comment/.test(afterHlText) &&
+        afterHlText.includes('mark blue "no condemnation"') &&
+        afterHlText.includes("via tool:capture") &&
+        afterHlText.includes("@4MA.1.1-3"),
+      `JSON PATCH /v1/leaf must preserve comments, phrase marks, capture proposals, and DC anchors (got:\n${afterHlText})`,
+    );
+
+    // 3. Idempotency-Key deduplication on JSON PATCH /v1/leaf
+    const hlDup = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${hlPat.token}`,
+          "content-type": "application/json",
+          "idempotency-key": "ext-hl-1",
+        },
+        body: JSON.stringify({ ops: [{ op: "mark.set", refs: ["ROM.8.1"], style: "pink" }] }),
+      }),
+      workerEnv,
+    );
+    const hlDupJson = (await hlDup.json()) as { duplicate?: boolean; strategy?: string };
+    assert(hlDup.status === 200 && hlDupJson.duplicate === true && hlDupJson.strategy === "duplicate", "JSON PATCH /v1/leaf must deduplicate Idempotency-Key");
+
+    // 4. Plain-text `note.set` (with `text` string), `xref.add`, and `library.rename` via write PAT
+    const writeOpsRes = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${writePat.token}`,
+          "content-type": "application/json",
+          accept: "text/plain",
+        },
+        body: JSON.stringify({
+          ops: [
+            { op: "library.rename", name: "Public API Verified" },
+            { op: "note.set", ref: "ROM.8.1", text: "Direct plain-text note via public PATCH /v1/leaf." },
+            { op: "xref.add", from: "ROM.8.1", to: "ISA.53.5", bidirectional: true, rel: "fulfills" },
+          ],
+        }),
+      }),
+      workerEnv,
+    );
+    assert(writeOpsRes.status === 200 && writeOpsRes.headers.get("x-leaf-strategy") === "ops", "write PAT JSON PATCH /v1/leaf must succeed");
+    const afterWriteText = await writeOpsRes.text();
+    assert(
+      afterWriteText.includes('title "Public API Verified"') &&
+        afterWriteText.includes("Direct plain-text note via public PATCH /v1/leaf.") &&
+        afterWriteText.includes("Handwritten margin reflection.") &&
+        afterWriteText.includes("xref <-> ISA.53.5"),
+      `write PAT JSON PATCH /v1/leaf must apply note/xref/rename while preserving capture note (got:\n${afterWriteText})`,
+    );
+
+    // 5. Invalid Scripture ref returns 422
+    const badRefRes = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${writePat.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ ops: [{ op: "mark.set", refs: ["MAT.99.1"], style: "gold" }] }),
+      }),
+      workerEnv,
+    );
+    assert(badRefRes.status === 422, `Invalid ref in JSON PATCH /v1/leaf must return 422, got ${badRefRes.status}`);
+  }
+
   // 11. Account deletion wipes D1 + DO and notifies route.bible social cleanup when ROUTE_BIBLE is bound
   const delAcctRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/account", {
@@ -2650,6 +2822,53 @@ async function run() {
         edited.source.includes("Verified personal note") &&
         edited.source.includes("#study-john-3"),
       `applyLeafMutations must preserve mediated via tool:capture proposed notes and normalize tags (got:\n${edited.source})`,
+    );
+
+    // Proofs / snapshot regression: whole-verse highlight must NOT be clobbered by phrase mark,
+    // and unverified proposed (ai:* / via tool:capture / unverified source:*) marks must NOT leak into snapshot.highlights
+    const proofsLeaf = [
+      'title "Proofs Regression"',
+      "v11n eng",
+      "by human:dylan",
+      "date 2026-12-19",
+      "",
+      "@ROM.8.1",
+      "  mark gold",
+      '  mark blue "no condemnation"',
+      "",
+      "@ROM.8.2",
+      "  mark pink [by ai:gemini-4-neon]",
+      "",
+      "@ROM.8.3",
+      "  mark green [by source:calvin]",
+      "",
+      "@ROM.8.4",
+      "  mark purple [via tool:capture]",
+      "",
+      "@ROM.8.5",
+      "  mark orange [by ai:gemini-4-neon, verified human:dylan 2026-12-19]",
+      "",
+    ].join("\n");
+    const proofsSnap = projectUserSnapshot({
+      userId: "u_proofs",
+      libraryName: "Proofs Regression",
+      actor: "human:dylan",
+      rev: 1,
+      leafSource: proofsLeaf,
+      sidecarEvents: [],
+    });
+    const rom81 = proofsSnap.highlights.find((h) => h.ref === "ROM.8.1");
+    assert(
+      rom81?.color === "yellow" && rom81?.quote === null,
+      `Whole-verse highlight on ROM.8.1 must not be overwritten by phrase mark (got ${JSON.stringify(rom81)})`,
+    );
+    assert(
+      !proofsSnap.highlights.some((h) => h.ref === "ROM.8.2" || h.ref === "ROM.8.3" || h.ref === "ROM.8.4"),
+      `Unverified ai:*, source:*, and via tool:capture marks must not leak into snapshot.highlights (got ${proofsSnap.highlights.map((h) => h.ref).join(",")})`,
+    );
+    assert(
+      proofsSnap.highlights.some((h) => h.ref === "ROM.8.5" && h.color === "orange"),
+      "Human-verified AI mark on ROM.8.5 must project into snapshot.highlights",
     );
   }
 

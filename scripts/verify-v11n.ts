@@ -362,6 +362,15 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   }
   assert(openapiSrc.includes("via:"), "scripts/openapi-spec.mjs Blame schema missing 'via' property");
   assert(
+    openapiSrc.includes("PatchOpsRequest") && openapiSrc.includes("StructuredLeafOp"),
+    "scripts/openapi-spec.mjs must document structured JSON ops on PATCH /v1/leaf",
+  );
+  const workerCodec = readRepoFile("worker/user-leaf-codec.ts");
+  assert(
+    workerCodec.includes("applyStructuredOpsWasm(") && !workerCodec.includes("function formatOutlineLinesToNoteText("),
+    "worker/user-leaf-codec.ts must delegate applyLeafMutations to Rust core applyStructuredOpsWasm instead of duplicating AST rewrites in TypeScript",
+  );
+  assert(
     !webHighlight.includes("function splitComment(") && webHighlight.includes("packages/interleaf/highlight.js"),
     "src/core/highlight.ts must delegate .leaf line tokenization to packages/interleaf/highlight.js",
   );

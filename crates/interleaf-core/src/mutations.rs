@@ -6,7 +6,8 @@
 
 use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
 use crate::parser::{
-    format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, ParsedDocument,
+    format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, Blame,
+    ParsedDocument,
 };
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps, BOOKS};
@@ -3897,6 +3898,1098 @@ pub fn batch_apply_lines(
     }
 }
 
+/// Line-preserving structured batch mutator for `.leaf` documents (`PATCH /v1/leaf` JSON ops,
+/// `/api/me/mutate`, and offline `applyMutation({ op: "applyStructuredOps" })`).
+///
+/// Preserves all `#` comments, original `@REF` block ordering, `chain`/`rule` definitions,
+/// and non-verified / `via` / `ai:*` / `source:*` / `tool:*` provenance without AST re-serialization.
+#[derive(Debug, Clone)]
+pub struct StructuredOpsResult {
+    pub source: String,
+    pub changed: bool,
+    pub library_name: String,
+    pub error: Option<String>,
+}
+
+impl StructuredOpsResult {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.source.len() + 96);
+        out.push_str("{\"source\":");
+        push_json_escaped(&mut out, &self.source);
+        out.push_str(",\"changed\":");
+        out.push_str(if self.changed { "true" } else { "false" });
+        out.push_str(",\"libraryName\":");
+        push_json_escaped(&mut out, &self.library_name);
+        out.push_str(",\"error\":");
+        push_json_opt_str(&mut out, self.error.as_deref());
+        out.push('}');
+        out
+    }
+}
+
+fn is_verified_human_blame(blame: &Blame) -> bool {
+    blame.actor_kind == ActorKind::Human && blame.status != "proposed"
+}
+
+fn escape_leaf_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn route_color_to_leaf_style(raw: &str) -> (&'static str, Option<String>) {
+    let c = raw.trim().to_ascii_lowercase();
+    match c.as_str() {
+        "yellow" | "gold" => ("gold", None),
+        "blue" => ("blue", None),
+        "green" => ("green", None),
+        "pink" => ("pink", None),
+        "purple" => ("purple", None),
+        "orange" => ("orange", None),
+        "underline" => ("underline", None),
+        _ => {
+            let bytes = c.as_bytes();
+            if bytes.len() >= 3
+                && bytes.len() <= 42
+                && c.starts_with("c-")
+                && bytes[2..]
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+            {
+                ("gold", Some(format!("#color-{c}")))
+            } else {
+                ("gold", None)
+            }
+        }
+    }
+}
+
+fn collect_refs_from_op(op_val: &JsonVal) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    if let Some(arr) = op_val.get("refs").and_then(JsonVal::as_arr) {
+        for item in arr {
+            let Some(raw) = item.as_str() else {
+                return Err("Every entry in 'refs' must be a string.".to_string());
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(parsed) = parse_ref(trimmed) else {
+                return Err(format!("Invalid Scripture reference '{trimmed}'."));
+            };
+            out.push(parsed.canonical);
+        }
+    } else if let Some(single) = op_val.get("ref").and_then(JsonVal::as_str) {
+        let trimmed = single.trim();
+        if !trimmed.is_empty() {
+            let Some(parsed) = parse_ref(trimmed) else {
+                return Err(format!("Invalid Scripture reference '{trimmed}'."));
+            };
+            out.push(parsed.canonical);
+        }
+    }
+    Ok(out)
+}
+
+fn format_note_op_text(op_val: &JsonVal) -> Option<String> {
+    if let Some(raw_text) = op_val.get("text").and_then(JsonVal::as_str) {
+        let normalized = raw_text.replace("\r\n", "\n");
+        let trimmed = normalized.trim_matches('\n');
+        return Some(if trimmed.trim().is_empty() {
+            String::new()
+        } else {
+            trimmed.to_string()
+        });
+    }
+    if let Some(arr) = op_val.get("lines").and_then(JsonVal::as_arr) {
+        let mut out: Vec<String> = Vec::new();
+        for row in arr {
+            let Some(raw_line) = row.get("text").and_then(JsonVal::as_str) else {
+                continue;
+            };
+            let clean = raw_line.replace(['\r', '\n'], " ");
+            let clean = clean.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let depth = row
+                .get("depth")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(0)
+                .clamp(0, 8) as usize;
+            let indent = "  ".repeat(depth);
+            let bullet = row.get("bullet").and_then(JsonVal::as_bool).unwrap_or(true);
+            if bullet {
+                out.push(format!("{indent}- {clean}"));
+            } else {
+                out.push(format!("{indent}{clean}"));
+            }
+        }
+        return Some(out.join("\n"));
+    }
+    None
+}
+
+fn build_mark_stmt_line(
+    style: &str,
+    quote: Option<&str>,
+    tags: &[String],
+    tr: Option<&str>,
+    by: &str,
+    header_by: Option<&str>,
+    date: Option<&str>,
+    header_date: Option<&str>,
+) -> String {
+    let mut s = format!("  mark {style}");
+    if let Some(q) = quote.filter(|q| !q.is_empty()) {
+        s.push_str(" \"");
+        s.push_str(&escape_leaf_quoted(q));
+        s.push('"');
+    }
+    for t in tags {
+        s.push(' ');
+        s.push_str(t);
+    }
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(t) = tr {
+        meta.push(format!("tr {t}"));
+    }
+    if header_by != Some(by) {
+        meta.push(format!("by {by}"));
+    }
+    if let Some(d) = date.filter(|d| is_valid_iso_date(d) && header_date != Some(*d)) {
+        meta.push(format!("date {d}"));
+    }
+    if !meta.is_empty() {
+        s.push_str(" [");
+        s.push_str(&meta.join(", "));
+        s.push(']');
+    }
+    s
+}
+
+fn build_note_stmt_block(
+    text: &str,
+    tags: &[String],
+    by: &str,
+    header_by: Option<&str>,
+    date: Option<&str>,
+    header_date: Option<&str>,
+) -> Vec<String> {
+    let mut header = String::from("  note:");
+    for t in tags {
+        header.push(' ');
+        header.push_str(t);
+    }
+    let mut meta: Vec<String> = Vec::new();
+    if header_by != Some(by) {
+        meta.push(format!("by {by}"));
+    }
+    if let Some(d) = date.filter(|d| is_valid_iso_date(d) && header_date != Some(*d)) {
+        meta.push(format!("date {d}"));
+    }
+    if !meta.is_empty() {
+        header.push_str(" [");
+        header.push_str(&meta.join(", "));
+        header.push(']');
+    }
+    let mut out = vec![header];
+    for l in text.replace("\r\n", "\n").trim_matches('\n').split('\n') {
+        let trimmed_end = l.trim_end();
+        if trimmed_end.trim().is_empty() {
+            out.push(String::new());
+        } else {
+            out.push(format!("    {trimmed_end}"));
+        }
+    }
+    out
+}
+
+fn update_header_title_in_place(source: &str, raw_name: &str) -> String {
+    let clean: String = raw_name.trim().chars().take(80).collect();
+    if clean.is_empty() {
+        return source.to_string();
+    }
+    let escaped = escape_leaf_quoted(&clean);
+    let mut lines = split_lines_owned(source);
+    let mut insert_at = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let is_top = !line.starts_with(' ') && !line.starts_with('\t');
+        if is_top
+            && (trimmed.starts_with('@')
+                || trimmed.to_ascii_lowercase().starts_with("chain ")
+                || trimmed.to_ascii_lowercase().starts_with("rule "))
+        {
+            break;
+        }
+        if is_top && trimmed.starts_with('#') && insert_at == i {
+            insert_at = i + 1;
+            continue;
+        }
+        if is_top
+            && trimmed.len() >= 6
+            && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"title ")
+        {
+            let (_code, comment) = split_inline_comment(line);
+            lines[i] = if comment.is_empty() {
+                format!("title \"{escaped}\"")
+            } else {
+                format!("title \"{escaped}\" {comment}")
+            };
+            return lines.join("\n");
+        }
+    }
+    lines.insert(insert_at, format!("title \"{escaped}\""));
+    lines.join("\n")
+}
+
+fn ensure_header_by_line(source: &str, actor: &str, today_iso: &str) -> String {
+    if source.trim().is_empty() {
+        let date_str = if is_valid_iso_date(today_iso) {
+            today_iso
+        } else {
+            "2026-01-01"
+        };
+        return format!("title \"Personal\"\nv11n eng\nby {actor}\ndate {date_str}\n");
+    }
+    let parsed = parse_document(source);
+    if parsed.header.by.is_some() {
+        return source.to_string();
+    }
+    let mut lines = split_lines_owned(source);
+    let mut insert_at = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let is_top = !line.starts_with(' ') && !line.starts_with('\t');
+        if is_top && trimmed.starts_with('#') {
+            insert_at = i + 1;
+            continue;
+        }
+        if is_top
+            && (trimmed.to_ascii_lowercase().starts_with("title ")
+                || trimmed.to_ascii_lowercase().starts_with("v11n "))
+        {
+            insert_at = i + 1;
+            continue;
+        }
+        break;
+    }
+    lines.insert(insert_at, format!("by {actor}"));
+    lines.join("\n")
+}
+
+fn remove_target_from_multi_xref_line(line: &str, target_canon: &str) -> Option<String> {
+    let indent_len = line
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    let indent = &line[..indent_len];
+    let (code_part, comment_part) = split_inline_comment(&line[indent_len..]);
+    let (body, bracket) = split_trailing_bracket(code_part);
+    let arrow_info = if let Some(pos) = body.find("<->") {
+        Some((pos, "<->"))
+    } else {
+        body.find("->").map(|pos| (pos, "->"))
+    };
+    let (arrow_pos, arrow) = arrow_info?;
+    let prefix = body[..arrow_pos + arrow.len()].trim_end();
+    let rest = body[arrow_pos + arrow.len()..].trim();
+    let kept: Vec<&str> = rest
+        .split(',')
+        .map(str::trim)
+        .filter(|seg| {
+            !seg.is_empty()
+                && parse_ref(seg)
+                    .map(|p| p.canonical.as_str() != target_canon)
+                    .unwrap_or(true)
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let mut rebuilt = format!("{indent}{prefix} {}", kept.join(", "));
+    if !bracket.is_empty() {
+        rebuilt.push(' ');
+        rebuilt.push_str(&bracket);
+    }
+    if !comment_part.is_empty() {
+        rebuilt.push(' ');
+        rebuilt.push_str(comment_part);
+    }
+    Some(rebuilt)
+}
+
+pub fn apply_structured_ops(
+    source: &str,
+    ops: &[JsonVal],
+    actor: &str,
+    today_iso: &str,
+) -> StructuredOpsResult {
+    let safe_actor = if actor.trim().is_empty() {
+        "human:reader"
+    } else {
+        actor.trim()
+    };
+    let safe_today = if is_valid_iso_date(today_iso.trim()) {
+        today_iso.trim()
+    } else {
+        "2026-01-01"
+    };
+
+    let initial_doc = parse_document(source);
+    let orig_title = initial_doc
+        .header
+        .title
+        .clone()
+        .unwrap_or_else(|| "Personal".to_string());
+    let mut cur = ensure_header_by_line(source, safe_actor, safe_today);
+
+    for op_val in ops {
+        let Some(op_name) = op_val.get("op").and_then(JsonVal::as_str) else {
+            return StructuredOpsResult {
+                source: source.to_string(),
+                changed: false,
+                library_name: orig_title,
+                error: Some("Each operation in 'ops' must include a string 'op' field.".to_string()),
+            };
+        };
+
+        match op_name {
+            "library.rename" => {
+                let Some(name) = op_val.get("name").and_then(JsonVal::as_str) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some("library.rename requires a 'name' string.".to_string()),
+                    };
+                };
+                if !name.trim().is_empty() {
+                    cur = update_header_title_in_place(&cur, name);
+                }
+            }
+            "mark.set" => {
+                let refs = match collect_refs_from_op(op_val) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return StructuredOpsResult {
+                            source: source.to_string(),
+                            changed: false,
+                            library_name: orig_title,
+                            error: Some(e),
+                        };
+                    }
+                };
+                let raw_style = op_val
+                    .get("style")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("gold");
+                let (style, custom_tag) = route_color_to_leaf_style(raw_style);
+                let has_explicit_tags = op_val.get("tags").and_then(JsonVal::as_arr).is_some();
+                let mut explicit_tags: Vec<String> = Vec::new();
+                if let Some(arr) = op_val.get("tags").and_then(JsonVal::as_arr) {
+                    for item in arr {
+                        if let Some(raw_t) = item.as_str() {
+                            if let Some(nt) = normalize_tag(raw_t) {
+                                if !explicit_tags.contains(&nt) {
+                                    explicit_tags.push(nt);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(ref ct) = custom_tag {
+                    if !explicit_tags.contains(ct) {
+                        explicit_tags.push(ct.clone());
+                    }
+                }
+                explicit_tags.sort();
+
+                let quote: Option<String> = op_val
+                    .get("quote")
+                    .and_then(JsonVal::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let tr: Option<String> = op_val
+                    .get("tr")
+                    .and_then(JsonVal::as_str)
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| is_valid_tr_code(s));
+                let date = op_val
+                    .get("date")
+                    .and_then(JsonVal::as_str)
+                    .map(str::trim)
+                    .filter(|d| is_valid_iso_date(d))
+                    .unwrap_or(safe_today);
+
+                for canon_ref in refs {
+                    let doc = parse_document(&cur);
+                    let doc_by = doc.header.by.as_deref();
+                    let doc_date = doc.header.date.as_deref();
+                    let eff_actor = if safe_actor.is_empty() {
+                        doc_by.unwrap_or("human:reader")
+                    } else {
+                        safe_actor
+                    };
+
+                    let mut matching: Vec<(usize, String, Option<String>, Vec<String>)> = Vec::new();
+                    for a in &doc.artifacts {
+                        if let Artifact::Mark {
+                            line,
+                            ref_str,
+                            style: ex_style,
+                            quote: ex_quote,
+                            tr: ex_tr,
+                            tags: ex_tags,
+                            blame,
+                            ..
+                        } = a
+                        {
+                            if ref_str == &canon_ref
+                                && ex_quote == &quote
+                                && is_verified_human_blame(blame)
+                            {
+                                matching.push((
+                                    *line,
+                                    ex_style.clone(),
+                                    ex_tr.clone(),
+                                    ex_tags.clone(),
+                                ));
+                            }
+                        }
+                    }
+
+                    let mut next_tags: Vec<String> = if has_explicit_tags {
+                        explicit_tags.clone()
+                    } else if let Some((_, _, _, ex_tags)) = matching.first() {
+                        let mut inherited: Vec<String> = ex_tags
+                            .iter()
+                            .filter(|t| !t.to_ascii_lowercase().starts_with("#color-"))
+                            .cloned()
+                            .collect();
+                        if let Some(ref ct) = custom_tag {
+                            if !inherited.contains(ct) {
+                                inherited.push(ct.clone());
+                            }
+                        }
+                        inherited.sort();
+                        inherited
+                    } else {
+                        explicit_tags.clone()
+                    };
+                    next_tags.sort();
+                    next_tags.dedup();
+
+                    if matching.len() == 1 {
+                        let (_, ref ex_style, ref ex_tr, ref ex_tags) = matching[0];
+                        let mut sorted_ex = ex_tags.clone();
+                        sorted_ex.sort();
+                        if ex_style == style && ex_tr == &tr && sorted_ex == next_tags {
+                            continue;
+                        }
+                    }
+
+                    let stmt = build_mark_stmt_line(
+                        style,
+                        quote.as_deref(),
+                        &next_tags,
+                        tr.as_deref(),
+                        eff_actor,
+                        doc_by,
+                        Some(date),
+                        doc_date,
+                    );
+
+                    if !matching.is_empty() {
+                        // Delete duplicate verified human marks from bottom up, replace first in-place
+                        let mut line_nums: Vec<usize> = matching.iter().map(|m| m.0).collect();
+                        line_nums.sort_unstable();
+                        line_nums.dedup();
+                        for &extra_line in line_nums[1..].iter().rev() {
+                            cur = delete_lines(&cur, extra_line, extra_line);
+                        }
+                        let keep_line = line_nums[0];
+                        let mut lines = split_lines_owned(&cur);
+                        if keep_line >= 1 && keep_line <= lines.len() {
+                            let (_code, comment) = split_inline_comment(&lines[keep_line - 1]);
+                            lines[keep_line - 1] = if comment.is_empty() {
+                                stmt
+                            } else {
+                                format!("{stmt} {comment}")
+                            };
+                            cur = lines.join("\n");
+                        }
+                    } else {
+                        cur = insert_into_ref_block(&cur, &canon_ref, &stmt);
+                    }
+                }
+            }
+            "mark.remove" => {
+                let refs = match collect_refs_from_op(op_val) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return StructuredOpsResult {
+                            source: source.to_string(),
+                            changed: false,
+                            library_name: orig_title,
+                            error: Some(e),
+                        };
+                    }
+                };
+                let mut remove_exact: HashSet<String> = HashSet::new();
+                let mut remove_verses: HashSet<String> = HashSet::new();
+                for r in refs {
+                    remove_exact.insert(r.clone());
+                    for v in expand_ref_to_verses(&r) {
+                        remove_verses.insert(v);
+                    }
+                }
+                if remove_exact.is_empty() {
+                    continue;
+                }
+
+                let doc = parse_document(&cur);
+                let doc_by = doc.header.by.clone();
+                let doc_date = doc.header.date.clone();
+                let mut delete_targets: Vec<usize> = Vec::new();
+                let mut split_inserts: Vec<(String, String)> = Vec::new();
+
+                for a in &doc.artifacts {
+                    if let Artifact::Mark {
+                        line,
+                        ref_str,
+                        style,
+                        quote,
+                        tr,
+                        tags,
+                        blame,
+                        ..
+                    } = a
+                    {
+                        if !is_verified_human_blame(blame) {
+                            continue;
+                        }
+                        if remove_exact.contains(ref_str) {
+                            delete_targets.push(*line);
+                            continue;
+                        }
+                        let expanded = expand_ref_to_verses(ref_str);
+                        if expanded.iter().any(|v| remove_verses.contains(v)) {
+                            delete_targets.push(*line);
+                            if expanded.len() > 1 {
+                                let stmt = build_mark_stmt_line(
+                                    style,
+                                    quote.as_deref(),
+                                    tags,
+                                    tr.as_deref(),
+                                    &blame.by,
+                                    doc_by.as_deref(),
+                                    blame.date.as_deref(),
+                                    doc_date.as_deref(),
+                                );
+                                for v in expanded {
+                                    if !remove_verses.contains(&v) {
+                                        split_inserts.push((v, stmt.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                delete_targets.sort_unstable();
+                delete_targets.dedup();
+                for ln in delete_targets.into_iter().rev() {
+                    cur = delete_lines(&cur, ln, ln);
+                }
+                for (v, stmt) in split_inserts {
+                    cur = insert_into_ref_block(&cur, &v, &stmt);
+                }
+            }
+            "note.set" => {
+                let Some(raw_ref) = op_val.get("ref").and_then(JsonVal::as_str) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some("note.set requires a 'ref' string.".to_string()),
+                    };
+                };
+                let Some(parsed_ref) = parse_ref(raw_ref.trim()) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid Scripture reference '{}'.", raw_ref.trim())),
+                    };
+                };
+                let canon_ref = parsed_ref.canonical;
+                let text = format_note_op_text(op_val).unwrap_or_default();
+
+                let has_explicit_tags = op_val.get("tags").and_then(JsonVal::as_arr).is_some();
+                let mut explicit_tags: Vec<String> = Vec::new();
+                if let Some(arr) = op_val.get("tags").and_then(JsonVal::as_arr) {
+                    for item in arr {
+                        if let Some(raw_t) = item.as_str() {
+                            if let Some(nt) = normalize_tag(raw_t) {
+                                if !explicit_tags.contains(&nt) {
+                                    explicit_tags.push(nt);
+                                }
+                            }
+                        }
+                    }
+                }
+                explicit_tags.sort();
+
+                let date = op_val
+                    .get("date")
+                    .and_then(JsonVal::as_str)
+                    .map(str::trim)
+                    .filter(|d| is_valid_iso_date(d))
+                    .unwrap_or(safe_today);
+
+                let doc = parse_document(&cur);
+                let doc_by = doc.header.by.as_deref();
+                let doc_date = doc.header.date.as_deref();
+                let eff_actor = if safe_actor.is_empty() {
+                    doc_by.unwrap_or("human:reader")
+                } else {
+                    safe_actor
+                };
+
+                let mut existing: Vec<(usize, usize, String, Vec<String>)> = Vec::new();
+                for a in &doc.artifacts {
+                    if let Artifact::Note {
+                        line,
+                        end_line,
+                        ref_str,
+                        text: ex_text,
+                        tags: ex_tags,
+                        blame,
+                        ..
+                    } = a
+                    {
+                        if ref_str == &canon_ref && is_verified_human_blame(blame) {
+                            existing.push((*line, *end_line, ex_text.clone(), ex_tags.clone()));
+                        }
+                    }
+                }
+
+                if text.trim().is_empty() {
+                    existing.sort_by_key(|e| e.0);
+                    for (s_ln, e_ln, _, _) in existing.into_iter().rev() {
+                        cur = delete_lines(&cur, s_ln, e_ln);
+                    }
+                    continue;
+                }
+
+                let mut next_tags = if has_explicit_tags {
+                    explicit_tags
+                } else if existing.len() == 1 {
+                    existing[0].3.clone()
+                } else {
+                    Vec::new()
+                };
+                next_tags.sort();
+                next_tags.dedup();
+
+                if existing.len() == 1 {
+                    let cur_text = existing[0].2.replace("\r\n", "\n");
+                    let mut cur_tags = existing[0].3.clone();
+                    cur_tags.sort();
+                    if cur_text.trim() == text.trim() && cur_tags == next_tags {
+                        continue;
+                    }
+                }
+
+                let block_lines = build_note_stmt_block(
+                    &text,
+                    &next_tags,
+                    eff_actor,
+                    doc_by,
+                    Some(date),
+                    doc_date,
+                );
+
+                if !existing.is_empty() {
+                    existing.sort_by_key(|e| e.0);
+                    for &(s_ln, e_ln, _, _) in existing[1..].iter().rev() {
+                        cur = delete_lines(&cur, s_ln, e_ln);
+                    }
+                    let (keep_start, keep_end, _, _) = existing[0];
+                    let mut lines = split_lines_owned(&cur);
+                    let s_idx = keep_start.saturating_sub(1);
+                    if s_idx < lines.len() {
+                        let count = keep_end
+                            .saturating_sub(keep_start)
+                            .saturating_add(1)
+                            .max(1)
+                            .min(lines.len() - s_idx);
+                        lines.splice(s_idx..s_idx + count, block_lines);
+                        cur = lines.join("\n");
+                    }
+                } else {
+                    cur = insert_into_ref_block(&cur, &canon_ref, &block_lines.join("\n"));
+                }
+            }
+            "note.remove" => {
+                let Some(raw_ref) = op_val.get("ref").and_then(JsonVal::as_str) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some("note.remove requires a 'ref' string.".to_string()),
+                    };
+                };
+                let Some(parsed_ref) = parse_ref(raw_ref.trim()) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid Scripture reference '{}'.", raw_ref.trim())),
+                    };
+                };
+                let canon_ref = parsed_ref.canonical;
+                let doc = parse_document(&cur);
+                let mut spans: Vec<(usize, usize)> = doc
+                    .artifacts
+                    .iter()
+                    .filter_map(|a| match a {
+                        Artifact::Note {
+                            line,
+                            end_line,
+                            ref_str,
+                            blame,
+                            ..
+                        } if ref_str == &canon_ref && is_verified_human_blame(blame) => {
+                            Some((*line, *end_line))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                spans.sort_by_key(|s| s.0);
+                for (s_ln, e_ln) in spans.into_iter().rev() {
+                    cur = delete_lines(&cur, s_ln, e_ln);
+                }
+            }
+            "read.set" => {
+                let refs = match collect_refs_from_op(op_val) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return StructuredOpsResult {
+                            source: source.to_string(),
+                            changed: false,
+                            library_name: orig_title,
+                            error: Some(e),
+                        };
+                    }
+                };
+                let done = op_val
+                    .get("done")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(true);
+                let date = op_val
+                    .get("date")
+                    .and_then(JsonVal::as_str)
+                    .map(str::trim)
+                    .filter(|d| is_valid_iso_date(d))
+                    .unwrap_or(safe_today);
+                let plan: Option<String> = op_val
+                    .get("plan")
+                    .and_then(JsonVal::as_str)
+                    .map(|s| s.trim().chars().take(120).collect::<String>())
+                    .filter(|s| !s.is_empty());
+                let tr: Option<String> = op_val
+                    .get("tr")
+                    .and_then(JsonVal::as_str)
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| is_valid_tr_code(s));
+
+                if done {
+                    for canon_ref in refs {
+                        let doc = parse_document(&cur);
+                        let exists = doc.artifacts.iter().any(|a| match a {
+                            Artifact::Read {
+                                ref_str,
+                                date: ex_date,
+                                plan: ex_plan,
+                                ..
+                            } => ref_str == &canon_ref && ex_date == date && ex_plan == &plan,
+                            _ => false,
+                        });
+                        if exists {
+                            continue;
+                        }
+                        let mut meta: Vec<String> = Vec::new();
+                        if let Some(ref p) = plan {
+                            meta.push(format!("plan \"{}\"", escape_leaf_quoted(p)));
+                        }
+                        if let Some(ref t) = tr {
+                            meta.push(format!("tr {t}"));
+                        }
+                        if doc.header.by.as_deref() != Some(safe_actor) {
+                            meta.push(format!("by {safe_actor}"));
+                        }
+                        let stmt = if meta.is_empty() {
+                            format!("  read {date}")
+                        } else {
+                            format!("  read {date} [{}]", meta.join(", "))
+                        };
+                        cur = insert_into_ref_block(&cur, &canon_ref, &stmt);
+                    }
+                } else {
+                    let ref_set: HashSet<String> = refs.into_iter().collect();
+                    let doc = parse_document(&cur);
+                    let mut remove_lines: Vec<usize> = doc
+                        .artifacts
+                        .iter()
+                        .filter_map(|a| match a {
+                            Artifact::Read {
+                                line,
+                                ref_str,
+                                date: ex_date,
+                                plan: ex_plan,
+                                blame,
+                                ..
+                            } if is_verified_human_blame(blame)
+                                && ref_set.contains(ref_str)
+                                && (ex_date == date
+                                    || (plan.is_some() && ex_plan == &plan)) =>
+                            {
+                                Some(*line)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    remove_lines.sort_unstable();
+                    remove_lines.dedup();
+                    for ln in remove_lines.into_iter().rev() {
+                        cur = delete_lines(&cur, ln, ln);
+                    }
+                }
+            }
+            "read.clearPlan" => {
+                let plan = op_val
+                    .get("plan")
+                    .and_then(JsonVal::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if plan.is_empty() {
+                    continue;
+                }
+                let doc = parse_document(&cur);
+                let mut remove_lines: Vec<usize> = doc
+                    .artifacts
+                    .iter()
+                    .filter_map(|a| match a {
+                        Artifact::Read {
+                            line,
+                            plan: ex_plan,
+                            blame,
+                            ..
+                        } if is_verified_human_blame(blame)
+                            && ex_plan.as_deref() == Some(plan) =>
+                        {
+                            Some(*line)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                remove_lines.sort_unstable();
+                remove_lines.dedup();
+                for ln in remove_lines.into_iter().rev() {
+                    cur = delete_lines(&cur, ln, ln);
+                }
+            }
+            "xref.add" => {
+                let raw_from = op_val
+                    .get("from")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let raw_to = op_val
+                    .get("to")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let Some(from_p) = parse_ref(raw_from) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid xref 'from' reference '{raw_from}'.")),
+                    };
+                };
+                let Some(to_p) = parse_ref(raw_to) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid xref 'to' reference '{raw_to}'.")),
+                    };
+                };
+                let bidirectional = op_val
+                    .get("bidirectional")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
+                let rel_raw = op_val
+                    .get("rel")
+                    .and_then(JsonVal::as_str)
+                    .map(str::trim)
+                    .unwrap_or("see");
+                let rel = match rel_raw {
+                    "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see" => rel_raw,
+                    _ => "see",
+                };
+                let doc = parse_document(&cur);
+                let dup = doc.artifacts.iter().any(|a| match a {
+                    Artifact::Xref {
+                        from,
+                        to,
+                        bidirectional: ex_bidir,
+                        rel: ex_rel,
+                        ..
+                    } => {
+                        from == &from_p.canonical
+                            && to == &to_p.canonical
+                            && *ex_bidir == bidirectional
+                            && ex_rel == rel
+                    }
+                    _ => false,
+                });
+                if !dup {
+                    let doc_date = doc.header.date.as_deref();
+                    let date_opt = if doc_date == Some(safe_today) {
+                        None
+                    } else {
+                        Some(safe_today)
+                    };
+                    cur = apply_gui_xref_dated(
+                        &cur,
+                        &from_p.canonical,
+                        &to_p.canonical,
+                        safe_actor,
+                        bidirectional,
+                        Some(rel),
+                        date_opt,
+                    );
+                }
+            }
+            "xref.remove" => {
+                let raw_from = op_val
+                    .get("from")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let raw_to = op_val
+                    .get("to")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let Some(from_p) = parse_ref(raw_from) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid xref 'from' reference '{raw_from}'.")),
+                    };
+                };
+                let Some(to_p) = parse_ref(raw_to) else {
+                    return StructuredOpsResult {
+                        source: source.to_string(),
+                        changed: false,
+                        library_name: orig_title,
+                        error: Some(format!("Invalid xref 'to' reference '{raw_to}'.")),
+                    };
+                };
+                let doc = parse_document(&cur);
+                let mut matched_lines: Vec<usize> = doc
+                    .artifacts
+                    .iter()
+                    .filter_map(|a| match a {
+                        Artifact::Xref {
+                            line,
+                            from,
+                            to,
+                            from_chain,
+                            blame,
+                            ..
+                        } if !*from_chain
+                            && from == &from_p.canonical
+                            && to == &to_p.canonical
+                            && is_verified_human_blame(blame) =>
+                        {
+                            Some(*line)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                matched_lines.sort_unstable();
+                matched_lines.dedup();
+                for ln in matched_lines.into_iter().rev() {
+                    let line_xref_count = doc
+                        .artifacts
+                        .iter()
+                        .filter(|a| matches!(a, Artifact::Xref { line, from_chain: false, .. } if *line == ln))
+                        .count();
+                    if line_xref_count <= 1 {
+                        cur = delete_lines(&cur, ln, ln);
+                    } else {
+                        let mut lines = split_lines_owned(&cur);
+                        if ln >= 1 && ln <= lines.len() {
+                            if let Some(updated) =
+                                remove_target_from_multi_xref_line(&lines[ln - 1], &to_p.canonical)
+                            {
+                                lines[ln - 1] = updated;
+                                cur = lines.join("\n");
+                            } else {
+                                cur = delete_lines(&cur, ln, ln);
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                return StructuredOpsResult {
+                    source: source.to_string(),
+                    changed: false,
+                    library_name: orig_title,
+                    error: Some(format!("Unknown structured mutation op '{other}'.")),
+                };
+            }
+        }
+    }
+
+    let final_source = if cur.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", cur.trim_end())
+    };
+    let final_doc = parse_document(&final_source);
+    let final_title = final_doc
+        .header
+        .title
+        .clone()
+        .unwrap_or_else(|| orig_title.clone());
+    let changed = final_title != orig_title
+        || crate::workspace::has_semantic_leaf_changes(source, &final_source);
+    StructuredOpsResult {
+        source: final_source,
+        changed,
+        library_name: final_title,
+        error: None,
+    }
+}
+
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
 pub fn apply_mutation_json(raw: &str) -> String {
     apply_mutation_json_with_corpus(raw, None)
@@ -4211,6 +5304,17 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 origin_file: val.get("originFile").and_then(JsonVal::as_str),
             };
             send_artifact_to_leaf(source, &req).to_json()
+        }
+        "applyStructuredOps" => {
+            let today_iso = val
+                .get("todayIso")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("2026-01-01");
+            let ops = val
+                .get("ops")
+                .and_then(JsonVal::as_arr)
+                .unwrap_or(&[]);
+            apply_structured_ops(source, ops, actor, today_iso).to_json()
         }
         _ => source.to_string(),
     }
