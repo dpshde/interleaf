@@ -1529,6 +1529,76 @@ by human:reader
         XCTAssertNotNil(vbvAttr.attribute(.backgroundColor, at: vbvText11.location, effectiveRange: nil))
     }
 
+    @MainActor
+    func testRawWikilinkTapResolutionAndScrollUpDockReveal() {
+        // 1. LeafHighlighter attaches refLinkKey across the full `[[1CO.7.8]]` span (brackets + ref)
+        let sample = """
+        @PHP.4.3
+          note:
+            "To the unmarried," says he ([[1CO.7.8]].) According to Luke ([[ACT.21.13]].)
+        """
+        let storage = NSTextStorage(string: sample)
+        LeafHighlighter.applyHighlightingInPlace(to: storage, range: nil, palette: .paper, fontSize: 14.5)
+        let ns = sample as NSString
+        let wikiRange = ns.range(of: "[[1CO.7.8]]")
+        XCTAssertNotEqual(wikiRange.location, NSNotFound)
+        for pos in wikiRange.location..<(wikiRange.location + wikiRange.length) {
+            XCTAssertEqual(
+                storage.attribute(LeafHighlighter.refLinkKey, at: pos, effectiveRange: nil) as? String,
+                "1CO.7.8",
+                "Expected refLinkKey across entire [[1CO.7.8]] span at offset \(pos)"
+            )
+        }
+
+        // 2. Fallback wikilink parser works across entire bracket span even on unhighlighted large files
+        let actRange = ns.range(of: "[[ACT.21.13]]")
+        XCTAssertNotEqual(actRange.location, NSNotFound)
+        XCTAssertEqual(LeafSyntaxEditor.Coordinator.wikilinkRef(atUTF16Offset: actRange.location, in: sample), "ACT.21.13")
+        XCTAssertEqual(LeafSyntaxEditor.Coordinator.wikilinkRef(atUTF16Offset: actRange.location + 5, in: sample), "ACT.21.13")
+        XCTAssertEqual(LeafSyntaxEditor.Coordinator.wikilinkRef(atUTF16Offset: actRange.location + actRange.length - 1, in: sample), "ACT.21.13")
+        XCTAssertNil(LeafSyntaxEditor.Coordinator.wikilinkRef(atUTF16Offset: actRange.location - 2, in: sample))
+        XCTAssertNil(LeafSyntaxEditor.Coordinator.wikilinkRef(atUTF16Offset: actRange.location + actRange.length + 1, in: sample))
+
+        // 3. ScrollDockTracker reliably hides on scroll down and ALWAYS reveals on scroll up
+        // including right after hitting bottom, rubber-band bounce, or stale anchor from prior scroll.
+        var tracker = ScrollDockTracker()
+        var dockHidden = false
+
+        // Scroll down past threshold -> hides dock
+        tracker.beginDrag(at: 0)
+        for y in stride(from: CGFloat(20), through: 200, by: 20) {
+            if let next = tracker.update(newY: y, maxY: 1200, isUserDriven: true, currentlyHidden: dockHidden) {
+                dockHidden = next
+            }
+        }
+        XCTAssertTrue(dockHidden, "Scrolling down >28pt past y=48 must hide dock")
+
+        // Scroll to bottom + rubber-band overscroll past maxY=1200 and snap-back -> stays hidden
+        for y in [CGFloat(800), 1198, 1200, 1240, 1210, 1200] {
+            if let next = tracker.update(newY: y, maxY: 1200, isUserDriven: true, currentlyHidden: dockHidden) {
+                dockHidden = next
+            }
+        }
+        XCTAssertTrue(dockHidden, "Bottom rubber-band bounce and snap-back must not flash dock")
+
+        // Now user drags UP from bottom (1200 -> 1182, just 18pt upward) -> MUST bring dock back!
+        tracker.beginDrag(at: 1200)
+        if let next = tracker.update(newY: 1182, maxY: 1200, isUserDriven: true, currentlyHidden: dockHidden) {
+            dockHidden = next
+        }
+        XCTAssertFalse(dockHidden, "Dragging up >12pt from the bottom must immediately reveal the action pill")
+
+        // Regression test: stale anchorY below newY while scrollingDown == false must STILL reveal on upward scroll
+        dockHidden = true
+        tracker.scrollingDown = false
+        tracker.anchorY = 300
+        tracker.lastY = 900
+        if let next = tracker.update(newY: 880, maxY: 1200, isUserDriven: true, currentlyHidden: dockHidden) {
+            dockHidden = next
+        }
+        XCTAssertFalse(dockHidden, "Upward scroll must reveal pill even when prior anchorY was below current offset")
+    }
+
     func testCanonicalNoteSyntaxTyposAndProseHighlighting() {
         // 1. iOS inline composer always emits canonical `note:` (never `note "..."`)
         let base = "by human:dylan\n"

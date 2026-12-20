@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct EngraverSheetView: View {
     @Bindable var store: ReaderStore
     let request: EngraveRequest
-    @Environment(\.dismiss) private var dismiss
 
     @State private var mode: EngraveMode
     @State private var chapterKey: String
@@ -140,7 +139,7 @@ struct EngraverSheetView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         InterleafHaptics.soft()
-                        dismiss()
+                        store.engraveRequest = nil
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13.5, weight: .semibold))

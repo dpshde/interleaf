@@ -71,6 +71,87 @@ enum ReaderChapterNavigationMath {
     }
 }
 
+/// Pure, shared scroll-direction state machine for hiding/revealing the floating action pill
+/// consistently across both Reader (`ReaderStreamView`) and Raw `.leaf` (`RawWorkspaceView`).
+struct ScrollDockTracker {
+    var lastY: CGFloat = 0
+    var anchorY: CGFloat = 0
+    var scrollingDown: Bool = false
+
+    mutating func beginDrag(at y: CGFloat) {
+        lastY = y
+        anchorY = y
+    }
+
+    mutating func reset(at y: CGFloat = 0) {
+        lastY = y
+        anchorY = y
+        scrollingDown = false
+    }
+
+    /// Evaluates a scroll offset update and returns the desired `dockHidden` state (`nil` = unchanged).
+    mutating func update(
+        newY: CGFloat,
+        maxY: CGFloat,
+        isUserDriven: Bool,
+        currentlyHidden: Bool
+    ) -> Bool? {
+        let oldY = lastY
+        lastY = newY
+
+        // Top of content or short non-scrollable content -> always show dock
+        if newY <= 24 || maxY <= 24 {
+            anchorY = newY
+            scrollingDown = false
+            return currentlyHidden ? false : nil
+        }
+
+        // Ignore programmatic scroll jumps and layout hydration shifts
+        guard isUserDriven else {
+            anchorY = newY
+            return nil
+        }
+
+        // Ignore bottom rubber-band overscroll bounce ONLY while past `maxY`.
+        // Clamp `lastY` and `anchorY` to `maxY` so snapping back from overscroll (e.g. 1240 -> 1200)
+        // never registers as a synthetic upward drag.
+        if newY > maxY {
+            lastY = maxY
+            anchorY = min(anchorY, maxY)
+            return nil
+        }
+
+        let delta = newY - oldY
+        guard abs(delta) >= 1 else { return nil }
+
+        if delta > 0 {
+            if !scrollingDown {
+                scrollingDown = true
+                anchorY = oldY
+            } else if oldY < anchorY {
+                anchorY = oldY
+            }
+            if !currentlyHidden && newY > 48 && (newY - anchorY) > 28 {
+                anchorY = newY
+                return true
+            }
+        } else {
+            if scrollingDown {
+                scrollingDown = false
+                anchorY = oldY
+            } else if oldY > anchorY {
+                // Monotonic high-water guard: anchorY can never stay trapped below newY while scrolling up
+                anchorY = oldY
+            }
+            if currentlyHidden && (anchorY - newY) > 12 {
+                anchorY = newY
+                return false
+            }
+        }
+        return nil
+    }
+}
+
 /// Non-observable reference box holding live scroll/header coordinates so scrolling NEVER triggers
 /// SwiftUI `body` re-renders at 120fps.
 @MainActor
@@ -78,8 +159,9 @@ private final class ChapterSnapMetricsBox {
     var chapterTopY: [String: CGFloat] = [:]
     var visibleChapters: [String] = []
     var currentY: CGFloat = 0
-    var scrollAnchorY: CGFloat = 0
-    var scrollingDown: Bool = false
+    var lastOffsetY: CGFloat = 0
+    var dockTracker = ScrollDockTracker()
+    var scrollingDown: Bool { dockTracker.scrollingDown }
     var isUserScrolling: Bool = false
     var isDecelerating: Bool = false
 }
@@ -280,13 +362,16 @@ struct ReaderStreamView: View {
             .onChange(of: store.streamEpoch) { _, _ in
                 snapMetrics.chapterTopY = [:]
                 snapMetrics.currentY = 0
-                snapMetrics.scrollAnchorY = 0
-                snapMetrics.scrollingDown = false
+                snapMetrics.lastOffsetY = 0
+                snapMetrics.dockTracker.reset(at: 0)
                 snapMetrics.isUserScrolling = false
                 snapMetrics.isDecelerating = false
                 snapMetrics.visibleChapters = store.visibleChapters
             }
             .onScrollPhaseChange { _, newPhase in
+                if newPhase == .interacting {
+                    snapMetrics.dockTracker.beginDrag(at: snapMetrics.lastOffsetY)
+                }
                 snapMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
                 snapMetrics.isDecelerating = (newPhase == .decelerating)
             }
@@ -294,9 +379,9 @@ struct ReaderStreamView: View {
                 let offsetY = geo.contentOffset.y + geo.contentInsets.top
                 let maxOffsetY = max(0, geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height)
                 return ScrollMetrics(
-                    offsetY: Int((offsetY / 8).rounded()) * 8,
+                    offsetY: Int((offsetY / 4).rounded()) * 4,
                     visibleMinY: Int((geo.visibleRect.minY / 8).rounded()) * 8,
-                    maxOffsetY: Int((maxOffsetY / 8).rounded()) * 8
+                    maxOffsetY: Int((maxOffsetY / 4).rounded()) * 4
                 )
             } action: { oldM, newM in
                 handleScrollMetricsChange(old: oldM, new: newM)
@@ -412,10 +497,10 @@ struct ReaderStreamView: View {
     }
 
     private func handleScrollMetricsChange(old: ScrollMetrics, new: ScrollMetrics) {
-        let oldY = CGFloat(old.offsetY)
         let newY = CGFloat(new.offsetY)
         let visibleMinY = CGFloat(new.visibleMinY)
         snapMetrics.currentY = visibleMinY
+        snapMetrics.lastOffsetY = newY
 
         if snapMetrics.isUserScrolling,
            let active = ReaderChapterNavigationMath.activeChapter(
@@ -429,45 +514,13 @@ struct ReaderStreamView: View {
             }
         }
 
-        if newY <= 20 {
-            snapMetrics.scrollAnchorY = newY
-            snapMetrics.scrollingDown = false
-            if dockHidden {
-                dockHidden = false
-            }
-            return
-        }
-
-        // Ignore programmatic scroll jumps, layout hydration shifts, and bottom rubber-band bounce.
-        guard snapMetrics.isUserScrolling else {
-            snapMetrics.scrollAnchorY = newY
-            return
-        }
-        if new.maxOffsetY > 40 && newY >= CGFloat(new.maxOffsetY) - 8 {
-            return
-        }
-
-        let delta = newY - oldY
-        guard abs(delta) >= 2 else { return }
-
-        if delta > 0 {
-            if !snapMetrics.scrollingDown {
-                snapMetrics.scrollingDown = true
-                snapMetrics.scrollAnchorY = oldY
-            }
-            if !dockHidden && newY > 48 && (newY - snapMetrics.scrollAnchorY) > 28 {
-                dockHidden = true
-                snapMetrics.scrollAnchorY = newY
-            }
-        } else {
-            if snapMetrics.scrollingDown {
-                snapMetrics.scrollingDown = false
-                snapMetrics.scrollAnchorY = oldY
-            }
-            if dockHidden && (snapMetrics.scrollAnchorY - newY) > 18 {
-                dockHidden = false
-                snapMetrics.scrollAnchorY = newY
-            }
+        if let nextHidden = snapMetrics.dockTracker.update(
+            newY: newY,
+            maxY: CGFloat(new.maxOffsetY),
+            isUserDriven: snapMetrics.isUserScrolling,
+            currentlyHidden: dockHidden
+        ) {
+            dockHidden = nextHidden
         }
     }
 

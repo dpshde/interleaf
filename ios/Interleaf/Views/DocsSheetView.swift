@@ -43,7 +43,7 @@ struct DocsSheetView: View {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Done") {
                                 InterleafHaptics.soft()
-                                dismiss()
+                                store.openPanel = .none
                             }
                             .font(InterleafFonts.ui(15, weight: .semibold))
                             .foregroundStyle(p.accent)

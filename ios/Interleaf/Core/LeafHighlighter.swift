@@ -847,7 +847,7 @@ enum LeafHighlighter {
     ) {
         let tokens = isNoteBody ? tokenizeNoteBodyLine(line) : tokenizeLine(line)
         var cursor = lineOffset
-        for tok in tokens {
+        for (tokIdx, tok) in tokens.enumerated() {
             let tokLen = (tok.text as NSString).length
             guard tokLen > 0 else { continue }
             let tokRange = NSRange(location: cursor, length: tokLen)
@@ -895,6 +895,16 @@ enum LeafHighlighter {
                 if let parsed = BibleCanon.parseRef(tok.text) {
                     attrs[refLinkKey] = parsed.canonical
                 }
+            } else if tok.kind == .bracket && tok.text == "[[",
+                      tokIdx + 1 < tokens.count,
+                      tokens[tokIdx + 1].kind == .ref,
+                      let parsed = BibleCanon.parseRef(tokens[tokIdx + 1].text) {
+                attrs[refLinkKey] = parsed.canonical
+            } else if tok.kind == .bracket && tok.text == "]]",
+                      tokIdx > 0,
+                      tokens[tokIdx - 1].kind == .ref,
+                      let parsed = BibleCanon.parseRef(tokens[tokIdx - 1].text) {
+                attrs[refLinkKey] = parsed.canonical
             }
 
             textStorage.setAttributes(attrs, range: tokRange)

@@ -442,8 +442,8 @@ struct RawWorkspaceView: View {
 
             let showEditorBottomBleed = !keyboardVisible && visibleDiags.isEmpty
 
-            // Syntax-Highlighted Editable `.leaf` Editor (tapping always focuses the editor;
-            // open any Bible ref in Reader via the keyboard bar chip or native long-press menu)
+            // Syntax-Highlighted `.leaf` Editor (single-tapping [[ref]], @REF, or URLs opens them
+            // directly when reading or browsing; while typing with keyboard open, taps place the caret)
             ZStack(alignment: .topLeading) {
                 LeafSyntaxEditor(
                     text: activeTextBinding,
@@ -648,6 +648,7 @@ struct RawWorkspaceView: View {
     private func selectScope(_ scope: RawScope) {
         guard store.rawScope != scope else { return }
         InterleafHaptics.select()
+        dockHidden = false
         withAnimation(InterleafMotion.snap) {
             store.rawScope = scope
         }
@@ -660,6 +661,7 @@ struct RawWorkspaceView: View {
 
     private func selectSavedView(_ view: SavedQueryView) {
         InterleafHaptics.select()
+        dockHidden = false
         store.activeViewId = view.id
         store.rawScope = .view
         syncChapterDraft(force: true)
@@ -2665,6 +2667,63 @@ final class LeafTextView: UITextView {
     @objc private func cmdFindPrev() { onCommand?(.stepFind(delta: -1)) }
 }
 
+/// Discrete single-tap recognizer for `[[ref]]`, `@REF`, and URL links inside a selectable `UITextView`.
+/// Yields cleanly to scroll pans and long-press selection menus while preventing UIKit's private
+/// `UITextInteraction` tap recognizers from swallowing link taps.
+private final class LeafLinkTapGestureRecognizer: UIGestureRecognizer {
+    private var startPoint: CGPoint = .zero
+    private var startTime: CFTimeInterval = 0
+    private(set) var lastTapPoint: CGPoint = .zero
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        preventingGestureRecognizer is UIPanGestureRecognizer ||
+        preventingGestureRecognizer is UILongPressGestureRecognizer
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard touches.count == 1, let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        startPoint = touch.location(in: view)
+        lastTapPoint = startPoint
+        startTime = CACurrentMediaTime()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        let pt = touch.location(in: view)
+        if hypot(pt.x - startPoint.x, pt.y - startPoint.y) > 10 {
+            state = .failed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        let pt = touch.location(in: view)
+        if hypot(pt.x - startPoint.x, pt.y - startPoint.y) <= 10 && (CACurrentMediaTime() - startTime) < 0.45 {
+            lastTapPoint = pt
+            state = .recognized
+        } else {
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .cancelled
+    }
+}
+
 /// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `Helix Mono`
 /// with cursor preservation and native interactive keyboard dismissal.
 struct LeafSyntaxEditor: UIViewRepresentable {
@@ -2804,6 +2863,16 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             coord.handleKeyAction(action, in: tv)
         }
 
+        let linkTap = LeafLinkTapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLinkTap(_:))
+        )
+        linkTap.cancelsTouchesInView = false
+        linkTap.delaysTouchesBegan = false
+        linkTap.delaysTouchesEnded = false
+        linkTap.delegate = context.coordinator
+        tv.addGestureRecognizer(linkTap)
+
         return tv
     }
 
@@ -2896,7 +2965,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: LeafSyntaxEditor
         weak var textView: UITextView?
         var isUpdating = false
@@ -2904,7 +2973,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         var lastSyncedText: String = ""
         var lastFindSignature: FindHighlightSignature? = nil
         var highlightedUTF16 = IndexSet()
-        private var lastScrollY: CGFloat = 0
+        private var dockTracker = ScrollDockTracker()
 
         func highlightVisibleViewportIfNeeded(in tv: UITextView) {
             guard tv.textStorage.length > LeafHighlighter.lazyViewportThreshold else { return }
@@ -2987,13 +3056,115 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             tv.setNeedsDisplay()
             isUpdating = wasUpdating
         }
-        private var anchorY: CGFloat = 0
-        private var scrollingDown = false
         private var userClearedDateLines: Set<String> = []
+        private var pendingLinkTapTime: CFTimeInterval = 0
+
+        enum RawLinkTarget: Equatable {
+            case ref(String)
+            case url(URL)
+        }
 
         init(_ parent: LeafSyntaxEditor) {
             self.parent = parent
             self.lastIsDark = parent.palette.isDark
+        }
+
+        static func wikilinkRef(atUTF16Offset offset: Int, in text: String) -> String? {
+            let ns = text as NSString
+            guard ns.length > 0, offset >= 0, offset < ns.length else { return nil }
+            let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
+            let line = ns.substring(with: lineRange)
+            let localOffset = offset - lineRange.location
+            let lineNS = line as NSString
+            let searchBefore = NSRange(location: 0, length: min(lineNS.length, localOffset + 2))
+            let openRange = lineNS.range(of: "[[", options: .backwards, range: searchBefore)
+            guard openRange.location != NSNotFound else { return nil }
+            let afterOpen = openRange.location + 2
+            guard afterOpen < lineNS.length else { return nil }
+            let closeRange = lineNS.range(of: "]]", options: [], range: NSRange(location: afterOpen, length: lineNS.length - afterOpen))
+            guard closeRange.location != NSNotFound else { return nil }
+            let spanEnd = closeRange.location + 2
+            guard localOffset >= openRange.location && localOffset < spanEnd else { return nil }
+            let inner = lineNS.substring(with: NSRange(location: afterOpen, length: closeRange.location - afterOpen))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return BibleCanon.parseRef(inner)?.canonical
+        }
+
+        static func linkTarget(at pointInTextView: CGPoint, in tv: UITextView) -> RawLinkTarget? {
+            guard let attr = tv.attributedText, attr.length > 0 else { return nil }
+            guard let pos = tv.closestPosition(to: pointInTextView) else { return nil }
+            let rawOffset = tv.offset(from: tv.beginningOfDocument, to: pos)
+            let clamped = min(max(0, rawOffset), attr.length - 1)
+            let probeIndices = clamped > 0 ? [clamped, clamped - 1] : [clamped]
+            for idx in probeIndices where idx >= 0 && idx < attr.length {
+                guard let startPos = tv.position(from: tv.beginningOfDocument, offset: idx),
+                      let endPos = tv.position(from: startPos, offset: 1) else { continue }
+                let r1 = tv.caretRect(for: startPos)
+                let r2 = tv.caretRect(for: endPos)
+                let rect: CGRect
+                if !r1.isNull && !r1.isInfinite && !r2.isNull && !r2.isInfinite && abs(r1.minY - r2.minY) < 4 {
+                    rect = r1.union(r2)
+                } else if !r1.isNull && !r1.isInfinite {
+                    rect = r1
+                } else {
+                    continue
+                }
+                guard rect.insetBy(dx: -16, dy: -12).contains(pointInTextView) else { continue }
+                if let ref = attr.attribute(LeafHighlighter.refLinkKey, at: idx, effectiveRange: nil) as? String {
+                    return .ref(ref)
+                }
+                if let url = attr.attribute(LeafHighlighter.urlLinkKey, at: idx, effectiveRange: nil) as? URL {
+                    return .url(url)
+                }
+                if let fallbackRef = wikilinkRef(atUTF16Offset: idx, in: attr.string) {
+                    return .ref(fallbackRef)
+                }
+            }
+            return nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let tv = textView else { return false }
+            // When actively editing with keyboard open, let taps place the caret normally.
+            // In read-only layers (commentaries) or when browsing with keyboard closed, single-tapping
+            // any [[ref]], @REF, or URL opens it immediately without popping up the keyboard.
+            if tv.isEditable && (tv.isFirstResponder || parent.keyboardVisible) {
+                return false
+            }
+            let pt = touch.location(in: tv)
+            if Self.linkTarget(at: pt, in: tv) != nil {
+                pendingLinkTapTime = CACurrentMediaTime()
+                return true
+            }
+            return false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            !(otherGestureRecognizer is UIPanGestureRecognizer)
+        }
+
+        func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
+            if CACurrentMediaTime() - pendingLinkTapTime < 0.35 {
+                return false
+            }
+            return true
+        }
+
+        @objc func handleLinkTap(_ gesture: UIGestureRecognizer) {
+            guard gesture.state == .ended || gesture.state == .recognized, let tv = textView else { return }
+            let pt = (gesture as? LeafLinkTapGestureRecognizer)?.lastTapPoint ?? gesture.location(in: tv)
+            guard let target = Self.linkTarget(at: pt, in: tv) else { return }
+            pendingLinkTapTime = 0
+            InterleafHaptics.tap()
+            switch target {
+            case .ref(let canonical):
+                parent.onOpenRef?(canonical)
+            case .url(let url):
+                UIApplication.shared.open(url)
+            }
         }
 
         func textView(
@@ -3072,52 +3243,32 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             return nil
         }
 
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            pendingLinkTapTime = 0
+            let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            dockTracker.beginDrag(at: y)
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             if let tv = textView {
                 highlightVisibleViewportIfNeeded(in: tv)
             }
-            // Never trigger dock state mutations while keyboard/editing is active
-            if textView?.isFirstResponder == true || parent.keyboardVisible {
+            // Only suppress dock scrolling while actively editing with keyboard open.
+            // In read-only layers (`isEditable == false`), selectable text can become first responder
+            // with no keyboard; never let that lock the action pill hidden.
+            let isActivelyEditing = parent.keyboardVisible || (textView?.isEditable == true && textView?.isFirstResponder == true)
+            if isActivelyEditing {
                 return
             }
             let newY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-            let oldY = lastScrollY
-            lastScrollY = newY
-            if newY <= 20 {
-                anchorY = newY
-                if parent.dockHidden {
-                    parent.dockHidden = false
-                }
-                return
-            }
-            guard scrollView.isDragging || scrollView.isDecelerating else {
-                anchorY = newY
-                return
-            }
             let maxY = max(0, scrollView.contentSize.height + scrollView.adjustedContentInset.top + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
-            if maxY > 40 && newY >= maxY - 8 {
-                return
-            }
-            let delta = newY - oldY
-            guard abs(delta) > 0.5 else { return }
-            if delta > 0 {
-                if !scrollingDown {
-                    scrollingDown = true
-                    anchorY = oldY
-                }
-                if !parent.dockHidden && newY > 48 && (newY - anchorY) > 28 {
-                    parent.dockHidden = true
-                    anchorY = newY
-                }
-            } else {
-                if scrollingDown {
-                    scrollingDown = false
-                    anchorY = oldY
-                }
-                if parent.dockHidden && (anchorY - newY) > 18 {
-                    parent.dockHidden = false
-                    anchorY = newY
-                }
+            if let nextHidden = dockTracker.update(
+                newY: newY,
+                maxY: maxY,
+                isUserDriven: scrollView.isDragging || scrollView.isDecelerating,
+                currentlyHidden: parent.dockHidden
+            ) {
+                parent.dockHidden = nextHidden
             }
         }
 

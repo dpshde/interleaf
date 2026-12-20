@@ -9,7 +9,6 @@ struct SpacesSheetView: View {
     @Bindable var store: ReaderStore
     @Binding var detent: PresentationDetent
     let onRequestImportFile: () -> Void
-    @Environment(\.dismiss) private var dismiss
 
     private struct LeafExportPayload: Identifiable {
         let id = UUID()
@@ -120,7 +119,7 @@ struct SpacesSheetView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
                         InterleafHaptics.tap()
-                        dismiss()
+                        store.openPanel = .none
                     }
                     .font(InterleafFonts.ui(14, weight: .semibold))
                     .foregroundStyle(p.accentInk)
@@ -181,7 +180,7 @@ struct SpacesSheetView: View {
                     Button {
                         InterleafHaptics.select()
                         store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                        dismiss()
+                        store.openPanel = .none
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: store.isPrimarySolo ? "checkmark" : "doc.plaintext")
@@ -358,7 +357,7 @@ struct SpacesSheetView: View {
         Button {
             InterleafHaptics.select()
             store.viewLeafSolo(id: entry.id)
-            dismiss()
+            store.openPanel = .none
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: entry.enabled ? "checkmark" : "doc")
@@ -415,7 +414,7 @@ struct SpacesSheetView: View {
                         Button {
                             InterleafHaptics.select()
                             store.viewLeafSolo(id: entry.id)
-                            dismiss()
+                            store.openPanel = .none
                         } label: {
                             HStack(spacing: 4) {
                                 if entry.enabled {
@@ -647,7 +646,7 @@ struct SpacesSheetView: View {
                         InterleafHaptics.tap()
                         if let existing {
                             store.viewLeafSolo(id: existing.id)
-                            dismiss()
+                            store.openPanel = .none
                         } else {
                             Task { await downloadAndOpen(pack: pack, selection: sel) }
                         }
@@ -702,7 +701,7 @@ struct SpacesSheetView: View {
         do {
             let source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
             store.openLibraryLeaf(filename: selection.filename, label: selection.label, source: source, overlay: false)
-            dismiss()
+            store.openPanel = .none
         } catch {
             errorMessage = error.localizedDescription
             InterleafHaptics.warning()

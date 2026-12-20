@@ -554,6 +554,7 @@ private struct FastSheetDetentSpec: Equatable {
 
 private final class FastSheetHostingController: UIHostingController<AnyView> {
     var onFastDismissRequest: (() -> Void)?
+    var onExternalDismiss: (() -> Void)?
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -568,6 +569,9 @@ private final class FastSheetHostingController: UIHostingController<AnyView> {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         view.endEditing(true)
+        if isBeingDismissed || (presentingViewController == nil && view.window == nil) {
+            onExternalDismiss?()
+        }
     }
 
     static func focusAutoFocusResponder(in root: UIView) {
@@ -674,6 +678,13 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             hostVC = host
             guard host.view.window != nil, !isDismissing else { return }
 
+            if let stale = presentedSheet, presentedHC == nil {
+                presentedSheet = nil
+                appliedDetentSpec = nil
+                parent.onDismissed(stale)
+                return
+            }
+
             let target = parent.activeSheet
 
             // 1. Same sheet still active -> update theme & detents in place (<= 80ms)
@@ -764,6 +775,14 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 guard let self, let hc, let host, let current = self.presentedSheet, self.presentedHC === hc else { return }
                 self.dismissCurrent(old: current, hc: hc, from: host, instant: self.parent.hasImmediatePendingAction)
             }
+            hc.onExternalDismiss = { [weak self, weak hc] in
+                guard let self, let hc, !self.isDismissing,
+                      let current = self.presentedSheet, self.presentedHC === hc else { return }
+                self.presentedHC = nil
+                self.presentedSheet = nil
+                self.appliedDetentSpec = nil
+                self.parent.onDismissed(current)
+            }
 
             presentedHC = hc
             presentedSheet = sheetKind
@@ -799,6 +818,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             let immediate = instant || old == .omnibox || old == .chapter
             isDismissing = true
             hc.onFastDismissRequest = nil
+            hc.onExternalDismiss = nil
             UIView.performWithoutAnimation {
                 hc.view.endEditing(true)
                 if immediate {
