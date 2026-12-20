@@ -11,7 +11,12 @@ import {
   summarizeNoteSnippet,
   xrefLinkNotePrefill,
 } from "../src/app/passage-modal";
-import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
+import {
+  computeEditorIntelliSense,
+  computeScriptDrawerState,
+  lineStartOffset,
+  resolveRawRefPreview,
+} from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
@@ -422,12 +427,60 @@ assert(
     formattedKeptOrder.rawFormatNotice === "Already formatted (indentation & order)",
   "FormatSource formats cleanly while preserving active orderMode and surfaces Already formatted notice",
 );
+const cleanRawWs = getDerivedWorkspace(
+  formattedKeptOrder.source,
+  formattedKeptOrder.layers,
+  formattedKeptOrder.translation,
+  formattedKeptOrder.primaryEnabled,
+  formattedKeptOrder.visibleChapters,
+);
+assert(
+  !computeScriptDrawerState(formattedKeptOrder, cleanRawWs, "2026-12-19", null).needsCanonicalFormat,
+  "Formatted raw script reports needsCanonicalFormat=false (collapsed disabled icon)",
+);
 const messyForFormat = { ...orderedChrono, source: "by human:dylan\n@rom.8.1\n    mark gold\n", editorCursor: 12 };
+const messyRawWs = getDerivedWorkspace(
+  messyForFormat.source,
+  messyForFormat.layers,
+  messyForFormat.translation,
+  messyForFormat.primaryEnabled,
+  messyForFormat.visibleChapters,
+);
+assert(
+  computeScriptDrawerState(messyForFormat, messyRawWs, "2026-12-19", null).needsCanonicalFormat,
+  "Messy raw script reports needsCanonicalFormat=true (expanded tinted Format button)",
+);
 const formattedDirty = step(messyForFormat, { _tag: "FormatSource" }).model;
 assert(
   formattedDirty.source.includes("@ROM.8.1\n  mark gold") &&
     formattedDirty.rawFormatNotice === "Formatted indentation & order",
   "FormatSource normalizes messy indentation/anchors and surfaces Formatted notice",
+);
+const postFormatWs = getDerivedWorkspace(
+  formattedDirty.source,
+  formattedDirty.layers,
+  formattedDirty.translation,
+  formattedDirty.primaryEnabled,
+  formattedDirty.visibleChapters,
+);
+assert(
+  !computeScriptDrawerState(formattedDirty, postFormatWs, "2026-12-19", null).needsCanonicalFormat,
+  "Post-FormatSource raw script clears needsCanonicalFormat back to false",
+);
+const emptyRefDraft = {
+  ...formattedDirty,
+  source: `${formattedDirty.source.trimEnd()}\n\n@ROM.8.2\n`,
+};
+const emptyRefWs = getDerivedWorkspace(
+  emptyRefDraft.source,
+  emptyRefDraft.layers,
+  emptyRefDraft.translation,
+  emptyRefDraft.primaryEnabled,
+  emptyRefDraft.visibleChapters,
+);
+assert(
+  !computeScriptDrawerState(emptyRefDraft, emptyRefWs, "2026-12-19", null).needsCanonicalFormat,
+  "Empty in-progress @REF block preserves lines and does not spuriously mark needsCanonicalFormat=true",
 );
 const clearedFmtNotice = step(formattedDirty, { _tag: "ClearRawFormatNotice" }).model;
 assert(clearedFmtNotice.rawFormatNotice === null, "ClearRawFormatNotice dismisses the format notice");

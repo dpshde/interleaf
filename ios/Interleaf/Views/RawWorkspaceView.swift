@@ -32,6 +32,7 @@ struct RawWorkspaceView: View {
     @State private var guideShowAll: Bool = false
     @State private var needsFormat: Bool = false
     @State private var formatCheckTask: Task<Void, Never>? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var rawScopeNS
 
     private enum FindField: Hashable {
@@ -187,39 +188,7 @@ struct RawWorkspaceView: View {
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
-                    Button {
-                        if store.formatSource() {
-                            syncChapterDraft(force: true)
-                            jumpForOrderMode(store.orderMode)
-                        }
-                        needsFormat = false
-                    } label: {
-                        HStack(spacing: 4) {
-                            LeafFormatIcon(size: 13)
-                            Text("Format")
-                                .font(InterleafFonts.ui(12.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(showFormatDirty ? p.accentInk : p.inkSoft)
-                        .opacity(isReadOnly ? 0.42 : 1.0)
-                        .padding(.horizontal, 8)
-                        .frame(height: 32)
-                        .background(
-                            showFormatDirty ? p.accentSoft : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                    .disabled(isReadOnly)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel(
-                        isReadOnly
-                            ? "Read-only view — switch to My notes solo to format"
-                            : showFormatDirty
-                                ? "Format .leaf indentation and order"
-                                : "Already formatted — tap to verify indentation and order"
-                    )
+                    formatToolbarButton(isReadOnly: isReadOnly, showFormatDirty: showFormatDirty, palette: p)
 
                     Button {
                         InterleafHaptics.tap()
@@ -490,6 +459,7 @@ struct RawWorkspaceView: View {
                             syncChapterDraft(force: true)
                             jumpForOrderMode(store.orderMode)
                         }
+                        needsFormat = false
                     },
                     onEditorBeginEditing: {
                         if activeFindField != nil {
@@ -588,6 +558,55 @@ struct RawWorkspaceView: View {
             }
             scheduleFormatCheck(immediate: false)
         }
+    }
+
+    @ViewBuilder
+    private func formatToolbarButton(isReadOnly: Bool, showFormatDirty: Bool, palette p: ThemePalette) -> some View {
+        let iconSize: CGFloat = showFormatDirty ? 13.5 : 14
+        let borderStroke = showFormatDirty
+            ? p.accent.opacity(p.isDark ? 0.34 : 0.26)
+            : Color.clear
+        let a11yLabel = isReadOnly
+            ? "Read-only view — switch to My notes solo to format"
+            : showFormatDirty
+                ? "Format .leaf indentation and order"
+                : "Already formatted"
+
+        Button {
+            if store.formatSource() {
+                syncChapterDraft(force: true)
+                jumpForOrderMode(store.orderMode)
+            }
+            needsFormat = false
+        } label: {
+            HStack(spacing: showFormatDirty ? 5 : 0) {
+                LeafFormatIcon(size: iconSize)
+                if showFormatDirty {
+                    Text("Format")
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .transition(.opacity)
+                }
+            }
+            .foregroundStyle(showFormatDirty ? p.accentInk : p.inkSoft)
+            .opacity(showFormatDirty ? 1.0 : 0.38)
+            .padding(.horizontal, showFormatDirty ? 8 : 0)
+            .frame(minWidth: 32, minHeight: 32, maxHeight: 32)
+            .background(
+                showFormatDirty ? p.selTint : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(borderStroke, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+        .disabled(!showFormatDirty)
+        .fixedSize(horizontal: true, vertical: false)
+        .animation(reduceMotion ? nil : InterleafMotion.snap, value: showFormatDirty)
+        .accessibilityLabel(a11yLabel)
     }
 
     private func scheduleFormatCheck(immediate: Bool) {

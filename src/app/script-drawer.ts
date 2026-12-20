@@ -148,18 +148,18 @@ function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderMo
 
 let cachedFmtSource = "";
 let cachedFmtMode: OrderModeVal = "recent";
-let cachedFmtHasErrors = false;
+let cachedFmtPreserve = false;
 let cachedNeedsFormat = false;
 
-function computeNeedsFormat(source: string, mode: OrderModeVal, hasErrors: boolean): boolean {
-  if (source === cachedFmtSource && mode === cachedFmtMode && hasErrors === cachedFmtHasErrors) {
+function computeNeedsFormat(source: string, mode: OrderModeVal, preserveLines: boolean): boolean {
+  if (source === cachedFmtSource && mode === cachedFmtMode && preserveLines === cachedFmtPreserve) {
     return cachedNeedsFormat;
   }
   const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
   let dirty = false;
   if (norm(source).length > 0) {
     try {
-      const target = hasErrors ? formatDocument(source) : orderDocument(source, mode);
+      const target = preserveLines ? formatDocument(source) : orderDocument(source, mode);
       dirty = norm(source) !== norm(target);
     } catch {
       dirty = false;
@@ -167,7 +167,7 @@ function computeNeedsFormat(source: string, mode: OrderModeVal, hasErrors: boole
   }
   cachedFmtSource = source;
   cachedFmtMode = mode;
-  cachedFmtHasErrors = hasErrors;
+  cachedFmtPreserve = preserveLines;
   cachedNeedsFormat = dirty;
   return dirty;
 }
@@ -1093,7 +1093,7 @@ export function computeScriptDrawerState(
         )
       : { context: "none", label: "", items: [] };
   const needsCanonicalFormat = isScriptSourceOpen
-    ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0)
+    ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0 || hasEmptyRefBlock(model.source))
     : false;
   return {
     isScriptSourceOpen,
@@ -1122,12 +1122,13 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
 
   const isReadOnly = !isPrimarySoloRaw(model);
+  const canFormat = !isReadOnly && needsCanonicalFormat;
   const fmtShortcut = formatShortcutCombo("alt+shift+f");
   const fmtTitle = isReadOnly
     ? "Read-only view — switch to My notes solo to format study.leaf"
-    : needsCanonicalFormat
+    : canFormat
       ? `Format .leaf indentation & order (${fmtShortcut})`
-      : `Already formatted — indentation & order are canonical (${fmtShortcut})`;
+      : `Already formatted (${fmtShortcut})`;
 
   return h.div
     .class("raw-pill-dock", orderOpen && "has-popover")
@@ -1200,16 +1201,19 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
         h.button
           .class(
             "raw-pill-trigger raw-fmt-btn",
-            !isReadOnly && (needsCanonicalFormat ? "is-dirty" : "is-clean"),
+            canFormat ? "is-dirty" : "is-clean",
           )
           .attr("type", "button")
-          .attr("disabled", isReadOnly ? "true" : undefined)
+          .attr("disabled", canFormat ? undefined : "true")
           .attr("aria-label", fmtTitle)
           .attr("title", fmtTitle)
           .on("click", Msg.FormatSource())
           .children(
-            icon(h, I.format, 13),
-            h.span.class("raw-pill-lbl").children("Format"),
+            icon(h, I.format, 14),
+            h.span
+              .class("raw-fmt-lbl")
+              .attr("aria-hidden", canFormat ? undefined : "true")
+              .children("Format"),
           ),
       ),
       orderOpen
