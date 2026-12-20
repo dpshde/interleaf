@@ -113,6 +113,9 @@ for (const d of vectors.documents) {
   if (d.expectFirstBlame) {
     const b = doc.artifacts[0]?.blame;
     assert(b?.by === d.expectFirstBlame.by, `${d.id}: blame.by mismatch`);
+    if (d.expectFirstBlame.via !== undefined) {
+      assert(b?.via === d.expectFirstBlame.via, `${d.id}: blame.via mismatch`);
+    }
     assert(b?.status === d.expectFirstBlame.status, `${d.id}: blame.status mismatch`);
     assert(b?.verifiedBy === d.expectFirstBlame.verifiedBy, `${d.id}: blame.verifiedBy mismatch`);
   }

@@ -10,7 +10,7 @@ export type Section =
   | "Apocalyptic"
   | "Deuterocanon";
 export type Versification = "eng" | "org" | "lxx" | "cath";
-export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
+export type ActorKind = "human" | "source" | "ai" | "group" | "rule" | "tool";
 export type BlameStatus = "verified" | "proposed";
 export type MarkStyle = "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline";
 export type XrefRel = "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see";
@@ -46,6 +46,7 @@ export interface Blame {
   readonly by: string;
   readonly actorKind: ActorKind;
   readonly actorId: string;
+  readonly via?: string | null;
   readonly status: BlameStatus;
   readonly verifiedBy: string | null;
   readonly verifiedDate: string | null;

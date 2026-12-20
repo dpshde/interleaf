@@ -188,6 +188,35 @@
       "id": "rule-canonical-has-predicate",
       "source": "by human:dylan\nrule \"Annotated Romans 8\"\n  where ref in ROM.8 and has note\n  mark gold #annotated\n",
       "expectErrors": []
+    },
+    {
+      "id": "via-tool-mediation-proposed",
+      "source": "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, date 2026-12-20]\n    Plans are good, but ultimately it's God who establishes our steps.\n",
+      "expectErrors": [],
+      "expectArtifacts": 1,
+      "expectFirstBlame": {
+        "by": "human:dylan",
+        "via": "tool:capture",
+        "status": "proposed",
+        "verifiedBy": null
+      }
+    },
+    {
+      "id": "via-ai-mediation-human-verified",
+      "source": "by human:dylan\n@1CO.10.23\n  note: [via ai:cf-gemma-4-26b, verified human:dylan 2026-12-20, date 2026-12-20]\n    We like laws, but laws don't require faith.\n",
+      "expectErrors": [],
+      "expectArtifacts": 1,
+      "expectFirstBlame": {
+        "by": "human:dylan",
+        "via": "ai:cf-gemma-4-26b",
+        "status": "verified",
+        "verifiedBy": "human:dylan"
+      }
+    },
+    {
+      "id": "via-tool-status-verified-rejected",
+      "source": "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, status verified]\n    Plans are good.\n",
+      "expectErrors": ["E003"]
     }
   ],
   "queries": [

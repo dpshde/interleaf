@@ -1906,11 +1906,15 @@ export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?:
   const effectiveEnd = fromLayer ? undefined : endLine;
   const pending = isUnverifiedAi(blame);
   const label = formatActorDisplay(blame.by, { compactAi: true }) || blame.actorId;
+  const viaCompact = blame.via ? formatActorDisplay(blame.via, { compactAi: true }) : "";
+  const viaFull = blame.via ? formatActorDisplay(blame.via) : "";
+  const pillText = pending && viaCompact ? `${label} · via ${viaCompact}` : label;
+  const tipBase = viaFull ? `${formatActorDisplay(blame.by)} · via ${viaFull}` : formatActorDisplay(blame.by);
   const tip = blame.verifiedBy
-    ? `${formatActorDisplay(blame.by)} · Verified by ${formatActorDisplay(blame.verifiedBy)}`
-    : blame.actorKind === "ai"
-      ? `${formatActorDisplay(blame.by)} (${blame.status})`
-      : formatActorDisplay(blame.by);
+    ? `${tipBase} · Verified by ${formatActorDisplay(blame.verifiedBy)}`
+    : pending
+      ? `${tipBase} (${blame.status})`
+      : tipBase;
 
   return h.span.class("blame-row").children(
     fromLayer && sourceFile
@@ -1919,7 +1923,7 @@ export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?:
     h.span
       .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
       .attr("title", tip)
-      .children(label, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
+      .children(pillText, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
     pending && effectiveLine !== undefined
       ? h.button
           .class("verify-btn")

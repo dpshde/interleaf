@@ -135,6 +135,7 @@ fn exhaustive_strict_blame_matrix() {
         ("ai:claude-sonnet", ActorKind::Ai),
         ("group:elders", ActorKind::Group),
         ("rule:grace-pass", ActorKind::Rule),
+        ("tool:capture", ActorKind::Tool),
     ];
     let verifiers: &[Option<(&str, bool)>] = &[
         None,
@@ -143,6 +144,7 @@ fn exhaustive_strict_blame_matrix() {
         Some(("ai:gemini", false)),
         Some(("group:elders", false)),
         Some(("rule:r1", false)),
+        Some(("tool:capture", false)),
     ];
 
     let mut cases_checked = 0usize;
@@ -181,13 +183,15 @@ fn exhaustive_strict_blame_matrix() {
                     let has_e003 = parsed.diagnostics.iter().any(|d| d.code == "E003");
                     let has_e005 = parsed.diagnostics.iter().any(|d| d.code == "E005");
 
-                    // Law 1 & 2: Unverified AI ALWAYS resolves to "proposed", never "verified".
-                    if *actor_kind == ActorKind::Ai && !has_verifier {
-                        assert_eq!(blame.status, "proposed", "unverified AI leaked verified:\n{doc_src}");
+                    let requires_verify = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool);
+
+                    // Law 1 & 2: Unverified AI/tool ALWAYS resolves to "proposed", never "verified".
+                    if requires_verify && !has_verifier {
+                        assert_eq!(blame.status, "proposed", "unverified AI/tool leaked verified:\n{doc_src}");
                     }
-                    // Law 3: Non-AI actors ALWAYS resolve to "verified".
-                    if *actor_kind != ActorKind::Ai {
-                        assert_eq!(blame.status, "verified", "non-AI unexpectedly proposed:\n{doc_src}");
+                    // Law 3: Non-AI/tool actors ALWAYS resolve to "verified".
+                    if !requires_verify {
+                        assert_eq!(blame.status, "verified", "non-AI/tool unexpectedly proposed:\n{doc_src}");
                     }
                     // Law 4: Human verifier ALWAYS resolves to "verified" without E003/E005.
                     if verifier_is_human {
@@ -201,9 +205,9 @@ fn exhaustive_strict_blame_matrix() {
                     } else {
                         assert!(!has_e005, "spurious E005:\n{doc_src}");
                     }
-                    // Law 6 (E003): Unverified AI claiming `status verified` ALWAYS emits E003.
-                    if *actor_kind == ActorKind::Ai && claims_verified && !has_verifier {
-                        assert!(has_e003, "missing E003 for AI claiming status verified:\n{doc_src}");
+                    // Law 6 (E003): Unverified AI/tool claiming `status verified` ALWAYS emits E003.
+                    if requires_verify && claims_verified && !has_verifier {
+                        assert!(has_e003, "missing E003 for AI/tool claiming status verified:\n{doc_src}");
                     } else {
                         assert!(!has_e003, "spurious E003:\n{doc_src}");
                     }
@@ -211,7 +215,68 @@ fn exhaustive_strict_blame_matrix() {
             }
         }
     }
-    assert_eq!(cases_checked, 120);
+    assert_eq!(cases_checked, 168);
+
+    // Law 7: `via` mediation separates human authorship (`by`) from automated placement/OCR (`via`).
+    let mediated_src = "\
+by human:dylan
+@PRO.16.9
+  note: [via tool:capture, date 2026-12-20]
+    Plans are good, but ultimately it's God who establishes our steps.
+@1CO.10.23
+  note: [via ai:cf-gemma-4-26b, date 2026-12-20]
+    We like laws, but laws don't require faith.
+@ROM.8.1
+  note: [via source:youversion, date 2026-12-20]
+    Anchor verse from Sunday.
+";
+    let mediated = parse_document(mediated_src);
+    assert!(mediated.diagnostics.is_empty(), "unexpected diags: {:?}", mediated.diagnostics);
+    assert_eq!(mediated.artifacts.len(), 3);
+    if let Artifact::Note { blame, .. } = &mediated.artifacts[0] {
+        assert_eq!(blame.by, "human:dylan");
+        assert_eq!(blame.actor_kind, ActorKind::Human);
+        assert_eq!(blame.via.as_deref(), Some("tool:capture"));
+        assert_eq!(blame.status, "proposed");
+    } else {
+        panic!("expected Note");
+    }
+    if let Artifact::Note { blame, .. } = &mediated.artifacts[1] {
+        assert_eq!(blame.by, "human:dylan");
+        assert_eq!(blame.via.as_deref(), Some("ai:cf-gemma-4-26b"));
+        assert_eq!(blame.status, "proposed");
+    } else {
+        panic!("expected Note");
+    }
+    if let Artifact::Note { blame, .. } = &mediated.artifacts[2] {
+        assert_eq!(blame.by, "human:dylan");
+        assert_eq!(blame.via.as_deref(), Some("source:youversion"));
+        assert_eq!(blame.status, "verified");
+    } else {
+        panic!("expected Note");
+    }
+    // Verifying preserves both `by human:dylan` and `via tool:capture` while transitioning to verified
+    let verified_src = crate::verify_line(mediated_src, 3, "human:dylan", "2026-12-20");
+    assert!(verified_src.contains("[via tool:capture, date 2026-12-20, verified human:dylan 2026-12-20]"));
+    let verified_doc = parse_document(&verified_src);
+    assert!(verified_doc.diagnostics.is_empty());
+    if let Artifact::Note { blame, .. } = &verified_doc.artifacts[0] {
+        assert_eq!(blame.by, "human:dylan");
+        assert_eq!(blame.via.as_deref(), Some("tool:capture"));
+        assert_eq!(blame.status, "verified");
+        assert_eq!(blame.verified_by.as_deref(), Some("human:dylan"));
+    } else {
+        panic!("expected Note");
+    }
+    // Formatting round-trips `via` idempotently
+    let fmt1 = crate::format_document(&verified_src);
+    assert_eq!(fmt1, crate::format_document(&fmt1));
+    assert!(fmt1.contains("[via tool:capture, verified human:dylan 2026-12-20, date 2026-12-20]"));
+    // Invalid `via` emits E002; unverified `via tool:*` claiming `status verified` emits E003
+    let bad_via = parse_document("by human:dylan\n@ROM.8.1\n  note: [via bogus]\n    Hi\n");
+    assert!(bad_via.diagnostics.iter().any(|d| d.code == "E002"));
+    let spoof_via = parse_document("by human:dylan\n@ROM.8.1\n  note: [via tool:capture, status verified]\n    Hi\n");
+    assert!(spoof_via.diagnostics.iter().any(|d| d.code == "E003"));
 }
 
 #[test]

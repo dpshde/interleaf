@@ -18,6 +18,7 @@ type Blame struct {
 	By           string  `json:"by"`
 	ActorKind    string  `json:"actorKind,omitempty"`
 	ActorID      string  `json:"actorId,omitempty"`
+	Via          *string `json:"via,omitempty"`
 	Status       string  `json:"status"`
 	VerifiedBy   *string `json:"verifiedBy"`
 	VerifiedDate *string `json:"verifiedDate,omitempty"`

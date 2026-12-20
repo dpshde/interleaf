@@ -29,6 +29,7 @@ pub const VALID_GROUP_BY: &[&str] = &[
     "section",
     "by",
     "actor",
+    "via",
     "verified",
     "trusted",
     "style",
@@ -56,6 +57,7 @@ const KNOWN_SCALAR_FIELDS: &[&str] = &[
     "section",
     "by",
     "actor",
+    "via",
     "verified",
     "trusted",
     "style",
@@ -2067,7 +2069,7 @@ fn ast_collect_hints(ast: &WhereAst, out: &mut TargetHints) {
             }
             if matches!(
                 f.as_str(),
-                "by" | "actor" | "verified" | "trusted" | "style" | "tag" | "rel" | "plan" | "tr" | "date" | "kind" | "file" | "bidirectional"
+                "by" | "actor" | "via" | "verified" | "trusted" | "style" | "tag" | "rel" | "plan" | "tr" | "date" | "kind" | "file" | "bidirectional"
             ) {
                 out.has_artifact_only_field = true;
             }
@@ -2585,9 +2587,9 @@ impl DocRefIndex {
             }
             if b.actor_kind == ActorKind::Ai {
                 mask |= HAS_AI;
-                if b.verified_by.is_none() {
-                    mask |= HAS_UNVERIFIED;
-                }
+            }
+            if b.status == "proposed" {
+                mask |= HAS_UNVERIFIED;
             }
             if artifact_has_metadata(art, "tag") {
                 mask |= HAS_TAG;
@@ -3033,6 +3035,7 @@ fn actor_kind_str(kind: &ActorKind) -> &'static str {
         ActorKind::Ai => "ai",
         ActorKind::Group => "group",
         ActorKind::Rule => "rule",
+        ActorKind::Tool => "tool",
     }
 }
 
@@ -3179,10 +3182,7 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
             "xref" => matches!(art, Artifact::Xref { .. }),
             "read" => matches!(art, Artifact::Read { .. }),
             "ai" => artifact_blame(art).actor_kind == ActorKind::Ai,
-            "unverified" => {
-                let b = artifact_blame(art);
-                b.actor_kind == ActorKind::Ai && b.verified_by.is_none()
-            }
+            "unverified" => artifact_blame(art).status == "proposed",
             _ => false,
         }
     });
@@ -3543,6 +3543,7 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
             match f.as_str() {
                 "by" => match_scalar_op(&blame.by, op, rhs),
                 "actor" => match_scalar_op(actor_kind_str(&blame.actor_kind), op, rhs),
+                "via" => match_nullable_scalar(blame.via.as_deref(), op, rhs),
                 "verified" => {
                     let actual = blame.verified_by.as_deref().unwrap_or("none");
                     match_scalar_op(actual, op, rhs)
@@ -3683,6 +3684,9 @@ fn group_key_for(
         "actor" => blame
             .map(|b| actor_kind_str(&b.actor_kind).to_string())
             .unwrap_or_else(|| "unknown".into()),
+        "via" => blame
+            .and_then(|b| b.via.clone())
+            .unwrap_or_else(|| "Direct".into()),
         "verified" => blame
             .and_then(|b| b.verified_by.clone())
             .unwrap_or_else(|| "Unverified".into()),
@@ -3918,6 +3922,7 @@ pub fn evaluate_rules_with_corpus(
         let blame = Blame {
             by: format!("rule:{rule_slug}"),
             actor_kind: ActorKind::Rule,
+            via: rule.blame.via.clone(),
             status: rule.blame.status,
             verified_by: rule.blame.verified_by.clone(),
             verified_date: rule.blame.verified_date.clone(),

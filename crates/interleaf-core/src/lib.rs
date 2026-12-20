@@ -983,6 +983,9 @@ rule "Tag Romans 8 marks"
                     | Artifact::Read { blame, .. } => blame,
                 };
                 assert_eq!(b.by, fb.get("by").and_then(|v| v.as_str()).unwrap(), "{}: blame.by", id);
+                if let Some(exp_via) = fb.get("via").and_then(|v| v.as_str()) {
+                    assert_eq!(b.via.as_deref(), Some(exp_via), "{}: blame.via", id);
+                }
                 assert_eq!(b.status, fb.get("status").and_then(|v| v.as_str()).unwrap(), "{}: blame.status", id);
                 let exp_vb = fb.get("verifiedBy").and_then(|v| v.as_str());
                 assert_eq!(b.verified_by.as_deref(), exp_vb, "{}: blame.verifiedBy", id);

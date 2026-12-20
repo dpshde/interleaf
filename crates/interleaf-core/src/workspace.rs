@@ -166,6 +166,9 @@ fn build_meta_parts(
     if !blame.by.is_empty() && blame.by != header_by {
         parts.push(format!("by {}", blame.by));
     }
+    if let Some(ref via) = blame.via {
+        parts.push(format!("via {via}"));
+    }
     if let Some(ref vb) = blame.verified_by {
         match blame.verified_date {
             Some(ref vd) => parts.push(format!("verified {vb} {vd}")),
@@ -1197,8 +1200,9 @@ fn blame_sig(b: &Blame) -> String {
     let mut extras = b.extra_meta.clone();
     extras.sort();
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         b.by,
+        b.via.as_deref().unwrap_or(""),
         b.verified_by.as_deref().unwrap_or(""),
         b.verified_date.as_deref().unwrap_or(""),
         b.date.as_deref().unwrap_or(""),
@@ -1231,6 +1235,9 @@ fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
     } else {
         local.clone()
     };
+    if out.via.is_none() {
+        out.via = local.via.clone().or_else(|| remote.via.clone());
+    }
     if out.date.is_none() {
         out.date = local.date.clone().or_else(|| remote.date.clone());
     }

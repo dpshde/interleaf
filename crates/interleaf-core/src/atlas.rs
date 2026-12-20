@@ -62,7 +62,7 @@ fn prov_rank(by: &str, verified: bool) -> u8 {
     };
     match kind {
         crate::parser::ActorKind::Human | crate::parser::ActorKind::Group => 4,
-        crate::parser::ActorKind::Ai => {
+        crate::parser::ActorKind::Ai | crate::parser::ActorKind::Tool => {
             if verified {
                 3
             } else {

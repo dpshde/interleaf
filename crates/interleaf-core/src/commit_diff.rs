@@ -293,13 +293,14 @@ fn summarize_ref_list(raw_refs: &[String], max_show: usize) -> String {
 
 fn mark_sig(m: &MarkEntry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         m.ref_str,
         m.style,
         norm_quote(m.quote.as_deref()),
         m.tr.as_deref().unwrap_or(""),
         norm_tags(&m.tags).join(","),
         m.blame.by,
+        m.blame.via.as_deref().unwrap_or(""),
         m.blame.verified_by.as_deref().unwrap_or(""),
         m.blame.verified_date.as_deref().unwrap_or(""),
         m.blame.date.as_deref().unwrap_or("")
@@ -318,11 +319,12 @@ fn mark_identity(m: &MarkEntry) -> String {
 
 fn note_sig(n: &NoteEntry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         n.ref_str,
         norm_note_text(&n.text),
         norm_tags(&n.tags).join(","),
         n.blame.by,
+        n.blame.via.as_deref().unwrap_or(""),
         n.blame.verified_by.as_deref().unwrap_or(""),
         n.blame.verified_date.as_deref().unwrap_or(""),
         n.blame.date.as_deref().unwrap_or("")
@@ -335,24 +337,26 @@ fn note_identity(n: &NoteEntry) -> String {
 
 fn read_sig(r: &ReadEntry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         r.ref_str,
         r.date,
         r.plan.as_deref().unwrap_or(""),
         r.tr.as_deref().unwrap_or(""),
         r.blame.by,
+        r.blame.via.as_deref().unwrap_or(""),
         r.blame.verified_by.as_deref().unwrap_or("")
     )
 }
 
 fn xref_sig(x: &XrefEntry) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
         x.from,
         if x.bidirectional { "<->" } else { "->" },
         x.to,
         if x.rel.is_empty() { "see" } else { x.rel.as_str() },
         x.blame.by,
+        x.blame.via.as_deref().unwrap_or(""),
         x.blame.verified_by.as_deref().unwrap_or(""),
         x.blame.verified_date.as_deref().unwrap_or(""),
         x.blame.date.as_deref().unwrap_or("")
@@ -365,11 +369,12 @@ fn chain_key(c: &ChainDef) -> String {
 
 fn chain_sig(c: &ChainDef) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         c.name,
         if c.rel.is_empty() { "see" } else { c.rel.as_str() },
         c.refs.join("->"),
         c.blame.by,
+        c.blame.via.as_deref().unwrap_or(""),
         c.blame.verified_by.as_deref().unwrap_or(""),
         c.blame.verified_date.as_deref().unwrap_or(""),
         c.blame.date.as_deref().unwrap_or("")
@@ -382,13 +387,14 @@ fn rule_key(r: &RuleDef) -> String {
 
 fn rule_sig(r: &RuleDef) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         r.name,
         r.where_expr.trim(),
         r.style.as_deref().unwrap_or(""),
         norm_tags(&r.tags).join(","),
         norm_tags(&r.apply_tags).join(","),
         r.blame.by,
+        r.blame.via.as_deref().unwrap_or(""),
         r.blame.verified_by.as_deref().unwrap_or(""),
         r.blame.verified_date.as_deref().unwrap_or(""),
         r.blame.date.as_deref().unwrap_or("")

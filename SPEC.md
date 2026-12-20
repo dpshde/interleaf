@@ -5,7 +5,7 @@ Interleaf is an **open-source, human-editable plain-text format** for lifelong B
 It is designed around four durability rules:
 
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
-2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
+2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`, `tool:*`) and optional mediation (`via <actor>` when a tool or AI placed/transcribed human-authored words). Illegal blame states are unrepresentable: any artifact authored `by ai:*` / `by tool:*` OR mediated `via ai:*` / `via tool:*` is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original authorship and mediation attribution forever.
 3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under Interleaf's single canonical wire versification (`v11n eng`, backed by the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Host readers displaying Hebrew, Septuagint, or Catholic verse numbering translate coordinates at the corpus display edge so `.leaf` files from different traditions compose and merge with zero coordinate drift. Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
 4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**. Part I is the finishable, freeze-target storage contract—small enough to re-implement in a weekend decades from now. Part II is optional compute that may evolve or be omitted without ever invalidating a `.leaf` file. Every client (Rust CLI, Web/TS, iOS, Obsidian, MCP, `route.bible`) proves conformance against the self-contained `vectors/v0.1.json` suite.
 
@@ -22,12 +22,12 @@ Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
 ```text
 title "Romans 8 — Life in the Spirit"
 v11n eng                      # canonical Paratext eng (all 85 books; default)
-by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id>
+by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id> | tool:<id>
 date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 ```
 
 * **Inherited authorship protection:** Top-level `by <actor>` defines the default author for every unmarked statement in the file. Tools that change a file's top-level `by` from a real prior author (for example, when a family member adopts a handed-down `.leaf` file) MUST first materialize explicit `[by <prior_actor>]` onto existing unmarked entries so historical attribution is never silently reassigned.
-* `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `verified`. Legacy `status verified` on an `ai:*` actor MUST fail validation with `E003`.
+* `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `via` + `verified`. Legacy `status verified` on an unverified `ai:*`/`tool:*` actor or mediator MUST fail validation with `E003`.
 * Top-level `translation` is **not** part of canonical syntax (files are translation-agnostic across a lifetime). Legacy top-level `translation <CODE>` emits `W002` and is stripped by `fmt`; tag phrase marks or reads locally with `[tr <CODE>]` instead.
 
 ## 2. Canonical References & Cross-Chapter Pericopes
@@ -81,7 +81,8 @@ To keep plain-text editing forgiving without duplicating syntax, the parser and 
 ## 4. Strict Trailing Metadata (`[...]`) & Tags
 
 * Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
-* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
+* Allowed bracket keys: `by <actor>`, `via <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
+  * `via <actor>` records the tool or model that placed, imported, or transcribed an artifact without altering its author (`by`). When `via` is `ai:*` or `tool:*`, the artifact resolves to `proposed` until a `human:*` stamps `verified human:<id> [YYYY-MM-DD]` (for example, `note: [via tool:capture, date 2026-12-20]` under `by human:dylan`). Curated external exports (`via source:*`) resolve to `verified`.
 * **Forward-compatible metadata (`W004`) vs. strict authoring:** Unrecognized comma-separated segments inside valid `[...]` brackets emit warning `W004` and MUST be preserved losslessly across `fmt`, serialization, and 3-way sync merges so older readers never corrupt files written by future minor versions. Authoring/proposal gates (`leaf check --strict` and `leaf:propose`) reject `W004` so AI agents cannot hallucinate metadata.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
@@ -156,8 +157,8 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | Code | Severity | Meaning |
 |---|---|---|
 | `E001` | error | Missing required top-level `by <actor>` header |
-| `E002` | error | Invalid actor format (expected `human:\|source:\|ai:\|group:<id>`) |
-| `E003` | error | AI actor attempted `status verified` without human verification |
+| `E002` | error | Invalid actor format (expected `human:\|source:\|ai:\|group:\|tool:<id>`) |
+| `E003` | error | Unverified AI or tool actor/mediator attempted `status verified` without human verification |
 | `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
 | `E005` | error | Non-human actor listed in `verified` |
 | `E006` | error | Incomplete `rule` block (missing `where`, or missing both `mark` and `tag`) |

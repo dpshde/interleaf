@@ -18,6 +18,7 @@ export function formatActorDisplay(
   if (/^source:/i.test(s)) return s.slice(7);
   if (/^group:/i.test(s)) return s.slice(6);
   if (/^rule:/i.test(s)) return "rule";
+  if (/^tool:/i.test(s)) return s.slice(5);
   if (/^ai:/i.test(s)) {
     const model = s.slice(3);
     if (opts?.compactAi && model && model !== "*") {

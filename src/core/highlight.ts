@@ -42,7 +42,7 @@ const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 // Single-pass deterministic regex tokenizer for syntax highlighting
 const MASTER_RE = new RegExp(
-  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
+  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
   "g",
 );
 
@@ -127,7 +127,7 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
       } else if (STMT_KWS.has(lower) && (prevKeyword !== "status" || lower === "verified")) {
         kind = lower === "verified" ? "blame-human" : "kw";
         prevKeyword = lower;
-      } else if (lower === "by" || lower === "status") {
+      } else if (lower === "by" || lower === "via" || lower === "status") {
         kind = "header-kw";
         prevKeyword = lower;
       } else if (prevKeyword === "status" && (lower === "proposed" || lower === "draft")) {

@@ -194,6 +194,7 @@ func TestTagOrderCanonicalizationAndConformanceVectors(t *testing.T) {
 			ExpectArtifacts  *int     `json:"expectArtifacts"`
 			ExpectFirstBlame *struct {
 				By         string  `json:"by"`
+				Via        *string `json:"via"`
 				Status     string  `json:"status"`
 				VerifiedBy *string `json:"verifiedBy"`
 			} `json:"expectFirstBlame"`
@@ -241,6 +242,15 @@ func TestTagOrderCanonicalizationAndConformanceVectors(t *testing.T) {
 					b := doc.Artifacts[0].Blame
 					if b.By != vec.ExpectFirstBlame.By {
 						t.Errorf("%s: first blame.by = %q, want %q", vec.ID, b.By, vec.ExpectFirstBlame.By)
+					}
+					if vec.ExpectFirstBlame.Via != nil {
+						gotVia := ""
+						if b.Via != nil {
+							gotVia = *b.Via
+						}
+						if gotVia != *vec.ExpectFirstBlame.Via {
+							t.Errorf("%s: first blame.via = %q, want %q", vec.ID, gotVia, *vec.ExpectFirstBlame.Via)
+						}
 					}
 					if b.Status != vec.ExpectFirstBlame.Status {
 						t.Errorf("%s: first blame.status = %q, want %q", vec.ID, b.Status, vec.ExpectFirstBlame.Status)

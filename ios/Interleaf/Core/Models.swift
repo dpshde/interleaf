@@ -6,6 +6,7 @@ enum ActorKind: String, Codable, Sendable, Hashable {
     case ai
     case group
     case rule
+    case tool
 }
 
 enum BlameStatus: String, Codable, Sendable, Hashable {
@@ -55,13 +56,34 @@ struct Blame: Codable, Sendable, Hashable {
     let by: String
     let actorKind: ActorKind
     let actorId: String
+    let via: String?
     let status: BlameStatus
     let verifiedBy: String?
     let verifiedDate: String?
     let date: String?
 
+    init(
+        by: String,
+        actorKind: ActorKind,
+        actorId: String,
+        status: BlameStatus,
+        verifiedBy: String?,
+        verifiedDate: String?,
+        date: String?,
+        via: String? = nil
+    ) {
+        self.by = by
+        self.actorKind = actorKind
+        self.actorId = actorId
+        self.via = via
+        self.status = status
+        self.verifiedBy = verifiedBy
+        self.verifiedDate = verifiedDate
+        self.date = date
+    }
+
     var isUnverifiedAi: Bool {
-        (actorKind == .ai || status == .proposed) && verifiedBy == nil
+        (actorKind == .ai || actorKind == .tool || status == .proposed) && verifiedBy == nil
     }
 
     var isVerifiedAi: Bool {

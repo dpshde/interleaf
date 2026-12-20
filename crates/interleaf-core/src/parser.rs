@@ -14,12 +14,14 @@ pub enum ActorKind {
     Ai,
     Group,
     Rule,
+    Tool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blame {
     pub by: String,
     pub actor_kind: ActorKind,
+    pub via: Option<String>,
     pub status: &'static str, // "verified" | "proposed"
     pub verified_by: Option<String>,
     pub verified_date: Option<String>,
@@ -265,7 +267,7 @@ fn normalize_actor_prefix(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if let Some((prefix, id)) = trimmed.split_once(':') {
         match prefix {
-            "human" | "source" | "ai" | "group" | "rule" => return Cow::Borrowed(trimmed),
+            "human" | "source" | "ai" | "group" | "rule" | "tool" => return Cow::Borrowed(trimmed),
             _ => {}
         }
         let canon = if prefix.eq_ignore_ascii_case("human") {
@@ -278,6 +280,8 @@ fn normalize_actor_prefix(raw: &str) -> Cow<'_, str> {
             Some("group")
         } else if prefix.eq_ignore_ascii_case("rule") {
             Some("rule")
+        } else if prefix.eq_ignore_ascii_case("tool") {
+            Some("tool")
         } else {
             None
         };
@@ -487,6 +491,7 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
         "ai" => ActorKind::Ai,
         "group" => ActorKind::Group,
         "rule" => ActorKind::Rule,
+        "tool" => ActorKind::Tool,
         _ => return None,
     };
     Some((kind, id))
@@ -495,6 +500,7 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
 #[derive(Default)]
 struct Meta<'a> {
     by: Option<Cow<'a, str>>,
+    via: Option<Cow<'a, str>>,
     deprecated_status: Option<&'a str>,
     verified_by: Option<Cow<'a, str>>,
     verified_date: Option<&'a str>,
@@ -605,6 +611,8 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
         if t2.is_none() {
             if k.eq_ignore_ascii_case("by") {
                 meta.by = Some(normalize_actor_prefix(t1));
+            } else if k.eq_ignore_ascii_case("via") {
+                meta.via = Some(normalize_actor_prefix(t1));
             } else if k.eq_ignore_ascii_case("status") {
                 meta.deprecated_status = Some(t1);
             } else if k.eq_ignore_ascii_case("verified") {
@@ -954,6 +962,16 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         }
     };
 
+    let via_str = meta.and_then(|m| m.via.as_deref());
+    let mut via_kind: Option<ActorKind> = None;
+    if let Some(v) = via_str {
+        match parse_actor(v) {
+            Some((k, _)) => via_kind = Some(k),
+            None => diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid via actor '{v}'"))),
+        }
+    }
+    let via = via_str.map(str::to_string);
+
     let verified_by_str = meta.and_then(|m| m.verified_by.as_deref());
     let verified_by = verified_by_str.map(str::to_string);
     let verified_date = meta.and_then(|m| m.verified_date).map(str::to_string);
@@ -964,16 +982,24 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         }
     }
 
+    let needs_verification = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool)
+        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool));
+
     if let Some(st) = meta.and_then(|m| m.deprecated_status) {
         let st_low = st.to_ascii_lowercase();
-        if actor_kind == ActorKind::Ai && st_low == "verified" && verified_by.is_none() {
-            diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by_str}' cannot claim 'status verified'")));
+        if needs_verification && st_low == "verified" && verified_by.is_none() {
+            diags.push(Diagnostic::new(
+                line,
+                "error",
+                "E003",
+                format!("Unverified AI/tool actor '{}' cannot claim 'status verified'", via.as_deref().unwrap_or(raw_by_str)),
+            ));
         } else {
             diags.push(Diagnostic::new(line, "warning", "W005", format!("Redundant 'status {st_low}'")));
         }
     }
 
-    let status = if actor_kind == ActorKind::Ai && verified_by.is_none() {
+    let status = if needs_verification && verified_by.is_none() {
         "proposed"
     } else {
         "verified"
@@ -992,6 +1018,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
     Blame {
         by: raw_by,
         actor_kind,
+        via,
         status,
         verified_by,
         verified_date,
@@ -1498,10 +1525,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
                 let blame = if meta.is_none() {
-                    let status = if header_actor_kind == ActorKind::Ai { "proposed" } else { "verified" };
+                    let status = if matches!(header_actor_kind, ActorKind::Ai | ActorKind::Tool) {
+                        "proposed"
+                    } else {
+                        "verified"
+                    };
                     Blame {
                         by: header.by.clone().unwrap_or_else(|| "human:unknown".to_string()),
                         actor_kind: header_actor_kind.clone(),
+                        via: None,
                         status,
                         verified_by: None,
                         verified_date: None,
@@ -1689,6 +1721,9 @@ fn format_meta(meta: &Meta<'_>) -> String {
     if let Some(ref b) = meta.by {
         parts.push(format!("by {b}"));
     }
+    if let Some(ref via) = meta.via {
+        parts.push(format!("via {via}"));
+    }
     if let Some(ref v) = meta.verified_by {
         match meta.verified_date {
             Some(d) => parts.push(format!("verified {v} {d}")),
@@ -1745,6 +1780,11 @@ fn push_meta_bracket(out: &mut String, meta: &Meta<'_>) {
         sep(out);
         out.push_str("by ");
         out.push_str(b);
+    }
+    if let Some(ref via) = meta.via {
+        sep(out);
+        out.push_str("via ");
+        out.push_str(via);
     }
     if let Some(ref v) = meta.verified_by {
         sep(out);
@@ -2154,6 +2194,7 @@ fn actor_kind_str(kind: &ActorKind) -> &'static str {
         ActorKind::Ai => "ai",
         ActorKind::Group => "group",
         ActorKind::Rule => "rule",
+        ActorKind::Tool => "tool",
     }
 }
 
@@ -2165,6 +2206,10 @@ fn push_json_blame(out: &mut String, b: &Blame) {
     push_json_escaped(out, actor_kind_str(&b.actor_kind));
     out.push_str(",\"actorId\":");
     push_json_escaped(out, actor_id);
+    if let Some(ref via) = b.via {
+        out.push_str(",\"via\":");
+        push_json_escaped(out, via);
+    }
     out.push_str(",\"status\":");
     push_json_escaped(out, b.status);
     out.push_str(",\"verifiedBy\":");
@@ -2509,14 +2554,18 @@ pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
         .unwrap_or(default_by)
         .to_string();
     let actor_kind = parse_actor(&by).map(|(k, _)| k).unwrap_or(ActorKind::Human);
+    let via = json_opt_nonempty(val.and_then(|b| b.get("via")));
+    let via_kind = via.as_deref().and_then(parse_actor).map(|(k, _)| k);
     let verified_by = json_opt_nonempty(val.and_then(|b| b.get("verifiedBy")));
     let verified_date = json_opt_nonempty(val.and_then(|b| b.get("verifiedDate")));
     let date = json_opt_nonempty(val.and_then(|b| b.get("date")));
+    let needs_verification = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool)
+        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool));
     let status = match val.and_then(|b| b.get("status")).and_then(JsonVal::as_str) {
         Some("proposed") => "proposed",
-        Some("verified") if actor_kind != ActorKind::Ai || verified_by.is_some() => "verified",
+        Some("verified") if !needs_verification || verified_by.is_some() => "verified",
         _ => {
-            if actor_kind == ActorKind::Ai && verified_by.is_none() {
+            if needs_verification && verified_by.is_none() {
                 "proposed"
             } else {
                 "verified"
@@ -2527,6 +2576,7 @@ pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
     Blame {
         by,
         actor_kind,
+        via,
         status,
         verified_by,
         verified_date,
