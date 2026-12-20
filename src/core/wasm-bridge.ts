@@ -64,6 +64,7 @@ interface InterleafWasmExports {
   wasm_register_layer(ptr: number, len: number): number;
   wasm_query_layer(ptr: number, len: number): number;
   wasm_build_leaf_atlas(ptr: number, len: number): number;
+  wasm_find_phrase_spans(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -215,7 +216,8 @@ export type WasmFnName =
   | "wasm_search_scripture"
   | "wasm_register_layer"
   | "wasm_query_layer"
-  | "wasm_build_leaf_atlas";
+  | "wasm_build_leaf_atlas"
+  | "wasm_find_phrase_spans";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -557,4 +559,20 @@ export function searchScriptureWasm(
     };
   }
   return JSON.parse(raw) as WasmSearchResponse;
+}
+
+export interface PhraseSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+export function findPhraseSpans(text: string, quote: string, all = false): readonly PhraseSpan[] {
+  if (!text || !quote) return [];
+  const raw = callWasm("wasm_find_phrase_spans", JSON.stringify({ text, quote, all }));
+  if (!raw || raw === "[]") return [];
+  return JSON.parse(raw) as PhraseSpan[];
+}
+
+export function findPhraseSpan(text: string, quote: string): PhraseSpan | null {
+  return findPhraseSpans(text, quote, false)[0] ?? null;
 }

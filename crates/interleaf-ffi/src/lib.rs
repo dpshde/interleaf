@@ -1,12 +1,11 @@
 use interleaf_core::bridge::{
     apply_tag_rules_json, build_leaf_atlas_request_json, build_verse_range_json,
     combine_documents_json, compare_canonical_ref_json, describe_leaf_commit_json,
-    evaluate_query_json, evaluate_rules_json, expand_ref_json, format_usize_json,
-    has_semantic_leaf_changes_json, merge_documents_json, merge_leaf_for_sync_json,
-    normalize_tag_str, order_document_json, parse_ref_json, prepare_semantic_leaf_diff_pair_json,
-    ref_in_scope_json,
-    resolve_commit_message_json, serialize_document_json, validate_where_result,
-    SearchEngineCache,
+    evaluate_query_json, evaluate_rules_json, expand_ref_json, find_phrase_spans_json,
+    format_usize_json, has_semantic_leaf_changes_json, merge_documents_json,
+    merge_leaf_for_sync_json, normalize_tag_str, order_document_json, parse_ref_json,
+    prepare_semantic_leaf_diff_pair_json, ref_in_scope_json, resolve_commit_message_json,
+    serialize_document_json, validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
@@ -312,6 +311,11 @@ pub extern "C" fn interleaf_build_leaf_atlas(input: *const c_char) -> *mut c_cha
     string_to_cptr(build_leaf_atlas_request_json(cstr_to_str(input)))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_find_phrase_spans(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(find_phrase_spans_json(cstr_to_str(input_json)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +350,14 @@ mod tests {
         let mutated = unsafe { CStr::from_ptr(mut_ptr) }.to_str().unwrap().to_string();
         interleaf_free_string(mut_ptr);
         assert!(mutated.contains("@ROM.8.1\n  mark blue"));
+
+        let phrase_req = CString::new(
+            r#"{"text":"Therefore, there is now no condemnation.","quote":"no "}"#,
+        )
+        .unwrap();
+        let phrase_ptr = interleaf_find_phrase_spans(phrase_req.as_ptr());
+        let phrase_out = unsafe { CStr::from_ptr(phrase_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(phrase_ptr);
+        assert_eq!(phrase_out, r#"[{"start":24,"end":26}]"#);
     }
 }

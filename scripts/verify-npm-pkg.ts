@@ -103,6 +103,20 @@ for (const q of vectors.queries) {
 }
 assert(ranQueries >= 23, `expected at least 23 corpus-free query vectors, ran ${ranQueries}`);
 
+for (const pm of vectors.phraseMatches) {
+  const got = leaf.findPhraseSpans(pm.text, pm.quote, Boolean(pm.all));
+  assert(
+    JSON.stringify(got) === JSON.stringify(pm.expectSpans),
+    `phrase vector '${pm.id}' mismatch: ${JSON.stringify(got)} !== ${JSON.stringify(pm.expectSpans)}`,
+  );
+  if (!pm.all) {
+    assert(
+      JSON.stringify(leaf.findPhraseSpan(pm.text, pm.quote)) === JSON.stringify(pm.expectSpans[0] ?? null),
+      `phrase vector '${pm.id}' findPhraseSpan mismatch`,
+    );
+  }
+}
+
 // 4. Verify canon, corpus queries, rules, mutations, 3-way sync merge, semantic diffs, and import/export
 assert(syncLeaf.booksCatalog().length === 85, "booksCatalog() must return 85 canonical books");
 assert(syncLeaf.engMaxVerse("MAT", 12) === 50, "engMaxVerse('MAT', 12) must be 50");

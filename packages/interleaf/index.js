@@ -266,12 +266,30 @@ function buildEngine(instance) {
       return JSON.parse(call("wasm_apply_tag_rules", JSON.stringify(payload)));
     },
 
-    // --- 2-Way Document Mutations & IntelliSense ---
+    // --- 2-Way Document Mutations, Phrase Matching & IntelliSense ---
     applyMutation(payload) {
       return call("wasm_apply_mutation", JSON.stringify(payload ?? {}));
     },
     completeLeaf(request) {
       return JSON.parse(call("wasm_complete_leaf", JSON.stringify(request ?? {})));
+    },
+    findPhraseSpans(text, quote, all = false) {
+      if (!text || !quote) return [];
+      const out = call(
+        "wasm_find_phrase_spans",
+        JSON.stringify({ text: String(text), quote: String(quote), all: Boolean(all) }),
+      );
+      return out && out !== "[]" ? JSON.parse(out) : [];
+    },
+    findPhraseSpan(text, quote) {
+      if (!text || !quote) return null;
+      const out = call(
+        "wasm_find_phrase_spans",
+        JSON.stringify({ text: String(text), quote: String(quote), all: false }),
+      );
+      if (!out || out === "[]") return null;
+      const spans = JSON.parse(out);
+      return spans[0] ?? null;
     },
 
     // --- Importers & Exporters (interleaf-import) ---

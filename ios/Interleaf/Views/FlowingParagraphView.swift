@@ -421,13 +421,13 @@ struct FlowingParagraphView: UIViewRepresentable {
 
             for m in staticMarks {
                 guard let quote = m.quote, !quote.isEmpty else { continue }
-                let range = nsText.range(of: quote, options: .caseInsensitive)
-                if range.location != NSNotFound {
-                    pushSpan(range.location, range.location + range.length, m.style)
+                if let sp = InterleafFFI.findPhraseSpan(in: fullText, quote: quote) {
+                    pushSpan(sp.start, sp.end, m.style)
                 } else {
                     // Check if quote matches another verse in range; otherwise genuine translation mismatch fallback
                     let matchesOther = BibleCanon.expandRefToVerses(m.ref).contains { vr in
-                        (corpus.verse(vr)?.text(for: translation) ?? "").localizedCaseInsensitiveContains(quote)
+                        let otherText = corpus.verse(vr)?.text(for: translation) ?? ""
+                        return InterleafFFI.findPhraseSpan(in: otherText, quote: quote) != nil
                     }
                     if !matchesOther {
                         fallbackMark = m
@@ -438,12 +438,8 @@ struct FlowingParagraphView: UIViewRepresentable {
             let alignedWords = corpus.strongsWords(for: verse.ref)
             for rm in ruleMarks {
                 if let q = rm.quote, !q.isEmpty {
-                    var searchStart = 0
-                    while searchStart < nsText.length {
-                        let r = nsText.range(of: q, options: .caseInsensitive, range: NSRange(location: searchStart, length: nsText.length - searchStart))
-                        if r.location == NSNotFound { break }
-                        pushSpan(r.location, r.location + r.length, rm.style)
-                        searchStart = r.location + r.length
+                    for sp in InterleafFFI.findPhraseSpans(in: fullText, quote: q, all: true) {
+                        pushSpan(sp.start, sp.end, rm.style)
                     }
                     continue
                 }

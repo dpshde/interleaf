@@ -27,6 +27,7 @@ import {
 } from "../core/parser";
 import { compareCanonicalRef } from "../core/query";
 import { decodeShareHash, slugifyFilename } from "../core/share";
+import { findPhraseSpan } from "../core/wasm-bridge";
 import { loadBookBsb, VERSE_BY_REF } from "../demo-provider";
 import { copyTextToClipboard, downloadBlobFile } from "../storage";
 import "./share-view.css";
@@ -263,16 +264,11 @@ function renderHighlightedVerseText(
 
   // Find non-overlapping phrase highlight spans inside this verse text
   const spans: Array<{ start: number; end: number; style: string }> = [];
-  const lower = verseText.toLowerCase();
   for (const m of phraseMarks) {
-    const needle = (m.quote ?? "").trim().toLowerCase();
-    if (needle.length < 2) continue;
-    const idx = lower.indexOf(needle);
-    if (idx >= 0) {
-      const end = idx + needle.length;
-      if (!spans.some((s) => idx < s.end && end > s.start)) {
-        spans.push({ start: idx, end, style: m.style });
-      }
+    if (!m.quote) continue;
+    const sp = findPhraseSpan(verseText, m.quote);
+    if (sp && !spans.some((s) => sp.start < s.end && sp.end > s.start)) {
+      spans.push({ start: sp.start, end: sp.end, style: m.style });
     }
   }
   spans.sort((a, b) => a.start - b.start);

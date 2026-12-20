@@ -294,62 +294,31 @@ function isInsideSkipped(node, root) {
   return false;
 }
 
-function normalizeChar(ch) {
-  if (ch === "’" || ch === "‘") return "'";
-  if (ch === "“" || ch === "”") return '"';
-  if (ch === "—" || ch === "–") return "-";
-  if (/\s/.test(ch)) return " ";
-  return ch.toLowerCase();
-}
-
-function normalizePhrase(phrase) {
-  let out = "";
-  let prevSpace = false;
-  for (const ch of phrase.trim()) {
-    const n = normalizeChar(ch);
-    if (n === " ") {
-      if (!prevSpace) out += " ";
-      prevSpace = true;
-    } else {
-      out += n;
-      prevSpace = false;
-    }
-  }
-  return out;
-}
-
 function collectTextSlices(root) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const slices = [];
-  let normText = "";
-  let prevSpace = false;
+  let rawText = "";
+  let prevBlock = null;
   let current = walker.nextNode();
   while (current) {
     if (current.data.length > 0 && !isInsideSkipped(current, root)) {
-      const start = normText.length;
-      const map = [];
-      const data = current.data;
-      for (let i = 0; i < data.length; i++) {
-        const n = normalizeChar(data[i]);
-        if (n === " ") {
-          if (!prevSpace && normText.length > 0) {
-            normText += " ";
-            map.push(i);
-            prevSpace = true;
-          }
-        } else {
-          normText += n;
-          map.push(i);
-          prevSpace = false;
-        }
+      const curBlock = current.parentElement?.closest("p, div, li, blockquote") ?? null;
+      if (
+        rawText.length > 0 &&
+        prevBlock !== curBlock &&
+        !/\s$/.test(rawText) &&
+        !/^\s/.test(current.data)
+      ) {
+        rawText += " ";
       }
-      if (normText.length > start) {
-        slices.push({ node: current, normStart: start, normEnd: normText.length, mapNormToOrig: map });
-      }
+      const start = rawText.length;
+      rawText += current.data;
+      slices.push({ node: current, start, end: rawText.length });
+      prevBlock = curBlock;
     }
     current = walker.nextNode();
   }
-  return { normText, slices };
+  return { rawText, slices };
 }
 
 function markTooltip(mark) {
@@ -396,7 +365,7 @@ function wrapTextSlice(textNode, startOffset, endOffset, mark) {
   parent.replaceChild(frag, textNode);
 }
 
-function applyMarksToContainer(container, marks) {
+function applyMarksToContainer(container, marks, engine) {
   const unmatchedMarks = [];
   const wholeMarks = marks.filter((m) => !m.quote);
   if (wholeMarks.length > 0) {
@@ -408,26 +377,17 @@ function applyMarksToContainer(container, marks) {
   }
 
   for (const mark of marks.filter((m) => Boolean(m.quote))) {
-    const needle = normalizePhrase(mark.quote ?? "");
-    if (needle.length < 2) {
+    const { rawText, slices } = collectTextSlices(container);
+    const span = engine.findPhraseSpan(rawText, mark.quote ?? "");
+    if (!span) {
       unmatchedMarks.push(mark);
       continue;
     }
-    const { normText, slices } = collectTextSlices(container);
-    const matchStart = normText.indexOf(needle);
-    if (matchStart < 0) {
-      unmatchedMarks.push(mark);
-      continue;
-    }
-    const matchEnd = matchStart + needle.length;
     const targets = [];
     for (const s of slices) {
-      if (s.normEnd <= matchStart || s.normStart >= matchEnd) continue;
-      const localStart = Math.max(0, matchStart - s.normStart);
-      const localEnd = Math.min(s.normEnd - s.normStart, matchEnd - s.normStart);
-      const origStart = s.mapNormToOrig[localStart] ?? 0;
-      const lastCharIdx = s.mapNormToOrig[localEnd - 1];
-      const origEnd = lastCharIdx !== undefined ? lastCharIdx + 1 : s.node.data.length;
+      if (s.end <= span.start || s.start >= span.end) continue;
+      const origStart = Math.max(0, span.start - s.start);
+      const origEnd = Math.min(s.end - s.start, span.end - s.start);
       targets.push({ node: s.node, origStart, origEnd });
     }
     for (let k = targets.length - 1; k >= 0; k--) {
@@ -1638,7 +1598,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
           body.innerHTML = fetched.html;
           wirePublisherNotes(body);
 
-          const { unmatchedMarks } = applyMarksToContainer(body, block.marks);
+          const { unmatchedMarks } = applyMarksToContainer(body, block.marks, engine);
           scripContent.replaceChildren(body);
 
           if (unmatchedMarks.length > 0) {

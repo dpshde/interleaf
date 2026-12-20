@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dpshde/interleaf/cli/internal/bible"
@@ -443,22 +442,23 @@ func (m Model) chapterReads() []leaf.Artifact {
 }
 
 // highlightVerseSpans applies inline paper highlight washes (and underlines) for
-// any matching `mark` quotes inside `verseText` (normalizing smart quotes so
-// ASCII `"Abba, Father!"` matches BSB's `“Abba, Father!”`).
+// any matching `mark` quotes inside `verseText`, delegating phrase matching to
+// Rust `interleaf-core` via WASM (`leaf.FindPhraseSpan`).
 func (m Model) highlightVerseSpans(verseText string, marks []leaf.Artifact) []Span {
-	runes := []rune(verseText)
-	if len(runes) == 0 {
+	if len(verseText) == 0 {
 		return nil
 	}
 	if len(marks) == 0 {
 		return []Span{S(verseText, m.pal.Ink)}
 	}
 
-	type runeStyle struct {
-		style string
+	var runes []rune
+	var runeStarts []int
+	for idx, r := range verseText {
+		runes = append(runes, r)
+		runeStarts = append(runeStarts, idx)
 	}
 	styles := make([]string, len(runes))
-	normVerse := normalizeMatchRunes(runes)
 
 	for _, mk := range marks {
 		if mk.Quote == nil || strings.TrimSpace(*mk.Quote) == "" {
@@ -470,22 +470,13 @@ func (m Model) highlightVerseSpans(verseText string, marks []leaf.Artifact) []Sp
 			}
 			continue
 		}
-		qRunes := normalizeMatchRunes([]rune(strings.TrimSpace(*mk.Quote)))
-		if len(qRunes) == 0 || len(qRunes) > len(normVerse) {
+		sp, ok := leaf.FindPhraseSpan(verseText, *mk.Quote)
+		if !ok {
 			continue
 		}
-		for pos := 0; pos <= len(normVerse)-len(qRunes); pos++ {
-			match := true
-			for j := 0; j < len(qRunes); j++ {
-				if normVerse[pos+j] != qRunes[j] {
-					match = false
-					break
-				}
-			}
-			if match {
-				for j := 0; j < len(qRunes); j++ {
-					styles[pos+j] = mk.Style
-				}
+		for i, bStart := range runeStarts {
+			if bStart >= sp.Start && bStart < sp.End {
+				styles[i] = mk.Style
 			}
 		}
 	}
@@ -514,23 +505,6 @@ func (m Model) highlightVerseSpans(verseText string, marks []leaf.Artifact) []Sp
 		start = end
 	}
 	return spans
-}
-
-func normalizeMatchRunes(in []rune) []rune {
-	out := make([]rune, len(in))
-	for i, r := range in {
-		switch r {
-		case '’', '‘', '`':
-			out[i] = '\''
-		case '“', '”':
-			out[i] = '"'
-		case '–', '—':
-			out[i] = '-'
-		default:
-			out[i] = unicode.ToLower(r)
-		}
-	}
-	return out
 }
 
 // WrapPlainSpans word-wraps plain text `s` into lines of at most `maxWidth` cells.

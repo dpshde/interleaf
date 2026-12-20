@@ -3,6 +3,7 @@ import type { Html } from "effect/ui/html";
 import { expandRefToVerses, type Translation, type VerseEntry } from "../core/bible";
 import { STRONGS_WORD_PATTERNS } from "../core/omnibox-clauses";
 import type { MarkArtifact, MarkStyle } from "../core/parser";
+import { findPhraseSpan, findPhraseSpans } from "../core/wasm-bridge";
 import { demoStudyProvider, STRONGS_BY_CODE, VERSE_BY_REF } from "../demo-provider";
 import { Msg, renderNoteInlineSegments } from "./def";
 
@@ -15,9 +16,8 @@ interface TextSpan {
 
 function quoteMatchesAnyVerseInRange(mark: MarkArtifact, translation: Translation): boolean {
   if (!mark.quote) return true;
-  const q = mark.quote.toLowerCase();
-  return expandRefToVerses(mark.ref).some((vr) =>
-    (VERSE_BY_REF.get(vr)?.text[translation] ?? "").toLowerCase().includes(q),
+  return expandRefToVerses(mark.ref).some(
+    (vr) => findPhraseSpan(VERSE_BY_REF.get(vr)?.text[translation] ?? "", mark.quote!) !== null,
   );
 }
 
@@ -31,8 +31,7 @@ export function resolveWholeVerseMark(
   let translationFallbackMark: MarkArtifact | null = null;
   for (const m of staticMarks) {
     if (!m.quote) continue;
-    const idx = fullText.toLowerCase().indexOf(m.quote.toLowerCase());
-    if (idx === -1 && !quoteMatchesAnyVerseInRange(m, translation)) {
+    if (findPhraseSpan(fullText, m.quote) === null && !quoteMatchesAnyVerseInRange(m, translation)) {
       translationFallbackMark = m;
     }
   }
@@ -61,9 +60,9 @@ export function renderInlineVerseText(
 
   for (const m of staticMarks) {
     if (!m.quote) continue;
-    const idx = fullText.toLowerCase().indexOf(m.quote.toLowerCase());
-    if (idx !== -1) {
-      spans.push({ start: idx, end: idx + m.quote.length, style: m.style });
+    const sp = findPhraseSpan(fullText, m.quote);
+    if (sp) {
+      spans.push({ start: sp.start, end: sp.end, style: m.style });
     } else if (!quoteMatchesAnyVerseInRange(m, translation)) {
       // Genuine cross-translation mismatch (e.g. BSB "loving devotion" viewed in KJV)
       translationFallbackMark = m;
@@ -82,13 +81,8 @@ export function renderInlineVerseText(
 
   for (const rm of ruleMarks) {
     if (rm.quote) {
-      const qLower = rm.quote.toLowerCase();
-      let from = 0;
-      while (from < lowerFull.length) {
-        const idx = lowerFull.indexOf(qLower, from);
-        if (idx === -1) break;
-        pushSpan(idx, idx + rm.quote.length, rm.style, rm.ruleName);
-        from = idx + rm.quote.length;
+      for (const sp of findPhraseSpans(fullText, rm.quote, true)) {
+        pushSpan(sp.start, sp.end, rm.style, rm.ruleName);
       }
       continue;
     }

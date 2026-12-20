@@ -325,4 +325,20 @@ func TestWasmBackedHumanRefAndScope(t *testing.T) {
 	if !ok || !strings.Contains(dDoc.Source(), "# Keep this personal margin comment") || dDoc.Summary().Marks != 0 {
 		t.Fatalf("DeleteArtifact must preserve comments and delete mark, got:\n%s", dDoc.Source())
 	}
+
+	// Canonical word-boundary-first phrase matching via Rust WASM (UTF-8 byte spans)
+	rom81 := "Therefore, there is now no condemnation for those who are in Christ Jesus."
+	sp, ok := FindPhraseSpan(rom81, "no ")
+	if !ok || rom81[sp.Start:sp.End] != "no" || sp.Start != 24 {
+		t.Fatalf("FindPhraseSpan('no ') = %+v (ok=%v), want [24,26) 'no'", sp, ok)
+	}
+	smart := "God’s steadfast love—endures forever!"
+	spSmart, ok := FindPhraseSpan(smart, "God's steadfast love-endures")
+	if !ok || smart[spSmart.Start:spSmart.End] != "God’s steadfast love—endures" {
+		t.Fatalf("FindPhraseSpan smart punctuation = %+v (ok=%v)", spSmart, ok)
+	}
+	allSpans := FindPhraseSpans("Now no one says no to nowhere.", "no", true)
+	if len(allSpans) != 2 || allSpans[0].Start != 4 || allSpans[1].Start != 16 {
+		t.Fatalf("FindPhraseSpans all = %+v, want 2 whole-word spans", allSpans)
+	}
 }

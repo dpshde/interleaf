@@ -47,8 +47,17 @@ assert(
 const coreJs = fs.readFileSync(path.join(PKG_DIR, "core.js"), "utf8");
 const indexJs = fs.readFileSync(path.join(PKG_DIR, "index.js"), "utf8");
 const embedJs = coreJs + "\n" + indexJs;
-for (const forbidden of ["RAW_BOOKS", "Wisdom of Solomon", "eng_book_verse_counts", "parseLeaf", "fonts.googleapis.com", "fonts.gstatic.com"]) {
-  assert(!embedJs.includes(forbidden), `packages/interleaf-embed must delegate parsing/v11n to interleaf WASM and avoid external font CDNs (found '${forbidden}')`);
+for (const forbidden of [
+  "RAW_BOOKS",
+  "Wisdom of Solomon",
+  "eng_book_verse_counts",
+  "parseLeaf",
+  "function normalizePhrase",
+  "function normalizeChar",
+  "fonts.googleapis.com",
+  "fonts.gstatic.com",
+]) {
+  assert(!embedJs.includes(forbidden), `packages/interleaf-embed must delegate parsing/v11n/phrase matching to interleaf WASM and avoid external font CDNs (found '${forbidden}')`);
 }
 assert(
   !/from\s+["']interleaf["']|import\(\s*["']interleaf["']\s*\)/.test(coreJs),

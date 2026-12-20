@@ -25,7 +25,7 @@ import {
 } from "../core/parser";
 import { compareCanonicalRef } from "../core/query";
 import { slugifyFilename } from "../core/share";
-import { engMaxVerse } from "../core/wasm-bridge";
+import { engMaxVerse, findPhraseSpan } from "../core/wasm-bridge";
 
 export const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
@@ -314,16 +314,13 @@ export function computeVerseHighlightSpans(
   const wholeMark = marks.find((m) => !m.quote);
   const phraseMarks = marks.filter((m) => Boolean(m.quote));
   const spans: ScriptureHighlightSpan[] = [];
-  const lower = verseText.toLowerCase();
 
   for (const m of phraseMarks) {
-    const needle = (m.quote ?? "").trim().toLowerCase();
-    if (needle.length < 2) continue;
-    const idx = lower.indexOf(needle);
-    if (idx < 0) continue;
-    const end = idx + needle.length;
-    if (!spans.some((s) => idx < s.end && end > s.start)) {
-      spans.push({ start: idx, end, style: m.style });
+    if (!m.quote) continue;
+    const sp = findPhraseSpan(verseText, m.quote);
+    if (!sp) continue;
+    if (!spans.some((s) => sp.start < s.end && sp.end > s.start)) {
+      spans.push({ start: sp.start, end: sp.end, style: m.style });
     }
   }
   spans.sort((a, b) => a.start - b.start);

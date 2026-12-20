@@ -2,6 +2,7 @@ import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { LoadFullBsb, LoadSearchPack, LoadStudyTools, ScrollRawToBottom, supportsLocalFolderSync } from "../storage";
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
+import { findPhraseSpan } from "../core/wasm-bridge";
 import { formatActorDisplay } from "../core/actor-display";
 import {
   BOOK_BY_CODE,
@@ -1680,16 +1681,12 @@ function renderPreviewVerseSpans(
   marks: readonly MarkArtifact[],
   keyPrefix: string,
 ): Array<View.Content<Msg>> {
-  const quotes = marks
-    .filter((m): m is MarkArtifact & { readonly quote: string } => Boolean(m.quote && m.quote.trim().length > 0))
-    .map((m) => ({ quote: m.quote.trim(), style: m.style }));
-  if (quotes.length === 0) return [h.text(text)];
-  const lower = text.toLowerCase();
   const spans: Array<{ start: number; end: number; style: string }> = [];
-  for (const q of quotes) {
-    const idx = lower.indexOf(q.quote.toLowerCase());
-    if (idx !== -1) {
-      spans.push({ start: idx, end: idx + q.quote.length, style: q.style });
+  for (const m of marks) {
+    if (!m.quote) continue;
+    const sp = findPhraseSpan(text, m.quote);
+    if (sp) {
+      spans.push({ start: sp.start, end: sp.end, style: m.style });
     }
   }
   if (spans.length === 0) return [h.text(text)];

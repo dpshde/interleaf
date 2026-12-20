@@ -5,6 +5,8 @@ import zlib from "node:zlib";
 import {
   callWasm,
   engMaxVerse,
+  findPhraseSpan,
+  findPhraseSpans,
   getBooksCatalog,
   getEngVerseCounts,
   initInterleafWasm,
@@ -227,6 +229,30 @@ for (const forbidden of ["function expandSameChapterVerseRange", "function norma
   );
 }
 
+// 5a2. No duplicated phrase-mark matching in Web, Embed, iOS, or Go TUI (must delegate to Rust interleaf-core).
+for (const [rel, forbiddenList] of [
+  ["src/app/reader-inline.ts", ["indexOf(m.quote.toLowerCase())", "indexOf(qLower"]],
+  ["src/app/omnibox.ts", ["indexOf(q.quote.toLowerCase())"]],
+  ["src/app/triage-modal.ts", ["indexOf(quote.toLowerCase())"]],
+  ["src/share/share-view.ts", ["m.quote ?? \"\").trim().toLowerCase()"]],
+  ["src/engrave/model.ts", ["m.quote ?? \"\").trim().toLowerCase()"]],
+  ["src/extensions/graph-view.ts", ["indexOf(m.quote.toLowerCase())"]],
+  ["src/landing/landing-page.ts", ["indexOf(art.quote.toLowerCase())"]],
+  ["packages/interleaf-embed/core.js", ["function normalizePhrase", "function normalizeChar", "normText.indexOf("]],
+  ["ios/Interleaf/Views/FlowingParagraphView.swift", ["nsText.range(of: quote"]],
+  ["ios/Interleaf/Views/ProposalTriageSheetView.swift", ["bodyAttr.range(of: q"]],
+  ["ios/Interleaf/Core/NoteEngraver.swift", ["text.range(of: quote"]],
+  ["cli/internal/tui/render_scripture.go", ["func normalizeMatchRunes"]],
+] as const) {
+  const txt = readRepoFile(rel);
+  for (const forbidden of forbiddenList) {
+    assert(
+      !txt.includes(forbidden),
+      `${rel} must delegate phrase-mark matching to Rust interleaf-core (found '${forbidden}')`,
+    );
+  }
+}
+
 // 5b. SwiftUI Release guard: SWIFT_REFLECTION_METADATA_LEVEL = none breaks @State/@Environment/@Namespace in Release builds.
 for (const rel of ["scripts/generate-ios-xcodeproj.py", "ios/Interleaf.xcodeproj/project.pbxproj"]) {
   const txt = readRepoFile(rel);
@@ -355,6 +381,18 @@ assert(
   incrementalCombined.skippedDuplicates === 1 &&
     incrementalCombined.source.includes("mark gold #export #study [date 2026-10-01]"),
   `wasm_combine_documents must deduplicate incremental .leaf marks and union tags (got ${JSON.stringify(incrementalCombined)})`,
+);
+
+const rom81 = "Therefore, there is now no condemnation for those who are in Christ Jesus.";
+const noSpan = findPhraseSpan(rom81, "no ");
+assert(
+  noSpan?.start === 24 && noSpan?.end === 26 && rom81.slice(noSpan.start, noSpan.end) === "no",
+  `findPhraseSpan must match whole-word 'no' instead of prefix of 'now' (got ${JSON.stringify(noSpan)})`,
+);
+const allNoSpans = findPhraseSpans("Now no one says no to nowhere.", "no", true);
+assert(
+  allNoSpans.length === 2 && allNoSpans[0]?.start === 4 && allNoSpans[1]?.start === 16,
+  `findPhraseSpans(all=true) must match only whole-word occurrences (got ${JSON.stringify(allNoSpans)})`,
 );
 
 console.log(

@@ -13,6 +13,7 @@ use crate::json::{
 use crate::parser::{
     parse_document, parsed_document_from_json, validate_where_expr, ParsedDocument,
 };
+use crate::phrase::{find_phrase_spans_utf16, find_phrase_spans_utf8};
 use crate::query::{
     apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query_with_index,
     evaluate_rules_with_corpus, CorpusIndex,
@@ -466,6 +467,39 @@ pub fn build_leaf_atlas_request_json(raw: &str) -> String {
     build_leaf_atlas_json(raw, DEFAULT_ATLAS_MAX_PASSAGES)
 }
 
+pub fn find_phrase_spans_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return "[]".to_string();
+    };
+    let text = val.get("text").and_then(JsonVal::as_str).unwrap_or("");
+    let quote = val.get("quote").and_then(JsonVal::as_str).unwrap_or("");
+    let find_all = val.get("all").and_then(JsonVal::as_bool).unwrap_or(false);
+    let unit = val.get("unit").and_then(JsonVal::as_str).unwrap_or("utf16");
+
+    let spans = if unit == "utf8" {
+        find_phrase_spans_utf8(text, quote, find_all)
+    } else {
+        find_phrase_spans_utf16(text, quote, find_all)
+    };
+    if spans.is_empty() {
+        return "[]".to_string();
+    }
+    let mut out = String::with_capacity(spans.len() * 26 + 2);
+    out.push('[');
+    for (i, sp) in spans.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"start\":");
+        push_json_usize(&mut out, sp.start);
+        out.push_str(",\"end\":");
+        push_json_usize(&mut out, sp.end);
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +523,17 @@ mod tests {
         assert_eq!(resolve_commit_message_json("bad"), "Update study.leaf");
         assert!(evaluate_query_json("bad", None).contains("\"ok\":false"));
         assert_eq!(evaluate_rules_json("bad", None), "[]");
+        assert_eq!(find_phrase_spans_json("bad"), "[]");
+        assert_eq!(
+            find_phrase_spans_json(
+                r#"{"text":"Therefore, there is now no condemnation.","quote":"no "}"#
+            ),
+            r#"[{"start":24,"end":26}]"#
+        );
+        assert_eq!(
+            find_phrase_spans_json(r#"{"text":"Now no one says no.","quote":"no","all":true,"unit":"utf8"}"#),
+            r#"[{"start":4,"end":6},{"start":16,"end":18}]"#
+        );
 
         let mut cache = SearchEngineCache::new();
         assert_eq!(cache.load_pack_json(""), r#"{"ok":true,"v":0,"n":0}"#);

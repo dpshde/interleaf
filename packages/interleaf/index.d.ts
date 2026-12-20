@@ -42,6 +42,11 @@ export interface VerseRangeResult {
   readonly verses: readonly string[];
 }
 
+export interface PhraseSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface Blame {
   readonly by: string;
   readonly actorKind: ActorKind;
@@ -577,6 +582,8 @@ export interface InterleafEngine {
 
   applyMutation(payload: MutationPayload): string;
   completeLeaf(request: Record<string, unknown>): IntelliSenseResult;
+  findPhraseSpan(text: string, quote: string): PhraseSpan | null;
+  findPhraseSpans(text: string, quote: string, all?: boolean): readonly PhraseSpan[];
 
   detectImportFormat(content: string, filename?: string | null): Exclude<ImportFormat, "auto">;
   mapColorToStyle(raw: string | null | undefined, fallback?: MarkStyle): MarkStyle;

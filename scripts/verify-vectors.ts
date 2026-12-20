@@ -60,7 +60,7 @@ import {
 } from "../src/core/query";
 import { combineDocumentsToSource, mergeDocuments, orderDocument } from "../src/core/workspace";
 import { PRESETS } from "../src/core/presets";
-import { initInterleafWasm } from "../src/core/wasm-bridge";
+import { findPhraseSpan, findPhraseSpans, initInterleafWasm } from "../src/core/wasm-bridge";
 import { demoStudyProvider, hydrateDemoProviderFromDisk } from "../src/demo-provider";
 
 await initInterleafWasm();
@@ -172,6 +172,23 @@ for (const q of vectors.queries) {
   }
   if (q.expectFirstGroupKey !== undefined) {
     assert(res.items[0]?.groupKey === q.expectFirstGroupKey, `${q.id}: first groupKey=${res.items[0]?.groupKey}`);
+  }
+}
+
+// 3b. Canonical phrase-mark matching vectors (UTF-16 offsets via Rust WASM)
+assert(Array.isArray(vectors.phraseMatches) && vectors.phraseMatches.length >= 9, "phraseMatches vectors present");
+for (const pm of vectors.phraseMatches) {
+  const got = findPhraseSpans(pm.text, pm.quote, Boolean(pm.all));
+  assert(
+    JSON.stringify(got) === JSON.stringify(pm.expectSpans),
+    `${pm.id}: phrase spans mismatch: got ${JSON.stringify(got)}, want ${JSON.stringify(pm.expectSpans)}`,
+  );
+  if (!pm.all) {
+    const first = findPhraseSpan(pm.text, pm.quote);
+    assert(
+      JSON.stringify(first) === JSON.stringify(pm.expectSpans[0] ?? null),
+      `${pm.id}: findPhraseSpan mismatch`,
+    );
   }
 }
 

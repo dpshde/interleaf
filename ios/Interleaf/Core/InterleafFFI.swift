@@ -548,6 +548,37 @@ enum InterleafFFI {
         }
         return res
     }
+
+    nonisolated static func findPhraseSpans(
+        in text: String,
+        quote: String,
+        all: Bool = false
+    ) -> [CorePhraseSpan] {
+        guard !text.isEmpty, !quote.isEmpty else { return [] }
+        let payload: [String: Any] = [
+            "text": text,
+            "quote": quote,
+            "all": all,
+        ]
+        guard let str = encodeJSON(payload) else { return [] }
+        let out = str.withCString { takeString(interleaf_find_phrase_spans($0)) }
+        guard !out.isEmpty, out != "[]",
+              let outData = out.data(using: .utf8),
+              let spans = try? decoder.decode([CorePhraseSpan].self, from: outData)
+        else {
+            return []
+        }
+        return spans
+    }
+
+    nonisolated static func findPhraseSpan(in text: String, quote: String) -> CorePhraseSpan? {
+        findPhraseSpans(in: text, quote: quote, all: false).first
+    }
+}
+
+struct CorePhraseSpan: Codable, Sendable, Hashable {
+    let start: Int
+    let end: Int
 }
 
 struct LeafIntelliSenseItem: Codable, Sendable, Hashable, Identifiable {

@@ -220,6 +220,27 @@ No condemnation in Christ Jesus.
         XCTAssertTrue(exportedJson.contains("\"ROM.8.1-2\""))
     }
 
+    func testCorePhraseSpanMatching() {
+        let rom81 = "Therefore, there is now no condemnation for those who are in Christ Jesus."
+        let noSpan = InterleafFFI.findPhraseSpan(in: rom81, quote: "no")
+        XCTAssertEqual(noSpan, CorePhraseSpan(start: 24, end: 26))
+
+        let trailingSpaceSpan = InterleafFFI.findPhraseSpan(in: rom81, quote: "no ")
+        XCTAssertEqual(trailingSpaceSpan, CorePhraseSpan(start: 24, end: 26))
+
+        let fallbackSpan = InterleafFFI.findPhraseSpan(in: rom81, quote: "condemn")
+        XCTAssertEqual(fallbackSpan, CorePhraseSpan(start: 27, end: 34))
+
+        XCTAssertNil(InterleafFFI.findPhraseSpan(in: rom81, quote: "n"))
+
+        let smart = "God’s steadfast love—endures forever!"
+        let smartSpan = InterleafFFI.findPhraseSpan(in: smart, quote: "God's steadfast love-endures")
+        XCTAssertEqual(smartSpan, CorePhraseSpan(start: 0, end: 28))
+
+        let allSpans = InterleafFFI.findPhraseSpans(in: "Now no one says no to nowhere.", quote: "no", all: true)
+        XCTAssertEqual(allSpans, [CorePhraseSpan(start: 4, end: 6), CorePhraseSpan(start: 16, end: 18)])
+    }
+
     func testRouteBiblePKCEAndAuthorizeURL() {
         let verifier = RouteBiblePKCE.randomBase64URL(byteCount: 32)
         XCTAssertGreaterThanOrEqual(verifier.count, 43)

@@ -504,10 +504,8 @@ enum EngraveDataBuilder {
                 for m in marks {
                     if m.blame.isUnverifiedAi && !options.includeAi { continue }
                     if let quote = m.quote, !quote.isEmpty {
-                        if let r = text.range(of: quote, options: .caseInsensitive) {
-                            let s = text.distance(from: text.startIndex, to: r.lowerBound)
-                            let e = text.distance(from: text.startIndex, to: r.upperBound)
-                            spans.append(EngraveHighlightSpan(start: s, end: e, style: m.style))
+                        if let sp = InterleafFFI.findPhraseSpan(in: text, quote: quote) {
+                            spans.append(EngraveHighlightSpan(start: sp.start, end: sp.end, style: m.style))
                         }
                     } else if whole == nil {
                         whole = m.style

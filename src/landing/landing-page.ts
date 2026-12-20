@@ -22,7 +22,7 @@ import {
 } from "../core/parser";
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
 import { mergeLeafForSync } from "../core/sync-merge";
-import { engMaxVerse, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
+import { engMaxVerse, findPhraseSpan, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
 import {
   bookDisplayName,
@@ -1223,13 +1223,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const baseVerse = VERSE_SNIPPETS["ROM.8.1-2"].text;
       const styleCls = `il-hl il-hl-${art.style}`;
       let renderedVerse = escapeHtml(baseVerse);
-      if (art.quote && baseVerse.toLowerCase().includes(art.quote.toLowerCase())) {
-        const idx = baseVerse.toLowerCase().indexOf(art.quote.toLowerCase());
-        const exact = baseVerse.slice(idx, idx + art.quote.length);
+      const matchSpan = art.quote ? findPhraseSpan(baseVerse, art.quote) : null;
+      if (matchSpan) {
+        const exact = baseVerse.slice(matchSpan.start, matchSpan.end);
         renderedVerse =
-          escapeHtml(baseVerse.slice(0, idx)) +
+          escapeHtml(baseVerse.slice(0, matchSpan.start)) +
           `<mark class="${styleCls}">${escapeHtml(exact)}</mark>` +
-          escapeHtml(baseVerse.slice(idx + art.quote.length));
+          escapeHtml(baseVerse.slice(matchSpan.end));
       } else if (art.quote) {
         renderedVerse = `<mark class="${styleCls}">“${escapeHtml(art.quote)}”</mark>`;
       }
@@ -3022,6 +3022,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           parseRef,
           humanRefLabel,
           engMaxVerse,
+          findPhraseSpan,
         },
       });
       embedHydrated = true;

@@ -10,6 +10,7 @@ mod invariants;
 pub mod json;
 pub mod mutations;
 pub mod parser;
+pub mod phrase;
 pub mod query;
 pub mod refs;
 pub mod search;
@@ -47,6 +48,9 @@ pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
     push_json_blame_pub, validate_where_expr, ActorKind, Artifact, Blame, ChainDef, Diagnostic,
     DocHeader, ParsedDocument, RuleDef,
+};
+pub use phrase::{
+    find_phrase_span_utf16, find_phrase_spans_utf16, find_phrase_spans_utf8, PhraseSpan,
 };
 pub use query::{
     apply_tag_rules, apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query,
@@ -1113,6 +1117,31 @@ rule "Tag Romans 8 marks"
             }
         }
         assert!(ran_queries >= 23, "expected at least 23 Rust query vectors, ran {}", ran_queries);
+
+        // 4. Canonical phrase-mark matching vectors (UTF-16 offsets)
+        let phrase_matches = root
+            .get("phraseMatches")
+            .and_then(|v| v.as_arr())
+            .expect("missing phraseMatches array");
+        assert!(phrase_matches.len() >= 9);
+        for pm in phrase_matches {
+            let id = pm.get("id").and_then(|v| v.as_str()).expect("phrase id");
+            let text = pm.get("text").and_then(|v| v.as_str()).expect("phrase text");
+            let quote = pm.get("quote").and_then(|v| v.as_str()).expect("phrase quote");
+            let find_all = pm.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let expected: Vec<PhraseSpan> = pm
+                .get("expectSpans")
+                .and_then(|v| v.as_arr())
+                .expect("expectSpans")
+                .iter()
+                .map(|sp| PhraseSpan {
+                    start: sp.get("start").and_then(|v| v.as_i64()).expect("span start") as usize,
+                    end: sp.get("end").and_then(|v| v.as_i64()).expect("span end") as usize,
+                })
+                .collect();
+            let got = find_phrase_spans_utf16(text, quote, find_all);
+            assert_eq!(got, expected, "{}: phrase match mismatch", id);
+        }
     }
 
     #[test]

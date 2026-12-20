@@ -1080,6 +1080,47 @@ func NormalizeTag(raw string) string {
 	return out
 }
 
+// PhraseSpan is a UTF-8 byte range [Start, End) returned by Rust `wasm_find_phrase_spans`.
+type PhraseSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// FindPhraseSpans resolves canonical phrase-mark highlight spans in `text` (UTF-8 byte offsets)
+// via Rust `wasm_find_phrase_spans` (word-boundary-first with typography normalization).
+func FindPhraseSpans(text, quote string, findAll bool) []PhraseSpan {
+	if text == "" || quote == "" {
+		return nil
+	}
+	req, err := json.Marshal(struct {
+		Text  string `json:"text"`
+		Quote string `json:"quote"`
+		All   bool   `json:"all"`
+		Unit  string `json:"unit"`
+	}{Text: text, Quote: quote, All: findAll, Unit: "utf8"})
+	if err != nil {
+		return nil
+	}
+	out, err := callWasm("wasm_find_phrase_spans", string(req))
+	if err != nil || out == "" || out == "[]" {
+		return nil
+	}
+	var spans []PhraseSpan
+	if err := json.Unmarshal([]byte(out), &spans); err != nil {
+		return nil
+	}
+	return spans
+}
+
+// FindPhraseSpan returns the first canonical UTF-8 byte span matching `quote` in `text`.
+func FindPhraseSpan(text, quote string) (PhraseSpan, bool) {
+	spans := FindPhraseSpans(text, quote, false)
+	if len(spans) == 0 {
+		return PhraseSpan{}, false
+	}
+	return spans[0], true
+}
+
 var (
 	booksCatalogOnce sync.Once
 	booksCatalogData []BookCatalogEntry

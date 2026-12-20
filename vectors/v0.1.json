@@ -580,5 +580,62 @@
       "query": "notes where section = \"Bogus Section\"",
       "expectError": true
     }
+  ],
+  "phraseMatches": [
+    {
+      "id": "word-boundary-over-midword-prefix",
+      "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
+      "quote": "no",
+      "expectSpans": [{ "start": 24, "end": 26 }]
+    },
+    {
+      "id": "trailing-space-matches-clean-whole-word",
+      "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
+      "quote": "no ",
+      "expectSpans": [{ "start": 24, "end": 26 }]
+    },
+    {
+      "id": "substring-fallback-when-no-whole-word",
+      "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
+      "quote": "condemn",
+      "expectSpans": [{ "start": 27, "end": 34 }]
+    },
+    {
+      "id": "single-char-word-whole-match",
+      "text": "Jesus answered, “I am the way and the truth and the life.”",
+      "quote": "I",
+      "expectSpans": [{ "start": 17, "end": 18 }]
+    },
+    {
+      "id": "single-char-word-no-midword-fallback",
+      "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
+      "quote": "n",
+      "expectSpans": []
+    },
+    {
+      "id": "smart-apostrophe-dash-and-whitespace-fold",
+      "text": "God’s   steadfast love—endures forever! “Abba, Father!”",
+      "quote": "God's steadfast love-endures",
+      "expectSpans": [{ "start": 0, "end": 30 }]
+    },
+    {
+      "id": "punctuation-bounded-phrase",
+      "text": "And by Him we cry, “Abba, Father!”",
+      "quote": "Abba, Father!",
+      "expectSpans": [{ "start": 20, "end": 33 }]
+    },
+    {
+      "id": "find-all-skips-midword-occurrences",
+      "text": "Now no one says no to nowhere.",
+      "quote": "no",
+      "all": true,
+      "expectSpans": [{ "start": 4, "end": 6 }, { "start": 16, "end": 18 }]
+    },
+    {
+      "id": "context-disambiguates-repeated-word",
+      "text": "For in Christ Jesus the law of the Spirit of life set you free from the law of sin and death.",
+      "quote": "law of sin",
+      "expectSpans": [{ "start": 72, "end": 82 }]
+    }
   ]
 }

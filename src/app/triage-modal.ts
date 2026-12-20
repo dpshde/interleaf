@@ -26,6 +26,7 @@ import {
   type XrefArtifact,
 } from "../core/parser";
 import { VERSE_BY_REF } from "../demo-provider";
+import { findPhraseSpan } from "../core/wasm-bridge";
 import { LoadStudyTools } from "../storage";
 import { getStudyTools } from "../study-tools-loader";
 import {
@@ -473,11 +474,11 @@ function renderScriptureWithQuote(
   keyPrefix: string,
 ): Array<View.Content<Msg>> {
   if (!quote) return [h.text(text)];
-  const idx = text.toLowerCase().indexOf(quote.toLowerCase());
-  if (idx === -1) return [h.text(text)];
-  const before = text.slice(0, idx);
-  const match = text.slice(idx, idx + quote.length);
-  const after = text.slice(idx + quote.length);
+  const sp = findPhraseSpan(text, quote);
+  if (!sp) return [h.text(text)];
+  const before = text.slice(0, sp.start);
+  const match = text.slice(sp.start, sp.end);
+  const after = text.slice(sp.end);
   const cls = style ? `hl-${style}` : "hl-gold";
   return [
     ...(before ? [h.text(before)] : []),

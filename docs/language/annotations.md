@@ -20,7 +20,7 @@ An `@REF` passage block anchors every indented artifact beneath it until the nex
 Syntax: `mark <style> ["phrase"] [#tag...] [meta]`
 
 - **Allowed styles:** `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`.
-- **Optional `"phrase"`:** Highlights a specific substring inside the anchored verse or range. Omit the phrase to highlight the entire verse or passage.
+- **Optional `"phrase"`:** Highlights a specific phrase inside the anchored verse or range (case-insensitive, smart-punctuation tolerant, and word-boundary-first so `"no"` highlights `no` rather than `now`). Omit the phrase to highlight the entire verse or passage. To target a specific occurrence when the same word repeats inside one verse, quote a neighboring word (for example, `"law of sin"` instead of `"law"`).
 - **Optional `[tr <CODE>]`:** Records which translation the quoted phrase came from.
 
 ## Margin Notes & Outlines (`note:`)

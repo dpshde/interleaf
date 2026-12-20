@@ -23,6 +23,7 @@ import {
   type Translation,
 } from "../core/bible";
 import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
+import { findPhraseSpan } from "../core/wasm-bridge";
 import {
   fetchRemoteCommitLog,
   fetchRemoteFileAtRef,
@@ -353,13 +354,12 @@ function appendVerseWithMarks(
   marks: readonly MarkArtifact[],
   matchedMarkIds: Set<string>,
 ): void {
-  const lower = text.toLowerCase();
   const spans: { start: number; end: number; mark: MarkArtifact }[] = [];
   for (const m of marks) {
     if (!m.quote) continue;
-    const idx = lower.indexOf(m.quote.toLowerCase());
-    if (idx === -1) continue;
-    spans.push({ start: idx, end: idx + m.quote.length, mark: m });
+    const sp = findPhraseSpan(text, m.quote);
+    if (!sp) continue;
+    spans.push({ start: sp.start, end: sp.end, mark: m });
   }
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
 

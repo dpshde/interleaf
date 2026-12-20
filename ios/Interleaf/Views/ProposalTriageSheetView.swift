@@ -303,7 +303,9 @@ struct ProposalTriageSheetView: View {
             let body = entry.text(for: store.translation)
             var bodyAttr = AttributedString(body)
             if let q = quote, !q.isEmpty,
-               let range = bodyAttr.range(of: q, options: [.caseInsensitive]) {
+               let sp = InterleafFFI.findPhraseSpan(in: body, quote: q),
+               let strRange = Range(NSRange(location: sp.start, length: sp.end - sp.start), in: body),
+               let range = Range(strRange, in: bodyAttr) {
                 let hlStyle = style ?? .gold
                 if hlStyle == .underline {
                     bodyAttr[range].underlineStyle = .single

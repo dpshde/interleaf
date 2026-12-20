@@ -1853,24 +1853,8 @@ func (m Model) renderComposerRows(w, padX int) []string {
 }
 
 func phraseMatchesPassage(passageText, phrase string) bool {
-	pNorm := normalizeMatchRunes([]rune(passageText))
-	qNorm := normalizeMatchRunes([]rune(phrase))
-	if len(qNorm) == 0 || len(qNorm) > len(pNorm) {
-		return false
-	}
-	for pos := 0; pos <= len(pNorm)-len(qNorm); pos++ {
-		ok := true
-		for j := 0; j < len(qNorm); j++ {
-			if pNorm[pos+j] != qNorm[j] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return true
-		}
-	}
-	return false
+	_, ok := leaf.FindPhraseSpan(passageText, phrase)
+	return ok
 }
 
 func (m Model) renderHelpSheet(w, h int) string {
