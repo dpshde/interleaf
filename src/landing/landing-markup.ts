@@ -1,6 +1,6 @@
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
-import { tokenizeScriptLine, type HighlightToken } from "../core/highlight";
+import { tokenizeScript, tokenizeScriptLine, type HighlightToken } from "../core/highlight";
 import type { Artifact, ChainDef } from "../core/parser";
 import type { QueryResultItem } from "../core/query";
 import {
@@ -435,6 +435,38 @@ export function formatEmbedHtmlSnippet(source: string): string {
   return `<interleaf-passage version="BSB" editable>\n  <pre>\n${indented}\n  </pre>\n</interleaf-passage>`;
 }
 
+function renderTokensExact(tokens: readonly HighlightToken[]): string {
+  return tokens
+    .map((tok) => {
+      const safe = escapeHtml(tok.text);
+      if (tok.kind === "plain") return safe;
+      return `<span class="il-tok-${tok.kind}">${safe}</span>`;
+    })
+    .join("");
+}
+
+export function renderHighlightedEmbedHtmlSnippet(source: string): string {
+  const trimmed = source.trimEnd();
+  const rawLines = trimmed.split("\n");
+  const tokenizedLines = tokenizeScript(trimmed);
+  const leafLines = rawLines.map((raw, i) => {
+    if (!raw) return "";
+    const toks = tokenizedLines[i];
+    return `    ${toks && toks.length > 0 ? renderTokensExact(toks) : escapeHtml(raw)}`;
+  });
+  const op = (s: string) => `<span class="il-tok-op">${escapeHtml(s)}</span>`;
+  const tag = (s: string) => `<span class="il-tok-html-tag">${escapeHtml(s)}</span>`;
+  const attr = (s: string) => `<span class="il-tok-html-attr">${escapeHtml(s)}</span>`;
+  const str = (s: string) => `<span class="il-tok-string">${escapeHtml(s)}</span>`;
+  return [
+    `${op("<")}${tag("interleaf-passage")} ${attr("version")}${op("=")}${str('"BSB"')} ${attr("editable")}${op(">")}`,
+    `  ${op("<")}${tag("pre")}${op(">")}`,
+    ...leafLines,
+    `  ${op("</")}${tag("pre")}${op(">")}`,
+    `${op("</")}${tag("interleaf-passage")}${op(">")}`,
+  ].join("\n");
+}
+
 export interface LandingSsrSlots {
   readonly decadeRailHtml?: string;
   readonly scriptCodeHtml?: string;
@@ -462,6 +494,7 @@ export interface LandingSsrSlots {
   readonly exportFilename?: string;
   readonly portOutputHtml?: string;
   readonly portStatsHtml?: string;
+  readonly embedSnippetHtml?: string;
   readonly embedSnippetText?: string;
   readonly embedInitialLeaf?: string;
   readonly provSpecimenHtml?: string;
@@ -850,7 +883,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
           <div class="il-embed-split">
             <div class="il-embed-source">
               <button type="button" class="il-script-btn il-embed-copy" data-action="copy-embed-snippet">Copy</button>
-              <pre class="il-embed-code" data-embed-snippet>${escapeHtml(slots.embedSnippetText ?? "")}</pre>
+              <pre class="il-embed-code" data-embed-snippet>${slots.embedSnippetHtml ?? escapeHtml(slots.embedSnippetText ?? "")}</pre>
               <div class="il-embed-foot">
                 <code>npm i interleaf-embed interleaf @faith-tools/bible-sdk</code>
                 <a class="il-embed-doc-link" href="/docs/automate/embed">Docs</a>

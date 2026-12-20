@@ -333,6 +333,7 @@ body {
 }
 
 .il-landing .il-script-pane .il-script-btn:focus-visible,
+.il-landing .il-embed-source .il-script-btn:focus-visible,
 .il-landing .il-right-footer .il-bar-btn:focus-visible {
   outline: none;
   border-color: var(--w-sumi-text);
@@ -344,9 +345,7 @@ body {
   text-underline-offset: 3px;
 }
 
-.il-landing button,
-.il-landing input,
-.il-landing textarea {
+:where(.il-landing button, .il-landing input, .il-landing textarea) {
   font-family: inherit;
   caret-color: var(--w-vermilion);
 }
@@ -1749,44 +1748,54 @@ body {
   word-break: break-word;
 }
 
-/* Syntax tokens inside Matte Sumi Ink pane (WCAG AA+ >= 6.4:1) */
-.il-script-pane .il-tok-anchor,
-.il-script-pane .il-tok-tag,
-.il-script-pane .il-tok-ref,
-.il-script-pane .il-tok-strongs {
+/* Syntax tokens inside Matte Sumi Ink code surfaces (WCAG AA+ >= 6.4:1) */
+:is(.il-script-pane, .il-embed-source) .il-tok-anchor,
+:is(.il-script-pane, .il-embed-source) .il-tok-tag,
+:is(.il-script-pane, .il-embed-source) .il-tok-ref,
+:is(.il-script-pane, .il-embed-source) .il-tok-strongs,
+:is(.il-script-pane, .il-embed-source) .il-tok-html-tag {
   color: var(--w-sumi-anchor);
   font-weight: 500;
 }
-.il-script-pane .il-tok-kw,
-.il-script-pane .il-tok-header-kw,
-.il-script-pane .il-tok-string,
-.il-script-pane .il-tok-blame-human {
+:is(.il-script-pane, .il-embed-source) .il-tok-kw,
+:is(.il-script-pane, .il-embed-source) .il-tok-header-kw,
+:is(.il-script-pane, .il-embed-source) .il-tok-string,
+:is(.il-script-pane, .il-embed-source) .il-tok-regex,
+:is(.il-script-pane, .il-embed-source) .il-tok-blame-human {
   color: var(--w-sumi-text);
 }
-.il-script-pane .il-tok-op,
-.il-script-pane .il-tok-date,
-.il-script-pane .il-tok-blame-source,
-.il-script-pane .il-tok-style-blue,
-.il-script-pane .il-tok-style-gold {
+:is(.il-script-pane, .il-embed-source) .il-tok-op,
+:is(.il-script-pane, .il-embed-source) .il-tok-bracket,
+:is(.il-script-pane, .il-embed-source) .il-tok-comment,
+:is(.il-script-pane, .il-embed-source) .il-tok-date,
+:is(.il-script-pane, .il-embed-source) .il-tok-blame-source,
+:is(.il-script-pane, .il-embed-source) .il-tok-html-attr,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-blue,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-gold,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-green,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-pink,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-purple,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-orange,
+:is(.il-script-pane, .il-embed-source) .il-tok-style-underline {
   color: var(--w-sumi-muted);
 }
-.il-script-pane .il-tok-blame-ai {
+:is(.il-script-pane, .il-embed-source) .il-tok-blame-ai {
   color: var(--w-sumi-ai);
   font-weight: 500;
 }
-.il-script-pane .il-tok-md-marker {
+:is(.il-script-pane, .il-embed-source) .il-tok-md-marker {
   color: var(--w-sumi-muted);
   opacity: 0.72;
 }
-.il-script-pane .il-tok-md-bold,
+:is(.il-script-pane, .il-embed-source) .il-tok-md-bold,
 .il-tok-md-bold {
   font-weight: 700;
 }
-.il-script-pane .il-tok-md-italic,
+:is(.il-script-pane, .il-embed-source) .il-tok-md-italic,
 .il-tok-md-italic {
   font-style: italic;
 }
-.il-script-pane .il-tok-md-bold-italic,
+:is(.il-script-pane, .il-embed-source) .il-tok-md-bold-italic,
 .il-tok-md-bold-italic {
   font-weight: 700;
   font-style: italic;

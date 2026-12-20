@@ -66,6 +66,7 @@ import {
   formatRichNoteText,
   renderChevronSvg,
   renderDownloadIconSvg,
+  renderHighlightedEmbedHtmlSnippet,
   renderHighlightedLine,
   renderHighlightedQueryHtml,
   renderHighlightedTokens,
@@ -2579,6 +2580,35 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let snapRaf: number | null = null;
   let wheelAccum = 0;
   let wheelResetTimer: number | null = null;
+  let wheelInertiaDir = 0;
+  let lastWheelTime = 0;
+  let lastWheelAbsDelta = 0;
+
+  // Smooth paper-fold S-curve: cubic-bezier(0.25, 0.1, 0.15, 1)
+  // Soft initial acceleration (zero abrupt jump), smooth glide into settle.
+  function easeSnapFold(x: number): number {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    const x1 = 0.25;
+    const y1 = 0.1;
+    const x2 = 0.15;
+    const y2 = 1.0;
+    const cx = 3 * x1;
+    const bx = 3 * (x2 - x1) - cx;
+    const ax = 1 - cx - bx;
+    const cy = 3 * y1;
+    const by = 3 * (y2 - y1) - cy;
+    const ay = 1 - cy - by;
+    let u = x;
+    for (let i = 0; i < 6; i++) {
+      const xu = ((ax * u + bx) * u + cx) * u - x;
+      const dx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(xu) < 1e-6 || dx < 1e-6) break;
+      u -= xu / dx;
+    }
+    const clampedU = Math.min(1, Math.max(0, u));
+    return ((ay * clampedU + by) * clampedU + cy) * clampedU;
+  }
 
   function isDesktopSnapActive(): boolean {
     return window.innerWidth > 1120 && window.innerHeight >= 660;
@@ -2600,8 +2630,10 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
   function snapToStop(targetIdx: number): void {
     const clamped = Math.max(0, Math.min(snapStops.length - 1, targetIdx));
-    const endY = snapOffsets[clamped] ?? snapStops[clamped]?.offsetTop;
-    if (endY === undefined) return;
+    const stopEl = snapStops[clamped];
+    if (!stopEl) return;
+    const endY = stopEl.offsetTop;
+    snapOffsets[clamped] = endY;
 
     snapIndex = clamped;
     const startY = container.scrollTop;
@@ -2612,35 +2644,39 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       snapRaf = null;
     }
 
+    const dir = endY > startY ? 1 : -1;
+    wheelAccum = 0;
+    wheelInertiaDir = dir;
+
     if (prefersReducedMotion) {
+      snapLockUntil = performance.now() + 360;
       container.scrollTop = endY;
+      snapAnimating = false;
+      container.style.scrollSnapType = "";
       return;
     }
 
     snapAnimating = true;
-    const duration = 520;
-    snapLockUntil = performance.now() + 640;
-    wheelAccum = 0;
-    const prevSnap = container.style.scrollSnapType;
+    const duration = 480;
+    snapLockUntil = performance.now() + duration + 80;
     container.style.scrollSnapType = "none";
 
-    // Start moving on this exact frame so there is zero perceived lag
-    const t0 = performance.now() - 16;
-    const easeOutQuart = (t: number) => 1 - Math.pow(1 - t, 4);
-
+    // Anchor exclusively to rAF's own monotonic vsync clock (never mix performance.now()
+    // with rAF timestamps or mutate scrollTop synchronously before the first painted frame).
+    let t0: number | null = null;
     const step = (now: number) => {
+      if (t0 === null) t0 = now - 8;
       const p = Math.min(1, Math.max(0, (now - t0) / duration));
-      container.scrollTop = startY + (endY - startY) * easeOutQuart(p);
+      container.scrollTop = startY + (endY - startY) * easeSnapFold(p);
       if (p < 1) {
         snapRaf = window.requestAnimationFrame(step);
       } else {
         container.scrollTop = endY;
-        container.style.scrollSnapType = prevSnap;
+        container.style.scrollSnapType = "";
         snapAnimating = false;
         snapRaf = null;
       }
     };
-    container.scrollTop = startY + (endY - startY) * easeOutQuart(16 / duration);
     snapRaf = window.requestAnimationFrame(step);
   }
 
@@ -2699,13 +2735,32 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       ev.preventDefault();
 
       const now = performance.now();
+      const absY = Math.abs(ev.deltaY);
+      const eventDir = Math.sign(ev.deltaY);
+      const gap = now - lastWheelTime;
+      lastWheelTime = now;
+
       if (snapAnimating || now < snapLockUntil) {
+        lastWheelAbsDelta = absY;
         wheelAccum = 0;
         return;
       }
 
+      // Absorb trailing macOS trackpad momentum after a snap completes;
+      // unlock immediately on pause (>= 90ms), direction reversal, or fresh flick spike.
+      if (wheelInertiaDir !== 0) {
+        if (gap >= 90 || eventDir !== wheelInertiaDir || absY > lastWheelAbsDelta * 1.45 + 6) {
+          wheelInertiaDir = 0;
+        } else {
+          lastWheelAbsDelta = absY;
+          wheelAccum = 0;
+          return;
+        }
+      }
+      lastWheelAbsDelta = absY;
+
       // Reset accumulator if scroll direction flips
-      if (wheelAccum !== 0 && Math.sign(ev.deltaY) !== Math.sign(wheelAccum)) {
+      if (wheelAccum !== 0 && eventDir !== Math.sign(wheelAccum)) {
         wheelAccum = 0;
       }
       wheelAccum += ev.deltaY;
@@ -2754,11 +2809,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     }
     if (ev.key === "ArrowDown" || ev.key === "PageDown") {
       ev.preventDefault();
-      snapIndex = currentNearestStop();
+      if (!snapAnimating) snapIndex = currentNearestStop();
       snapToStop(snapIndex + 1);
     } else if (ev.key === "ArrowUp" || ev.key === "PageUp") {
       ev.preventDefault();
-      snapIndex = currentNearestStop();
+      if (!snapAnimating) snapIndex = currentNearestStop();
       snapToStop(snapIndex - 1);
     }
   });
@@ -3001,7 +3056,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
   function renderEmbedControls(): void {
     if (embedSnippetEl) {
-      embedSnippetEl.textContent = formatEmbedHtmlSnippet(embedLeafSource);
+      embedSnippetEl.innerHTML = renderHighlightedEmbedHtmlSnippet(embedLeafSource);
     }
     if (embedWidgetEl && !embedHydrated) {
       const pre = embedWidgetEl.querySelector("pre");
@@ -3040,7 +3095,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (typeof detail?.source === "string" && detail.source !== embedLeafSource) {
         embedLeafSource = detail.source;
         if (embedSnippetEl) {
-          embedSnippetEl.textContent = formatEmbedHtmlSnippet(embedLeafSource);
+          embedSnippetEl.innerHTML = renderHighlightedEmbedHtmlSnippet(embedLeafSource);
         }
       }
     });
@@ -3109,6 +3164,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         window.cancelAnimationFrame(snapRaf);
         snapRaf = null;
         snapAnimating = false;
+        container.style.scrollSnapType = "";
       }
     },
     resume() {
