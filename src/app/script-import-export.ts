@@ -808,7 +808,7 @@ export function renderPasteImportBar(h: Html.H<Msg>, model: Model) {
       .attr("aria-label", "Paste highlights or notes to import")
       .attr(
         "placeholder",
-        "Paste highlights or notes from YouVersion, Bible Gateway, ESV.org, Accordance, Logos, or Markdown…",
+        "Paste highlights, rough sermon notes, or exports from YouVersion, Bible Gateway, Logos, or Markdown…",
       )
       .value(model.pasteImportDraft)
       .on("input", ({ value }) => Msg.PasteImportInput({ value })),

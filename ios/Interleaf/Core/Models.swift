@@ -294,9 +294,11 @@ struct Diagnostic: Codable, Sendable, Hashable, Identifiable {
         case "E001": return "Add 'by human:reader'"
         case "E003": return "Remove illegal status"
         case "E007": return "Use v11n eng"
+        case "E017": return message.localizedCaseInsensitiveContains("fenced draft block") ? "Close draft fence" : nil
         case "W005": return "Remove redundant status"
         case "W002": return "Remove file-level translation"
         case "W003": return "Normalize reference"
+        case "W007": return "Convert draft"
         default: return nil
         }
     }

@@ -35,7 +35,11 @@ export interface LeafHighlightToken {
 export interface TokenizeScriptOptions {
   readonly parseRef?: ((raw: string) => HighlightParsedRefLike | null) | null;
   readonly tokenizeNoteBodyLine?: (line: string) => readonly LeafHighlightToken[];
-  readonly initialNoteState?: { readonly inNote: boolean; readonly noteIndent: number };
+  readonly initialNoteState?: {
+    readonly inNote: boolean;
+    readonly noteIndent: number;
+    readonly inDraftFence?: boolean;
+  };
 }
 
 export function tokenizeLeafLine(

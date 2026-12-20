@@ -291,6 +291,7 @@ pub fn update_human_header_actor(source: &str, actor: &str) -> String {
     for line in &mut lines {
         let trimmed = line.trim();
         if trimmed.starts_with('@')
+            || trimmed.starts_with("```")
             || trimmed.starts_with("chain ")
             || trimmed.starts_with("rule ")
         {
@@ -2062,7 +2063,7 @@ struct TopLevelSegment {
 }
 
 fn is_block_start(line: &str) -> bool {
-    if line.starts_with('@') {
+    if line.starts_with('@') || line.starts_with("```") {
         return true;
     }
     let low = line.to_ascii_lowercase();
@@ -2262,8 +2263,11 @@ fn extract_scoped_fast(
         let start = i;
         let mut anchor_idx: Option<usize> = None;
         let mut is_chain_or_rule = false;
+        let mut fence_idx: Option<usize> = None;
         if cur.starts_with('@') {
             anchor_idx = Some(i);
+        } else if cur.starts_with("```") {
+            fence_idx = Some(i);
         } else if cur.starts_with('#') {
             let mut c = i;
             while c < lines.len() && lines[c].starts_with('#') {
@@ -2271,6 +2275,8 @@ fn extract_scoped_fast(
             }
             if c < lines.len() && lines[c].starts_with('@') {
                 anchor_idx = Some(c);
+            } else if c < lines.len() && lines[c].starts_with("```") {
+                fence_idx = Some(c);
             } else if c < lines.len()
                 && (lines[c].starts_with("chain ") || lines[c].starts_with("rule "))
             {
@@ -2280,23 +2286,34 @@ fn extract_scoped_fast(
             is_chain_or_rule = true;
         }
 
-        i = anchor_idx.unwrap_or(start) + 1;
-        while i < lines.len() {
-            let ln = lines[i];
-            let b0 = ln.as_bytes().first().copied();
-            if let Some(b) = b0 {
-                if b != b' ' && b != b'\t' && !ln.trim().is_empty() {
-                    let is_top_bullet = anchor_idx.is_some()
-                        && b == b'-'
-                        && ln
-                            .strip_prefix('-')
-                            .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
-                    if !is_top_bullet {
-                        break;
+        if let Some(f_idx) = fence_idx {
+            i = f_idx + 1;
+            while i < lines.len() {
+                if crate::parser::is_draft_fence_close(lines[i]) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            i = anchor_idx.unwrap_or(start) + 1;
+            while i < lines.len() {
+                let ln = lines[i];
+                let b0 = ln.as_bytes().first().copied();
+                if let Some(b) = b0 {
+                    if b != b' ' && b != b'\t' && !ln.trim().is_empty() {
+                        let is_top_bullet = anchor_idx.is_some()
+                            && b == b'-'
+                            && ln
+                                .strip_prefix('-')
+                                .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
+                        if !is_top_bullet {
+                            break;
+                        }
                     }
                 }
+                i += 1;
             }
-            i += 1;
         }
         let mut end = i;
         while end > start && lines[end - 1].trim().is_empty() {
@@ -2400,8 +2417,11 @@ where
         }
         let start = i;
         let mut anchor_idx: Option<usize> = None;
+        let mut fence_idx: Option<usize> = None;
         if lines[i].starts_with('@') {
             anchor_idx = Some(i);
+        } else if lines[i].starts_with("```") {
+            fence_idx = Some(i);
         } else if lines[i].starts_with('#') {
             let mut c = i;
             while c < lines.len() && lines[c].starts_with('#') {
@@ -2409,22 +2429,35 @@ where
             }
             if c < lines.len() && lines[c].starts_with('@') {
                 anchor_idx = Some(c);
+            } else if c < lines.len() && lines[c].starts_with("```") {
+                fence_idx = Some(c);
             }
         }
 
-        i = anchor_idx.unwrap_or(start) + 1;
-        while i < lines.len() {
-            let cur = &lines[i];
-            if !cur.trim().is_empty() && !cur.starts_with(' ') && !cur.starts_with('\t') {
-                let is_top_bullet = anchor_idx.is_some()
-                    && cur
-                        .strip_prefix('-')
-                        .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
-                if !is_top_bullet {
+        if let Some(f_idx) = fence_idx {
+            i = f_idx + 1;
+            while i < lines.len() {
+                if crate::parser::is_draft_fence_close(&lines[i]) {
+                    i += 1;
                     break;
                 }
+                i += 1;
             }
-            i += 1;
+        } else {
+            i = anchor_idx.unwrap_or(start) + 1;
+            while i < lines.len() {
+                let cur = &lines[i];
+                if !cur.trim().is_empty() && !cur.starts_with(' ') && !cur.starts_with('\t') {
+                    let is_top_bullet = anchor_idx.is_some()
+                        && cur
+                            .strip_prefix('-')
+                            .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty());
+                    if !is_top_bullet {
+                        break;
+                    }
+                }
+                i += 1;
+            }
         }
         let mut end = i;
         while end > start && lines[end - 1].trim().is_empty() {
@@ -2617,7 +2650,11 @@ fn leaf_header_prefix(source: &str) -> String {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if line.starts_with('@') || line.starts_with("chain ") || line.starts_with("rule ") {
+        if line.starts_with('@')
+            || line.starts_with("```")
+            || line.starts_with("chain ")
+            || line.starts_with("rule ")
+        {
             break;
         }
         let low = trimmed.to_ascii_lowercase();
@@ -2636,7 +2673,11 @@ fn strip_leaf_header_prefix(source: &str) -> String {
     let mut byte_offset = 0usize;
     for raw_line in source.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.starts_with('@') || line.starts_with("chain ") || line.starts_with("rule ") {
+        if line.starts_with('@')
+            || line.starts_with("```")
+            || line.starts_with("chain ")
+            || line.starts_with("rule ")
+        {
             return source[byte_offset..].replace("\r\n", "\n").trim_end().to_string();
         }
         byte_offset += raw_line.len() + 1;

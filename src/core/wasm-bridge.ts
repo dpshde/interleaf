@@ -67,6 +67,7 @@ interface InterleafWasmExports {
   wasm_build_leaf_atlas(ptr: number, len: number): number;
   wasm_find_phrase_spans(ptr: number, len: number): number;
   wasm_validate_proposal(ptr: number, len: number): number;
+  wasm_convert_draft_blocks(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -221,7 +222,8 @@ export type WasmFnName =
   | "wasm_query_layer"
   | "wasm_build_leaf_atlas"
   | "wasm_find_phrase_spans"
-  | "wasm_validate_proposal";
+  | "wasm_validate_proposal"
+  | "wasm_convert_draft_blocks";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -599,4 +601,30 @@ export interface ProposalValidation {
 
 export function validateProposalWasm(source: string): ProposalValidation {
   return JSON.parse(callWasm("wasm_validate_proposal", source)) as ProposalValidation;
+}
+
+export interface ConvertDraftResult {
+  readonly source: string;
+  readonly convertedBlocks: number;
+  readonly convertedArtifacts: number;
+  readonly remainingBlocks: number;
+  readonly changed: boolean;
+}
+
+export function convertDraftBlocksWasm(
+  source: string,
+  options: { readonly activeTranslation?: string; readonly today?: string } = {},
+): ConvertDraftResult {
+  const raw = callWasm(
+    "wasm_convert_draft_blocks",
+    JSON.stringify({
+      source,
+      activeTranslation: options.activeTranslation ?? "BSB",
+      today: options.today ?? "",
+    }),
+  );
+  if (!raw) {
+    return { source, convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
+  }
+  return JSON.parse(raw) as ConvertDraftResult;
 }

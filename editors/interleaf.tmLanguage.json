@@ -4,6 +4,7 @@
   "scopeName": "source.interleaf",
   "fileTypes": ["leaf"],
   "patterns": [
+    { "include": "#draftFence" },
     { "include": "#comments" },
     { "include": "#anchors" },
     { "include": "#headers" },
@@ -17,6 +18,21 @@
     { "include": "#operators" }
   ],
   "repository": {
+    "draftFence": {
+      "begin": "^(```)(.*)$",
+      "end": "^(```)\\s*$",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.draft-fence.begin.interleaf" },
+        "2": { "name": "entity.name.section.anchor.interleaf" }
+      },
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.draft-fence.end.interleaf" }
+      },
+      "name": "markup.raw.block.draft.interleaf",
+      "patterns": [
+        { "match": "\\[\\[[^\\]]+\\]\\]", "name": "entity.name.tag.inline-ref.interleaf" }
+      ]
+    },
     "comments": {
       "match": "(?:^|(?<=\\s))#(?!\\w).*$",
       "name": "comment.line.number-sign.interleaf"

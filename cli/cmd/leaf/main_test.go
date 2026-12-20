@@ -207,6 +207,37 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("fmt must preserve forward-compatible W004 metadata losslessly:\n%s", string(extAfter))
 	}
 
+	// 7b. Fenced draft block: warns W007, fails --strict, survives fmt, converts via `leaf convert --write`
+	draftPath := filepath.Join(dir, "draft-notes.leaf")
+	draftSrc := "by human:dylan\n\n```Prov 16 #sermon\nPlans are good, but God establishes our steps.\ncf. Rom 8:28\n```\n"
+	if err := os.WriteFile(draftPath, []byte(draftSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", draftPath}); err != nil {
+		t.Fatalf("ordinary check should allow closed W007 draft block: %v", err)
+	}
+	if err := run([]string{"check", "--strict", draftPath}); err == nil {
+		t.Fatalf("check --strict must fail on unconverted W007 draft block")
+	}
+	if err := run([]string{"fmt", "--write", draftPath}); err != nil {
+		t.Fatalf("fmt --write failed on W007 draft block: %v", err)
+	}
+	fmtDraft, _ := os.ReadFile(draftPath)
+	if !strings.Contains(string(fmtDraft), "```Prov 16 #sermon") {
+		t.Fatalf("fmt must preserve closed draft fences verbatim:\n%s", string(fmtDraft))
+	}
+	if err := run([]string{"convert", "--write", draftPath}); err != nil {
+		t.Fatalf("convert --write failed: %v", err)
+	}
+	convDraft, _ := os.ReadFile(draftPath)
+	convStr := string(convDraft)
+	if !strings.Contains(convStr, "@PRO.16") || !strings.Contains(convStr, "via tool:convert") || !strings.Contains(convStr, "xref -> ROM.8.28") {
+		t.Fatalf("leaf convert must ground draft fence into proposed @REF + xref:\n%s", convStr)
+	}
+	if err := run([]string{"check", "--strict", draftPath}); err != nil {
+		t.Fatalf("converted file must pass strict check cleanly: %v\n%s", err, convStr)
+	}
+
 	// 8. 50-year archive benchmark (20,000 annotations)
 	if err := run([]string{"bench"}); err != nil {
 		t.Fatalf("bench failed: %v", err)

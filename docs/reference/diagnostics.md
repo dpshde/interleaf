@@ -27,18 +27,19 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | `E014` | Malformed `chain` block | Provide a quoted chain title and `REF -> REF` hop sequence |
 | `E015` | Unknown statement inside block or top level | Check indentation and statement keyword (`mark`, `xref`, `note:`, `read`, `chain`, `rule`) |
 | `E016` | Invalid `where` query expression inside a `rule` block | Check field names, operators, parentheses, and value types against [Query Language](/docs/query/queries) |
-| `E017` | Unmatched `]` bracket or unterminated string quote | Close every `"..."` string and `[...]` metadata block |
+| `E017` | Unmatched `]` bracket, unterminated string quote, or unclosed column-0 ` ``` ` draft fence | Close every `"..."` string, `[...]` metadata block, and column-0 ` ``` ` draft block |
 | `E018` | Unrecognized trailing token | Only `#tags` and trailing `[metadata]` brackets are permitted after a statement body |
 | `E019` | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement | Pass one or more valid ISO calendar dates (`read 2026-12-16`) |
 
-## Warning Codes (`W002`–`W005`)
+## Warning Codes (`W002`–`W007`)
 
-| Code | Meaning | Automatic `fmt` Fix |
+| Code | Meaning | Automatic `fmt` / `convert` Fix |
 | --- | --- | --- |
 | `W002` | Deprecated file-level `translation` header | Stripped by `leaf fmt`; use per-statement `[tr <CODE>]` instead |
 | `W003` | Non-canonical reference alias (such as `Rom 8:1-4`) | Rewritten to canonical USFM form (`ROM.8.1-4`) |
 | `W004` | Unrecognized `[key value]` bracket metadata | Preserved losslessly across `leaf fmt` and 3-way sync merges for forward compatibility; rejected by `leaf check --strict` and `leaf:propose` |
 | `W005` | Redundant `status` keyword (`status proposed` or `status verified` on trusted entries) | Stripped by `leaf fmt` (trust is derived from `by` + `via` + `verified`) |
+| `W007` | Unconverted column-0 ` ``` [hint] ... ``` ` draft block | Preserved verbatim by `leaf fmt` and 3-way sync merges; run `leaf convert` (or click Convert in Raw `.leaf`) to ground into proposed `@REF` entries (`[via tool:convert]`); rejected by `leaf check --strict` and `leaf:propose` |
 
 ## Common Mistakes and Fixes
 

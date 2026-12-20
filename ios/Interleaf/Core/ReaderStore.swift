@@ -1765,6 +1765,41 @@ final class ReaderStore {
         }
     }
 
+    @discardableResult
+    func convertDraftBlocks() -> Bool {
+        guard isPrimarySolo else {
+            InterleafHaptics.soft()
+            showToast("Switch to My notes solo to convert drafts")
+            return false
+        }
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        corpus.ensureLocalSearchPackLoaded()
+        let res = InterleafFFI.convertDraftBlocks(
+            source: source,
+            activeTranslation: translation.rawValue,
+            today: LeafMutations.todayISO()
+        )
+        guard res.changed, res.source != source else {
+            InterleafHaptics.soft()
+            showToast("Could not match passage — add a hint like ```Rom 8")
+            return false
+        }
+        if !isAccountWorkspace { presetId = "saved" }
+        source = res.source
+        InterleafHaptics.success()
+        if res.convertedArtifacts > 0 {
+            let noun = res.convertedArtifacts == 1 ? "entry" : "entries"
+            if res.remainingBlocks > 0 {
+                showToast("Proposed \(res.convertedArtifacts) \(noun) (\(res.remainingBlocks) unmatched kept)")
+            } else {
+                showToast("Proposed \(res.convertedArtifacts) \(noun) — verify in Triage")
+            }
+        } else {
+            showToast("Removed empty draft block")
+        }
+        return true
+    }
+
     func applyOrder(_ mode: OrderMode) {
         orderMode = mode
         guard isPrimarySolo else {
@@ -1788,6 +1823,18 @@ final class ReaderStore {
     }
 
     func applyDiagnosticFix(_ diag: Diagnostic) {
+        if diag.code == "W007" {
+            convertDraftBlocks()
+            return
+        }
+        if diag.code == "E017", diag.message.localizedCaseInsensitiveContains("fenced draft block") {
+            if !isAccountWorkspace { presetId = "saved" }
+            let trimmedEnd = source.hasSuffix("\n") ? source : "\(source)\n"
+            source = "\(trimmedEnd)```\n"
+            InterleafHaptics.success()
+            showToast("Closed draft fence")
+            return
+        }
         presetId = "saved"
         source = LeafMutations.applyDiagnosticFix(source: source, diagnostic: diag, defaultActor: activeHumanActor)
         InterleafHaptics.success()
@@ -2145,6 +2192,51 @@ final class ReaderStore {
         }
         let res = InterleafFFI.importToLeaf(content: content, filename: filename, by: activeHumanActor)
         if res.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Offline v6-Det draft-conversion fallback for pasted or unreferenced plain-text notes
+            let allowDraftFallback = filename == "pasted-study.txt"
+                || res.format == "markdown"
+                || res.format == "plain"
+                || res.format == "leaf"
+            if allowDraftFallback {
+                InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+                corpus.ensureLocalSearchPackLoaded()
+                let hasFence = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+                    .contains { $0.hasPrefix("```") }
+                let safeBody = trimmed
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { $0.hasPrefix("```") ? "  \($0)" : String($0) }
+                    .joined(separator: "\n")
+                let wrapped: String
+                if hasFence {
+                    let hasHeader = trimmed.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
+                    wrapped = hasHeader ? trimmed : "by \(activeHumanActor)\n\n\(trimmed)\n"
+                } else {
+                    wrapped = "by \(activeHumanActor)\n\n```\n\(safeBody)\n```\n"
+                }
+                let conv = InterleafFFI.convertDraftBlocks(
+                    source: wrapped,
+                    activeTranslation: translation.rawValue,
+                    today: LeafMutations.todayISO()
+                )
+                if conv.convertedArtifacts > 0 {
+                    importError = nil
+                    InterleafHaptics.tap()
+                    var convWarnings = res.warnings
+                    if conv.remainingBlocks > 0 {
+                        convWarnings.insert("Some lines could not be grounded to a verse and were kept in a draft fence.", at: 0)
+                    }
+                    pendingImport = PendingImportState(
+                        filename: filename,
+                        format: "convert",
+                        leafSource: conv.source,
+                        tag: "",
+                        summary: "\(conv.convertedArtifacts) proposed (via offline convert)",
+                        warnings: convWarnings
+                    )
+                    return
+                }
+            }
             importError = res.warnings.first ?? "Could not detect Bible study annotations in \"\(filename)\"."
             InterleafHaptics.warning()
             return

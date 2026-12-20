@@ -201,8 +201,25 @@ export function tokenizeLeafNoteBodyLine(line, parseRefFn = null) {
   return tokens;
 }
 
+function tokenizeDraftFenceOpenLine(line) {
+  const tokens = [{ kind: "blame-ai", text: "```" }];
+  const rest = line.slice(3);
+  if (!rest) return tokens;
+  let last = 0;
+  for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)/g)) {
+    const idx = m.index ?? 0;
+    if (idx > last) tokens.push({ kind: "plain", text: rest.slice(last, idx) });
+    if (m[1]) tokens.push({ kind: "tag", text: m[1] });
+    else tokens.push({ kind: "anchor", text: m[0] });
+    last = idx + m[0].length;
+  }
+  if (last < rest.length) tokens.push({ kind: "plain", text: rest.slice(last) });
+  return tokens;
+}
+
 /**
- * Tokenize a multi-line `.leaf` document into syntax-highlighted rows, preserving note-body blocks.
+ * Tokenize a multi-line `.leaf` document into syntax-highlighted rows, preserving note-body
+ * and column-0 fenced draft blocks.
  */
 export function tokenizeLeafScript(source, options = {}) {
   const lines = String(source ?? "").split(/\r?\n/);
@@ -214,11 +231,22 @@ export function tokenizeLeafScript(source, options = {}) {
   const result = new Array(lines.length);
   let inNote = Boolean(options?.initialNoteState?.inNote);
   let noteIndent = Number(options?.initialNoteState?.noteIndent ?? 0);
+  let inDraftFence = Boolean(options?.initialNoteState?.inDraftFence);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
     const indent = line.length - line.trimStart().length;
+
+    if (inDraftFence) {
+      if (line.startsWith("```") && line.slice(3).trim().length === 0) {
+        result[i] = [{ kind: "blame-ai", text: line }];
+        inDraftFence = false;
+      } else {
+        result[i] = noteBodyFn(line);
+      }
+      continue;
+    }
 
     if (inNote) {
       if (trimmed.length === 0) {
@@ -240,6 +268,12 @@ export function tokenizeLeafScript(source, options = {}) {
       } else {
         inNote = false;
       }
+    }
+
+    if (line.startsWith("```")) {
+      result[i] = tokenizeDraftFenceOpenLine(line);
+      inDraftFence = true;
+      continue;
     }
 
     result[i] = /^-\s+\S/.test(trimmed) ? noteBodyFn(line) : tokenizeLeafLine(line, parseRefFn);

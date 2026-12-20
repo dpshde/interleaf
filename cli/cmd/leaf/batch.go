@@ -231,6 +231,80 @@ func cmdFmt(g globalOpts, args []string) error {
 	return nil
 }
 
+func cmdConvert(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	writeInPlace := fs.Bool("write", false, "Convert draft blocks in place")
+	writeShort := fs.Bool("w", false, "Shorthand for --write")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	inPlace := *writeInPlace || *writeShort
+	today := time.Now().Format("2006-01-02")
+
+	paths := fs.Args()
+	if len(paths) == 0 {
+		if g.file != "" {
+			paths = []string{g.file}
+		} else {
+			st, err := openStore(g, "")
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, raw, err := st.Load(ctx)
+			if err != nil {
+				return err
+			}
+			res := leaf.ConvertDraftBlocks(raw, "BSB", today)
+			if inPlace {
+				if res.Changed {
+					if _, _, err := st.SaveRaw(ctx, res.Source); err != nil {
+						return err
+					}
+				}
+				fmt.Fprintf(os.Stderr, "Converted %d draft block(s) -> %d proposed artifact(s) in %s\n", res.ConvertedBlocks, res.ConvertedArtifacts, st.Info().Target)
+				return nil
+			}
+			fmt.Print(res.Source)
+			return nil
+		}
+	}
+
+	leafPaths, err := collectLeafPaths(paths)
+	if err != nil {
+		return err
+	}
+	if len(leafPaths) == 0 {
+		return errors.New("no .leaf files found")
+	}
+	for i, p := range leafPaths {
+		rawBytes, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("read %q: %w", p, err)
+		}
+		raw := string(rawBytes)
+		res := leaf.ConvertDraftBlocks(raw, "BSB", today)
+		if inPlace {
+			if res.Changed {
+				if err := os.WriteFile(p, []byte(res.Source), 0o644); err != nil {
+					return fmt.Errorf("write %q: %w", p, err)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "Converted %d draft block(s) -> %d proposed artifact(s) in %s\n", res.ConvertedBlocks, res.ConvertedArtifacts, p)
+		} else {
+			if len(leafPaths) > 1 {
+				if i > 0 {
+					fmt.Println()
+				}
+				fmt.Printf("# --- %s ---\n", p)
+			}
+			fmt.Print(res.Source)
+		}
+	}
+	return nil
+}
+
 func cmdMerge(args []string) error {
 	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
 	byFlag := fs.String("by", "", "Override header actor (e.g. human:reader)")

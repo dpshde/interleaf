@@ -86,7 +86,7 @@ To keep plain-text editing forgiving without duplicating syntax, the parser and 
 * **Forward-compatible metadata (`W004`) vs. strict authoring:** Unrecognized comma-separated segments inside valid `[...]` brackets emit warning `W004` and MUST be preserved losslessly across `fmt`, serialization, and 3-way sync merges so older readers never corrupt files written by future minor versions. Authoring/proposal gates (`leaf check --strict` and `leaf:propose`) reject `W004` so AI agents cannot hallucinate metadata.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
-## 5. Chains
+## 5. Chains & Staging Draft Fences
 
 ```text
 chain "Seed of the Woman" [rel fulfills, by human:dylan]
@@ -94,6 +94,12 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
 ```
 
 * `chain` defaults to `rel see` unless `[rel ...]` is specified.
+* **Column-0 fenced draft blocks (```` ``` [optional ref / #tags] ... ``` ````):**
+  * Top-level (column-0) triple-backtick fences act as a lossless staging buffer for unreferenced rough notes and sermon thoughts without introducing unanchored artifacts into the Part I AST.
+  * Indented ```` ``` ```` inside an open `note:` body remains literal note prose with zero collision.
+  * A closed column-0 draft block emits warning `W007` (*unconverted draft block*), survives `fmt` and 3-way sync merges verbatim, and is rejected by `leaf check --strict` and `leaf:propose` until converted.
+  * An unclosed column-0 draft fence at EOF fails validation with `E017` so 3-way sync defers safely mid-typing.
+  * Converting a draft block (`leaf convert`, or the Raw `.leaf` Convert indicator on Web and iOS) grounds explicit references, cross-references, and unreferenced Scripture paraphrases offline into proposed `@REF` statements attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
 
 ---
 
@@ -166,7 +172,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | `E009` | error | Invalid or unrecognized top-level line |
 | `E010` | error | Malformed `chain` or `rule` header/body |
 | `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
-| `E017` | error | Unmatched `]` or unterminated string quote |
+| `E017` | error | Unmatched `]`, unterminated string quote, or unclosed column-0 ` ``` ` draft fence |
 | `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
 | `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
 | `W001` | warning | Empty `@REF` block with no statements |
@@ -175,6 +181,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | `W004` | warning | Unrecognized `[key value]` bracket metadata (preserved losslessly on read/fmt/merge; rejected by `--strict` and `leaf:propose`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `via` + `verified`) |
 | `W006` | warning | Deprecated or normalized syntax auto-repaired by `fmt` |
+| `W007` | warning | Unconverted column-0 ` ``` ... ``` ` draft block (preserved verbatim by `fmt`; click Convert or run `leaf convert` to propose `@REF` entries; rejected by `--strict` and `leaf:propose`) |
 
 ## 9. Conformance & Round-Trip Contract
 

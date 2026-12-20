@@ -668,6 +668,7 @@ export const Msg = UiSchema.TaggedEnum({
   EditorRedo: {},
   EditorOpenRefAtCursor: { offset: Schema.Number },
   FormatSource: {},
+  ConvertDraftBlocks: {},
   ClearRawFormatNotice: {},
   ApplyOrder: { mode: OrderModeSchema },
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
@@ -948,6 +949,13 @@ export const Msg = UiSchema.TaggedEnum({
   DataHydrated: {},
   SkillMdLoaded: { content: Schema.String },
   FormattedSource: { source: Schema.String },
+  ConvertedDraftBlocks: {
+    source: Schema.String,
+    convertedBlocks: Schema.Number,
+    convertedArtifacts: Schema.Number,
+    remainingBlocks: Schema.Number,
+    changed: Schema.Boolean,
+  },
   OrderedSource: { source: Schema.String, mode: OrderModeSchema, openScript: Schema.Boolean },
   ImportReady: { pending: PendingImport },
   Noop: {},

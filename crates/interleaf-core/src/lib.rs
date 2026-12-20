@@ -4,6 +4,7 @@
 pub mod atlas;
 pub mod bridge;
 pub mod commit_diff;
+pub mod convert;
 pub mod intellisense;
 #[cfg(test)]
 mod invariants;
@@ -24,6 +25,7 @@ pub use commit_diff::{
     resolve_commit_message, HeaderChange, LeafCommitDescription, LeafCommitDiff, MarkEntry,
     NoteEntry, ReadEntry, XrefEntry,
 };
+pub use convert::{convert_draft_blocks, ConvertDraftResult};
 pub use intellisense::{
     complete_leaf, complete_leaf_json, IntelliSenseItem, IntelliSenseMode, IntelliSenseProvider,
     IntelliSenseRequest, IntelliSenseResult,

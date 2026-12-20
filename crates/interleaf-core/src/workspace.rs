@@ -1,5 +1,6 @@
 use crate::parser::{
-    format_document, parse_document, Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
+    format_document, is_draft_fence_close, is_draft_fence_open, parse_document, Artifact, Blame,
+    ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -252,6 +253,7 @@ struct DocComments {
     header: Vec<String>,
     by_block: BTreeMap<String, Vec<String>>,
     trailing: Vec<String>,
+    draft_blocks: Vec<String>,
 }
 
 fn extract_quoted_block_name(rest: &str) -> Option<String> {
@@ -286,8 +288,21 @@ fn extract_doc_comments(source: &str) -> DocComments {
     let mut seen_any_block = false;
     let mut in_note = false;
     let mut note_indent = 0usize;
+    let mut in_draft_fence = false;
+    let mut cur_draft_lines: Vec<String> = Vec::new();
 
     for (idx, raw) in lines.iter().enumerate() {
+        if in_draft_fence {
+            if is_draft_fence_close(raw) {
+                cur_draft_lines.push("```".to_string());
+                out.draft_blocks.push(cur_draft_lines.join("\n"));
+                cur_draft_lines.clear();
+                in_draft_fence = false;
+            } else {
+                cur_draft_lines.push(raw.trim_end().to_string());
+            }
+            continue;
+        }
         let indent = raw.len() - raw.trim_start().len();
         let trimmed = raw.trim();
 
@@ -310,6 +325,17 @@ fn extract_doc_comments(source: &str) -> DocComments {
                 continue;
             }
             in_note = false;
+        }
+
+        if is_draft_fence_open(raw).is_some() {
+            seen_any_block = true;
+            if !pending.is_empty() {
+                out.trailing.append(&mut pending);
+            }
+            cur_draft_lines.clear();
+            cur_draft_lines.push(raw.trim_end().to_string());
+            in_draft_fence = true;
+            continue;
         }
 
         if trimmed.is_empty() {
@@ -406,14 +432,43 @@ fn push_unique_lines(dst: &mut Vec<String>, src: &[String]) {
     }
 }
 
-fn merge_doc_comments(local: &DocComments, remote: &DocComments) -> DocComments {
-    let mut merged = local.clone();
+fn merge_doc_comments_3way(
+    base: Option<&DocComments>,
+    local: &DocComments,
+    remote: &DocComments,
+) -> DocComments {
+    let mut merged = DocComments {
+        header: local.header.clone(),
+        by_block: local.by_block.clone(),
+        trailing: local.trailing.clone(),
+        draft_blocks: Vec::new(),
+    };
     push_unique_lines(&mut merged.header, &remote.header);
     for (k, lines) in &remote.by_block {
         let entry = merged.by_block.entry(k.clone()).or_default();
         push_unique_lines(entry, lines);
     }
     push_unique_lines(&mut merged.trailing, &remote.trailing);
+
+    // 3-way set merge for closed draft blocks so converting/deleting a draft on one
+    // device never resurrects it, while adding a new draft on either device keeps it.
+    let base_drafts: HashSet<&str> = base
+        .map(|b| b.draft_blocks.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let remote_set: HashSet<&str> = remote.draft_blocks.iter().map(String::as_str).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    for blk in &local.draft_blocks {
+        let keep = remote_set.contains(blk.as_str()) || !base_drafts.contains(blk.as_str());
+        if keep && seen.insert(blk.clone()) {
+            merged.draft_blocks.push(blk.clone());
+        }
+    }
+    for blk in &remote.draft_blocks {
+        let keep = !base_drafts.contains(blk.as_str());
+        if keep && seen.insert(blk.clone()) {
+            merged.draft_blocks.push(blk.clone());
+        }
+    }
     merged
 }
 
@@ -421,7 +476,8 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
     let comments = extract_doc_comments(source);
     let has_comments = !comments.header.is_empty()
         || !comments.by_block.is_empty()
-        || !comments.trailing.is_empty();
+        || !comments.trailing.is_empty()
+        || !comments.draft_blocks.is_empty();
     combine_documents_to_source_inner(
         &[LeafSourceFile {
             name: "study.leaf".into(),
@@ -448,6 +504,18 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
 /// Any rearrangement of blocks/statements, comments, or change in UI sort mode yields the exact
 /// same bytes (`0` Git diff lines).
 pub fn canonicalize_document(source: &str) -> String {
+    let extracted = extract_doc_comments(source);
+    let drafts_only = if extracted.draft_blocks.is_empty() {
+        None
+    } else {
+        let mut draft_blocks = extracted.draft_blocks;
+        draft_blocks.sort();
+        draft_blocks.dedup();
+        Some(DocComments {
+            draft_blocks,
+            ..Default::default()
+        })
+    };
     combine_documents_to_source_inner(
         &[LeafSourceFile {
             name: "study.leaf".into(),
@@ -458,7 +526,7 @@ pub fn canonicalize_document(source: &str) -> String {
             order: OrderMode::Canonical,
             ..Default::default()
         },
-        None,
+        drafts_only.as_ref(),
     )
     .source
 }
@@ -740,6 +808,12 @@ fn render_buckets_to_source(
             lines.push(String::new());
             for tl in &cm.trailing {
                 lines.push(tl.clone());
+            }
+        }
+        for blk in &cm.draft_blocks {
+            lines.push(String::new());
+            for dl in blk.split('\n') {
+                lines.push(dl.to_string());
             }
         }
     }
@@ -1989,12 +2063,15 @@ pub fn merge_leaf_for_sync(
         }
     };
 
+    let base_comments = base_source.map(extract_doc_comments);
     let local_comments = extract_doc_comments(local_source);
     let remote_comments = extract_doc_comments(remote_source);
-    let merged_comments = merge_doc_comments(&local_comments, &remote_comments);
+    let merged_comments =
+        merge_doc_comments_3way(base_comments.as_ref(), &local_comments, &remote_comments);
     let has_comments = !merged_comments.header.is_empty()
         || !merged_comments.by_block.is_empty()
-        || !merged_comments.trailing.is_empty();
+        || !merged_comments.trailing.is_empty()
+        || !merged_comments.draft_blocks.is_empty();
 
     let formatted = render_buckets_to_source(
         header_title.as_deref(),

@@ -118,6 +118,8 @@ doneGlobal:
 		return cmdInfo(g, cmd == "check", args)
 	case "fmt":
 		return cmdFmt(g, args)
+	case "convert":
+		return cmdConvert(g, args)
 	case "merge":
 		return cmdMerge(args)
 	case "import":
@@ -1064,6 +1066,7 @@ Usage:
   leaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
   leaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
   leaf fmt [--write] [--order <mode>] [path...]     Canonicalize & optionally reorder .leaf file(s) or directories
+  leaf convert [--write] [path...]                  Convert fenced draft blocks (` + "```" + `...` + "```" + `) into proposed @REF entries offline
   leaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
   leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
   leaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON

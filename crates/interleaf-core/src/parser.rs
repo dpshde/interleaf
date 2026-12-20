@@ -252,27 +252,54 @@ fn normalize_smart_quotes(s: &str) -> Cow<'_, str> {
         return Cow::Borrowed(s);
     }
     // Quote-state-aware folding: convert typographic quotes used as outer string delimiters,
-    // but preserve interior “/” inside an already-opened straight "..." string (e.g. BSB ROM.8.15).
+    // while preserving interior “/” inside an already-opened straight "..." string (e.g. BSB ROM.8.15).
+    // Tracking ConvertedSmart keeps output straight-quote parity invariant so folding is idempotent.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum QuoteState {
+        None,
+        Straight,
+        ConvertedSmart,
+    }
     let mut out = String::with_capacity(s.len());
-    let mut in_straight_quote = false;
+    let mut state = QuoteState::None;
     let mut escaped = false;
     for ch in s.chars() {
-        if in_straight_quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_straight_quote = false;
+        match state {
+            QuoteState::Straight => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    state = QuoteState::None;
+                }
+                out.push(ch);
             }
-            out.push(ch);
-        } else if ch == '"' {
-            in_straight_quote = true;
-            out.push(ch);
-        } else if ch == '\u{201C}' || ch == '\u{201D}' {
-            out.push('"');
-        } else {
-            out.push(ch);
+            QuoteState::ConvertedSmart => {
+                if escaped {
+                    escaped = false;
+                    out.push(ch);
+                } else if ch == '\\' {
+                    escaped = true;
+                    out.push(ch);
+                } else if ch == '"' || ch == '\u{201C}' || ch == '\u{201D}' {
+                    state = QuoteState::None;
+                    out.push('"');
+                } else {
+                    out.push(ch);
+                }
+            }
+            QuoteState::None => {
+                if ch == '"' {
+                    state = QuoteState::Straight;
+                    out.push('"');
+                } else if ch == '\u{201C}' || ch == '\u{201D}' {
+                    state = QuoteState::ConvertedSmart;
+                    out.push('"');
+                } else {
+                    out.push(ch);
+                }
+            }
         }
     }
     Cow::Owned(out)
@@ -1207,6 +1234,20 @@ pub fn validate_where_expr(expr: &str) -> Result<(), String> {
     validate_query_where_expr(expr)
 }
 
+#[inline]
+pub(crate) fn is_draft_fence_open(raw_line: &str) -> Option<&str> {
+    if raw_line.starts_with("```") {
+        Some(raw_line[3..].trim())
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub(crate) fn is_draft_fence_close(raw_line: &str) -> bool {
+    raw_line.starts_with("```") && raw_line[3..].trim().is_empty()
+}
+
 fn is_shorthand_bullet_line(trimmed: &str) -> bool {
     trimmed
         .strip_prefix('-')
@@ -1267,6 +1308,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_actor_kind = ActorKind::Human;
     let mut block: Option<Block> = None;
     let mut open_note: Option<OpenNote<'_>> = None;
+    let mut open_draft_fence: Option<usize> = None;
 
     let flush_note = |open: &mut Option<OpenNote<'_>>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
@@ -1368,6 +1410,18 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_status_lines: Vec<(usize, String)> = Vec::new();
     while let Some(raw_line) = lines.next_line() {
         line_num += 1;
+        if let Some(open_line) = open_draft_fence {
+            if is_draft_fence_close(raw_line) {
+                diags.push(Diagnostic::new(
+                    open_line,
+                    "warning",
+                    "W007",
+                    "Unconverted draft block — click Convert to propose @REF entries",
+                ));
+                open_draft_fence = None;
+            }
+            continue;
+        }
         let trimmed_start = raw_line.trim_start();
         let indent = leading_indent_cols(raw_line);
 
@@ -1409,6 +1463,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             }
         }
 
+        // Column-0 triple-backtick staging fence (``` [optional ref / #tags] ... ```).
+        // Indented ``` inside an open note: body is consumed above as literal note prose.
+        if is_draft_fence_open(raw_line).is_some() {
+            flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+            open_draft_fence = Some(line_num);
+            continue;
+        }
+
         // Shorthand bare bullet line (`- ...`) inside an `@REF` block auto-parses as a `note:` block
         // (preserving URLs, `#fragments`, and prose verbatim before comment stripping).
         if let Some(Block::Ref(ref anchor)) = block {
@@ -1439,6 +1501,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
         if indent == 0 {
             flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+
+    if let Some(open_line) = open_draft_fence.take() {
+        diags.push(Diagnostic::new(
+            open_line,
+            "error",
+            "E017",
+            "Unterminated fenced draft block (missing closing ```)",
+        ));
+    }
 
             if let Some(rest) = strip_kw_ci(trimmed, "title") {
                 if let Some((t, tail)) = parse_quoted_prefix(rest.trim()) {
@@ -1795,6 +1866,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
+    if let Some(open_line) = open_draft_fence.take() {
+        diags.push(Diagnostic::new(
+            open_line,
+            "error",
+            "E017",
+            "Unterminated fenced draft block (missing closing ```)",
+        ));
+    }
+
     if !header_status_lines.is_empty() {
         let header_needs_verify = header.by.as_deref().is_some_and(|b| {
             matches!(
@@ -1895,7 +1975,7 @@ fn check_proposal_blame(blame: &Blame) -> Option<String> {
 ///
 /// Enforces:
 /// 1. Zero parser errors (`E001`–`E019`).
-/// 2. Zero unrecognized metadata keys (`W004`) so agents cannot hallucinate metadata.
+/// 2. Zero unrecognized metadata keys (`W004`) or unconverted draft fences (`W007`).
 /// 3. Every artifact, chain, and rule is strictly attributed to `ai:<id>`, `tool:<id>`,
 ///    `source:<id>`, or mediated via `[via tool:<id>]` / `[via ai:<id>]` with zero human verification.
 pub fn validate_proposal_fragment(source: &str) -> ProposalValidation {
@@ -1909,7 +1989,7 @@ pub fn validate_proposal_fragment(source: &str) -> ProposalValidation {
             diagnostics: doc.diagnostics,
         };
     }
-    if let Some(warn) = doc.diagnostics.iter().find(|d| d.code == "W004") {
+    if let Some(warn) = doc.diagnostics.iter().find(|d| d.code == "W004" || d.code == "W007") {
         let msg = format!("Strict proposal check failed ({}): {}", warn.code, warn.message);
         return ProposalValidation {
             ok: false,
@@ -2195,8 +2275,25 @@ pub fn format_document(source: &str) -> String {
     let mut in_ref = false;
     let mut in_rule = false;
     let mut in_chain = false;
+    let mut in_draft_fence = false;
 
     while let Some(raw) = lines.next_line() {
+        if in_draft_fence {
+            if is_draft_fence_close(raw) {
+                w.buf.push_str("```");
+                w.finish_content_line();
+                in_draft_fence = false;
+            } else {
+                let line_out = raw.trim_end();
+                if line_out.is_empty() {
+                    w.push_blank();
+                } else {
+                    w.buf.push_str(line_out);
+                    w.finish_content_line();
+                }
+            }
+            continue;
+        }
         let trimmed_start = raw.trim_start();
         let indent = leading_indent_cols(raw);
         let trimmed_raw = trimmed_start.trim_end();
@@ -2254,6 +2351,17 @@ pub fn format_document(source: &str) -> String {
             }
             in_note = false;
             note_body_base = None;
+        }
+
+        if is_draft_fence_open(raw).is_some() {
+            in_ref = false;
+            in_rule = false;
+            in_chain = false;
+            w.push_blank_if_content();
+            w.buf.push_str(raw.trim_end());
+            w.finish_content_line();
+            in_draft_fence = true;
+            continue;
         }
 
         if trimmed_raw.is_empty() {

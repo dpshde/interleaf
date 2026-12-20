@@ -697,6 +697,24 @@ final class BibleCorpus {
         }
     }
 
+    /// Synchronously ensures any locally cached or bundled `search-pack.json` is loaded into FFI
+    /// (used right before on-demand draft conversion). Triggers background fetch if not yet cached.
+    func ensureLocalSearchPackLoaded() {
+        if isSearchPackLoaded || InterleafFFI.isSearchPackLoaded {
+            isSearchPackLoaded = true
+            return
+        }
+        for localURL in [Self.cachedSearchPackURL(), Self.resourceURL(name: "search-pack", ext: "json")].compactMap({ $0 }) {
+            if let data = try? Data(contentsOf: localURL),
+               let str = String(data: data, encoding: .utf8),
+               InterleafFFI.loadSearchPack(str) {
+                isSearchPackLoaded = true
+                return
+            }
+        }
+        loadSearchPackIfNeeded()
+    }
+
     /// Lazy-loads the 0-ML `v6-Det` `SearchPackV3` (`search-pack.json`, ~1.11 MB Brotli over wire,
     /// cached permanently offline in Application Support) into `interleaf-core` Rust FFI.
     /// When served from local cache, performs a quiet background `If-None-Match` check so updates

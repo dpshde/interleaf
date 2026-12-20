@@ -589,6 +589,48 @@ enum InterleafFFI {
         }
         return res
     }
+
+    nonisolated static func convertDraftBlocks(
+        source: String,
+        activeTranslation: String = "BSB",
+        today: String = ""
+    ) -> CoreConvertDraftResult {
+        let payload: [String: Any] = [
+            "source": source,
+            "activeTranslation": activeTranslation,
+            "today": today,
+        ]
+        guard let str = encodeJSON(payload) else {
+            return CoreConvertDraftResult(
+                source: source,
+                convertedBlocks: 0,
+                convertedArtifacts: 0,
+                remainingBlocks: 0,
+                changed: false
+            )
+        }
+        let out = str.withCString { takeString(interleaf_convert_draft_blocks($0)) }
+        guard let data = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreConvertDraftResult.self, from: data)
+        else {
+            return CoreConvertDraftResult(
+                source: source,
+                convertedBlocks: 0,
+                convertedArtifacts: 0,
+                remainingBlocks: 0,
+                changed: false
+            )
+        }
+        return res
+    }
+}
+
+struct CoreConvertDraftResult: Codable, Sendable, Hashable {
+    let source: String
+    let convertedBlocks: Int
+    let convertedArtifacts: Int
+    let remainingBlocks: Int
+    let changed: Bool
 }
 
 struct CoreProposalValidation: Codable, Sendable, Hashable {

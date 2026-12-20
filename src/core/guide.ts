@@ -867,7 +867,7 @@ export interface GuideFix {
   readonly startLine: number;
   readonly endLine: number;
   readonly replacement: readonly string[];
-  readonly kind?: "replace-lines" | "prepend" | "format";
+  readonly kind?: "replace-lines" | "prepend" | "format" | "convert";
 }
 
 export interface GuidedDiagnostic {
@@ -2141,6 +2141,24 @@ export function guideDocumentDiagnostics(
 
       case "E017": {
         const fixes: GuideFix[] = [];
+        if (/fenced draft block/i.test(d.message)) {
+          fixes.push({
+            id: `fix:E017:fence:${d.line}`,
+            label: "Close draft fence",
+            preview: "```",
+            startLine: lines.length,
+            endLine: lines.length,
+            replacement: [lines[lines.length - 1] ?? "", "```"],
+          });
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message: "Close this draft block with ``` on its own line to enable Convert.",
+            fixes,
+          });
+          break;
+        }
         if (/Unterminated quote/i.test(d.message)) {
           const bracketIdx = rawLine.lastIndexOf("[");
           if (bracketIdx !== -1) {
@@ -2386,6 +2404,26 @@ export function guideDocumentDiagnostics(
         break;
       }
 
+      case "W007": {
+        out.push({
+          line: d.line,
+          code: d.code,
+          tone: "style",
+          message: "Draft block ready — convert to proposed @REF entries offline (review in Triage).",
+          fixes: [
+            {
+              id: `fix:W007:convert:${d.line}`,
+              label: "Convert draft",
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [],
+              kind: "convert",
+            },
+          ],
+        });
+        break;
+      }
+
       case "W001": {
         out.push({
           line: d.line,
@@ -2495,6 +2533,9 @@ export function applyGuideFix(
   if (fix.kind === "format") {
     return formatFn ? formatFn(source) : source;
   }
+  if (fix.kind === "convert") {
+    return source;
+  }
   if (fix.kind === "prepend" || fix.startLine === 0) {
     return `${fix.replacement.join("\n")}\n${source}`;
   }
@@ -2529,7 +2570,7 @@ export function applyAllGuideFixes(
   if (actionable.length === 0) return source;
 
   const lineFixes = actionable
-    .filter((f) => f.kind !== "prepend" && f.kind !== "format" && f.startLine > 0)
+    .filter((f) => f.kind !== "prepend" && f.kind !== "format" && f.kind !== "convert" && f.startLine > 0)
     .sort((a, b) => b.startLine - a.startLine);
 
   let next = source;

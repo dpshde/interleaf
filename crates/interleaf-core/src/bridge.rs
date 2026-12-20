@@ -7,6 +7,7 @@ use crate::atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
 use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
+use crate::convert::convert_draft_blocks;
 use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
 };
@@ -24,7 +25,8 @@ use crate::refs::{
     parsed_ref_to_json, ref_in_scope,
 };
 use crate::search::{
-    parse_search_pack_json, search_error_json, ScriptureSearchEngine, SearchPack, SearchScratch,
+    parse_search_pack_json, search_error_json, ScriptureSearchEngine, ScriptureSearchResponse,
+    SearchPack, SearchScratch,
 };
 use crate::workspace::{
     combine_documents_to_source, has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync,
@@ -90,6 +92,31 @@ impl SearchEngineCache {
         }
     }
 
+    /// Runs a deterministic Scripture search returning the typed response (reusing compiled index).
+    pub fn search_response(
+        &mut self,
+        corpus: &CorpusIndex,
+        query: &str,
+        active_tr: &str,
+        limit: usize,
+        ignore_book_hint: bool,
+    ) -> ScriptureSearchResponse {
+        if self.state.is_none() {
+            let engine = ScriptureSearchEngine::build(&corpus.verses, self.pack.as_ref());
+            let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
+            self.state = Some(CachedSearchState { engine, scratch });
+        }
+        let st = self.state.as_mut().unwrap();
+        st.engine.search(
+            &corpus.verses,
+            query,
+            active_tr,
+            limit,
+            ignore_book_hint,
+            &mut st.scratch,
+        )
+    }
+
     /// Executes a deterministic Scripture search JSON request against `corpus`.
     pub fn search_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
         let Ok(val) = parse_json(raw) else {
@@ -113,22 +140,23 @@ impl SearchEngineCache {
         let Some(corpus) = corpus else {
             return search_error_json("Corpus not loaded");
         };
-        if self.state.is_none() {
-            let engine = ScriptureSearchEngine::build(&corpus.verses, self.pack.as_ref());
-            let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
-            self.state = Some(CachedSearchState { engine, scratch });
-        }
-        let st = self.state.as_mut().unwrap();
-        st.engine
-            .search(
-                &corpus.verses,
-                query,
-                active_tr,
-                limit,
-                ignore_book_hint,
-                &mut st.scratch,
-            )
+        self.search_response(corpus, query, active_tr, limit, ignore_book_hint)
             .to_json()
+    }
+
+    /// Converts closed column-0 fenced draft blocks (```` ``` ... ``` ````) into proposed `@REF`
+    /// statements using explicit reference parsing and offline `v6-Det` Scripture grounding.
+    pub fn convert_draft_blocks_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
+        let Ok(val) = parse_json(raw) else {
+            return r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#.to_string();
+        };
+        let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        let active_tr = val
+            .get("activeTranslation")
+            .and_then(JsonVal::as_str)
+            .unwrap_or("BSB");
+        let today = val.get("today").and_then(JsonVal::as_str).unwrap_or("");
+        convert_draft_blocks(source, corpus, Some(self), active_tr, today).to_json()
     }
 }
 

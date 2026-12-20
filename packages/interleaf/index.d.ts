@@ -277,6 +277,19 @@ export interface ScriptureSearchResponse {
   readonly results: readonly ScriptureSearchHit[];
 }
 
+export interface ConvertDraftOptions {
+  readonly activeTranslation?: string;
+  readonly today?: string;
+}
+
+export interface ConvertDraftResult {
+  readonly source: string;
+  readonly convertedBlocks: number;
+  readonly convertedArtifacts: number;
+  readonly remainingBlocks: number;
+  readonly changed: boolean;
+}
+
 export type {
   HighlightParsedRefLike,
   LeafHighlightToken,
@@ -678,6 +691,7 @@ export interface InterleafEngine {
   loadCorpus(tsvOrVerses: string | readonly CorpusVerseInput[]): number;
   loadSearchPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): SearchPackLoadResult;
   searchScripture(query: string, options?: ScriptureSearchOptions): ScriptureSearchResponse;
+  convertDraftBlocks(source: string, options?: ConvertDraftOptions): ConvertDraftResult;
   normalizeTag(raw: string): string | null;
   tokenizeLine(line: string): readonly LeafHighlightToken[];
   tokenizeNoteBodyLine(line: string): readonly LeafHighlightToken[];

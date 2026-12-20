@@ -1,6 +1,7 @@
 import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
+  ConvertDraftsWithWasm,
   FetchColdBackupHistory,
   FlashRawFormatNotice,
   FormatWithWasm,
@@ -287,6 +288,8 @@ type ScriptCoreMsgTag =
   | "SetRawUrlHover"
   | "FormatSource"
   | "FormattedSource"
+  | "ConvertDraftBlocks"
+  | "ConvertedDraftBlocks"
   | "ClearRawFormatNotice"
   | "ApplyOrder"
   | "OrderedSource";
@@ -416,6 +419,82 @@ function applyFormattedSource(
   return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }), clearNoticeCmd, ...extraCmds);
 }
 
+function applyConvertedDraftBlocks(
+  $: AppUpdate,
+  res: {
+    readonly source: string;
+    readonly convertedBlocks: number;
+    readonly convertedArtifacts: number;
+    readonly remainingBlocks: number;
+    readonly changed: boolean;
+  },
+) {
+  const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
+    Command.map(() => Msg.ClearRawFormatNotice()),
+  );
+  if (!res.changed || res.source === $.model.source) {
+    return $.evolve({
+      rawFormatNotice: "Could not match passage — add a hint like ```Rom 8",
+    }).run(clearNoticeCmd);
+  }
+  const notice =
+    res.convertedArtifacts > 0
+      ? res.remainingBlocks > 0
+        ? `Proposed ${res.convertedArtifacts} ${res.convertedArtifacts === 1 ? "entry" : "entries"} (${res.remainingBlocks} unmatched kept in draft)`
+        : `Proposed ${res.convertedArtifacts} ${res.convertedArtifacts === 1 ? "entry" : "entries"} — verify in Triage`
+      : "Removed empty draft block";
+  const liveScrollEl =
+    typeof document !== "undefined"
+      ? document.querySelector<HTMLElement>(".raw-editor-host .code-scroll")
+      : null;
+  const liveTa =
+    typeof document !== "undefined"
+      ? document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer")
+      : null;
+  const savedScrollTop = liveScrollEl ? liveScrollEl.scrollTop : null;
+  const wasTextareaFocused = Boolean(liveTa && document.activeElement === liveTa);
+  const prevCursor =
+    wasTextareaFocused && liveTa?.selectionStart !== null && liveTa?.selectionStart !== undefined
+      ? liveTa.selectionStart
+      : $.model.editorCursor;
+  const prevActive = getActiveEditorText($.model);
+  const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+  const activeText =
+    $.model.scriptScope === "all"
+      ? res.source
+      : extractScopedScript(res.source, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+  const nextCur = mapCursorAcrossFormat(prevActive, prevCursor, activeText);
+  recordRawHistory(
+    $.model,
+    prevActive,
+    [{ anchor: prevCursor, head: prevCursor }],
+    res.source,
+    activeText,
+    [{ anchor: nextCur, head: nextCur }],
+    "discrete",
+  );
+  const patch = {
+    source: res.source,
+    presetId: "saved",
+    chapterEditorDraft: null,
+    editorCursor: nextCur,
+    editorCursors: [],
+    openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+    rawFormatNotice: notice,
+  };
+  const extraCmds: AppCmd[] =
+    savedScrollTop !== null
+      ? [
+          PreserveRawPosition.make({
+            scrollTop: savedScrollTop,
+            cursor: nextCur,
+            restoreSelection: wasTextareaFocused,
+          }),
+        ]
+      : [];
+  return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }), clearNoticeCmd, ...extraCmds);
+}
+
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
   const prevActive = getActiveEditorText($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
@@ -488,6 +567,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
           Command.map((source) => Msg.FormattedSource({ source })),
         ),
+      );
+    }
+    if (fix.kind === "convert") {
+      return $.run(
+        ConvertDraftsWithWasm.make({
+          source: $.model.source,
+          activeTranslation: $.model.translation,
+          today: todayIso,
+        }).pipe(Command.map((res) => Msg.ConvertedDraftBlocks(res))),
       );
     }
     const fixedSource = tools.applyGuideFix($.model.source, fix, undefined, todayIso);
@@ -1051,6 +1139,21 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
   },
   FormattedSource: ($, { source: nextSource }) => applyFormattedSource($, nextSource),
+  ConvertDraftBlocks: ($) => {
+    if (!isPrimarySoloRaw($.model)) {
+      return $.evolve({
+        rawFormatNotice: "Read-only view — switch to My notes solo to convert drafts",
+      }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
+    }
+    return $.run(
+      ConvertDraftsWithWasm.make({
+        source: $.model.source,
+        activeTranslation: $.model.translation,
+        today: todayIsoDate(),
+      }).pipe(Command.map((res) => Msg.ConvertedDraftBlocks(res))),
+    );
+  },
+  ConvertedDraftBlocks: ($, res) => applyConvertedDraftBlocks($, res),
   ClearRawFormatNotice: ($) => $.evolve({ rawFormatNotice: null }),
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
@@ -1097,6 +1200,7 @@ export interface ScriptDrawerState {
   readonly suggestionCount: number;
   readonly editorIntelliSense: CompletionResult;
   readonly needsCanonicalFormat: boolean;
+  readonly hasConvertDrafts: boolean;
 }
 
 export function computeScriptDrawerState(
@@ -1121,6 +1225,7 @@ export function computeScriptDrawerState(
       suggestionCount: 0,
       editorIntelliSense: { context: "none", label: "", items: [] },
       needsCanonicalFormat: false,
+      hasConvertDrafts: false,
     };
   }
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
@@ -1167,6 +1272,9 @@ export function computeScriptDrawerState(
   const needsCanonicalFormat = isScriptSourceOpen
     ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0 || hasEmptyRefBlock(model.source))
     : false;
+  const hasConvertDrafts = isScriptSourceOpen
+    ? primaryDoc.diagnostics.some((d) => d.code === "W007")
+    : false;
   return {
     isScriptSourceOpen,
     isReadOnly: false,
@@ -1178,10 +1286,16 @@ export function computeScriptDrawerState(
     suggestionCount,
     editorIntelliSense,
     needsCanonicalFormat,
+    hasConvertDrafts,
   };
 }
 
-export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFormat: boolean) {
+export function renderRawTopPill(
+  h: Html.H<Msg>,
+  model: Model,
+  needsCanonicalFormat: boolean,
+  hasConvertDrafts = false,
+) {
   if (model.viewMode !== "raw") return null;
   const orderOpen = model.openPanel === "order";
   const chapterLabel = humanRefLabel(model.currentChapter);
@@ -1194,13 +1308,16 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
 
   const isReadOnly = !isPrimarySoloRaw(model);
-  const canFormat = !isReadOnly && needsCanonicalFormat;
+  const canConvert = !isReadOnly && hasConvertDrafts;
+  const canFormat = !isReadOnly && !canConvert && needsCanonicalFormat;
   const fmtShortcut = formatShortcutCombo("alt+shift+f");
   const fmtTitle = isReadOnly
     ? "Read-only view — switch to My notes solo to format study.leaf"
-    : canFormat
-      ? `Format .leaf indentation & order (${fmtShortcut})`
-      : `Already formatted (${fmtShortcut})`;
+    : canConvert
+      ? "Convert fenced draft blocks into proposed @REF entries"
+      : canFormat
+        ? `Format .leaf indentation & order (${fmtShortcut})`
+        : `Already formatted (${fmtShortcut})`;
 
   return h.div
     .class("raw-pill-dock", orderOpen && "has-popover")
@@ -1273,19 +1390,19 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
         h.button
           .class(
             "raw-pill-trigger raw-fmt-btn",
-            canFormat ? "is-dirty" : "is-clean",
+            canConvert ? "is-convert" : canFormat ? "is-dirty" : "is-clean",
           )
           .attr("type", "button")
-          .attr("disabled", canFormat ? undefined : "true")
+          .attr("disabled", canConvert || canFormat ? undefined : "true")
           .attr("aria-label", fmtTitle)
           .attr("title", fmtTitle)
-          .on("click", Msg.FormatSource())
+          .on("click", canConvert ? Msg.ConvertDraftBlocks() : Msg.FormatSource())
           .children(
-            icon(h, I.format, 14),
+            icon(h, canConvert ? I.sparkles : I.format, 14),
             h.span
               .class("raw-fmt-lbl")
-              .attr("aria-hidden", canFormat ? undefined : "true")
-              .children("Format"),
+              .attr("aria-hidden", canConvert || canFormat ? undefined : "true")
+              .children(canConvert ? "Convert" : "Format"),
           ),
       ),
       orderOpen

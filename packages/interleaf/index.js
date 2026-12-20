@@ -278,6 +278,20 @@ function buildEngine(instance) {
         ? JSON.parse(out)
         : { ok: false, packLoaded: false, bareBook: false, bookHint: null, chapterHint: null, snapped: [], results: [] };
     },
+    convertDraftBlocks(source, options = {}) {
+      const src = String(source ?? "");
+      const out = call(
+        "wasm_convert_draft_blocks",
+        JSON.stringify({
+          source: src,
+          activeTranslation: options.activeTranslation ?? "BSB",
+          today: options.today ?? "",
+        }),
+      );
+      return out
+        ? JSON.parse(out)
+        : { source: src, convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
+    },
     normalizeTag(raw) {
       const out = call("wasm_normalize_tag", String(raw ?? ""));
       return out ? out : null;

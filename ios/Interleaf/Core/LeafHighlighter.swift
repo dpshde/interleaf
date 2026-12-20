@@ -9,7 +9,7 @@ enum LeafHighlighter {
     private static let queryOps: Set<String> = ["in", "and", "or", "not", "group"]
 
     private static let masterRegex = try! NSRegularExpression(
-        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)"#
+        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))|(\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)"#
     )
 
     private static func splitComment(_ line: String) -> (code: String, comment: String) {
@@ -100,7 +100,7 @@ enum LeafHighlighter {
                 } else if stmtKws.contains(lower) && (prevKeyword != "status" || lower == "verified") {
                     kind = lower == "verified" ? .blameHuman : .kw
                     prevKeyword = lower
-                } else if lower == "by" || lower == "status" {
+                } else if lower == "by" || lower == "via" || lower == "status" {
                     kind = .headerKw
                     prevKeyword = lower
                 } else if prevKeyword == "status" && (lower == "proposed" || lower == "draft") {
@@ -453,6 +453,56 @@ enum LeafHighlighter {
         return 0
     }
 
+    private static func isDraftFenceCloseLine(_ line: String) -> Bool {
+        guard line.hasPrefix("```") else { return false }
+        return line.dropFirst(3).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private static func tokenizeDraftFenceOpenLine(_ line: String) -> [HighlightToken] {
+        var tokens = [HighlightToken(kind: .blameAi, text: "```")]
+        let rest = String(line.dropFirst(3))
+        guard !rest.isEmpty else { return tokens }
+        let ns = rest as NSString
+        let rx = try! NSRegularExpression(pattern: #"(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)"#)
+        var last = 0
+        for m in rx.matches(in: rest, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range
+            if r.location > last {
+                tokens.append(HighlightToken(kind: .plain, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
+            }
+            let txt = ns.substring(with: r)
+            let kind: LeafTokenKind = m.range(at: 1).location != NSNotFound ? .tag : .anchor
+            tokens.append(HighlightToken(kind: kind, text: txt))
+            last = r.location + r.length
+        }
+        if last < ns.length {
+            tokens.append(HighlightToken(kind: .plain, text: ns.substring(from: last)))
+        }
+        return tokens
+    }
+
+    private static func isInsideDraftFence(before offset: Int, in ns: NSString) -> Bool {
+        guard offset > 0 else { return false }
+        var inDraft = false
+        var pos = 0
+        while pos < offset {
+            var le = 0
+            var ce = 0
+            ns.getLineStart(nil, end: &le, contentsEnd: &ce, for: NSRange(location: pos, length: 0))
+            let lineStr = ns.substring(with: NSRange(location: pos, length: ce - pos))
+            if inDraft {
+                if isDraftFenceCloseLine(lineStr) {
+                    inDraft = false
+                }
+            } else if lineStr.hasPrefix("```") {
+                inDraft = true
+            }
+            if le <= pos { break }
+            pos = le
+        }
+        return inDraft
+    }
+
     private static func noteBodyState(before offset: Int, in ns: NSString) -> (inNote: Bool, noteIndent: Int) {
         guard offset > 0 else { return (false, 0) }
         // Walk back to the nearest column-0 block boundary so incremental edits stay O(block lines)
@@ -728,6 +778,7 @@ enum LeafHighlighter {
         textStorage.setAttributes(baseAttrs, range: clamped)
 
         var (inNote, noteIndent) = noteBodyState(before: clamped.location, in: ns)
+        var inDraftFence = isInsideDraftFence(before: clamped.location, in: ns)
         var lineStart = clamped.location
         let rangeEnd = clamped.location + clamped.length
         while lineStart < rangeEnd {
@@ -737,6 +788,29 @@ enum LeafHighlighter {
             let lineLen = contentsEnd - lineStart
             if lineLen > 0 {
                 let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
+                if inDraftFence {
+                    if isDraftFenceCloseLine(lineStr) {
+                        textStorage.addAttributes(
+                            [.foregroundColor: palette.uiSyntaxColor(for: .blameAi), .font: boldFont],
+                            range: NSRange(location: lineStart, length: lineLen)
+                        )
+                        inDraftFence = false
+                    } else {
+                        applyLineAttributesInPlace(
+                            lineStr,
+                            lineOffset: lineStart,
+                            isNoteBody: true,
+                            to: textStorage,
+                            palette: palette,
+                            baseFont: baseFont,
+                            boldFont: boldFont,
+                            paraStyle: paraStyle
+                        )
+                    }
+                    if lineEnd <= lineStart { break }
+                    lineStart = lineEnd
+                    continue
+                }
                 let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
                 let indent = leadingIndentCount(lineStr)
                 var treatAsNoteBody = false
@@ -750,6 +824,32 @@ enum LeafHighlighter {
                     } else {
                         inNote = false
                     }
+                }
+                if !treatAsNoteBody && lineStr.hasPrefix("```") {
+                    var offset = lineStart
+                    for tok in tokenizeDraftFenceOpenLine(lineStr) {
+                        let tokLen = (tok.text as NSString).length
+                        let tokRange = NSRange(location: offset, length: tokLen)
+                        switch tok.kind {
+                        case .blameAi, .anchor:
+                            textStorage.addAttributes(
+                                [.foregroundColor: palette.uiSyntaxColor(for: tok.kind), .font: boldFont],
+                                range: tokRange
+                            )
+                        case .tag:
+                            textStorage.addAttributes(
+                                [.foregroundColor: palette.uiSyntaxColor(for: .tag)],
+                                range: tokRange
+                            )
+                        default:
+                            break
+                        }
+                        offset += tokLen
+                    }
+                    inDraftFence = true
+                    if lineEnd <= lineStart { break }
+                    lineStart = lineEnd
+                    continue
                 }
                 if !treatAsNoteBody && (trimmed.hasPrefix("- ") || trimmed.hasPrefix("-\t")) && trimmed.dropFirst(1).trimmingCharacters(in: .whitespaces).isEmpty == false {
                     treatAsNoteBody = true

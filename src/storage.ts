@@ -3,7 +3,8 @@ import { Command, Component } from "effect/ui";
 import { extractLeafFromPng } from "./engrave/png-meta";
 import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
-import { parseDocument } from "./core/parser";
+import { parseDocument, todayIsoDate } from "./core/parser";
+import { convertDraftBlocksWasm } from "./core/wasm-bridge";
 import { fetchLibraryCatalog, fetchLibraryLeafSource } from "./core/leaf-library";
 import {
   buildGitHubConnectUrl,
@@ -63,6 +64,7 @@ import {
 import { hasSemanticLeafChanges, resolveCommitMessage } from "./core/workspace";
 import {
   demoStudyProvider,
+  ensureMainThreadSearchReady,
   loadBookBsb,
   loadBookKjv,
   loadFullBsbCorpus,
@@ -853,6 +855,23 @@ export const FormatWithWasm = Command.make(
     }),
 );
 
+export const ConvertDraftsWithWasm = Command.make(
+  "ConvertDraftsWithWasm",
+  {
+    args: {
+      source: Schema.String,
+      activeTranslation: Schema.String,
+      today: Schema.String,
+    },
+  },
+  ({ source, activeTranslation, today }) =>
+    Effect.promise(async () => {
+      await ensureWasmReady();
+      await ensureMainThreadSearchReady();
+      return convertDraftBlocksWasm(source, { activeTranslation, today });
+    }),
+);
+
 export const FlashRawFormatNotice = Command.make("FlashRawFormatNotice", {}, () =>
   Effect.promise(async () => {
     await new Promise((resolve) => setTimeout(resolve, 2200));
@@ -1054,6 +1073,49 @@ export const ImportWithWasm = Command.make(
         }
 
         if (totalArtifacts === 0 && !hasLeafStructures) {
+          // Offline v6-Det draft-conversion fallback for pasted or plain-text notes without explicit @REFs
+          const allowDraftFallback =
+            filename === "pasted-study.txt" ||
+            imported.format === "markdown" ||
+            imported.format === "obsidian" ||
+            imported.format === "leaf";
+          if (allowDraftFallback) {
+            await ensureMainThreadSearchReady();
+            const hasFence = /^```/m.test(trimmed);
+            const safeBody = trimmed
+              .split(/\r?\n/)
+              .map((ln) => (ln.startsWith("```") ? `  ${ln}` : ln))
+              .join("\n");
+            const wrapped = hasFence
+              ? (/^\s*by\s+/im.test(trimmed) ? trimmed : `by human:reader\n\n${trimmed}\n`)
+              : `by human:reader\n\n\`\`\`\n${safeBody}\n\`\`\`\n`;
+            const converted = convertDraftBlocksWasm(wrapped, {
+              activeTranslation: "BSB",
+              today: todayIsoDate(),
+            });
+            if (converted.convertedArtifacts > 0) {
+              const convWarnings = [...mergedWarnings];
+              if (converted.remainingBlocks > 0) {
+                convWarnings.unshift(
+                  "Some lines could not be grounded to a specific verse and were kept inside a draft fence.",
+                );
+              }
+              return {
+                ok: true,
+                filename,
+                format: "convert",
+                leafSource: converted.source,
+                tag: "",
+                summary: `${converted.convertedArtifacts} proposed (via offline convert)`,
+                warningCount: convWarnings.length,
+                warnings: convWarnings.slice(0, 6),
+                details: mergedDetails,
+                autoMountLayer: Boolean(autoMountLayer),
+                error: null,
+                hint: null,
+              };
+            }
+          }
           const firstWarning = mergedWarnings[0] ?? null;
           return {
             ok: false,

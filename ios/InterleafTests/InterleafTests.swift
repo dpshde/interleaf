@@ -1902,6 +1902,24 @@ by human:dylan
         XCTAssertFalse(parsedFuture.diagnostics.contains(where: { $0.severity == "error" }))
         XCTAssertTrue(parsedFuture.diagnostics.contains(where: { $0.code == "W004" }))
         XCTAssertTrue(InterleafFFI.formatDocument(futureMeta).contains("lemma G2631"))
+
+        // 4. Column-0 fenced draft blocks emit W007, survive formatDocument, fail strict proposals, and convert via FFI
+        let draftSrc = "by human:dylan\n\n```Prov 16 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n```\n"
+        let parsedDraft = InterleafFFI.parseDocument(draftSrc)
+        XCTAssertFalse(parsedDraft.diagnostics.contains(where: { $0.severity == "error" }))
+        XCTAssertTrue(parsedDraft.diagnostics.contains(where: { $0.code == "W007" }))
+        XCTAssertTrue(InterleafFFI.formatDocument(draftSrc).contains("```Prov 16 #sermon"))
+        let propCheck = InterleafFFI.validateProposal("by ai:claude\n\n```\nUnconverted\n```\n")
+        XCTAssertFalse(propCheck.ok)
+        let conv = InterleafFFI.convertDraftBlocks(source: draftSrc, activeTranslation: "BSB", today: "2026-12-20")
+        XCTAssertTrue(conv.changed)
+        XCTAssertEqual(conv.convertedBlocks, 1)
+        XCTAssertGreaterThanOrEqual(conv.convertedArtifacts, 2)
+        XCTAssertTrue(conv.source.contains("@PRO.16"))
+        XCTAssertTrue(conv.source.contains("via tool:convert"))
+        XCTAssertTrue(conv.source.contains("xref -> ROM.8.28"))
+        let unclosedDraft = "by human:dylan\n\n```\nStill typing\n"
+        XCTAssertTrue(InterleafFFI.parseDocument(unclosedDraft).diagnostics.contains(where: { $0.code == "E017" && $0.severity == "error" }))
     }
 
     func testRawEditorCaretRefResolution() {

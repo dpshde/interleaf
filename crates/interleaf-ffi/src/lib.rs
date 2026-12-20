@@ -321,6 +321,27 @@ pub extern "C" fn interleaf_validate_proposal(source: *const c_char) -> *mut c_c
     string_to_cptr(validate_proposal_json(cstr_to_str(source)))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_convert_draft_blocks(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let corpus_guard = match corpus_lock().read() {
+        Ok(g) => g,
+        Err(_) => {
+            return string_to_cptr(
+                r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#
+                    .to_string(),
+            )
+        }
+    };
+    let Ok(mut search) = search_lock().lock() else {
+        return string_to_cptr(
+            r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#
+                .to_string(),
+        );
+    };
+    string_to_cptr(search.convert_draft_blocks_json(corpus_guard.as_ref(), raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +385,15 @@ mod tests {
         let phrase_out = unsafe { CStr::from_ptr(phrase_ptr) }.to_str().unwrap().to_string();
         interleaf_free_string(phrase_ptr);
         assert_eq!(phrase_out, r#"[{"start":24,"end":26}]"#);
+
+        let conv_req = CString::new(
+            r#"{"source":"by human:dylan\n\n```\nRom 8:28 - All things work together for good.\n```\n","today":"2026-12-20"}"#,
+        )
+        .unwrap();
+        let conv_ptr = interleaf_convert_draft_blocks(conv_req.as_ptr());
+        let conv_out = unsafe { CStr::from_ptr(conv_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(conv_ptr);
+        assert!(conv_out.contains("@ROM.8.28"));
+        assert!(conv_out.contains("via tool:convert"));
     }
 }

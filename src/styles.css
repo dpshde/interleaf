@@ -941,6 +941,24 @@ body.is-dock-dragging * {
   color: var(--accent-ink);
 }
 
+.raw-fmt-btn.is-convert {
+  padding: 0 10px 0 9px;
+  color: var(--ai);
+  background: var(--ai-soft);
+  opacity: 1;
+}
+
+.raw-fmt-btn.is-convert .raw-fmt-lbl {
+  max-width: 64px;
+  margin-left: 5px;
+  opacity: 1;
+}
+
+.raw-fmt-btn.is-convert:hover {
+  background: color-mix(in srgb, var(--ai) 21%, transparent);
+  color: var(--ai);
+}
+
 .raw-format-notice {
   position: absolute;
   top: calc(100% + 6px);
@@ -7831,11 +7849,13 @@ body.is-dock-dragging * {
     gap: 0;
   }
 
-  .raw-fmt-btn.is-dirty {
+  .raw-fmt-btn.is-dirty,
+  .raw-fmt-btn.is-convert {
     padding: 0 10px 0 9px;
   }
 
-  .raw-fmt-btn.is-dirty .raw-fmt-lbl {
+  .raw-fmt-btn.is-dirty .raw-fmt-lbl,
+  .raw-fmt-btn.is-convert .raw-fmt-lbl {
     margin-left: 4px;
   }
 

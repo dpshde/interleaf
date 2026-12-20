@@ -336,3 +336,13 @@ pub extern "C" fn wasm_find_phrase_spans(ptr: *const u8, len: usize) -> *mut u8 
 pub extern "C" fn wasm_validate_proposal(ptr: *const u8, len: usize) -> *mut u8 {
     write_output(&validate_proposal_json(read_input(ptr, len)))
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_convert_draft_blocks(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let out = CORPUS.with(|c| {
+        let corpus_ref = c.borrow();
+        SEARCH.with(|s| s.borrow_mut().convert_draft_blocks_json(corpus_ref.as_ref(), raw))
+    });
+    write_output(&out)
+}

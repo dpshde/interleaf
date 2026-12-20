@@ -143,8 +143,9 @@ struct RawWorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                // Quiet borderless utility actions (Find, self-describing Format, and Docs)
-                let showFormatDirty = !isReadOnly && needsFormat
+                // Quiet borderless utility actions (Find, self-describing Format / Convert, and Docs)
+                let hasConvertDrafts = !isReadOnly && diags.contains(where: { $0.code == "W007" })
+                let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
                 HStack(spacing: 2) {
                     Button {
                         InterleafHaptics.tap()
@@ -194,7 +195,12 @@ struct RawWorkspaceView: View {
                     .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
-                    formatToolbarButton(isReadOnly: isReadOnly, showFormatDirty: showFormatDirty, palette: p)
+                    formatToolbarButton(
+                        isReadOnly: isReadOnly,
+                        showFormatDirty: showFormatDirty,
+                        hasConvertDrafts: hasConvertDrafts,
+                        palette: p
+                    )
 
                     Button {
                         InterleafHaptics.tap()
@@ -539,6 +545,10 @@ struct RawWorkspaceView: View {
             syncChapterDraft(force: true)
             if store.isPrimarySolo {
                 jumpForOrderMode(store.orderMode)
+                if store.primaryDoc.diagnostics.contains(where: { $0.code == "W007" }) {
+                    store.corpus.loadFullCorpusIfNeeded()
+                    store.corpus.loadSearchPackIfNeeded()
+                }
             }
             scheduleFormatCheck(immediate: true)
             InterleafCommandHub.shared.onRawOpenFind = { withReplace in
@@ -589,40 +599,69 @@ struct RawWorkspaceView: View {
             if store.isPrimarySolo && newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
                 syncChapterDraft(force: true)
             }
+            if store.isPrimarySolo && store.primaryDoc.diagnostics.contains(where: { $0.code == "W007" }) {
+                store.corpus.loadFullCorpusIfNeeded()
+                store.corpus.loadSearchPackIfNeeded()
+            }
             scheduleFormatCheck(immediate: false)
         }
     }
 
     @ViewBuilder
-    private func formatToolbarButton(isReadOnly: Bool, showFormatDirty: Bool, palette p: ThemePalette) -> some View {
-        let iconSize: CGFloat = showFormatDirty ? 13.5 : 14
-        let borderStroke = showFormatDirty
-            ? p.accent.opacity(p.isDark ? 0.34 : 0.26)
-            : Color.clear
+    private func formatToolbarButton(
+        isReadOnly: Bool,
+        showFormatDirty: Bool,
+        hasConvertDrafts: Bool,
+        palette p: ThemePalette
+    ) -> some View {
+        let isActive = hasConvertDrafts || showFormatDirty
+        let iconSize: CGFloat = isActive ? 13.5 : 14
+        let borderStroke = hasConvertDrafts
+            ? p.ai.opacity(p.isDark ? 0.36 : 0.28)
+            : showFormatDirty
+                ? p.accent.opacity(p.isDark ? 0.34 : 0.26)
+                : Color.clear
+        let fgColor = hasConvertDrafts ? p.ai : showFormatDirty ? p.accentInk : p.inkSoft
+        let bgColor = hasConvertDrafts ? p.aiSoft : showFormatDirty ? p.selTint : Color.clear
         let a11yLabel = isReadOnly
             ? "Read-only view — switch to My notes solo to format"
-            : showFormatDirty
-                ? "Format .leaf indentation and order"
-                : "Already formatted"
+            : hasConvertDrafts
+                ? "Convert fenced draft blocks into proposed @REF entries"
+                : showFormatDirty
+                    ? "Format .leaf indentation and order"
+                    : "Already formatted"
 
         Button {
-            applyFormatPreservingPosition()
+            if hasConvertDrafts {
+                applyConvertPreservingPosition()
+            } else {
+                applyFormatPreservingPosition()
+            }
         } label: {
-            HStack(spacing: showFormatDirty ? 5 : 0) {
-                LeafFormatIcon(size: iconSize)
-                if showFormatDirty {
-                    Text("Format")
+            HStack(spacing: isActive ? 5 : 0) {
+                if hasConvertDrafts {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Convert")
                         .font(InterleafFonts.ui(12.5, weight: .semibold))
                         .lineLimit(1)
                         .transition(.opacity)
+                } else {
+                    LeafFormatIcon(size: iconSize)
+                    if showFormatDirty {
+                        Text("Format")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .lineLimit(1)
+                            .transition(.opacity)
+                    }
                 }
             }
-            .foregroundStyle(showFormatDirty ? p.accentInk : p.inkSoft)
-            .opacity(showFormatDirty ? 1.0 : 0.38)
-            .padding(.horizontal, showFormatDirty ? 8 : 0)
+            .foregroundStyle(fgColor)
+            .opacity(isActive ? 1.0 : 0.38)
+            .padding(.horizontal, isActive ? 8 : 0)
             .frame(minWidth: 32, minHeight: 32, maxHeight: 32)
             .background(
-                showFormatDirty ? p.selTint : Color.clear,
+                bgColor,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .overlay(
@@ -633,11 +672,22 @@ struct RawWorkspaceView: View {
         }
         .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
         .hoverEffect(.highlight)
-        .help("Format .leaf document (⌥⇧F)")
-        .disabled(!showFormatDirty)
+        .help(hasConvertDrafts ? "Convert draft blocks into proposed @REF entries" : "Format .leaf document (⌥⇧F)")
+        .disabled(!isActive)
         .fixedSize(horizontal: true, vertical: false)
+        .animation(reduceMotion ? nil : InterleafMotion.snap, value: hasConvertDrafts)
         .animation(reduceMotion ? nil : InterleafMotion.snap, value: showFormatDirty)
         .accessibilityLabel(a11yLabel)
+    }
+
+    private func applyConvertPreservingPosition() {
+        let prevText = currentActiveText()
+        if store.convertDraftBlocks() {
+            syncChapterDraft(force: true)
+            let nextText = currentActiveText()
+            cursorUTF16 = Self.mapCursorAcrossFormat(from: prevText, cursorUTF16: cursorUTF16, to: nextText)
+        }
+        scheduleFormatCheck(immediate: true)
     }
 
     private func applyFormatPreservingPosition() {
@@ -1135,15 +1185,20 @@ struct RawWorkspaceView: View {
             Spacer(minLength: 4)
 
             if let fix = d.fixLabel {
+                let isConvertFix = d.code == "W007"
                 Button {
-                    store.applyDiagnosticFix(d)
-                    syncChapterDraft(force: true)
+                    if isConvertFix {
+                        applyConvertPreservingPosition()
+                    } else {
+                        store.applyDiagnosticFix(d)
+                        syncChapterDraft(force: true)
+                    }
                 } label: {
-                    Image(systemName: "wand.and.stars")
+                    Image(systemName: isConvertFix ? "sparkles" : "wand.and.stars")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
+                        .foregroundStyle(isConvertFix ? p.ai : p.accentInk)
                         .frame(width: 32, height: 32)
-                        .background(p.accentSoft, in: Circle())
+                        .background(isConvertFix ? p.aiSoft : p.accentSoft, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(fix)

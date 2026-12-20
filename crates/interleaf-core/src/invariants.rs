@@ -491,6 +491,11 @@ fn gen_structured_leaf_doc(rng: &mut Rng) -> String {
                     rng.pick(&tags)
                 ));
             }
+            2 => {
+                // Closed fenced draft block (W007 staging fence, preserved verbatim by fmt)
+                let p1 = rng.pick(&prose);
+                out.push_str(&format!("```Rom 8 {}\n{}\n\n  indented draft line\n```\n\n", rng.pick(&tags), p1));
+            }
             _ => {
                 // @REF block
                 let anchor = gen_valid_ref(rng);
@@ -598,7 +603,7 @@ fn law_fuzz_leaf_formatter_idempotence_and_json_roundtrip() {
 
 fn gen_adversarial_utf8(rng: &mut Rng) -> String {
     const TOKENS: &[&str] = &[
-        "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",",
+        "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",", "```",
         "|", "&", "~", "=", ">", "<", " ", "\t", "\n", "\r\n", "\0", "\x07", "\x1f",
         "é", "İ", "\u{0307}", "\u{00A0}", "—", "–", "“", "”", "→", "↔", "חֶסֶד", "ἀγάπη", "ς", "📖", "🙏🏽",
         "by", "mark", "xref", "note:", "note", "read", "chain", "rule", "where",
@@ -691,6 +696,8 @@ fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
         let _ = find_phrase_spans_utf8(&s, &q_probe, true);
         let _ = find_phrase_spans_utf16(&s, &q_probe, true);
         let _ = validate_proposal_fragment(&s);
+        let conv = crate::convert::convert_draft_blocks(&s, None, None, "BSB", "2026-12-20");
+        assert!(parse_json(&conv.to_json()).is_ok(), "invalid convert JSON on case {case_id}");
     }
 
     // Pinned Layer-4 counterexamples discovered by RED TEAMER & Law-Fuzz:
@@ -714,6 +721,7 @@ fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
     // 2. Non-space arrow after `xref` and arrow inside quoted `mark` text preserve formatter idempotence.
     for tricky in [
         "xref↔note1CO>note:by,-)question|\"((a+)+)1CO",
+        "“\"”",
         "by human:dylan\n\n@ROM.8.1\n  mark gold \"from death->life\" #grace [date 2026-12-19]\n",
     ] {
         let a = format_document(tricky);

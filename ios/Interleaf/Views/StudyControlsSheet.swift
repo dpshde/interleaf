@@ -1178,7 +1178,7 @@ struct StudyControlsSheet: View {
     @ViewBuilder
     private func pasteImportBar(palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Paste study text (YouVersion, Logos, Markdown, CSV, JSON, .leaf)")
+            Text("Paste study text or rough notes (YouVersion, Logos, Markdown, CSV, .leaf)")
                 .font(InterleafFonts.ui(12.5, weight: .semibold))
                 .foregroundStyle(p.ink)
 

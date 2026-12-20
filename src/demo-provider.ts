@@ -502,10 +502,50 @@ export function loadKjvTranslation(): Promise<boolean> {
 
 let searchPackLoaded = false;
 let searchPackPromise: Promise<boolean> | null = null;
+let mainThreadSearchReadyPromise: Promise<boolean> | null = null;
 const SEARCH_PACK_HASH =
   typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_SEARCH_PACK_HASH === "string"
     ? import.meta.env.VITE_SEARCH_PACK_HASH
     : CORPUS_VERSION;
+
+/**
+ * Ensures the main-thread WASM engine has both the full 31k-verse corpus AND
+ * `SearchPackV3` loaded for on-demand offline draft conversion / paste grounding.
+ */
+export function ensureMainThreadSearchReady(): Promise<boolean> {
+  if (!isBrowserRuntime) return Promise.resolve(false);
+  if (isWasmSearchPackLoaded()) {
+    ensureWasmCorpusSynced(versesList);
+    return Promise.resolve(true);
+  }
+  if (mainThreadSearchReadyPromise) return mainThreadSearchReadyPromise;
+  const packUrl = `/pack/search-pack.json?v=${SEARCH_PACK_HASH}`;
+  mainThreadSearchReadyPromise = (async () => {
+    try {
+      const [resp] = await Promise.all([
+        fetch(packUrl),
+        initInterleafWasm(),
+        loadFullCorpusPack(),
+      ]);
+      ensureWasmCorpusSynced(versesList);
+      if (!resp.ok) {
+        mainThreadSearchReadyPromise = null;
+        return false;
+      }
+      const rawBytes = new Uint8Array(await resp.arrayBuffer());
+      const res = loadWasmSearchPackBytes(rawBytes);
+      if (!res.ok) {
+        mainThreadSearchReadyPromise = null;
+        return false;
+      }
+      return true;
+    } catch {
+      mainThreadSearchReadyPromise = null;
+      return false;
+    }
+  })();
+  return mainThreadSearchReadyPromise;
+}
 
 /**
  * Lazy-loads the 0-ML `v6-Det` single-pack search index (`/pack/search-pack.json`,

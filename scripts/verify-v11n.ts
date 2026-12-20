@@ -446,6 +446,25 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       goMcpSrc.includes("leaf.ValidateProposal("),
     "cli/internal/mcp/server.go must delegate proposal validation to Rust core leaf.ValidateProposal",
   );
+
+  // Single-source offline draft-fence conversion symmetry across WASM, FFI, npm, Web, iOS, and Go CLI
+  const wasmLibRs = readRepoFile("crates/interleaf-wasm/src/lib.rs");
+  const ffiLibRs = readRepoFile("crates/interleaf-ffi/src/lib.rs");
+  const ffiHeader = readRepoFile("crates/interleaf-ffi/include/interleaf_ffi.h");
+  const pkgIndexJs = readRepoFile("packages/interleaf/index.js");
+  const webWasmBridge = readRepoFile("src/core/wasm-bridge.ts");
+  const swiftFfi = readRepoFile("ios/Interleaf/Core/InterleafFFI.swift");
+  assert(
+    wasmLibRs.includes("wasm_convert_draft_blocks") &&
+      ffiLibRs.includes("interleaf_convert_draft_blocks") &&
+      ffiHeader.includes("interleaf_convert_draft_blocks") &&
+      pkgIndexJs.includes("wasm_convert_draft_blocks") &&
+      pkgDts.includes("convertDraftBlocks(") &&
+      webWasmBridge.includes("wasm_convert_draft_blocks") &&
+      swiftFfi.includes("interleaf_convert_draft_blocks") &&
+      cliDocGo.includes("wasm_convert_draft_blocks"),
+    "convert_draft_blocks must be exported symmetrically across WASM, C-FFI, npm, Web, iOS, and Go CLI",
+  );
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.
@@ -525,6 +544,39 @@ const propBadChain = JSON.parse(
 assert(
   propBadChain.ok === false && propBadChain.kind === "forbidden_actor",
   `wasm_validate_proposal must block forged human chains (got ${JSON.stringify(propBadChain)})`,
+);
+
+// Single-source fenced draft blocks (W007 + strict proposal rejection + offline convert_draft_blocks)
+const draftSrc = "by human:dylan\n\n```Prov 16 #sermon\nPlans are good, God establishes our steps.\ncf. Rom 8:28\n```\n";
+const draftParsed = JSON.parse(callWasm("wasm_parse_document", draftSrc)) as {
+  diagnostics: Array<{ code: string; severity: string }>;
+};
+assert(
+  draftParsed.diagnostics.some((d) => d.code === "W007" && d.severity === "warning") &&
+    !draftParsed.diagnostics.some((d) => d.severity === "error"),
+  `closed draft fence must emit W007 warning with zero errors (got ${JSON.stringify(draftParsed.diagnostics)})`,
+);
+const propDraftReject = JSON.parse(
+  callWasm("wasm_validate_proposal", "by ai:claude\n\n```\nUnconverted draft\n```\n"),
+) as { ok: boolean; kind: string };
+assert(
+  propDraftReject.ok === false && propDraftReject.kind === "strict_meta",
+  `wasm_validate_proposal must reject unconverted W007 draft fences (got ${JSON.stringify(propDraftReject)})`,
+);
+const convertedDraft = JSON.parse(
+  callWasm(
+    "wasm_convert_draft_blocks",
+    JSON.stringify({ source: draftSrc, activeTranslation: "BSB", today: "2026-12-20" }),
+  ),
+) as { source: string; convertedBlocks: number; convertedArtifacts: number; changed: boolean };
+assert(
+  convertedDraft.changed &&
+    convertedDraft.convertedBlocks === 1 &&
+    convertedDraft.convertedArtifacts >= 2 &&
+    convertedDraft.source.includes("@PRO.16") &&
+    convertedDraft.source.includes("via tool:convert") &&
+    convertedDraft.source.includes("xref -> ROM.8.28"),
+  `wasm_convert_draft_blocks failed to convert hinted draft block (got ${JSON.stringify(convertedDraft)})`,
 );
 
 console.log(

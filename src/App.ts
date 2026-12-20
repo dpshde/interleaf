@@ -811,7 +811,7 @@ export const App = AppDef.make({
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts"
-        ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat)
+        ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat, scriptState.hasConvertDrafts)
         : null,
 
       // =====================================================================
