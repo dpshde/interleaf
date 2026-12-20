@@ -11,7 +11,7 @@ Interleaf is an open-source, plain-text Bible study language (`.leaf`), a zero-d
 
 It takes its name from historic **interleaved Bibles**—printed Scripture bound with blank study pages between every printed leaf. With Interleaf, an entire 50-year Bible study—highlights, margin notes, outlines, cross-reference chains, completed reading logs, and Strong's rules—lives in one readable, git-friendly UTF-8 text file (~2–3 MB).
 
-Read the [Quickstart](/docs/quickstart) to write and validate your first `.leaf` file.
+Read the [Quickstart](/docs/quickstart) to write and validate your first `.leaf` file, or try `.leaf` live in two minutes with [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes).
 
 ## What Interleaf Does
 

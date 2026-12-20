@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { loadInterleaf } from "../packages/interleaf/index.js";
 
 const CF_ASSETS = path.join(process.cwd(), ".cloudflare/output/v1/workers/default/assets");
 const DIST = fs.existsSync(CF_ASSETS) ? CF_ASSETS : path.join(process.cwd(), "dist");
@@ -115,6 +116,20 @@ assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css"'), "
 assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.html missing markdown alternate link");
 readDist("docs/docs.css");
 readDist("docs/docs.js");
+readDist("docs/docs-embed.js");
+{
+  const il = await loadInterleaf();
+  const tourDocMd = fs.readFileSync(path.join(process.cwd(), "docs/learn-in-y-minutes.md"), "utf8");
+  const liveMatch = /```interleaf\s+live\r?\n([\s\S]*?)\r?\n```/.exec(tourDocMd);
+  assert(liveMatch !== null, "docs/learn-in-y-minutes.md missing ```interleaf live block");
+  const liveSrc = `${liveMatch[1]}\n`;
+  const parsed = il.parse(liveSrc);
+  assert(
+    parsed.diagnostics.length === 0,
+    `docs/learn-in-y-minutes.md live snippet must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
+  );
+  assert(il.format(liveSrc) === liveSrc, "docs/learn-in-y-minutes.md live snippet must be canonically formatted");
+}
 const docsPages = JSON.parse(readDist("docs/pages.json"));
 assert(
   Array.isArray(docsPages.order) && docsPages.order.length >= 16 && Boolean(docsPages.pages?.["what-is-interleaf"]?.html),
@@ -134,6 +149,7 @@ assert(Array.isArray(docsSearch) && docsSearch.length >= 25, "docs/search.json s
 for (const slug of [
   "what-is-interleaf",
   "quickstart",
+  "learn-in-y-minutes",
   "language/document-structure",
   "language/references",
   "language/annotations",

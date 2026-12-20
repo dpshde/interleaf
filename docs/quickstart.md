@@ -104,6 +104,7 @@ Or connect to the hosted Streamable HTTP MCP server at `https://account.route.bi
 
 ## Next Steps
 
+- Try `.leaf` live on one short page in [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes).
 - Learn the full syntax in [Document Structure](/docs/language/document-structure) and [Marks, Notes, Xrefs & Reads](/docs/language/annotations).
 - Understand how AI drafts stay isolated in [Human–AI Provenance](/docs/language/provenance).
 - Write inductive layers in [Declarative Rules](/docs/query/rules) and [Query Language](/docs/query/queries).

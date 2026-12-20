@@ -1,3 +1,4 @@
+import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { DOCS_CSS, DOCS_JS } from "./docs-assets.mjs";
@@ -64,7 +65,7 @@ function parseFrontmatter(raw) {
     let val = kv[2].trim();
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
-    } else if (/^\d+$/.test(val)) {
+    } else if (/^\d+(?:\.\d+)?$/.test(val)) {
       val = Number(val);
     }
     meta[kv[1]] = val;
@@ -95,7 +96,7 @@ function highlightInterleafLine(line) {
     return `<span class="tok-kw">${escapeHtml(blockMatch[1])}</span>${blockMatch[2]}${highlightInterleafInline(blockMatch[3])}`;
   }
   // Indented statements: mark, xref, note:, note, read, where, tag
-  const stmtMatch = /^(\s+)(mark|xref|note:|note|read|where|tag)(\b.*)$/.exec(line);
+  const stmtMatch = /^(\s+)(note:(?=\s|$)|(?:mark|xref|note|read|where|tag)\b)(.*)$/.exec(line);
   if (stmtMatch) {
     return `${stmtMatch[1]}<span class="tok-kw">${escapeHtml(stmtMatch[2])}</span>${highlightInterleafInline(stmtMatch[3])}`;
   }
@@ -104,7 +105,7 @@ function highlightInterleafLine(line) {
 
 function highlightInterleafInline(text) {
   const tokenRe =
-    /("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:ai:[a-zA-Z0-9._-]+)\b|\b(?:human|source|group|rule):[a-zA-Z0-9._-]+\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|\[\[[A-Z0-9.\s:-]+\]\]|\b(?:GEN|EXO|LEV|NUM|DEU|JOS|JDG|RUT|1SA|2SA|1KI|2KI|1CH|2CH|EZR|NEH|EST|JOB|PSA|PRO|ECC|SNG|ISA|JER|LAM|EZK|DAN|HOS|JOL|AMO|OBA|JON|MIC|NAM|HAB|ZEP|HAG|ZEC|MAL|MAT|MRK|LUK|JHN|ACT|ROM|1CO|2CO|GAL|EPH|PHP|COL|1TH|2TH|1TI|2TI|TIT|PHM|HEB|JAS|1PE|2PE|1JN|2JN|3JN|JUD|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?\b|#[a-zA-Z0-9_-]+|<->|->|\b(?:and|or|not|in|where|verified|rel|plan|tr|by|status)\b)/g;
+    /("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:ai:[a-zA-Z0-9._-]+)\b|\b(?:human|source|group|rule):[a-zA-Z0-9._-]+\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|\[\[[A-Z0-9.\s:-]+\]\]|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|JOS|JDG|RUT|1SA|2SA|1KI|2KI|1CH|2CH|EZR|NEH|EST|JOB|PSA|PRO|ECC|SNG|ISA|JER|LAM|EZK|DAN|HOS|JOL|AMO|OBA|JON|MIC|NAM|HAB|ZEP|HAG|ZEC|MAL|MAT|MRK|LUK|JHN|ACT|ROM|1CO|2CO|GAL|EPH|PHP|COL|1TH|2TH|1TI|2TI|TIT|PHM|HEB|JAS|1PE|2PE|1JN|2JN|3JN|JUD|REV|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?\b|#[a-zA-Z0-9_-]+|<->|->|\b(?:and|or|not|in|where|verified|rel|plan|tr|by|status)\b)/g;
 
   let out = "";
   let last = 0;
@@ -311,10 +312,12 @@ function parseMarkdown(body, pageSection) {
       continue;
     }
 
-    // Fenced code block
-    const fence = /^```([a-zA-Z0-9_-]*)\s*$/.exec(line);
+    // Fenced code block (supports ```interleaf live for interactive <interleaf-passage>)
+    const fence = /^```([a-zA-Z0-9_-]*)(?:\s+(.*))?$/.exec(line);
     if (fence) {
       const lang = fence[1].toLowerCase();
+      const flags = (fence[2] || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const isLive = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
       i++;
       const codeLines = [];
       while (i < lines.length && !/^```\s*$/.test(lines[i])) {
@@ -323,8 +326,14 @@ function parseMarkdown(body, pageSection) {
       }
       i++; // skip closing ```
       const rawCode = codeLines.join("\n");
-      const highlighted = highlightCode(lang, rawCode);
-      blocks.push(`<div class="code-block"><pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ""}>${highlighted}</code></pre>${COPY_BTN_HTML}</div>`);
+      if (isLive) {
+        blocks.push(
+          `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${escapeHtml(rawCode)}</pre></interleaf-passage>`,
+        );
+      } else {
+        const highlighted = highlightCode(lang, rawCode);
+        blocks.push(`<div class="code-block"><pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ""}>${highlighted}</code></pre>${COPY_BTN_HTML}</div>`);
+      }
       continue;
     }
 
@@ -464,7 +473,9 @@ function parseMarkdown(body, pageSection) {
 // Convert internal /docs/... links in Markdown mirrors to absolute .md links (matching Rex .md mirrors)
 function renderMarkdownMirror(page) {
   const canonicalUrl = `${SITE_ORIGIN}/docs/${page.slug}`;
-  const rewrittenBody = page.body.replace(/\]\((\/docs\/[a-z0-9/_-]+)(#[a-z0-9-]+)?\)/gi, (_, p, hash = "") => {
+  const rewrittenBody = page.body
+    .replace(/^```(interleaf|leaf)\s+live\b.*$/gm, "```$1")
+    .replace(/\]\((\/docs\/[a-z0-9/_-]+)(#[a-z0-9-]+)?\)/gi, (_, p, hash = "") => {
     const clean = p.replace(/\/$/, "");
     const target = clean.endsWith(".md") || clean.endsWith(".txt") || clean.endsWith(".json") ? clean : `${clean}.md`;
     return `](${SITE_ORIGIN}${target}${hash})`;
@@ -715,6 +726,24 @@ export function buildDocs() {
   // Write shared CSS & JS
   fs.writeFileSync(path.join(DOCS_OUT, "docs.css"), DOCS_CSS);
   fs.writeFileSync(path.join(DOCS_OUT, "docs.js"), DOCS_JS);
+
+  // Bundle lazy <interleaf-passage> hydrator for live docs blocks (reuses /interleaf-core.mjs + WASM)
+  const embedEntry = path.join(ROOT, "scripts", "docs-embed-entry.js");
+  if (fs.existsSync(embedEntry) && fs.existsSync(path.join(ROOT, "packages", "interleaf-embed", "core.js"))) {
+    execFileSync(
+      "bun",
+      [
+        "build",
+        embedEntry,
+        "--outfile",
+        path.join(DOCS_OUT, "docs-embed.js"),
+        "--target=browser",
+        "--format=esm",
+        "--minify",
+      ],
+      { cwd: ROOT, stdio: "inherit" },
+    );
+  }
 
   // Emit HTML + .md mirrors + collect llms-full.txt & search.json
   const llmsFullParts = [];

@@ -144,6 +144,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Documentation & Spec
 
 - [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
+- [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
@@ -257,6 +258,7 @@ leaf bench
 ## Canonical Resources
 
 * [Interleaf Documentation](/docs)
+* [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes)
 * [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt)
 * [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json)
 * [Formal Specification (SPEC.md)](/SPEC.md)

@@ -137,7 +137,7 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
   --syn-str: #8fd18b;
   --syn-op: #f0a169;
   --syn-tag: #f07867;
-  --syn-comment: #787167;
+  --syn-comment: #9b9387;
   --syn-date: #a8a094;
   --syn-fn: #f07867;
   --syn-flag: #7db4f0;
@@ -967,6 +967,47 @@ h1, h2, h3 {
   color: var(--code-ink);
 }
 
+.article .code-block pre:has(> code.language-interleaf),
+.article .code-block pre:has(> code.language-leaf) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Live interactive <interleaf-passage> blocks (transparent paper ground, zero wrapper chrome) */
+.article interleaf-passage {
+  display: block;
+  margin-top: 1.25rem;
+  --il-bg: transparent;
+  --il-max-width: 100%;
+  --il-font-sans: var(--font-sans);
+  --il-font-serif: var(--font-serif);
+  --il-font-mono: var(--font-mono);
+  --il-ink: var(--color-ink);
+  --il-ink-soft: var(--color-soft);
+  --il-ink-faint: var(--color-muted);
+  --il-border: var(--color-rule);
+  --il-accent: var(--color-accent);
+  --il-accent-ink: var(--color-accent-ink);
+  --il-ai: var(--color-ai);
+  --il-ok: var(--color-ok);
+  --il-raw-bg: var(--code-bg);
+  --il-raw-ink: var(--code-ink);
+}
+
+.article interleaf-passage:not(:defined) pre {
+  margin-top: 0;
+  padding: 0.85rem 1.05rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 0.845rem;
+  line-height: 1.62;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border: 1px solid rgba(242, 237, 226, 0.1);
+  border-radius: var(--radius-panel);
+}
+
 .article .copy-code {
   position: absolute;
   top: 0.5rem;
@@ -1547,9 +1588,17 @@ export const DOCS_JS = `(() => {
     return searchPromise;
   }
 
+  function hydrateEmbeds() {
+    if (!document.querySelector("interleaf-passage")) return;
+    import("/docs/docs-embed.js")
+      .then((mod) => mod && typeof mod.hydrateDocsEmbeds === "function" && mod.hydrateDocsEmbeds())
+      .catch(() => {});
+  }
+
   // Eagerly warm both bundles right after HTML parse so navigation & ⌘K are 0ms
   loadPages();
   loadIndex();
+  hydrateEmbeds();
 
   // =========================================================================
   // INSTANT SOFT ROUTER (< 16ms navigation across all /docs/* pages)
@@ -1760,6 +1809,7 @@ export const DOCS_JS = `(() => {
     }
 
     rebuildSpy();
+    hydrateEmbeds();
   }
 
   function showProgressDelayed() {
