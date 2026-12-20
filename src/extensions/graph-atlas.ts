@@ -262,8 +262,8 @@ function paletteForTheme(theme: "paper" | "ink"): AtlasPalette {
       edgeOut: "rgba(220, 94, 71, 0.72)",
       edgeIn: "rgba(212, 175, 90, 0.68)",
       labelInk: "#F2EDE2",
-      labelHalo: "rgba(27, 26, 24, 0.90)",
-      labelMuted: "rgba(242, 237, 226, 0.62)",
+      labelHalo: "rgba(20, 19, 17, 0.96)",
+      labelMuted: "rgba(242, 237, 226, 0.90)",
       pillBg: "rgba(37, 35, 32, 0.95)",
       pillBorder: "rgba(242, 237, 226, 0.16)",
       ringGuide: "rgba(242, 237, 226, 0.07)",
@@ -282,8 +282,8 @@ function paletteForTheme(theme: "paper" | "ink"): AtlasPalette {
     edgeOut: "rgba(195, 61, 41, 0.66)",
     edgeIn: "rgba(166, 125, 36, 0.62)",
     labelInk: "#1A1A1A",
-    labelHalo: "rgba(250, 248, 241, 0.92)",
-    labelMuted: "rgba(26, 26, 26, 0.56)",
+    labelHalo: "rgba(250, 248, 241, 0.96)",
+    labelMuted: "rgba(26, 26, 26, 0.80)",
     pillBg: "rgba(250, 248, 241, 0.96)",
     pillBorder: "rgba(26, 26, 26, 0.14)",
     ringGuide: "rgba(26, 26, 26, 0.06)",
@@ -906,7 +906,7 @@ export class AtlasCanvasController {
       drawNode(nd, 1, isFocus ? "focus" : "neighbor");
     }
 
-    // 4. Progressive collision-free labels (top hotspots + focused neighborhood)
+    // 4. Progressive collision-free labels (generous air + 1 landmark per book at overview zoom!)
     const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
     const collides = (x0: number, y0: number, x1: number, y1: number) => {
       for (const b of placed) {
@@ -915,6 +915,9 @@ export class AtlasCanvasController {
       return false;
     };
 
+    const zoomFactor = scale / Math.max(0.15, this.fitScale);
+    const isOverviewZoom = !forExport && zoomFactor < 1.35;
+
     const labelCandidates: { node: AtlasRenderNode; priority: number }[] = [];
     if (hoveredNode) labelCandidates.push({ node: hoveredNode, priority: 3 });
     if (selectedNode && selectedNode.idx !== hoveredNode?.idx) {
@@ -922,29 +925,51 @@ export class AtlasCanvasController {
     }
     if (focusIdx !== null && focusNeighbors) {
       const neighSorted = [...focusNeighbors].sort((a, b) => nodes[b].score - nodes[a].score);
-      for (const ni of neighSorted.slice(0, 22)) {
+      for (const ni of neighSorted.slice(0, 14)) {
         labelCandidates.push({ node: nodes[ni], priority: 2 });
       }
     }
     if (matches) {
       const mSorted = [...matches].sort((a, b) => nodes[b].score - nodes[a].score);
-      for (const mi of mSorted.slice(0, 32)) {
+      for (const mi of mSorted.slice(0, 24)) {
         labelCandidates.push({ node: nodes[mi], priority: 2 });
       }
     }
     const maxGeneralLabels =
       forExport
         ? layer.granularity === "books"
-          ? 70
-          : 44
+          ? 56
+          : 28
         : layer.granularity === "books"
-          ? 72
-          : Math.min(110, Math.round(28 * Math.max(1, scale / Math.max(0.15, this.fitScale))));
-    const scanLimit = Math.min(layer.rankedIndices.length, maxGeneralLabels * 5);
-    for (const idx of layer.rankedIndices.slice(0, scanLimit)) {
-      if (focusIdx !== null && idx !== focusIdx && !focusNeighbors?.has(idx)) continue;
-      if (matches && !matches.has(idx)) continue;
-      labelCandidates.push({ node: nodes[idx], priority: 1 });
+          ? Math.min(60, Math.round(32 * Math.max(1, zoomFactor)))
+          : isOverviewZoom
+            ? 14
+            : Math.min(72, Math.round(16 * zoomFactor));
+
+    // At overview zoom in Chapters/Passages mode, pick at most 1 landmark per book first so
+    // dense clusters (like 20 Deuteronomy verses) never pile overlapping labels on top of each other,
+    // while scanning the full ranked list so outer continents still get balanced landmarks.
+    if (focusIdx === null && !matches) {
+      const seenOverviewBooks = new Set<string>();
+      const primaryPool: number[] = [];
+      const secondaryPool: number[] = [];
+      for (const idx of layer.rankedIndices) {
+        const bk = nodes[idx].book;
+        if (isOverviewZoom && layer.granularity !== "books") {
+          if (!seenOverviewBooks.has(bk)) {
+            seenOverviewBooks.add(bk);
+            primaryPool.push(idx);
+          } else {
+            secondaryPool.push(idx);
+          }
+        } else {
+          primaryPool.push(idx);
+        }
+      }
+      for (const idx of primaryPool) labelCandidates.push({ node: nodes[idx], priority: 1 });
+      if (!isOverviewZoom) {
+        for (const idx of secondaryPool) labelCandidates.push({ node: nodes[idx], priority: 1 });
+      }
     }
 
     const seenLabel = new Set<number>();
@@ -955,6 +980,9 @@ export class AtlasCanvasController {
     ctx.lineJoin = "round";
 
     const baseFontPx = forExport ? 18 : 11.5;
+    const padX = isOverviewZoom ? 16 : 8;
+    const padY = isOverviewZoom ? 12 : 6;
+
     for (const cand of labelCandidates) {
       if (cand.priority === 1 && generalPlaced >= maxGeneralLabels) continue;
       const nd = cand.node;
@@ -964,19 +992,19 @@ export class AtlasCanvasController {
       const sx = toSx(nd.x);
       const sy = toSy(nd.y);
       const r = Math.max(2.4, nd.radius * (forExport ? 1.15 : 0.62 * zoomRel));
-      if (sx < 16 || sx > viewW - 16 || sy < 12 || sy > viewH - 22) continue;
+      if (sx < 24 || sx > viewW - 24 || sy < 16 || sy > viewH - 26) continue;
 
       const text =
-        layer.granularity === "books" && cand.priority < 3 && scale < this.fitScale * 1.4
+        layer.granularity === "books" && cand.priority < 3 && zoomFactor < 1.4
           ? nd.shortLabel
           : nd.label;
       const fontSize = cand.priority === 3 ? baseFontPx + 1.5 : baseFontPx;
-      ctx.font = `${cand.priority >= 2 ? 600 : 500} ${fontSize}px "Source Sans 3", -apple-system, sans-serif`;
+      ctx.font = `${cand.priority >= 2 || isOverviewZoom ? 600 : 500} ${fontSize}px "Source Sans 3", -apple-system, sans-serif`;
       const tw = ctx.measureText(text).width;
-      const lx0 = sx - tw / 2 - 4;
-      const lx1 = sx + tw / 2 + 4;
-      const ly0 = sy + r + 3;
-      const ly1 = ly0 + fontSize + 4;
+      const lx0 = sx - tw / 2 - padX;
+      const lx1 = sx + tw / 2 + padX;
+      const ly0 = sy + r + 4;
+      const ly1 = ly0 + fontSize + padY;
 
       if (cand.priority < 3 && collides(lx0, ly0, lx1, ly1)) continue;
       placed.push({ x0: lx0, y0: ly0, x1: lx1, y1: ly1 });
@@ -1001,7 +1029,7 @@ export class AtlasCanvasController {
         ctx.fillText(text, sx, ly0 + 1.5);
       } else {
         ctx.strokeStyle = pal.labelHalo;
-        ctx.lineWidth = forExport ? 5 : 3.4;
+        ctx.lineWidth = forExport ? 5.5 : 4.2;
         ctx.strokeText(text, sx, ly0);
         ctx.fillStyle = cand.priority === 2 ? pal.labelInk : pal.labelMuted;
         ctx.fillText(text, sx, ly0);
