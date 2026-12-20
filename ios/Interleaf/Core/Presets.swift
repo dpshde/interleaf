@@ -10,11 +10,12 @@ enum StudyPresets {
 
     static func makeBlankSource(authorSlug: String) -> String {
         let slug = authorSlug.isEmpty ? "reader" : authorSlug
+        let actorWire = LeafMutations.formatActor("human:\(slug)")
         let today = LeafMutations.todayISO()
         return """
 title "Personal Bible Study"
 v11n eng
-by human:\(slug)
+by \(actorWire)
 date \(today)
 
 """

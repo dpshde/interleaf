@@ -154,7 +154,7 @@ struct DocsSheetView: View {
         sectionHeader("HEADERS & PROVENANCE", palette: p)
         referenceCard(
             rows: [
-                ("by human:<id>", "Required top-level actor header. Humans render cleanly by name (dylan) in the UI."),
+                ("by human:<id>", "Required top-level actor header. Single words stay bare (human:dylan); full names with spaces quote after the colon (human:\"Dylan Shade\"). Humans render cleanly by name in the UI."),
                 ("v11n eng", "Canonical 85-book Paratext eng verse bounds validated offline by the Rust core."),
                 ("by source:<id>", "Named reference work, commentary, or curated export (by source:tsk, by source:calvin) — trusted by default."),
                 ("by ai:<model> / tool:<id>", "Marks an artifact as AI- or tool-authored (always proposed until a human verifies it)."),

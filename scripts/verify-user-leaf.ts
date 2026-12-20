@@ -14,7 +14,7 @@ import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
 import { decryptBackupSecret, encryptBackupSecret, executeColdBackupPush } from "../worker/cold-backup";
 import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
-import { applyLeafMutations, projectUserSnapshot } from "../worker/user-leaf-codec";
+import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
 import { UserLeafEngine } from "../worker/user-leaf";
 import { setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
@@ -341,7 +341,16 @@ async function run() {
   assert(leafRes0.status === 200, "GET /api/me/leaf must succeed");
   const initialLeaf = await leafRes0.text();
   assert(initialLeaf.includes('title "Dylan"'), "initial .leaf must include title");
-  assert(initialLeaf.includes("by human:dylan"), "initial .leaf must include human:<slug> actor");
+  assert(initialLeaf.includes("by human:Dylan"), "initial .leaf must include human:<name> actor");
+
+  // Spaced human display names preserve spacing & casing and quote canonically in `.leaf`
+  const spacedActor = userActorFromName("Dylan Shade", "u_spaced");
+  assert(spacedActor === "human:Dylan Shade", `userActorFromName must preserve spaces (got ${spacedActor})`);
+  const spacedLeaf = createInitialUserLeaf("Dylan Shade", spacedActor, "2026-12-20");
+  assert(
+    spacedLeaf.includes('title "Dylan Shade"') && spacedLeaf.includes('by human:"Dylan Shade"'),
+    `createInitialUserLeaf must quote spaced actor:\n${spacedLeaf}`,
+  );
 
   // 5. Structured mutations: highlight mark + multi-line outline note + chapter-by-chapter reads + xref -> live WS broadcast
   const mutRes = await workerDefault.fetch(
@@ -1270,7 +1279,7 @@ async function run() {
   const etag0 = v1Get0.headers.get("etag") ?? "";
   assert(/^"\d+"$/.test(etag0), `GET /v1/leaf must return quoted integer ETag (got: ${etag0})`);
   const leafBeforeV1 = await v1Get0.text();
-  assert(leafBeforeV1.includes('title "Dylan"') && leafBeforeV1.includes("by human:dylan"), "GET /v1/leaf must return user .leaf text");
+  assert(leafBeforeV1.includes('title "Dylan"') && leafBeforeV1.includes("by human:Dylan"), "GET /v1/leaf must return user .leaf text");
 
   const v1Head0 = await workerDefault.fetch(
     new Request("https://account.route.bible/v1/leaf", {
@@ -1344,7 +1353,7 @@ async function run() {
     artifacts: Array<{ kind: string }>;
   };
   assert(
-    v1Ast.header.title === "Dylan" && v1Ast.header.by === "human:dylan" && v1Ast.artifacts.length > 0,
+    v1Ast.header.title === "Dylan" && v1Ast.header.by === "human:Dylan" && v1Ast.artifacts.length > 0,
     "GET /v1/leaf JSON AST must expose header and parsed artifacts",
   );
 
@@ -1523,7 +1532,7 @@ async function run() {
   ).text();
   assert(
     leafAfterPatch.includes('title "Dylan"') &&
-      leafAfterPatch.includes("by human:dylan") &&
+      leafAfterPatch.includes("by human:Dylan") &&
       leafAfterPatch.includes("by ai:study-agent") &&
       leafAfterPatch.includes("@ROM.8.28"),
     "PATCH /v1/leaf must preserve owner title/by header while appending attributed AI proposals",
@@ -1646,7 +1655,7 @@ async function run() {
   ).text();
   assert(
     leafAfterTsk.includes('title "Dylan"') &&
-      leafAfterTsk.includes("by human:dylan") &&
+      leafAfterTsk.includes("by human:Dylan") &&
       leafAfterTsk.includes("by source:tsk"),
     "importing a .leaf overlay must preserve owner title/by header while attributing imported artifacts",
   );

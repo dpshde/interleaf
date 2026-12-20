@@ -4671,8 +4671,8 @@ body.is-dock-dragging * {
   border: none;
   background: transparent;
   color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   padding: 0;
   outline: none;
 }

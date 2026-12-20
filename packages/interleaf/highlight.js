@@ -27,7 +27,7 @@ const LEAF_STMT_KWS = new Set([
 const LEAF_QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 const LEAF_MASTER_RE = new RegExp(
-  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${LEAF_AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
+  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${LEAF_AT_REF_PATTERN})|(\\b(?:human|source|group):"(?:[^"\\\\]|\\\\.)*"|\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
   "g",
 );
 

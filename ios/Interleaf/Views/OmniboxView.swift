@@ -580,7 +580,7 @@ struct OmniboxView: View {
             FilterChoice(id: "st:G4151", category: "STRONG'S", label: "Spirit · G4151", detail: "pneuma (πνεῦμα)", query: "verses where strongs = G4151"),
             FilterChoice(id: "st:H2617", category: "STRONG'S", label: "loving devotion · H2617", detail: "chesed (חֶסֶד)", query: "verses where strongs = H2617"),
             FilterChoice(id: "b:ai", category: "BLAME", label: "Unverified AI", detail: "ai:* · proposed", query: "artifacts where by = ai:* and verified = none"),
-            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), query: "artifacts where by = \(me)"),
+            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), query: "artifacts where by = \(LeafMutations.formatActor(me))"),
             FilterChoice(id: "b:tsk", category: "BLAME", label: "Treasury of Scripture Knowledge", detail: "TSK", query: "xrefs where by = source:tsk"),
             FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", query: "xrefs where NT -> OT"),
             FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", query: "xrefs where OT -> NT"),

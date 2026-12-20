@@ -314,6 +314,25 @@ fn normalize_ref_dashes(s: &str) -> Cow<'_, str> {
 }
 
 #[inline]
+fn canonical_actor_prefix(prefix: &str) -> Option<&'static str> {
+    if prefix.eq_ignore_ascii_case("human") {
+        Some("human")
+    } else if prefix.eq_ignore_ascii_case("source") {
+        Some("source")
+    } else if prefix.eq_ignore_ascii_case("ai") {
+        Some("ai")
+    } else if prefix.eq_ignore_ascii_case("group") {
+        Some("group")
+    } else if prefix.eq_ignore_ascii_case("rule") {
+        Some("rule")
+    } else if prefix.eq_ignore_ascii_case("tool") {
+        Some("tool")
+    } else {
+        None
+    }
+}
+
+#[inline]
 fn normalize_actor_prefix(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if let Some((prefix, id)) = trimmed.split_once(':') {
@@ -321,23 +340,127 @@ fn normalize_actor_prefix(raw: &str) -> Cow<'_, str> {
             "human" | "source" | "ai" | "group" | "rule" | "tool" => return Cow::Borrowed(trimmed),
             _ => {}
         }
-        let canon = if prefix.eq_ignore_ascii_case("human") {
-            Some("human")
-        } else if prefix.eq_ignore_ascii_case("source") {
-            Some("source")
-        } else if prefix.eq_ignore_ascii_case("ai") {
-            Some("ai")
-        } else if prefix.eq_ignore_ascii_case("group") {
-            Some("group")
-        } else if prefix.eq_ignore_ascii_case("rule") {
-            Some("rule")
-        } else if prefix.eq_ignore_ascii_case("tool") {
-            Some("tool")
-        } else {
-            None
-        };
-        if let Some(low) = canon {
+        if let Some(low) = canonical_actor_prefix(prefix) {
             return Cow::Owned(format!("{low}:{id}"));
+        }
+    }
+    Cow::Borrowed(trimmed)
+}
+
+/// True when an actor ID needs no quoting on the `.leaf` wire (`[A-Za-z0-9._-]+`).
+#[inline]
+pub fn is_bare_actor_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// True when a decoded `human:`, `source:`, or `group:` ID is valid (supports real names
+/// with single internal spaces, apostrophes, periods, `&`, commas, and Unicode letters).
+#[inline]
+fn is_valid_named_actor_id(id: &str) -> bool {
+    if id.is_empty() || id != id.trim() || id.contains("  ") {
+        return false;
+    }
+    let mut has_alnum = false;
+    for ch in id.chars() {
+        if ch.is_alphanumeric() {
+            has_alnum = true;
+        } else if matches!(ch, ' ' | '.' | '_' | '-' | '\'' | '\u{2019}' | '&' | ',') {
+            // Allowed name punctuation and single spaces; forbids `/`, `\`, `"`, `:`, `[`, `]`, `|`, `*`, control chars
+        } else {
+            return false;
+        }
+    }
+    has_alnum
+}
+
+/// Parses a single wire-formatted actor token at the start of `s`, returning
+/// `(decoded_actor, remaining_trimmed)`.
+///
+/// Supports:
+/// - `<kind>:"<name>"` (canonical quoted form, e.g. `human:"Dylan Shade"`)
+/// - `"<kind>:<name>"` (outer-quoted form, e.g. `"human:Dylan Shade"`)
+/// - `<kind>:<bare>` (classic bare token, e.g. `human:dylan`, `ai:claude-sonnet-4`)
+pub fn parse_actor_wire_prefix(s: &str) -> Option<(Cow<'_, str>, &str)> {
+    let trimmed = s.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('"') {
+        let (inner, rem) = parse_quoted_prefix(trimmed)?;
+        return Some((Cow::Owned(normalize_actor_prefix(&inner).into_owned()), rem));
+    }
+    // Check `<prefix>:"..."` before first whitespace
+    let first_ws = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let head = &trimmed[..first_ws];
+    if let Some(colon_idx) = head.find(':') {
+        let prefix = &trimmed[..colon_idx];
+        let after_colon = &trimmed[colon_idx + 1..];
+        if !prefix.is_empty()
+            && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+            && after_colon.starts_with('"')
+        {
+            let (inner, rem) = parse_quoted_prefix(after_colon)?;
+            let canon_prefix = canonical_actor_prefix(prefix).unwrap_or(prefix);
+            return Some((Cow::Owned(format!("{canon_prefix}:{inner}")), rem));
+        }
+    }
+    let rem = trimmed[first_ws..].trim_start();
+    Some((normalize_actor_prefix(head), rem))
+}
+
+/// Decodes a full actor value from a top-level `by <actor>` line or a comma-delimited
+/// `[by <actor>]` / `[via <actor>]` metadata segment.
+///
+/// Accepts canonical `human:"Dylan Shade"`, outer-quoted `"human:Dylan Shade"`, bare
+/// `human:dylan`, and lenient unquoted multi-word `human:Dylan Shade`.
+pub fn decode_actor_wire_full(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("");
+    }
+    if trimmed.starts_with('"') {
+        if let Some((inner, rem)) = parse_quoted_prefix(trimmed) {
+            if rem.is_empty() {
+                return Cow::Owned(normalize_actor_prefix(&inner).into_owned());
+            }
+        }
+    }
+    if let Some(colon_idx) = trimmed.find(':') {
+        let prefix = &trimmed[..colon_idx];
+        let after_colon = &trimmed[colon_idx + 1..];
+        if !prefix.is_empty()
+            && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+            && after_colon.starts_with('"')
+        {
+            if let Some((inner, rem)) = parse_quoted_prefix(after_colon) {
+                if rem.is_empty() {
+                    let canon_prefix = canonical_actor_prefix(prefix).unwrap_or(prefix);
+                    return Cow::Owned(format!("{canon_prefix}:{inner}"));
+                }
+            }
+        }
+    }
+    normalize_actor_prefix(trimmed)
+}
+
+/// Formats a decoded (or wire) actor into canonical `.leaf` wire syntax:
+/// - Bare when ID matches `[A-Za-z0-9._-]+` (`human:dylan`, `human:Dylan`, `ai:claude-sonnet-4`)
+/// - `<kind>:"<name>"` when a valid `human:`/`source:`/`group:` ID contains spaces or punctuation
+///   (`human:"Dylan Shade"`, `source:"C. S. Lewis"`, `group:"Men's Thursday"`).
+pub fn format_actor(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    let decoded = decode_actor_wire_full(trimmed);
+    if let Some((prefix, id)) = decoded.split_once(':') {
+        if let Some(canon) = canonical_actor_prefix(prefix) {
+            if is_bare_actor_id(id) {
+                if trimmed == decoded.as_ref() && prefix == canon {
+                    return Cow::Borrowed(trimmed);
+                }
+                return Cow::Owned(format!("{canon}:{id}"));
+            }
+            if matches!(canon, "human" | "source" | "group") && is_valid_named_actor_id(id) {
+                return Cow::Owned(format!("{canon}:\"{id}\""));
+            }
         }
     }
     Cow::Borrowed(trimmed)
@@ -533,9 +656,6 @@ fn normalize_rule_line(raw: &str) -> Cow<'_, str> {
 
 pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
     let (prefix, id) = raw.trim().split_once(':')?;
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
-        return None;
-    }
     let kind = match prefix {
         "human" => ActorKind::Human,
         "source" => ActorKind::Source,
@@ -545,6 +665,15 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
         "tool" => ActorKind::Tool,
         _ => return None,
     };
+    let valid = match kind {
+        ActorKind::Human | ActorKind::Source | ActorKind::Group => {
+            is_bare_actor_id(id) || is_valid_named_actor_id(id)
+        }
+        ActorKind::Ai | ActorKind::Rule | ActorKind::Tool => is_bare_actor_id(id),
+    };
+    if !valid {
+        return None;
+    }
     Some((kind, id))
 }
 
@@ -661,6 +790,35 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
                 }
             }
         }
+        if let Some(rest) = strip_kw_ci(part, "by") {
+            let trimmed_rest = rest.trim();
+            if !trimmed_rest.is_empty() {
+                meta.by = Some(decode_actor_wire_full(trimmed_rest));
+                return;
+            }
+        }
+        if let Some(rest) = strip_kw_ci(part, "via") {
+            let trimmed_rest = rest.trim();
+            if !trimmed_rest.is_empty() {
+                meta.via = Some(decode_actor_wire_full(trimmed_rest));
+                return;
+            }
+        }
+        if let Some(rest) = strip_kw_ci(part, "verified") {
+            if let Some((who, rem)) = parse_actor_wire_prefix(rest) {
+                if rem.is_empty() {
+                    meta.verified_by = Some(who);
+                    return;
+                }
+                if !rem.contains(char::is_whitespace) {
+                    meta.verified_by = Some(who);
+                    meta.verified_date = Some(rem);
+                    return;
+                }
+            }
+            meta.invalid.push(Cow::Borrowed(part));
+            return;
+        }
         let mut ws = part.split_whitespace();
         let (Some(k), Some(t1)) = (ws.next(), ws.next()) else {
             meta.invalid.push(Cow::Borrowed(part));
@@ -673,14 +831,8 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
             return;
         }
         if t2.is_none() {
-            if k.eq_ignore_ascii_case("by") {
-                meta.by = Some(normalize_actor_prefix(t1));
-            } else if k.eq_ignore_ascii_case("via") {
-                meta.via = Some(normalize_actor_prefix(t1));
-            } else if k.eq_ignore_ascii_case("status") {
+            if k.eq_ignore_ascii_case("status") {
                 meta.deprecated_status = Some(t1);
-            } else if k.eq_ignore_ascii_case("verified") {
-                meta.verified_by = Some(normalize_actor_prefix(t1));
             } else if k.eq_ignore_ascii_case("rel") {
                 if let Some(r) = canonical_rel(t1) {
                     meta.rel = Some(r);
@@ -705,9 +857,6 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
             } else {
                 meta.invalid.push(Cow::Borrowed(part));
             }
-        } else if k.eq_ignore_ascii_case("verified") {
-            meta.verified_by = Some(normalize_actor_prefix(t1));
-            meta.verified_date = t2;
         } else {
             meta.invalid.push(Cow::Borrowed(part));
         }
@@ -1545,7 +1694,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 ));
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "by") {
-                let actor = normalize_actor_prefix(rest).into_owned();
+                let actor = decode_actor_wire_full(rest).into_owned();
                 match parse_actor(&actor) {
                     Some((k, _)) => header_actor_kind = k,
                     None => diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'"))),
@@ -2085,15 +2234,16 @@ fn format_meta(meta: &Meta<'_>) -> String {
         parts.push(format!("plan \"{}\"", escape_leaf_quoted(p)));
     }
     if let Some(ref b) = meta.by {
-        parts.push(format!("by {b}"));
+        parts.push(format!("by {}", format_actor(b)));
     }
     if let Some(ref via) = meta.via {
-        parts.push(format!("via {via}"));
+        parts.push(format!("via {}", format_actor(via)));
     }
     if let Some(ref v) = meta.verified_by {
+        let fv = format_actor(v);
         match meta.verified_date {
-            Some(d) => parts.push(format!("verified {v} {d}")),
-            None => parts.push(format!("verified {v}")),
+            Some(d) => parts.push(format!("verified {fv} {d}")),
+            None => parts.push(format!("verified {fv}")),
         }
     }
     if let Some(d) = meta.date {
@@ -2145,17 +2295,17 @@ fn push_meta_bracket(out: &mut String, meta: &Meta<'_>) {
     if let Some(ref b) = meta.by {
         sep(out);
         out.push_str("by ");
-        out.push_str(b);
+        out.push_str(&format_actor(b));
     }
     if let Some(ref via) = meta.via {
         sep(out);
         out.push_str("via ");
-        out.push_str(via);
+        out.push_str(&format_actor(via));
     }
     if let Some(ref v) = meta.verified_by {
         sep(out);
         out.push_str("verified ");
-        out.push_str(v);
+        out.push_str(&format_actor(v));
         if let Some(d) = meta.verified_date {
             out.push(' ');
             out.push_str(d);
@@ -2427,7 +2577,7 @@ pub fn format_document(source: &str) -> String {
             }
             if let Some(rest) = strip_kw_ci(trimmed, "by") {
                 in_ref = false;
-                let actor = normalize_actor_prefix(rest);
+                let actor = format_actor(rest);
                 w.buf.push_str("by ");
                 w.buf.push_str(&actor);
                 push_comment_tail(&mut w.buf, inline_comment);

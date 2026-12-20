@@ -295,9 +295,9 @@ pub(super) fn suggest_actors(
     let mut seen = HashSet::new();
     let mut candidates: Vec<(String, String)> = Vec::new();
     let me = if active_actor.is_empty() {
-        "human:reader"
+        "human:reader".to_string()
     } else {
-        active_actor
+        crate::parser::format_actor(active_actor).into_owned()
     };
 
     let mut push_cand = |val: String, detail: &str| {
@@ -310,9 +310,9 @@ pub(super) fn suggest_actors(
         push_cand(format!("{} {}", me, today), "human verifier");
         push_cand(format!("human:pastor-mark {}", today), "human verifier");
     } else {
-        push_cand(me.to_string(), "active author");
+        push_cand(me.clone(), "active author");
         for a in &provider.actors {
-            push_cand(a.clone(), "strict-blame actor");
+            push_cand(crate::parser::format_actor(a).into_owned(), "strict-blame actor");
         }
         for a in collect_document_actors(doc_source) {
             push_cand(a, "document author");

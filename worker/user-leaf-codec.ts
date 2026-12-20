@@ -9,7 +9,9 @@ import type { ColdBackupStatus } from "./cold-backup";
 import {
   applyStructuredOpsWasm,
   expandRefWasm,
+  formatActorWasm,
   parseDocumentWasm,
+  sanitizeAuthorSlugWasm,
   serializeDocumentWasm,
   type WorkerArtifact,
   type WorkerParsedDoc,
@@ -199,13 +201,9 @@ export function leafStyleToRouteColor(style: string, tags: readonly string[]): s
 }
 
 export function userActorFromName(name: string | null | undefined, userId?: string): string {
-  const slug = (name ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  if (slug && slug !== "personal" && slug !== "account") return `human:${slug}`;
+  const clean = sanitizeAuthorSlugWasm(name ?? "");
+  const lower = clean.toLowerCase();
+  if (clean && lower !== "personal" && lower !== "account") return `human:${clean}`;
   const idSlug = (userId ?? "")
     .replace(/^u_/, "")
     .replace(/[^a-zA-Z0-9._-]+/g, "")
@@ -216,9 +214,13 @@ export function userActorFromName(name: string | null | undefined, userId?: stri
 
 export function createInitialUserLeaf(name: string, actor: string, isoDate: string): string {
   const safeTitle = escapeLeafStr((name || "Personal").trim().slice(0, 80) || "Personal");
-  const safeActor = /^(human|source|ai|group):[a-zA-Z0-9._-]{1,48}$/.test(actor)
-    ? actor
-    : "human:reader";
+  const trimmedActor = (actor || "").trim();
+  const formattedActor = trimmedActor ? formatActorWasm(trimmedActor) : "human:reader";
+  const safeActor =
+    /^(human|source|group):"(?:[^"\\]|\\.)+"$/.test(formattedActor) ||
+    /^(human|source|ai|group|tool):[a-zA-Z0-9._-]{1,48}$/.test(formattedActor)
+      ? formattedActor
+      : "human:reader";
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : new Date().toISOString().slice(0, 10);
   return `title "${safeTitle}"\nv11n eng\nby ${safeActor}\ndate ${safeDate}\n`;
 }

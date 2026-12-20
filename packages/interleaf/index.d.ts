@@ -458,6 +458,7 @@ export type MutationPayload =
     }
   | { readonly op: "updateHumanHeaderActor"; readonly source: string; readonly actor: string }
   | { readonly op: "sanitizeAuthorSlug"; readonly raw: string }
+  | { readonly op: "formatActor"; readonly actor: string }
   | {
       readonly op: "extractScopedScript";
       readonly source: string;

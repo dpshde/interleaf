@@ -217,6 +217,34 @@
       "id": "via-tool-status-verified-rejected",
       "source": "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, status verified]\n    Plans are good.\n",
       "expectErrors": ["E003"]
+    },
+    {
+      "id": "quoted-spaced-human-and-source-actors",
+      "source": "by human:\"Dylan Shade\"\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:\"Dylan Shade\" 2026-12-20]\n  note: [by source:\"Lewis, C. S.\"]\n    Grace does not annul justice.\n",
+      "expectErrors": [],
+      "expectArtifacts": 2,
+      "expectFirstBlame": {
+        "by": "ai:claude-sonnet-4",
+        "status": "verified",
+        "verifiedBy": "human:Dylan Shade"
+      }
+    },
+    {
+      "id": "unquoted-spaced-verified-fails-closed",
+      "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark gold [verified human:Dylan Shade 2026-12-20]\n",
+      "expectErrors": [],
+      "expectWarnings": ["W004"],
+      "expectArtifacts": 1,
+      "expectFirstBlame": {
+        "by": "ai:claude-sonnet-4",
+        "status": "proposed",
+        "verifiedBy": null
+      }
+    },
+    {
+      "id": "ai-actor-with-space-rejected",
+      "source": "by human:\"Dylan Shade\"\n@ROM.8.1\n  mark gold [by ai:\"claude 4\"]\n",
+      "expectErrors": ["E002"]
     }
   ],
   "queries": [

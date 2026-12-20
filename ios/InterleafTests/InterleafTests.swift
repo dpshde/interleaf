@@ -1920,6 +1920,34 @@ by human:dylan
         XCTAssertTrue(conv.source.contains("xref -> ROM.8.28"))
         let unclosedDraft = "by human:dylan\n\n```\nStill typing\n"
         XCTAssertTrue(InterleafFFI.parseDocument(unclosedDraft).diagnostics.contains(where: { $0.code == "E017" && $0.severity == "error" }))
+
+        // 5. Spaced & named human/source/group actors round-trip across FFI, display, highlighter & heirloom handoff
+        XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("  Dylan   Shade  "), "Dylan Shade")
+        XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("Flannery O'Connor"), "Flannery O'Connor")
+        XCTAssertEqual(LeafMutations.formatActor("human:Dylan Shade"), "human:\"Dylan Shade\"")
+        XCTAssertEqual(LeafMutations.formatActor("human:dylan"), "human:dylan")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("human:Dylan Shade"), "Dylan Shade")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("human:\"Dylan Shade\""), "Dylan Shade")
+
+        let grandpaFile = """
+        v11n eng
+        by human:"Grandpa Joe"
+
+        @ROM.8.1
+          mark gold [date 2020-05-01]
+        """
+        let inheritedSpaced = LeafMutations.updateHumanHeaderActor(in: grandpaFile, actor: "human:Dylan Shade")
+        XCTAssertTrue(inheritedSpaced.contains("by human:\"Dylan Shade\""))
+        XCTAssertTrue(inheritedSpaced.contains("[date 2020-05-01, by human:\"Grandpa Joe\"]"))
+        let parsedSpaced = InterleafFFI.parseDocument(inheritedSpaced)
+        XCTAssertTrue(parsedSpaced.diagnostics.isEmpty)
+        XCTAssertEqual(parsedSpaced.header.by, "human:Dylan Shade")
+        XCTAssertEqual(parsedSpaced.artifacts.first?.blame.by, "human:Grandpa Joe")
+
+        let hlTokens = LeafHighlighter.tokenizeLine("by human:\"Dylan Shade\"")
+        XCTAssertTrue(hlTokens.contains(where: { $0.kind == .blameHuman && $0.text == "human:\"Dylan Shade\"" }))
+        let qlTokens = LeafHighlighter.tokenizeQueryInput("artifacts where by = human:\"Dylan Shade\"")
+        XCTAssertTrue(qlTokens.contains(where: { $0.kind == .blameHuman && $0.text == "human:\"Dylan Shade\"" }))
     }
 
     func testRawEditorCaretRefResolution() {

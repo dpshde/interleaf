@@ -3321,4 +3321,26 @@ assert(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Spaced & named human author commit, heirloom preservation & Omnibox query
+// ---------------------------------------------------------------------------
+{
+  const grandpaSrc = 'title "Family Study"\nv11n eng\nby human:"Grandpa Joe"\n\n@ROM.8.1\n  mark gold\n';
+  let am: AppModel = { ...booted.model, source: grandpaSrc, presetId: "saved", authorId: "", authorDraft: "" };
+  am = step(am, { _tag: "AuthorDraftInput", value: "  Dylan   Shade  " }).model;
+  am = step(am, { _tag: "CommitAuthor" }).model;
+  assert(am.authorId === "Dylan Shade" && am.authorDraft === "Dylan Shade", `CommitAuthor must preserve spaced name (got ${am.authorId})`);
+  assert(am.source.includes('by human:"Dylan Shade"'), `CommitAuthor must write quoted header actor:\n${am.source}`);
+  assert(
+    am.source.includes('[by human:"Grandpa Joe"]'),
+    `CommitAuthor must stamp heirloom provenance via Rust WASM:\n${am.source}`,
+  );
+  const parsedAm = parseDocument(am.source);
+  assert(parsedAm.diagnostics.length === 0 && parsedAm.header.by === "human:Dylan Shade", "Spaced author commit produces clean valid .leaf");
+  assert(
+    parsedAm.artifacts[0]?.blame.by === "human:Grandpa Joe",
+    "Inherited entry stays attributed to Grandpa Joe",
+  );
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);

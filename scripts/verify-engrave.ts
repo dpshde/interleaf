@@ -105,6 +105,17 @@ const humanProv = formatNoteProvenance(
 );
 assert(humanProv.authorText === "dylan" && !humanProv.authorText.includes("human:") && humanProv.aiBadge === null, "Human author renders without human: prefix and without AI badge");
 
+const spacedHumanProv = formatNoteProvenance(
+  { by: "human:Dylan Shade", actorKind: "human", date: "2026-12-20", status: "verified", verifiedBy: null, verifiedDate: null },
+  "human:Dylan Shade",
+  "2026-12-20",
+  true,
+);
+assert(
+  spacedHumanProv.authorText === "Dylan Shade" && spacedHumanProv.aiBadge === null,
+  `Spaced human author renders cleanly on engraved card (got ${spacedHumanProv.authorText})`,
+);
+
 const aiProposedProv = formatNoteProvenance(
   { by: "ai:gemini-4-neon", actorKind: "ai", date: null, status: "proposed", verifiedBy: null, verifiedDate: null },
   "human:dylan",

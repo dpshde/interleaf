@@ -66,6 +66,7 @@ import {
   blamePill,
   type DerivedWorkspace,
   FilterSearchRef,
+  formatActor,
   getCachedScriptTokens,
   getDerivedWorkspace,
   I,
@@ -123,7 +124,7 @@ function buildFilterOptions(
       action: Msg.OmniToggleClause({ clause: `ref in ${sec}`, defaultTarget: "verses" }),
     })),
     // Blame & Provenance
-    { id: "b:mine", category: "Blame", label: `Mine (${formatActorDisplay(activeActor)})`, detail: `by = ${activeActor}`, action: Msg.OmniToggleClause({ clause: `by = ${activeActor}`, defaultTarget: "artifacts" }) },
+    { id: "b:mine", category: "Blame", label: `Mine (${formatActorDisplay(activeActor)})`, detail: `by = ${formatActor(activeActor)}`, action: Msg.OmniToggleClause({ clause: `by = ${formatActor(activeActor)}`, defaultTarget: "artifacts" }) },
     { id: "b:ai", category: "Blame", label: "Unverified AI", detail: "by = ai:* and verified = none", action: Msg.OmniToggleClause({ clause: "by = ai:* and verified = none", defaultTarget: "artifacts" }) },
     { id: "b:verified", category: "Blame", label: "Trusted / verified", detail: "trusted = true", action: Msg.OmniToggleClause({ clause: "trusted = true", defaultTarget: "artifacts" }) },
     { id: "b:tsk", category: "Blame", label: "Treasury of Scripture Knowledge", detail: "by = source:tsk", action: Msg.OmniToggleClause({ clause: "by = source:tsk", defaultTarget: "xrefs" }) },

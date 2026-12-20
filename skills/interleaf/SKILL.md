@@ -24,7 +24,7 @@ date 2026-12-15
 ```
 
 **Hard blame rules (enforced by parser):**
-1. **Valid actor prefixes:** `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>`, `tool:<id>` (`E002`, applies to both `by` and `via`).
+1. **Valid actor prefixes:** `human:<id>`, `source:<id>`, `group:<id>` (quote after the colon when a name has spaces or punctuation, e.g. `human:"Dylan Shade"`, `source:"C. S. Lewis"`), `ai:<model>`, `tool:<id>` (`E002`, applies to both `by` and `via`). Machine actors (`ai:`, `tool:`, `rule:`) remain bare slugs.
 2. **Optional mediation (`via <actor>`):** Separates who authored the words (`by`) from what tool, model, or export placed/transcribed them (`via`), e.g. `note: [via tool:capture, date 2026-12-20]` under `by human:dylan`.
 3. **Never write `status verified` on an unverified `ai:`/`tool:` actor or mediator (`E003`).** Omit `status` entirely—trust is derived structurally from `by` + `via` + `verified`:
    - `human:*`, `source:*`, `group:*` (and `via source:*` curated exports) are trusted by default.

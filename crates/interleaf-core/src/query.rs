@@ -964,7 +964,7 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
                 let start = i;
                 while i < chars.len()
                     && !chars[i].is_whitespace()
-                    && !matches!(chars[i], '(' | ')' | ',' | '=' | '~' | '!' | '<' | '>')
+                    && !matches!(chars[i], '(' | ')' | ',' | '=' | '~' | '!' | '<' | '>' | '"')
                     && !(chars[i] == '-'
                         && i + 1 < chars.len()
                         && matches!(chars[i + 1], '>' | '-'))
@@ -972,6 +972,35 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
                     i += 1;
                 }
                 let word: String = chars[start..i].iter().collect();
+                if i < chars.len() && chars[i] == '"' && word.ends_with(':') {
+                    let prefix = &word[..word.len() - 1];
+                    if matches!(
+                        prefix.to_ascii_lowercase().as_str(),
+                        "human" | "source" | "ai" | "group" | "rule" | "tool"
+                    ) {
+                        i += 1; // skip opening '"'
+                        let mut inner = String::new();
+                        let mut closed = false;
+                        while i < chars.len() {
+                            if chars[i] == '\\' && i + 1 < chars.len() {
+                                inner.push(chars[i + 1]);
+                                i += 2;
+                            } else if chars[i] == '"' {
+                                closed = true;
+                                i += 1;
+                                break;
+                            } else {
+                                inner.push(chars[i]);
+                                i += 1;
+                            }
+                        }
+                        if !closed {
+                            return Err("Unterminated string literal in where expression".into());
+                        }
+                        toks.push(Token::Str(format!("{}:{inner}", prefix.to_ascii_lowercase())));
+                        continue;
+                    }
+                }
                 match word.to_ascii_lowercase().as_str() {
                     "and" => toks.push(Token::And),
                     "or" => toks.push(Token::Or),

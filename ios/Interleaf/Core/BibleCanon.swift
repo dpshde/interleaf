@@ -192,19 +192,26 @@ enum BibleCanon {
     }
 
     /// Strict human–AI display contract (DESIGN.md §1):
-    /// Human names render cleanly (`dylan`, `pastor-mark`); AI keeps explicit `ai:<model>`.
+    /// Human names render cleanly (`dylan`, `Dylan Shade`, `Pastor Mark`); AI keeps explicit `ai:<model>`.
     static func formatActorDisplay(_ raw: String?, compactAi: Bool = false) -> String {
-        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        func unquote(_ v: String) -> String {
+            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.count >= 2 && t.hasPrefix("\"") && t.hasSuffix("\"") {
+                return String(t.dropFirst().dropLast())
+            }
+            return t
+        }
+        let s = unquote(raw ?? "")
         guard !s.isEmpty else { return "" }
         let lower = s.lowercased()
         if lower == "human:*" { return "any person" }
-        if lower.hasPrefix("human:") { return String(s.dropFirst(6)) }
-        if lower.hasPrefix("source:") { return String(s.dropFirst(7)) }
-        if lower.hasPrefix("group:") { return String(s.dropFirst(6)) }
+        if lower.hasPrefix("human:") { return unquote(String(s.dropFirst(6))) }
+        if lower.hasPrefix("source:") { return unquote(String(s.dropFirst(7))) }
+        if lower.hasPrefix("group:") { return unquote(String(s.dropFirst(6))) }
         if lower.hasPrefix("rule:") { return "rule" }
-        if lower.hasPrefix("tool:") { return String(s.dropFirst(5)) }
+        if lower.hasPrefix("tool:") { return unquote(String(s.dropFirst(5))) }
         if lower.hasPrefix("ai:") {
-            let model = String(s.dropFirst(3))
+            let model = unquote(String(s.dropFirst(3)))
             if compactAi && !model.isEmpty && model != "*" {
                 let head = model.split(separator: "-").first.map(String.init) ?? model
                 return "ai:\(head)"

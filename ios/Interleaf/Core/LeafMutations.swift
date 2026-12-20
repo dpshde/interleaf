@@ -18,6 +18,10 @@ enum LeafMutations {
         InterleafFFI.applyMutation(["op": "sanitizeAuthorSlug", "raw": raw])
     }
 
+    static func formatActor(_ actor: String) -> String {
+        InterleafFFI.applyMutation(["op": "formatActor", "actor": actor])
+    }
+
     static func updateHumanHeaderActor(in source: String, actor: String) -> String {
         InterleafFFI.applyMutation(["op": "updateHumanHeaderActor", "source": source, "actor": actor])
     }

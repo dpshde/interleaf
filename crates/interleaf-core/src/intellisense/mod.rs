@@ -497,15 +497,21 @@ fn collect_document_tags(source: &str) -> Vec<String> {
 fn collect_document_actors(source: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in source.lines() {
-        let trimmed = line.trim();
+        let trimmed = crate::parser::strip_comment(line).trim();
         if let Some(rest) = trimmed.strip_prefix("by ") {
-            if let Some(actor) = rest.split_whitespace().next() {
-                if (actor.starts_with("human:")
-                    || actor.starts_with("ai:")
-                    || actor.starts_with("source:"))
-                    && !out.iter().any(|a| a == actor)
-                {
-                    out.push(actor.to_string());
+            let decoded = crate::parser::decode_actor_wire_full(rest);
+            if let Some((kind, _)) = crate::parser::parse_actor(&decoded) {
+                if matches!(
+                    kind,
+                    crate::parser::ActorKind::Human
+                        | crate::parser::ActorKind::Ai
+                        | crate::parser::ActorKind::Source
+                        | crate::parser::ActorKind::Group
+                ) {
+                    let formatted = crate::parser::format_actor(&decoded).into_owned();
+                    if !out.iter().any(|a| a == &formatted) {
+                        out.push(formatted);
+                    }
                 }
             }
         }

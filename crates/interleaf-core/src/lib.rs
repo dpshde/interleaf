@@ -47,7 +47,8 @@ pub use mutations::{
     SendArtifactResult, StructuredOpsResult, TouchEvent,
 };
 pub use parser::{
-    blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
+    blame_from_json, decode_actor_wire_full, format_actor, format_document, is_bare_actor_id,
+    parse_actor, parse_actor_wire_prefix, parse_document, parsed_document_from_json,
     push_json_blame_pub, validate_proposal_fragment, validate_where_expr, ActorKind, Artifact,
     Blame, ChainDef, Diagnostic, DocHeader, ParsedDocument, ProposalValidation, RuleDef,
 };
@@ -2594,5 +2595,127 @@ rule "Highlight verses with study questions" [by human:dylan]
         let atlas_json = build_leaf_atlas_json(atlas_src, 60);
         assert!(atlas_json.contains("ROM.8.1") && atlas_json.contains("ISA.53.5"), "atlas dropped @REF # comment: {atlas_json}");
         assert!(atlas_json.contains("\"p\":\"a\""), "atlas should mark unverified via tool:capture as proposed 'a': {atlas_json}");
+    }
+
+    #[test]
+    fn spaced_and_named_actors_roundtrip_and_invariants() {
+        // 1. Canonical quoted named actors across header, inline by, verified, chain, and rule
+        let src = concat!(
+            "title \"Romans 8 — Family Study\"\n",
+            "v11n eng\n",
+            "by human:\"Dylan Shade\"\n",
+            "date 2026-12-20\n\n",
+            "@ROM.8.1\n",
+            "  mark blue \"no condemnation\" #justification [tr BSB]\n",
+            "  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:\"Dylan Shade\" 2026-12-20]\n",
+            "  note: #grace [by source:\"Lewis, C. S.\", date 2026-12-19]\n",
+            "    Grace does not annul justice.\n",
+            "  note: [by group:\"Men's Thursday\"]\n",
+            "    Discussed with Søren's reading.\n\n",
+            "chain \"Seed\" [rel fulfills, by human:\"Grandpa Joe\"]\n",
+            "  GEN.3.15 -> ROM.8.3\n"
+        );
+        let parsed = parse_document(src);
+        assert!(parsed.diagnostics.is_empty(), "expected zero diagnostics: {:?}", parsed.diagnostics);
+        assert_eq!(parsed.header.by.as_deref(), Some("human:Dylan Shade"));
+        assert_eq!(parsed.artifacts.len(), 5); // mark, xref, 2 notes, 1 chain xref
+        if let Artifact::Xref { blame, .. } = &parsed.artifacts[1] {
+            assert_eq!(blame.by, "ai:claude-sonnet-4");
+            assert_eq!(blame.status, "verified");
+            assert_eq!(blame.verified_by.as_deref(), Some("human:Dylan Shade"));
+            assert_eq!(blame.verified_date.as_deref(), Some("2026-12-20"));
+        } else {
+            panic!("expected xref");
+        }
+        if let Artifact::Note { blame, .. } = &parsed.artifacts[2] {
+            assert_eq!(blame.by, "source:Lewis, C. S.");
+            assert_eq!(blame.actor_kind, ActorKind::Source);
+        } else {
+            panic!("expected source note");
+        }
+        if let Artifact::Note { blame, .. } = &parsed.artifacts[3] {
+            assert_eq!(blame.by, "group:Men's Thursday");
+            assert_eq!(blame.actor_kind, ActorKind::Group);
+        } else {
+            panic!("expected group note");
+        }
+        assert_eq!(parsed.chains[0].blame.by, "human:Grandpa Joe");
+
+        // 2. Formatting and serialization are idempotent and preserve canonical quoting
+        let fmt1 = format_document(src);
+        let fmt2 = format_document(&fmt1);
+        assert_eq!(fmt1, fmt2, "format_document must be idempotent for spaced actors");
+        assert!(fmt1.contains("by human:\"Dylan Shade\""));
+        assert!(fmt1.contains("verified human:\"Dylan Shade\" 2026-12-20"));
+        assert!(fmt1.contains("by source:\"Lewis, C. S.\""));
+
+        let ordered = order_document(src, OrderMode::Canonical);
+        assert_eq!(ordered, order_document(&ordered, OrderMode::Canonical));
+        assert!(ordered.contains("by human:\"Dylan Shade\""));
+        assert!(ordered.contains("by source:\"Lewis, C. S.\""));
+
+        // 3. Lenient unquoted top-level/bracket `by` and outer-quoted `"human:Dylan Shade"` normalize via fmt
+        let lenient = "by human:Dylan Shade\n@ROM.8.1\n  mark gold [by \"source:C. S. Lewis\"]\n  xref -> ISA.53.5 [by ai:claude, verified \"human:Dylan Shade\" 2026-12-20]\n";
+        let p_len = parse_document(lenient);
+        assert!(p_len.diagnostics.is_empty(), "lenient spaced actors failed: {:?}", p_len.diagnostics);
+        assert_eq!(p_len.header.by.as_deref(), Some("human:Dylan Shade"));
+        let fmt_len = format_document(lenient);
+        assert!(fmt_len.contains("by human:\"Dylan Shade\"\n"), "fmt should quote header:\n{fmt_len}");
+        assert!(fmt_len.contains("[by source:\"C. S. Lewis\"]"), "fmt should normalize outer quotes:\n{fmt_len}");
+        assert!(fmt_len.contains("verified human:\"Dylan Shade\" 2026-12-20"), "fmt should normalize verified:\n{fmt_len}");
+        assert_eq!(fmt_len, format_document(&fmt_len));
+
+        // 4. Ambiguity & red-team boundaries stay strictly locked down
+        // Unquoted spaces in `verified` must NOT swallow a bad date into a surname
+        let bad_ver = parse_document("by ai:claude\n@ROM.8.1\n  mark gold [verified human:Dylan Shade 2026-12-20]\n");
+        assert!(bad_ver.diagnostics.iter().any(|d| d.code == "W004"), "unquoted spaced verified must warn W004: {:?}", bad_ver.diagnostics);
+        if let Artifact::Mark { blame, .. } = &bad_ver.artifacts[0] {
+            assert_eq!(blame.status, "proposed", "malformed verified must fail closed to proposed");
+        }
+        // AI & tool actors still forbid spaces and slashes
+        let bad_ai = parse_document("by human:dylan\n@ROM.8.1\n  mark gold [by ai:\"claude 4\"]\n");
+        assert!(bad_ai.diagnostics.iter().any(|d| d.code == "E002"), "AI actor with space must emit E002");
+        let bad_slash = parse_document("by human:\"bad/name\"\n@ROM.8.1\n  mark gold\n");
+        assert!(bad_slash.diagnostics.iter().any(|d| d.code == "E002"), "human actor with slash must emit E002");
+
+        // 5. Query engine matches both `human:"Dylan Shade"` and `"human:Dylan Shade"` and wildcards
+        let q1 = evaluate_query("artifacts where by = human:\"Dylan Shade\"", &parsed);
+        assert!(q1.ok && q1.items.len() == 1, "by = human:\"Dylan Shade\" failed: {:?}", q1.error);
+        let q2 = evaluate_query("artifacts where by = \"human:Dylan Shade\"", &parsed);
+        assert!(q2.ok && q2.items.len() == 1, "by = \"human:Dylan Shade\" failed: {:?}", q2.error);
+        let q3 = evaluate_query("artifacts where verified = human:\"Dylan Shade\"", &parsed);
+        assert!(q3.ok && q3.items.len() == 1, "verified = human:\"Dylan Shade\" failed: {:?}", q3.error);
+        let q4 = evaluate_query("notes where by in (source:\"Lewis, C. S.\", group:\"Men's Thursday\")", &parsed);
+        assert!(q4.ok && q4.items.len() == 2, "by in (...) with comma/apostrophe failed: {:?} len={}", q4.error, q4.items.len());
+        let q5 = evaluate_query("artifacts where by = human:\"Dylan Shade\" order by ref asc", &parsed);
+        assert!(q5.ok && q5.items.len() == 1, "spaced actor before order by failed: {:?}", q5.error);
+
+        // 6. Mutations: sanitize_author_slug, heirloom update_human_header_actor, verify_line, apply_gui_mark
+        assert_eq!(sanitize_author_slug("  Dylan   Shade  "), "Dylan Shade");
+        assert_eq!(sanitize_author_slug("human:\"Dylan Shade\""), "Dylan Shade");
+        assert_eq!(sanitize_author_slug("Flannery O'Connor"), "Flannery O'Connor");
+        assert_eq!(sanitize_author_slug("Søren Kierkegaard"), "Søren Kierkegaard");
+        assert_eq!(sanitize_author_slug("dylan"), "dylan");
+        assert_eq!(sanitize_author_slug("   ---   "), "");
+
+        let dad_study = "by human:\"Grandpa Joe\"\n\n@ROM.8.1\n  mark gold\n";
+        let inherited = update_human_header_actor(dad_study, "human:Dylan Shade");
+        assert!(inherited.starts_with("by human:\"Dylan Shade\"\n"), "header not quoted:\n{inherited}");
+        assert!(inherited.contains("[by human:\"Grandpa Joe\"]"), "heirloom stamp missing quotes:\n{inherited}");
+        let p_inh = parse_document(&inherited);
+        assert!(p_inh.diagnostics.is_empty(), "inherited spaced study had errors: {:?}", p_inh.diagnostics);
+
+        let ai_doc = "by human:\"Dylan Shade\"\n\n@ROM.8.1\n  xref -> ISA.53.5 [by ai:claude-sonnet-4]\n";
+        let verified = verify_line(ai_doc, 4, "human:Dylan Shade", "2026-12-20");
+        assert!(verified.contains("verified human:\"Dylan Shade\" 2026-12-20"), "verify_line failed:\n{verified}");
+        assert!(parse_document(&verified).diagnostics.is_empty());
+
+        let marked = apply_gui_mark_dated(ai_doc, "ROM.8.2", "gold", "human:Pastor Mark", Some("2026-12-20"));
+        assert!(marked.contains("[by human:\"Pastor Mark\", date 2026-12-20]"), "apply_gui_mark failed:\n{marked}");
+        assert!(parse_document(&marked).diagnostics.is_empty());
+
+        // 7. Atlas recognizes quoted human actor & verification provenance
+        let atlas_json = build_leaf_atlas_json(src, 60);
+        assert!(atlas_json.contains("Dylan Shade") && atlas_json.contains("\"p\":\"h\""), "atlas missed spaced actor: {atlas_json}");
     }
 }

@@ -136,6 +136,13 @@ for (const forbidden of ["function partitionTopLevelSegments", "function splitTr
     `src/core/parser.ts must not duplicate Rust mutations engine (found '${forbidden}')`,
   );
 }
+const tsAppDef = readRepoFile("src/app/def.ts");
+for (const forbidden of ["export function sanitizeAuthorSlug", "export function updateHumanHeaderActor"]) {
+  assert(
+    !tsAppDef.includes(forbidden),
+    `src/app/def.ts must delegate actor normalization/header updates to Rust WASM via src/core/parser.ts (found '${forbidden}')`,
+  );
+}
 const swiftMutations = readRepoFile("ios/Interleaf/Core/LeafMutations.swift");
 for (const forbidden of ["func partitionSegments", "func splitTrailingBracket"]) {
   assert(

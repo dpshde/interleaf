@@ -39,12 +39,15 @@ import {
   extractAllTags,
   extractChaptersForWorkspace,
   firstChapterInSource,
+  formatActor,
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
   type ParsedDocument,
   parseDocument,
   type ReadArtifact,
+  sanitizeAuthorSlug,
+  updateHumanHeaderActor,
   type XrefArtifact,
 } from "../core/parser";
 import { applyTagRules, evaluateRules } from "../core/query";
@@ -2052,14 +2055,7 @@ export function persistSourceCmds(
   return cmds;
 }
 
-export function sanitizeAuthorSlug(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^human:/i, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "");
-}
+export { formatActor, sanitizeAuthorSlug, updateHumanHeaderActor };
 
 export const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
 
@@ -2103,24 +2099,11 @@ export function activeHumanActor(m: {
   const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
   if (!isSamplePreset) {
     const headerBy = getPrimaryHeaderBy(m.source);
-    if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
-  }
-  return "human:reader";
-}
-
-export function updateHumanHeaderActor(source: string, nextActor: string): string {
-  const lines = source.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^\s*@|^\s*chain\s+|^\s*rule\s+/i.test(line)) break;
-    const m = /^by\s+(human:[A-Za-z0-9._-]+)(\s*(?:#.*)?)$/i.exec(line);
-    if (m) {
-      if (m[1] === nextActor) return source;
-      lines[i] = `by ${nextActor}${m[2]}`;
-      return lines.join("\n");
+    if (headerBy && /^human:/i.test(headerBy) && sanitizeAuthorSlug(headerBy).length > 0) {
+      return headerBy;
     }
   }
-  return source;
+  return "human:reader";
 }
 
 export function withActiveActor(ctx: QueryCompleteContext, activeActor: string): QueryCompleteContext {

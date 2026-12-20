@@ -556,12 +556,12 @@ struct DisplaySettingsSheetView: View {
                                 BibleCanon.formatActorDisplay(store.activeHumanActor),
                                 text: $authorDraft
                             )
-                            .font(InterleafFonts.mono(13.5))
+                            .font(InterleafFonts.ui(14))
                             .foregroundStyle(p.ink)
                             .multilineTextAlignment(.trailing)
                             .tint(p.accent)
                             .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
+                            .textInputAutocapitalization(.words)
                             .submitLabel(.done)
                             .focused($authorFocused)
                             .onSubmit {

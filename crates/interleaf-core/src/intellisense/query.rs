@@ -700,13 +700,13 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 ),
                 "verified" => {
                     let me = if req.active_actor.is_empty() {
-                        "human:reader"
+                        "human:reader".to_string()
                     } else {
-                        req.active_actor.as_str()
+                        crate::parser::format_actor(&req.active_actor).into_owned()
                     };
                     [
                         ("none".to_string(), "unverified items".to_string()),
-                        (me.to_string(), format!("verified by {}", me)),
+                        (me.clone(), format!("verified by {}", me)),
                         ("human:*".to_string(), "verified by any human".to_string()),
                     ]
                     .into_iter()

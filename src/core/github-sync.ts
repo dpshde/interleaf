@@ -10,6 +10,8 @@
  *   zero-server Fine-Grained Personal Access Tokens.
  */
 
+import { formatActor, sanitizeAuthorSlug } from "./parser";
+
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
 const OAUTH_STATE_KEY = "interleaf.github.oauth_state.v1";
@@ -47,9 +49,9 @@ export function sanitizeLayerFilename(raw: string): string {
 }
 
 export function makeBlankLeafSource(login: string | null): string {
-  const clean = (login ?? "reader").replace(/[^a-zA-Z0-9._-]+/g, "").toLowerCase() || "reader";
+  const clean = sanitizeAuthorSlug(login ?? "") || "reader";
   const today = new Date().toISOString().slice(0, 10);
-  return `title "Bible Study"\nv11n eng\nby human:${clean}\ndate ${today}\n`;
+  return `title "Bible Study"\nv11n eng\nby ${formatActor(`human:${clean}`)}\ndate ${today}\n`;
 }
 
 export interface GitHubOAuthServerConfig {

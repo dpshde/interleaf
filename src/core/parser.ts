@@ -352,6 +352,18 @@ export function sendArtifactToLeaf(
   }
 }
 
+export function sanitizeAuthorSlug(raw: string): string {
+  return callMutation({ op: "sanitizeAuthorSlug", raw });
+}
+
+export function formatActor(actor: string): string {
+  return callMutation({ op: "formatActor", actor });
+}
+
+export function updateHumanHeaderActor(source: string, actor: string): string {
+  return callMutation({ op: "updateHumanHeaderActor", source, actor });
+}
+
 export function deleteLinesFromSource(source: string, startLine: number, endLine = startLine): string {
   return callMutation({ op: "deleteLines", source, startLine, endLine });
 }

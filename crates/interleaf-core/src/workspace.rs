@@ -1,6 +1,6 @@
 use crate::parser::{
-    format_document, is_draft_fence_close, is_draft_fence_open, parse_document, Artifact, Blame,
-    ChainDef, DocHeader, ParsedDocument, RuleDef,
+    format_actor, format_document, is_draft_fence_close, is_draft_fence_open, parse_document,
+    Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -165,15 +165,16 @@ fn build_meta_parts(
         parts.push(format!("plan \"{}\"", escape_quoted(p)));
     }
     if !blame.by.is_empty() && blame.by != header_by {
-        parts.push(format!("by {}", blame.by));
+        parts.push(format!("by {}", format_actor(&blame.by)));
     }
     if let Some(ref via) = blame.via {
-        parts.push(format!("via {via}"));
+        parts.push(format!("via {}", format_actor(via)));
     }
     if let Some(ref vb) = blame.verified_by {
+        let fvb = format_actor(vb);
         match blame.verified_date {
-            Some(ref vd) => parts.push(format!("verified {vb} {vd}")),
-            None => parts.push(format!("verified {vb}")),
+            Some(ref vd) => parts.push(format!("verified {fvb} {vd}")),
+            None => parts.push(format!("verified {fvb}")),
         }
     }
     if include_date {
@@ -555,7 +556,7 @@ fn render_buckets_to_source(
         lines.push(format!("title \"{}\"", escape_quoted(t)));
     }
     lines.push(format!("v11n {header_v11n}"));
-    lines.push(format!("by {header_by}"));
+    lines.push(format!("by {}", format_actor(header_by)));
     if let Some(d) = header_date {
         lines.push(format!("date {d}"));
     }

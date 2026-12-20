@@ -348,6 +348,14 @@ export function normalizeTagWasm(raw: string): string | null {
   return out || null;
 }
 
+export function sanitizeAuthorSlugWasm(raw: string): string {
+  return callWorkerWasm("wasm_apply_mutation", JSON.stringify({ op: "sanitizeAuthorSlug", raw }));
+}
+
+export function formatActorWasm(actor: string): string {
+  return callWorkerWasm("wasm_apply_mutation", JSON.stringify({ op: "formatActor", actor }));
+}
+
 export interface WorkerStructuredOpsResult {
   readonly source: string;
   readonly changed: boolean;

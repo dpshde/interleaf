@@ -8,8 +8,10 @@ import {
 import {
   appendRefToChainInSource,
   applyGuiReadToSource,
+  formatActor,
   insertIntoRefBlock,
   parseDocument,
+  sanitizeAuthorSlug,
   stampStatementLineDateInSource,
   todayIsoDate,
   type Diagnostic,
@@ -1389,7 +1391,8 @@ export function guideDocumentDiagnostics(
   const lines = source.split(/\r?\n/);
   const todayIso = options.todayIso ?? defaultTodayIso();
   const meActor = options.activeActor ?? "human:reader";
-  const meSlug = meActor.replace(/^human:/i, "") || "reader";
+  const meWire = formatActor(meActor);
+  const meSlug = sanitizeAuthorSlug(meActor) || "reader";
   const defaultAnchor = options.currentChapter ? `${options.currentChapter}.1` : "ROM.8.1";
   const out: GuidedDiagnostic[] = [];
   const consumedLines = new Set<number>();
@@ -1438,15 +1441,15 @@ export function guideDocumentDiagnostics(
           code: d.code,
           tone: "suggestion",
           message: "Add a file author at the top so your notes stay clearly separated from AI suggestions.",
-          example: `by ${meActor}`,
+          example: `by ${meWire}`,
           fixes: [
             {
               id: "fix:E001",
-              label: `Add by ${meActor}`,
-              preview: `by ${meActor}`,
+              label: `Add by ${meWire}`,
+              preview: `by ${meWire}`,
               startLine: 0,
               endLine: 0,
-              replacement: [`by ${meActor}`],
+              replacement: [`by ${meWire}`],
               kind: "prepend",
             },
           ],
@@ -1455,11 +1458,11 @@ export function guideDocumentDiagnostics(
       }
 
       case "E002": {
-        const actorM = /\bby\s+([^\s,\]]+)/.exec(rawLine);
-        const badActor = actorM?.[1] ?? "";
-        const slug = badActor.replace(/[^A-Za-z0-9._-]/g, "") || meSlug;
-        const suggested = `human:${slug}`;
-        const nextLine = actorM ? rawLine.replace(`by ${badActor}`, `by ${suggested}`) : rawLine;
+        const actorM = /\bby\s+([^,\]]+)/.exec(rawLine);
+        const badActor = (actorM?.[1] ?? "").trim();
+        const cleaned = sanitizeAuthorSlug(badActor) || meSlug;
+        const suggested = formatActor(`human:${cleaned}`);
+        const nextLine = actorM ? rawLine.replace(`by ${actorM[1]}`, `by ${suggested}`) : rawLine;
         out.push({
           line: d.line,
           code: d.code,
@@ -1587,18 +1590,19 @@ export function guideDocumentDiagnostics(
       case "E005": {
         const verM = /\bverified\s+([^\s,\]]+)/.exec(rawLine);
         const badVer = verM?.[1] ?? "";
-        const slug = badVer.includes(":") ? meSlug : badVer.replace(/[^A-Za-z0-9._-]/g, "") || meSlug;
-        const nextLine = verM ? rawLine.replace(`verified ${badVer}`, `verified human:${slug}`) : rawLine;
+        const cleaned = badVer.includes(":") ? meSlug : sanitizeAuthorSlug(badVer) || meSlug;
+        const verWire = formatActor(`human:${cleaned}`);
+        const nextLine = verM ? rawLine.replace(`verified ${badVer}`, `verified ${verWire}`) : rawLine;
         out.push({
           line: d.line,
           code: d.code,
           tone: "suggestion",
-          message: `Only a human reader can verify an artifact — use 'verified human:${slug}'.`,
+          message: `Only a human reader can verify an artifact — use 'verified ${verWire}'.`,
           fixes: verM
             ? [
                 {
                   id: `fix:E005:${d.line}`,
-                  label: `Use verified human:${slug}`,
+                  label: `Use verified ${verWire}`,
                   preview: nextLine.trim(),
                   startLine: d.line,
                   endLine: d.line,

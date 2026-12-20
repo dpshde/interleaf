@@ -22,7 +22,7 @@ date 2026-12-16
 
 | Directive | Required | Values | Purpose |
 | --- | --- | --- | --- |
-| `by` | Yes (`E001`) | `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>`, `tool:<id>` | Default author for every artifact in the file unless overridden per line |
+| `by` | Yes (`E001`) | `human:<id>` / `human:"<name>"`, `source:<id>` / `source:"<name>"`, `group:<id>` / `group:"<name>"`, `ai:<model>`, `tool:<id>` | Default author for every artifact in the file unless overridden per line |
 | `title` | No | Double-quoted string | Human-readable title for the study file |
 | `v11n` | No | `eng` (default) | Canonical Paratext `eng` versification covering all 85 books (66 Protestant + 19 USFM 3.0 Deuterocanonical); translate other versifications at the display edge (`E007`) |
 | `date` | No | ISO-8601 `YYYY-MM-DD` | Document date or default timestamp |

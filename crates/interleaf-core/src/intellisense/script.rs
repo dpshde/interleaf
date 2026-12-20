@@ -1756,7 +1756,8 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         ];
         if !blk.seen_body || !q.is_empty() {
             top_cands.push(("title \"\"".to_string(), "title \"\"".to_string(), "keyword", "document study title".to_string(), false));
-            top_cands.push((format!("by {}", me), format!("by {}", me), "keyword", "strict-blame document actor".to_string(), false));
+            let me_wire = crate::parser::format_actor(me);
+            top_cands.push((format!("by {}", me_wire), format!("by {}", me_wire), "keyword", "strict-blame document actor".to_string(), false));
             top_cands.push(("v11n eng".to_string(), "v11n eng".to_string(), "keyword", "canonical versification (eng — all 85 books)".to_string(), false));
         }
 

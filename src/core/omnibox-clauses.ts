@@ -5,6 +5,7 @@ import {
   type Artifact,
   type Blame,
   type ChainDef,
+  formatActor,
   MARK_STYLES,
   type ParsedDocument,
   XREF_RELS,
@@ -193,7 +194,8 @@ export function parseEnumClause(
   const field = m[1].toLowerCase();
   const op = m[2].toLowerCase();
   const value = m[3].trim();
-  if (!value || /\s+(?:and|or)\s+/i.test(value) || value.includes("(") || value.includes(")")) {
+  const outsideQuotes = value.replace(/"(?:[^"\\]|\\.)*"/g, "");
+  if (!value || /\s+(?:and|or)\s+/i.test(outsideQuotes) || outsideQuotes.includes("(") || outsideQuotes.includes(")")) {
     return null;
   }
 
@@ -216,7 +218,10 @@ export function parseEnumClause(
   } else if (field === "by" && op !== "in") {
     const actors = new Set<string>([ctx.activeActor, "ai:*", "source:tsk"]);
     for (const a of ctx.doc.artifacts) actors.add(a.blame.by);
-    rawOptions = Array.from(actors).map((v) => ({ value: v, label: formatActorDisplay(v) }));
+    rawOptions = Array.from(actors).map((v) => ({
+      value: v.includes("*") ? v : formatActor(v),
+      label: formatActorDisplay(v),
+    }));
     customLabel = "+ Custom author…";
   } else if (field === "verified" && op !== "in") {
     const verifiers = new Set<string>(["none", ctx.activeActor, "human:*"]);
@@ -224,7 +229,7 @@ export function parseEnumClause(
       if (a.blame.verifiedBy) verifiers.add(a.blame.verifiedBy);
     }
     rawOptions = Array.from(verifiers).map((v) => ({
-      value: v,
+      value: v === "none" || v.includes("*") ? v : formatActor(v),
       label: v === "none" ? "unverified" : formatActorDisplay(v),
     }));
     customLabel = "+ Custom verifier…";

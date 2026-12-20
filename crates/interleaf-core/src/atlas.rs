@@ -6,7 +6,7 @@
 //! and emits compact JSON suitable for both browser WASM and pre-built R2 graph packs.
 
 use crate::json::{push_json_escaped, push_json_usize};
-use crate::parser::parse_actor;
+use crate::parser::{decode_actor_wire_full, parse_actor, parse_actor_wire_prefix};
 use crate::refs::{
     compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book, parse_ref,
 };
@@ -82,6 +82,40 @@ fn prov_code(rank: u8) -> &'static str {
     }
 }
 
+fn split_bracket_csv(inner: &str) -> Vec<&str> {
+    let bytes = inner.as_bytes();
+    let mut parts = Vec::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_quote = true;
+        } else if b == b',' {
+            let seg = inner[start..i].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            start = i + 1;
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
 fn parse_bracket_prov(line: &str, default_prov: u8) -> u8 {
     let clean = crate::parser::strip_comment(line);
     let Some(open) = clean.rfind('[') else {
@@ -91,26 +125,30 @@ fn parse_bracket_prov(line: &str, default_prov: u8) -> u8 {
         return default_prov;
     };
     let inner = &clean[open + 1..open + close_rel];
-    let mut by_actor: Option<&str> = None;
-    let mut via_actor: Option<&str> = None;
+    let mut by_actor: Option<String> = None;
+    let mut via_actor: Option<String> = None;
     let mut verifier_is_human = false;
-    for raw_part in inner.split(',') {
-        let part = raw_part.trim();
-        let mut ws = part.split_whitespace();
-        let (Some(k), Some(v)) = (ws.next(), ws.next()) else {
-            continue;
-        };
-        if k.eq_ignore_ascii_case("by") {
-            by_actor = Some(v);
-        } else if k.eq_ignore_ascii_case("via") {
-            via_actor = Some(v);
-        } else if k.eq_ignore_ascii_case("verified") {
-            if matches!(parse_actor(v), Some((crate::parser::ActorKind::Human, _))) {
-                verifier_is_human = true;
+    for part in split_bracket_csv(inner) {
+        let low = part.to_ascii_lowercase();
+        if low.starts_with("by ") || low.starts_with("by\t") {
+            let decoded = decode_actor_wire_full(&part[2..]);
+            if !decoded.is_empty() {
+                by_actor = Some(decoded.into_owned());
+            }
+        } else if low.starts_with("via ") || low.starts_with("via\t") {
+            let decoded = decode_actor_wire_full(&part[3..]);
+            if !decoded.is_empty() {
+                via_actor = Some(decoded.into_owned());
+            }
+        } else if low.starts_with("verified ") || low.starts_with("verified\t") {
+            if let Some((who, _)) = parse_actor_wire_prefix(&part[8..]) {
+                if matches!(parse_actor(&who), Some((crate::parser::ActorKind::Human, _))) {
+                    verifier_is_human = true;
+                }
             }
         }
     }
-    let via_needs_verify = via_actor.is_some_and(|v| {
+    let via_needs_verify = via_actor.as_deref().is_some_and(|v| {
         matches!(
             parse_actor(v),
             Some((
@@ -119,7 +157,7 @@ fn parse_bracket_prov(line: &str, default_prov: u8) -> u8 {
             )) | None
         )
     });
-    if let Some(actor) = by_actor {
+    if let Some(ref actor) = by_actor {
         let r = prov_rank(actor, verifier_is_human);
         if via_needs_verify {
             return if verifier_is_human { 3 } else { 2 };
@@ -844,13 +882,13 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
                     continue;
                 }
                 if let Some(rest) = trimmed.strip_prefix("by ") {
-                    let actor = rest.trim();
+                    let actor = decode_actor_wire_full(rest);
                     if !actor.is_empty() {
-                        header_by = Some(actor.to_string());
-                        let r = prov_rank(actor, false);
+                        let r = prov_rank(&actor, false);
                         if r > 0 {
                             default_prov = r;
                         }
+                        header_by = Some(actor.into_owned());
                     }
                     continue;
                 }

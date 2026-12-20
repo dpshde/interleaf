@@ -6,8 +6,8 @@
 
 use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
 use crate::parser::{
-    format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, Blame,
-    ParsedDocument,
+    decode_actor_wire_full, format_actor, format_document, parse_actor_wire_prefix, parse_document,
+    parsed_document_from_json, ActorKind, Artifact, Blame, ParsedDocument,
 };
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps, BOOKS};
@@ -114,29 +114,62 @@ fn split_meta_csv(inner: &str) -> Vec<&str> {
     parts
 }
 
+/// Normalizes a user-entered human author name into a `.leaf`-valid human actor ID
+/// while preserving real-name spacing, casing, apostrophes, periods, `&`, `,`, and Unicode letters.
+///
+/// Examples:
+/// - `"Dylan Shade"` -> `"Dylan Shade"`
+/// - `"  human:Dylan   Shade  "` -> `"Dylan Shade"`
+/// - `"human:\"Dylan Shade\""` -> `"Dylan Shade"`
+/// - `"C. S. Lewis"` -> `"C. S. Lewis"`
+/// - `"Flannery O'Connor"` -> `"Flannery O'Connor"`
+/// - `"dylan"` -> `"dylan"`
 pub fn sanitize_author_slug(raw: &str) -> String {
-    let lowered = raw.trim().to_ascii_lowercase();
-    let stripped = lowered.strip_prefix("human:").unwrap_or(&lowered);
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim();
+    let without_prefix = if unwrapped.len() >= 6
+        && unwrapped.is_char_boundary(6)
+        && unwrapped[..6].eq_ignore_ascii_case("human:")
+    {
+        unwrapped[6..].trim()
+    } else {
+        unwrapped
+    };
+    let clean_raw = without_prefix
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(without_prefix)
+        .trim();
+
     let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in stripped.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
-            if ch == '-' {
-                if !prev_dash {
-                    out.push('-');
-                    prev_dash = true;
-                }
-            } else {
-                out.push(ch);
-                prev_dash = false;
+    let mut prev_space = true;
+    for ch in clean_raw.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_space = false;
+        } else if matches!(ch, '.' | '_' | '-' | '\'' | '\u{2019}' | '&' | ',') {
+            out.push(ch);
+            prev_space = false;
+        } else if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
             }
-        } else if !prev_dash {
-            out.push('-');
-            prev_dash = true;
         }
     }
-    let trimmed = out.trim_matches(|c| c == '-' || c == '_' || c == '.');
-    trimmed.chars().take(32).collect()
+    let trimmed_out = out.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '-' | '_' | ',' | '&')
+    });
+    let capped: String = trimmed_out.chars().take(48).collect();
+    let final_str = capped.trim_end();
+    if !final_str.chars().any(char::is_alphanumeric) {
+        return String::new();
+    }
+    final_str.to_string()
 }
 
 fn is_placeholder_actor(actor: &str) -> bool {
@@ -209,8 +242,9 @@ fn stamp_line_explicit_by(line: &str, actor: &str) -> String {
     if !bracket.is_empty() && bracket_has_explicit_by(&bracket) {
         return line.to_string();
     }
+    let wire_actor = format_actor(actor);
     let updated_code = if bracket.is_empty() {
-        format!("{indent}{body} [by {actor}]")
+        format!("{indent}{body} [by {wire_actor}]")
     } else {
         let inner = bracket
             .trim()
@@ -218,9 +252,9 @@ fn stamp_line_explicit_by(line: &str, actor: &str) -> String {
             .trim_end_matches(']')
             .trim();
         if inner.is_empty() {
-            format!("{indent}{body} [by {actor}]")
+            format!("{indent}{body} [by {wire_actor}]")
         } else {
-            format!("{indent}{body} [{inner}, by {actor}]")
+            format!("{indent}{body} [{inner}, by {wire_actor}]")
         }
     };
     if comment_part.is_empty() {
@@ -235,10 +269,12 @@ fn stamp_line_explicit_by(line: &str, actor: &str) -> String {
 /// chains, or rules, those lines are stamped with `[by <prior_actor>]` BEFORE changing the
 /// header so inherited study entries are never silently re-attributed to the new custodian.
 pub fn update_human_header_actor(source: &str, actor: &str) -> String {
-    let next_actor = actor.trim();
+    let next_decoded = decode_actor_wire_full(actor.trim());
+    let next_actor = next_decoded.as_ref();
     if next_actor.is_empty() {
         return source.to_string();
     }
+    let next_wire = format_actor(next_actor);
     let doc = parse_document(source);
     let old_actor = doc.header.by.as_deref();
     if old_actor == Some(next_actor) {
@@ -300,11 +336,16 @@ pub fn update_human_header_actor(source: &str, actor: &str) -> String {
         if trimmed.as_bytes().get(..2).is_some_and(|b| b.eq_ignore_ascii_case(b"by"))
             && trimmed.as_bytes().get(2).is_some_and(u8::is_ascii_whitespace)
         {
-            *line = format!("by {next_actor}");
+            let (_, comment) = split_inline_comment(line);
+            *line = if comment.is_empty() {
+                format!("by {next_wire}")
+            } else {
+                format!("by {next_wire} {comment}")
+            };
             return lines.join("\n");
         }
     }
-    lines.insert(0, format!("by {next_actor}"));
+    lines.insert(0, format!("by {next_wire}"));
     lines.join("\n")
 }
 
@@ -585,35 +626,36 @@ fn normalize_bracket_natural_dates(bracket: &str, today_iso: &str) -> (String, b
             continue;
         }
         if seg_low.starts_with("verified ") {
-            let parts: Vec<&str> = seg.split_whitespace().collect();
-            if parts.len() >= 3 {
-                let actor = parts[1];
-                let val = parts[2..].join(" ");
-                let mut consumed_next = false;
-                if i + 1 < raw_segs.len()
-                    && raw_segs[i + 1].len() == 4
-                    && raw_segs[i + 1].bytes().all(|b| b.is_ascii_digit())
-                {
-                    let with_year = format!("{val}, {}", raw_segs[i + 1]);
-                    if let Some(iso) = resolve_natural_date(&with_year, today_iso) {
-                        out_segs.push(format!("verified {actor} {iso}"));
-                        changed = true;
-                        consumed_next = true;
-                        i += 2;
-                    }
-                }
-                if !consumed_next {
-                    if let Some(iso) = resolve_natural_date(&val, today_iso) {
-                        if iso != val {
+            if let Some((actor_dec, val_raw)) = parse_actor_wire_prefix(&seg[9..]) {
+                let val = val_raw.trim();
+                if !val.is_empty() {
+                    let wire_actor = format_actor(&actor_dec);
+                    let mut consumed_next = false;
+                    if i + 1 < raw_segs.len()
+                        && raw_segs[i + 1].len() == 4
+                        && raw_segs[i + 1].bytes().all(|b| b.is_ascii_digit())
+                    {
+                        let with_year = format!("{val}, {}", raw_segs[i + 1]);
+                        if let Some(iso) = resolve_natural_date(&with_year, today_iso) {
+                            out_segs.push(format!("verified {wire_actor} {iso}"));
                             changed = true;
+                            consumed_next = true;
+                            i += 2;
                         }
-                        out_segs.push(format!("verified {actor} {iso}"));
-                    } else {
-                        out_segs.push(seg.to_string());
                     }
-                    i += 1;
+                    if !consumed_next {
+                        if let Some(iso) = resolve_natural_date(val, today_iso) {
+                            if iso != val {
+                                changed = true;
+                            }
+                            out_segs.push(format!("verified {wire_actor} {iso}"));
+                        } else {
+                            out_segs.push(seg.to_string());
+                        }
+                        i += 1;
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         out_segs.push(seg.to_string());
@@ -977,7 +1019,7 @@ pub fn apply_gui_mark_dated(
     }
     let mut meta_parts = Vec::new();
     if doc.header.by.as_deref() != Some(actor) {
-        meta_parts.push(format!("by {actor}"));
+        meta_parts.push(format!("by {}", format_actor(actor)));
     }
     if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
         meta_parts.push(format!("date {d}"));
@@ -1023,7 +1065,7 @@ pub fn apply_gui_phrase_mark_dated(
     let doc = parse_document(source);
     let mut meta_parts = Vec::new();
     if doc.header.by.as_deref() != Some(actor) {
-        meta_parts.push(format!("by {actor}"));
+        meta_parts.push(format!("by {}", format_actor(actor)));
     }
     if let Some(t) = tr {
         let t_clean = t.trim();
@@ -1134,7 +1176,7 @@ pub fn apply_gui_xref_dated(
         }
     }
     if doc.header.by.as_deref() != Some(actor) {
-        meta_parts.push(format!("by {actor}"));
+        meta_parts.push(format!("by {}", format_actor(actor)));
     }
     if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
         meta_parts.push(format!("date {d}"));
@@ -1427,15 +1469,16 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
     let valid_vdate = req.verified_date.map(str::trim).filter(|d| is_valid_iso_date(d));
     let push_common_provenance = |parts: &mut Vec<String>| {
         if emit_by {
-            parts.push(format!("by {effective_by}"));
+            parts.push(format!("by {}", format_actor(&effective_by)));
         }
         if let Some(via) = valid_via {
-            parts.push(format!("via {via}"));
+            parts.push(format!("via {}", format_actor(via)));
         }
         if let Some(vb) = valid_vby {
+            let fvb = format_actor(vb);
             match valid_vdate {
-                Some(vd) => parts.push(format!("verified {vb} {vd}")),
-                None => parts.push(format!("verified {vb}")),
+                Some(vd) => parts.push(format!("verified {fvb} {vd}")),
+                None => parts.push(format!("verified {fvb}")),
             }
         }
         if let Some(dt) = valid_date {
@@ -1639,7 +1682,7 @@ pub fn apply_gui_read(
         meta_parts.push(format!("plan \"{p}\""));
     }
     if doc.header.by.as_deref() != Some(actor) {
-        meta_parts.push(format!("by {actor}"));
+        meta_parts.push(format!("by {}", format_actor(actor)));
     }
     let suffix = if meta_parts.is_empty() {
         String::new()
@@ -1791,10 +1834,11 @@ pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) ->
         return source.to_string();
     }
     let orig = lines[idx].clone();
+    let wire_verifier = format_actor(verifier);
     let (indent, body, bracket, comment_suffix) = split_statement_parts(&orig);
     if body.starts_with("- ") {
         // Shorthand bullet note: lift to canonical `note:` header so `[verified ...]` is valid syntax.
-        lines[idx] = format!("{indent}note: [verified {verifier} {date}]{comment_suffix}\n{indent}  {body}");
+        lines[idx] = format!("{indent}note: [verified {wire_verifier} {date}]{comment_suffix}\n{indent}  {body}");
         return lines.join("\n");
     }
     if !bracket.is_empty() {
@@ -1804,10 +1848,10 @@ pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) ->
             .filter(|p| !p.is_empty() && !p.starts_with("status ") && !p.starts_with("verified "))
             .map(str::to_string)
             .collect();
-        parts.push(format!("verified {verifier} {date}"));
+        parts.push(format!("verified {wire_verifier} {date}"));
         lines[idx] = format!("{indent}{body} [{}]{comment_suffix}", parts.join(", "));
     } else {
-        lines[idx] = format!("{indent}{body} [verified {verifier} {date}]{comment_suffix}");
+        lines[idx] = format!("{indent}{body} [verified {wire_verifier} {date}]{comment_suffix}");
     }
     lines.join("\n")
 }
@@ -1915,7 +1959,7 @@ pub fn apply_rule(
     }
 
     let meta = if doc.header.by.as_deref() != Some(actor) {
-        format!(" [by {actor}]")
+        format!(" [by {}]", format_actor(actor))
     } else {
         String::new()
     };
@@ -1959,7 +2003,7 @@ pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor:
     }
     let doc = parse_document(source);
     let meta = if doc.header.by.as_deref() != Some(actor) {
-        format!(" [by {actor}]")
+        format!(" [by {}]", format_actor(actor))
     } else {
         String::new()
     };
@@ -1983,7 +2027,7 @@ pub fn apply_diagnostic_fix_dated(
     let mut lines = split_lines_owned(source);
     let idx = line_num.saturating_sub(1);
     let fixed = match code {
-        "E001" => format!("by {default_actor}\n{source}"),
+        "E001" => format!("by {}\n{source}", format_actor(default_actor)),
         "E003" | "W005" => {
             if idx >= lines.len() {
                 return source.to_string();
@@ -4173,7 +4217,7 @@ fn build_mark_stmt_line(
         meta.push(format!("tr {t}"));
     }
     if header_by != Some(by) {
-        meta.push(format!("by {by}"));
+        meta.push(format!("by {}", format_actor(by)));
     }
     if let Some(d) = date.filter(|d| is_valid_iso_date(d) && header_date != Some(*d)) {
         meta.push(format!("date {d}"));
@@ -4201,7 +4245,7 @@ fn build_note_stmt_block(
     }
     let mut meta: Vec<String> = Vec::new();
     if header_by != Some(by) {
-        meta.push(format!("by {by}"));
+        meta.push(format!("by {}", format_actor(by)));
     }
     if let Some(d) = date.filter(|d| is_valid_iso_date(d) && header_date != Some(*d)) {
         meta.push(format!("date {d}"));
@@ -4263,13 +4307,14 @@ fn update_header_title_in_place(source: &str, raw_name: &str) -> String {
 }
 
 fn ensure_header_by_line(source: &str, actor: &str, today_iso: &str) -> String {
+    let wire_actor = format_actor(actor);
     if source.trim().is_empty() {
         let date_str = if is_valid_iso_date(today_iso) {
             today_iso
         } else {
             "2026-01-01"
         };
-        return format!("title \"Personal\"\nv11n eng\nby {actor}\ndate {date_str}\n");
+        return format!("title \"Personal\"\nv11n eng\nby {wire_actor}\ndate {date_str}\n");
     }
     let parsed = parse_document(source);
     if parsed.header.by.is_some() {
@@ -4293,7 +4338,7 @@ fn ensure_header_by_line(source: &str, actor: &str, today_iso: &str) -> String {
         }
         break;
     }
-    lines.insert(insert_at, format!("by {actor}"));
+    lines.insert(insert_at, format!("by {wire_actor}"));
     lines.join("\n")
 }
 
@@ -4847,7 +4892,7 @@ pub fn apply_structured_ops(
                             meta.push(format!("tr {t}"));
                         }
                         if doc.header.by.as_deref() != Some(safe_actor) {
-                            meta.push(format!("by {safe_actor}"));
+                            meta.push(format!("by {}", format_actor(safe_actor)));
                         }
                         let stmt = if meta.is_empty() {
                             format!("  read {date}")
@@ -5278,6 +5323,14 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
         "sanitizeAuthorSlug" => {
             let raw_slug = val.get("raw").and_then(JsonVal::as_str).unwrap_or("");
             sanitize_author_slug(raw_slug)
+        }
+        "formatActor" => {
+            let raw_actor = val
+                .get("actor")
+                .or_else(|| val.get("raw"))
+                .and_then(JsonVal::as_str)
+                .unwrap_or("");
+            format_actor(raw_actor).into_owned()
         }
         "extractScopedScript" => {
             let scope_kind = val

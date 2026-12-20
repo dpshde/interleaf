@@ -11,7 +11,10 @@ pub use export::{
 };
 
 use interleaf_core::json::{parse_json, JsonVal};
-use interleaf_core::parser::{format_document, parse_actor, parse_document, Artifact};
+use interleaf_core::parser::{
+    decode_actor_wire_full, format_actor, format_document, parse_actor, parse_actor_wire_prefix,
+    parse_document, Artifact,
+};
 use interleaf_core::refs::{parse_ref, BOOKS};
 use interleaf_core::workspace::{
     combine_documents_to_source, normalize_tag, tag_from_filename, CombineOptions, LeafSourceFile,
@@ -2033,22 +2036,42 @@ fn parse_md_provenance_piece(
         return true;
     }
     if let Some(rest) = piece.strip_prefix("verified ") {
-        let mut parts = rest.split_whitespace();
-        if let Some(vb) = parts.next() {
-            if parse_actor(vb).is_some() {
-                *verified_by = Some(vb.to_string());
-                if let Some(vd) = parts.next() {
-                    if let Some(nd) = normalize_date(Some(vd)) {
-                        *verified_date = Some(nd);
-                    }
+        let rest_trim = rest.trim();
+        // 1. Canonical/quoted wire form: `verified human:"Dylan Shade" 2026-12-20` or `verified human:dylan 2026-12-20`
+        if let Some((who, rem)) = parse_actor_wire_prefix(rest_trim) {
+            if parse_actor(&who).is_some() {
+                if rem.is_empty() {
+                    *verified_by = Some(who.into_owned());
+                    return true;
                 }
-                return true;
+                if let Some(nd) = normalize_date(Some(rem)) {
+                    *verified_by = Some(who.into_owned());
+                    *verified_date = Some(nd);
+                    return true;
+                }
             }
+        }
+        // 2. Decoded multi-word Markdown export form: `verified human:Dylan Shade 2026-12-20` or `verified human:Dylan Shade`
+        if let Some((head, tail)) = rest_trim.rsplit_once(char::is_whitespace) {
+            if let Some(nd) = normalize_date(Some(tail.trim())) {
+                let dec = decode_actor_wire_full(head);
+                if parse_actor(&dec).is_some() {
+                    *verified_by = Some(dec.into_owned());
+                    *verified_date = Some(nd);
+                    return true;
+                }
+            }
+        }
+        let dec = decode_actor_wire_full(rest_trim);
+        if parse_actor(&dec).is_some() {
+            *verified_by = Some(dec.into_owned());
+            return true;
         }
         return false;
     }
-    if parse_actor(piece).is_some() {
-        *by = Some(piece.to_string());
+    let dec = decode_actor_wire_full(piece);
+    if parse_actor(&dec).is_some() {
+        *by = Some(dec.into_owned());
         return true;
     }
     false
@@ -4356,7 +4379,7 @@ fn entries_to_leaf_source(
         lines.push(format!("title \"{}\"", escape_quoted(t)));
     }
     lines.push(format!("v11n {v11n}"));
-    lines.push(format!("by {header_by}"));
+    lines.push(format!("by {}", format_actor(header_by)));
     if let Some(d) = header_date {
         lines.push(format!("date {d}"));
     }
@@ -4385,13 +4408,14 @@ fn entries_to_leaf_source(
             }
             if let Some(ref b) = e.by {
                 if b != header_by {
-                    meta.push(format!("by {b}"));
+                    meta.push(format!("by {}", format_actor(b)));
                 }
             }
             if let Some(ref vb) = e.verified_by {
+                let fvb = format_actor(vb);
                 match e.verified_date {
-                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
-                    None => meta.push(format!("verified {vb}")),
+                    Some(ref vd) => meta.push(format!("verified {fvb} {vd}")),
+                    None => meta.push(format!("verified {fvb}")),
                 }
             }
             if e.kind != "read" {
@@ -4476,13 +4500,14 @@ fn entries_to_leaf_source(
             }
             if let Some(ref b) = c.by {
                 if b != header_by {
-                    meta.push(format!("by {b}"));
+                    meta.push(format!("by {}", format_actor(b)));
                 }
             }
             if let Some(ref vb) = c.verified_by {
+                let fvb = format_actor(vb);
                 match c.verified_date {
-                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
-                    None => meta.push(format!("verified {vb}")),
+                    Some(ref vd) => meta.push(format!("verified {fvb} {vd}")),
+                    None => meta.push(format!("verified {fvb}")),
                 }
             }
             if let Some(ref d) = c.date {
@@ -4504,13 +4529,14 @@ fn entries_to_leaf_source(
             let mut meta = Vec::new();
             if let Some(ref b) = r.by {
                 if b != header_by {
-                    meta.push(format!("by {b}"));
+                    meta.push(format!("by {}", format_actor(b)));
                 }
             }
             if let Some(ref vb) = r.verified_by {
+                let fvb = format_actor(vb);
                 match r.verified_date {
-                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
-                    None => meta.push(format!("verified {vb}")),
+                    Some(ref vd) => meta.push(format!("verified {fvb} {vd}")),
+                    None => meta.push(format!("verified {fvb}")),
                 }
             }
             if let Some(ref d) = r.date {
