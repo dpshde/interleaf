@@ -860,16 +860,6 @@ export const FlashRawFormatNotice = Command.make("FlashRawFormatNotice", {}, () 
   }),
 );
 
-export const FlashArrivalSpotlight = Command.make(
-  "FlashArrivalSpotlight",
-  { args: { nonce: Schema.Number } },
-  ({ nonce }) =>
-    Effect.promise(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      return nonce;
-    }),
-);
-
 export const OrderWithWasm = Command.make(
   "OrderWithWasm",
   {

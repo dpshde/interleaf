@@ -358,26 +358,6 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
   }),
 );
 
-export const arrivalSpotlightCancelStream: Stream.Stream<Msg> = Stream.callback<Msg>(
-  Effect.fnUntraced(function* (queue) {
-    if (typeof window === "undefined") return;
-    let fired = false;
-    const cancel = () => {
-      if (fired) return;
-      fired = true;
-      Queue.offerUnsafe(queue, Msg.ClearArrivalSpotlight({}));
-    };
-    window.addEventListener("wheel", cancel, { passive: true, once: true });
-    window.addEventListener("touchmove", cancel, { passive: true, once: true });
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        window.removeEventListener("wheel", cancel);
-        window.removeEventListener("touchmove", cancel);
-      }),
-    );
-  }),
-);
-
 let lastPillScrollY: number | null = null;
 let pillScrollAccum = 0;
 let lastChapterRevealAtMs = 0;

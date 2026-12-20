@@ -192,10 +192,11 @@ final class ReaderStore {
     var currentChapter: String
     var scrollToRef: String?
     var streamEpoch: Int = 0
-    /// Transient canonical verse refs emphasized after jumping to a reference
-    /// (surrounding verses gently dim while the landed passage stays at 100% ink/highlights).
+    /// Canonical verse refs emphasized after jumping to a reference
+    /// (surrounding verses gently dim while the landed passage stays at 100% ink/highlights;
+    /// persists across scrolling/dragging and clears on tap anywhere or navigation).
     var arrivalSpotlightVerses: Set<String> = []
-    @ObservationIgnored private var arrivalSpotlightTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSpotlightClearedAt: CFTimeInterval = 0
 
     // UI state
     var openPanel: ActivePanel = .none {
@@ -598,40 +599,39 @@ final class ReaderStore {
         navForwardStack.removeAll()
     }
 
-    func activateArrivalSpotlight(for rawRef: String?, holdMilliseconds: UInt64 = 1200) {
-        arrivalSpotlightTask?.cancel()
-        arrivalSpotlightTask = nil
+    func activateArrivalSpotlight(for rawRef: String?) {
         guard let rawRef,
               let parsed = BibleCanon.parseRef(rawRef),
               parsed.verseStart != nil else {
-            if !arrivalSpotlightVerses.isEmpty {
-                arrivalSpotlightVerses = []
-            }
+            clearArrivalSpotlight()
             return
         }
         let verses = Set(BibleCanon.expandRefToVerses(parsed.canonical))
         guard !verses.isEmpty else {
-            if !arrivalSpotlightVerses.isEmpty {
-                arrivalSpotlightVerses = []
-            }
+            clearArrivalSpotlight()
             return
         }
         arrivalSpotlightVerses = verses
-        arrivalSpotlightTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(holdMilliseconds))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                self?.clearArrivalSpotlight()
-            }
-        }
     }
 
     func clearArrivalSpotlight() {
-        arrivalSpotlightTask?.cancel()
-        arrivalSpotlightTask = nil
         if !arrivalSpotlightVerses.isEmpty {
             arrivalSpotlightVerses = []
+            lastSpotlightClearedAt = CACurrentMediaTime()
         }
+    }
+
+    /// Consumes a tap on the Reader page to dismiss an active Spotlight without popping open a sheet.
+    func consumeSpotlightDismissTapIfNeeded() -> Bool {
+        guard selection == nil else {
+            clearArrivalSpotlight()
+            return false
+        }
+        if !arrivalSpotlightVerses.isEmpty {
+            clearArrivalSpotlight()
+            return true
+        }
+        return (CACurrentMediaTime() - lastSpotlightClearedAt) < 0.08
     }
 
     private func applyNavEntry(_ entry: NavHistoryEntry) {

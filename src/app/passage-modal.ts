@@ -343,6 +343,9 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       : step;
   },
   SelectScopeRef: ($, { ref }) => {
+    if ($.model.arrivalSpotlightVerses.length > 0 && $.model.selAnchor === null) {
+      return $.evolve({ arrivalSpotlightVerses: [] });
+    }
     const cmds: AppCmd[] = [HtmlCommand.focus(InlineInputRef, () => Msg.Noop())];
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     return $.evolve({

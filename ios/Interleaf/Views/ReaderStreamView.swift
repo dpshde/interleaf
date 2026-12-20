@@ -344,6 +344,13 @@ struct ReaderStreamView: View {
                 .frame(maxWidth: 660)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(name: "readerStreamContent")
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !store.arrivalSpotlightVerses.isEmpty {
+                        InterleafHaptics.soft()
+                        store.clearArrivalSpotlight()
+                    }
+                }
             }
             .id(store.streamEpoch)
             .transition(.asymmetric(
@@ -372,7 +379,6 @@ struct ReaderStreamView: View {
             .onScrollPhaseChange { _, newPhase in
                 if newPhase == .interacting {
                     snapMetrics.dockTracker.beginDrag(at: snapMetrics.lastOffsetY)
-                    store.clearArrivalSpotlight()
                 }
                 snapMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
                 snapMetrics.isDecelerating = (newPhase == .decelerating)
@@ -566,6 +572,9 @@ struct ReaderStreamView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button {
                 InterleafHaptics.tap()
+                if store.consumeSpotlightDismissTapIfNeeded() {
+                    return
+                }
                 store.openScopeSelection(ref: chapKey)
             } label: {
                 Text(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))
@@ -792,7 +801,9 @@ struct ReaderStreamView: View {
                             corpus: store.corpus,
                             hitRegistry: verseHitRegistry,
                             onTapVerse: { tappedRef in
-                                store.clearArrivalSpotlight()
+                                if store.consumeSpotlightDismissTapIfNeeded() {
+                                    return
+                                }
                                 store.openVerseSelection(anchor: tappedRef)
                             },
                             onDragSelectBegan: { anchorRef in

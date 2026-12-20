@@ -1621,6 +1621,12 @@ by human:reader
 
         store.openRefFromRaw("ROM.8.2")
         XCTAssertEqual(store.arrivalSpotlightVerses, Set(["ROM.8.2"]))
+        // First tap on Reader page consumes Spotlight without popping open a verse sheet
+        XCTAssertTrue(store.consumeSpotlightDismissTapIfNeeded())
+        XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty)
+        XCTAssertNil(store.selection)
+
+        // With no active Spotlight (and outside duplicate-gesture window), explicit clear stays idempotent
         store.clearArrivalSpotlight()
         XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty)
 

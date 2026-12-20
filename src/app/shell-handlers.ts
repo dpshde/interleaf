@@ -4,7 +4,6 @@ import {
   AnimatePrevChapter,
   BuildShareLink,
   CopyToClipboard,
-  FlashArrivalSpotlight,
   LoadFullBsb,
   LoadKjv,
   LoadLibraryCatalog,
@@ -336,11 +335,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     resetPillScrollState(true);
     return $.evolve(res.patch).run(...res.cmds);
   },
-  ClearArrivalSpotlight: ($, { nonce }) => {
-    if ($.model.arrivalSpotlightVerses.length === 0) return $.model;
-    if (nonce !== undefined && $.model.arrivalSpotlightNonce !== nonce) return $.model;
-    return $.evolve({ arrivalSpotlightVerses: [] });
-  },
+  ClearArrivalSpotlight: ($) =>
+    $.model.arrivalSpotlightVerses.length === 0
+      ? $.model
+      : $.evolve({ arrivalSpotlightVerses: [] }),
   NavBack: ($) => {
     if ($.model.navBackStack.length === 0) return $.model;
     resetPillScrollState(true);
@@ -352,8 +350,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
     const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
-    const nextSpotlightNonce =
-      spotlightVerses.length > 0 ? $.model.arrivalSpotlightNonce + 1 : $.model.arrivalSpotlightNonce;
     const nextModel = { ...$.model, currentChapter: target.chapter };
     const cmds: AppCmd[] = [
       canScrollVerseNow
@@ -362,20 +358,12 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
-    if (spotlightVerses.length > 0 && canScrollVerseNow) {
-      cmds.push(
-        FlashArrivalSpotlight.make({ nonce: nextSpotlightNonce }).pipe(
-          Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
-        ),
-      );
-    }
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],
-      arrivalSpotlightNonce: nextSpotlightNonce,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
       navForwardStack: nextFwd,
@@ -400,8 +388,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
     const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
-    const nextSpotlightNonce =
-      spotlightVerses.length > 0 ? $.model.arrivalSpotlightNonce + 1 : $.model.arrivalSpotlightNonce;
     const nextModel = { ...$.model, currentChapter: target.chapter };
     const cmds: AppCmd[] = [
       canScrollVerseNow
@@ -410,20 +396,12 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
-    if (spotlightVerses.length > 0 && canScrollVerseNow) {
-      cmds.push(
-        FlashArrivalSpotlight.make({ nonce: nextSpotlightNonce }).pipe(
-          Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
-        ),
-      );
-    }
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],
-      arrivalSpotlightNonce: nextSpotlightNonce,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
       navForwardStack: nextFwd,
@@ -756,17 +734,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     scheduleWarmSearchIndexes($.model.translation);
     const pending = $.model.pendingScrollRef;
     if (pending && VERSE_BY_REF.has(pending)) {
-      const cmds: AppCmd[] = [
+      return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
         HtmlCommand.scrollIntoView(VerseRef.at(pending), () => Msg.Noop(), { block: "center" }),
-      ];
-      if ($.model.arrivalSpotlightVerses.length > 0) {
-        cmds.push(
-          FlashArrivalSpotlight.make({ nonce: $.model.arrivalSpotlightNonce }).pipe(
-            Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
-          ),
-        );
-      }
-      return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(...cmds);
+      );
     }
     return $.evolve({ dataRev: $.model.dataRev + 1 });
   },

@@ -2,7 +2,6 @@ import { Schema } from "effect";
 import { Command, type Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
-  FlashArrivalSpotlight,
   LoadBookBsb,
   LoadBookKjv,
   LoadFullBsb,
@@ -284,7 +283,6 @@ export const Model = Schema.Struct({
   dockEdge: DockEdge,
   pendingScrollRef: Schema.NullOr(Schema.String),
   arrivalSpotlightVerses: Schema.Array(Schema.String),
-  arrivalSpotlightNonce: Schema.Number,
   openPanel: Panel,
   viewMode: ViewMode,
   chapterPickerBook: Schema.NullOr(Schema.String),
@@ -447,7 +445,7 @@ export const Msg = UiSchema.TaggedEnum({
   ClosePanels: {},
   SelectChapter: { chapter: Schema.String },
   JumpToRef: { ref: Schema.String },
-  ClearArrivalSpotlight: { nonce: Schema.optional(Schema.Number) },
+  ClearArrivalSpotlight: {},
   NavBack: {},
   NavForward: {},
   // Infinite Scroll
@@ -2231,8 +2229,6 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
   const stream = initialStreamFor(target.chap, target.endChap);
   const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
   const spotlightVerses = target.vStart !== null ? resolveArrivalSpotlightVerses(ref) : [];
-  const nextSpotlightNonce =
-    spotlightVerses.length > 0 ? model.arrivalSpotlightNonce + 1 : model.arrivalSpotlightNonce;
   const nextHistory =
     model.openPanel === "omni" ? pushOmniHistory(model.omniHistory, model.omniInput) : [...model.omniHistory];
   const nextBackStack = pushNavBackStack(
@@ -2249,13 +2245,6 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
     persistCmd(nextModel),
     ...loadBooksForChapters(stream, model.translation),
   ];
-  if (spotlightVerses.length > 0 && canScrollVerseNow) {
-    cmds.push(
-      FlashArrivalSpotlight.make({ nonce: nextSpotlightNonce }).pipe(
-        Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
-      ),
-    );
-  }
   if (target.vStart && !getStudyTools()) {
     cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
   }
@@ -2266,7 +2255,6 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       pillHidden: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       arrivalSpotlightVerses: [...spotlightVerses],
-      arrivalSpotlightNonce: nextSpotlightNonce,
       rawWindowStart: 0,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,

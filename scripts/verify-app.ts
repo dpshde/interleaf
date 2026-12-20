@@ -245,11 +245,11 @@ assert(
   navM.arrivalSpotlightVerses.length === 1 && navM.arrivalSpotlightVerses[0] === "ISA.53.5",
   "JumpToRef activates arrival spotlight on landed verse",
 );
-const staleNonce = navM.arrivalSpotlightNonce - 1;
-navM = step(navM, { _tag: "ClearArrivalSpotlight", nonce: staleNonce }).model;
-assert(navM.arrivalSpotlightVerses.length === 1, "Stale spotlight nonce must not clear active spotlight");
-navM = step(navM, { _tag: "ClearArrivalSpotlight", nonce: navM.arrivalSpotlightNonce }).model;
-assert(navM.arrivalSpotlightVerses.length === 0, "Matching spotlight nonce clears spotlight cleanly");
+// Scrolling does not clear Spotlight; only tap/click (`ClearArrivalSpotlight`) or navigation does
+navM = step(navM, { _tag: "ScrollViewportChanged", chapter: "ISA.53", pillHidden: true }).model;
+assert(navM.arrivalSpotlightVerses.length === 1, "Scrolling must not dismiss active spotlight");
+navM = step(navM, { _tag: "ClearArrivalSpotlight" }).model;
+assert(navM.arrivalSpotlightVerses.length === 0, "ClearArrivalSpotlight dismisses spotlight on tap/click");
 
 // Range ref jump spotlights every verse in range; chapter-only jump does not dim
 let rangeSpot = step(booted.model, { _tag: "JumpToRef", ref: "ROM.8.1-2" }).model;

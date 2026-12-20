@@ -88,7 +88,6 @@ import { loadSavedEngraveOptions } from "./engrave/model";
 import "./engrave/engraver.css";
 
 import {
-  arrivalSpotlightCancelStream,
   checkScrollPosition,
   dockEdgeDragStream,
   pullPrevChapterStream,
@@ -268,7 +267,6 @@ export const App = AppDef.make({
           : "bottom",
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       arrivalSpotlightVerses: [],
-      arrivalSpotlightNonce: 0,
       openPanel: "none",
       viewMode: "reader",
       chapterPickerBook: null,
@@ -655,9 +653,6 @@ export const App = AppDef.make({
           model.openPanel !== "none",
         ),
       ),
-      ...(model.arrivalSpotlightVerses.length > 0
-        ? [Subscription.make("arrival-spotlight-cancel", arrivalSpotlightCancelStream)]
-        : []),
       HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
@@ -1329,6 +1324,13 @@ export const App = AppDef.make({
 
       h.main
         .class("book-main", model.arrivalSpotlightVerses.length > 0 && "has-arrival-spotlight")
+        .on("click", () => {
+          if (model.arrivalSpotlightVerses.length === 0) return undefined;
+          if (typeof window !== "undefined" && (window.getSelection()?.toString().length ?? 0) > 0) {
+            return undefined;
+          }
+          return Msg.ClearArrivalSpotlight();
+        })
         .children(
         model.layers.length === 0 &&
           !model.welcomeDismissed &&
@@ -1856,16 +1858,21 @@ export const App = AppDef.make({
                           : `Phrase: "${translationFallbackMark.quote}"`
                         : undefined,
                     )
-                    .on("pointerdown", ({ shift, button, pointerType }) =>
-                      pointerType === "touch" || button !== 0
-                        ? undefined
-                        : Msg.VersePointerDown({ ref: vr, shift }),
-                    )
+                    .on("pointerdown", ({ shift, button, pointerType }) => {
+                      if (pointerType === "touch" || button !== 0) return undefined;
+                      // While Spotlight is active with no selection dock open, let a click dismiss Spotlight
+                      // cleanly via `.book-main` without hijacking drags or popping up the selection dock.
+                      if (hasArrivalSpotlight && model.selAnchor === null) return undefined;
+                      return Msg.VersePointerDown({ ref: vr, shift });
+                    })
                     .on("pointerenter", ({ pointerType }) =>
                       pointerType === "touch" ? undefined : Msg.VersePointerEnter({ ref: vr }),
                     )
                     .on("click", ({ pointerType }) => {
                       if (pointerType !== "touch") return undefined;
+                      if (hasArrivalSpotlight && model.selAnchor === null) {
+                        return Msg.ClearArrivalSpotlight();
+                      }
                       if (
                         model.selAnchor === vr &&
                         model.selFocus === vr &&
