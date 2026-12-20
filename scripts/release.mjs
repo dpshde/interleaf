@@ -157,7 +157,11 @@ console.log("[release] 4/6 Rebuilding WASM and verifying lockstep & npm packages
 run("mise", ["run", "sync:packages", ":::", "check:v11n", ":::", "check:pkg", ":::", "check:embed"]);
 
 // 5. Stage only allowlisted release paths and assert no stray edits
-const dirtyLines = capture("git", ["status", "--porcelain", "--untracked-files=normal"])
+const dirtyLines = execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+  cwd: ROOT,
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "pipe"],
+})
   .split("\n")
   .map((l) => l.trimEnd())
   .filter(Boolean);
