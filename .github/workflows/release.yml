@@ -95,6 +95,8 @@ jobs:
         run: |
           if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
             printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "$HOME/.npmrc"
+          else
+            unset NODE_AUTH_TOKEN
           fi
           (cd packages/interleaf && npm publish --provenance --access public)
           (cd packages/interleaf-embed && npm publish --provenance --access public)

@@ -45,6 +45,10 @@ run = 'echo "Interleaf packages, WASM bridges, and agentic/docs assets are in sy
 description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, root package.json, and iOS Xcode project (e.g. `mise run pkg:version -- patch|minor|major|0.2.0`)"
 run = "node scripts/sync-packages.mjs --version"
 
+[tasks.release]
+description = "Deterministic lockstep release: verify clean trunk, bump Cargo/npm/iOS, verify WASM+packages, push main + v* tag, and watch GitHub Actions publish CLI + npm via OIDC (e.g. `mise run release -- patch [--dry-run] [--no-watch]`)"
+run = "node scripts/release.mjs"
+
 [tasks.build]
 description = "Build production Cloudflare Worker and client assets"
 depends = ["sync:agentic"]
