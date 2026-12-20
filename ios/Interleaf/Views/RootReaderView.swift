@@ -22,24 +22,40 @@ struct RootReaderView: View {
         let p = store.palette
         let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil
 
+        let readerDockHidden = Binding<Bool>(
+            get: { dockHiddenByScroll },
+            set: { if store.viewMode == .reader { dockHiddenByScroll = $0 } }
+        )
+        let rawDockHidden = Binding<Bool>(
+            get: { dockHiddenByScroll },
+            set: { if store.viewMode == .raw { dockHiddenByScroll = $0 } }
+        )
+
         ZStack(alignment: .bottom) {
-            // Layer 0 / 0B — Book Reader or Full-Page Raw `.leaf`
-            Group {
-                if store.viewMode == .reader {
-                    ReaderStreamView(
-                        store: store,
-                        dockHidden: $dockHiddenByScroll
-                    )
-                } else {
+            // Layer 0 / 0B — Book Reader (kept mounted to preserve scroll position & 0ms return)
+            // + Full-Page Raw `.leaf` isolated at zIndex(0) so viewMode swaps never crossfade over the dock.
+            ZStack {
+                ReaderStreamView(
+                    store: store,
+                    dockHidden: readerDockHidden
+                )
+                .opacity(store.viewMode == .reader ? 1 : 0)
+                .allowsHitTesting(store.viewMode == .reader)
+                .accessibilityHidden(store.viewMode != .reader)
+
+                if store.viewMode == .raw {
                     RawWorkspaceView(
                         store: store,
-                        dockHidden: $dockHiddenByScroll,
+                        dockHidden: rawDockHidden,
                         keyboardVisible: keyboardVisible
                     )
+                    .transition(.identity)
+                    .zIndex(1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(p.bg.ignoresSafeArea())
+            .zIndex(0)
 
             // Liquid Glass Confirmation Toast
             if let toast = store.toastMessage {
@@ -55,10 +71,11 @@ struct RootReaderView: View {
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .allowsHitTesting(false)
+                .zIndex(10)
             }
 
             // Layer 0 — Floating Liquid Glass Pill + Sibling Reader/Raw FAB
-            // Kept mounted so the Liquid Glass surface stays composited across smooth GPU transitions.
+            // Kept mounted at zIndex(20) so the Liquid Glass surface stays rock-solid across Reader <-> Raw toggles.
             FloatingDockView(store: store)
                 .offset(y: isDockHidden ? 96 : 0)
                 .scaleEffect(isDockHidden ? 0.94 : 1.0, anchor: .bottom)
@@ -66,6 +83,7 @@ struct RootReaderView: View {
                 .allowsHitTesting(!isDockHidden)
                 .accessibilityHidden(isDockHidden)
                 .animation(InterleafMotion.snap, value: isDockHidden)
+                .zIndex(20)
         }
         .onChange(of: store.streamEpoch) { _, _ in
             dockHiddenByScroll = false
@@ -90,9 +108,23 @@ struct RootReaderView: View {
         })
         .onAppear {
             InterleafHaptics.warmUp()
+            bindCommandHub()
             #if DEBUG
             applyDebugPreviewArgsIfPresent()
             #endif
+        }
+        .onDisappear {
+            if InterleafCommandHub.shared.store === store {
+                InterleafCommandHub.shared.store = nil
+                InterleafCommandHub.shared.onToggleOmnibox = nil
+                InterleafCommandHub.shared.onOpenPanel = nil
+                InterleafCommandHub.shared.onToggleRaw = nil
+                InterleafCommandHub.shared.onTriggerFind = nil
+                InterleafCommandHub.shared.onStepChapter = nil
+                InterleafCommandHub.shared.onNavigateHistory = nil
+                InterleafCommandHub.shared.onHandleEscape = nil
+                InterleafCommandHub.shared.onFormatDocument = nil
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
@@ -122,15 +154,21 @@ struct RootReaderView: View {
             FastSheetHost(
                 activeSheet: activeSheet,
                 detentSpec: activeSheetDetentSpec,
+                chapterBookChapters: store.chapterPickerBook.flatMap { BibleCanon.bookByCode[$0]?.chapters },
+                compareOpen: store.xrefCompare != nil,
                 isDark: store.theme == .ink,
                 hasImmediatePendingAction: pendingFileImporter || store.pendingSheetAction != nil,
+                canHandleBareReadingKeys: { store.viewMode == .reader && activeSheet == nil },
                 makeContent: { sheet in AnyView(sheetContent(for: sheet)) },
                 onDetentChanged: { handleDetentChanged($0) },
                 onSwappedAway: { old in
                     if old == .omnibox { store.filterPickerOpen = false }
                     if old == .chapter { store.chapterPickerBook = nil }
                 },
-                onDismissed: { dismissed in handleFastSheetDismissed(dismissed) }
+                onDismissed: { dismissed in handleFastSheetDismissed(dismissed) },
+                onEscapeKey: { _ = handleEscapeCommand() },
+                onToggleOmniboxKey: { handleToggleOmniboxCommand() },
+                onBareKeyAction: { action in handleBareReadingKey(action) }
             )
             .allowsHitTesting(false)
         )
@@ -485,11 +523,187 @@ struct RootReaderView: View {
         guard store.pendingSheetAction != nil else { return }
         store.flushPendingSheetAction()
     }
+
+    // MARK: - Hardware Keyboard & macOS Menu Bar Commands
+
+    private func bindCommandHub() {
+        let hub = InterleafCommandHub.shared
+        hub.store = store
+        hub.onToggleOmnibox = { handleToggleOmniboxCommand() }
+        hub.onOpenPanel = { panel in handleOpenPanelCommand(panel) }
+        hub.onToggleRaw = { openAll in handleToggleRawCommand(openAll: openAll) }
+        hub.onTriggerFind = { handleTriggerFindCommand() }
+        hub.onStepChapter = { delta in handleStepChapterCommand(delta: delta) }
+        hub.onNavigateHistory = { delta in handleNavigateHistoryCommand(delta: delta) }
+        hub.onHandleEscape = { handleEscapeCommand() }
+        hub.onFormatDocument = { handleFormatCommand() }
+    }
+
+    private func handleToggleOmniboxCommand() {
+        InterleafHaptics.medium()
+        if store.openPanel == .omnibox && store.selection == nil && store.engraveRequest == nil {
+            store.filterPickerOpen = false
+            store.openPanel = .none
+        } else {
+            store.clearSelection()
+            store.engraveRequest = nil
+            store.openPanel = .omnibox
+        }
+    }
+
+    private func handleOpenPanelCommand(_ panel: ActivePanel) {
+        InterleafHaptics.tap()
+        if store.openPanel == panel && store.selection == nil && store.engraveRequest == nil {
+            if panel == .chapter { store.chapterPickerBook = nil }
+            store.openPanel = .none
+        } else {
+            store.clearSelection()
+            store.engraveRequest = nil
+            if panel == .chapter { store.chapterPickerBook = nil }
+            if panel == .spaces && store.layers.isEmpty { store.spacesTab = .library }
+            store.openPanel = panel
+        }
+    }
+
+    private func handleToggleRawCommand(openAll: Bool) {
+        InterleafHaptics.medium()
+        store.clearSelection()
+        store.engraveRequest = nil
+        store.openPanel = .none
+        if openAll {
+            store.rawScope = .all
+            store.activeViewId = nil
+            store.viewMode = .raw
+        } else {
+            store.viewMode = store.viewMode == .raw ? .reader : .raw
+        }
+    }
+
+    private func handleTriggerFindCommand() {
+        if store.viewMode == .raw && activeSheet == nil {
+            InterleafCommandHub.shared.onRawOpenFind?(false)
+        } else {
+            handleToggleOmniboxCommand()
+        }
+    }
+
+    private func handleStepChapterCommand(delta: Int) {
+        guard activeSheet == nil else { return }
+        let moved = delta < 0 ? store.goToPreviousChapter() : store.goToNextChapter()
+        if moved {
+            dockHiddenByScroll = false
+            InterleafHaptics.medium()
+        } else {
+            InterleafHaptics.soft()
+        }
+    }
+
+    private func handleNavigateHistoryCommand(delta: Int) {
+        let moved = delta < 0 ? store.navigateBack() : store.navigateForward()
+        if moved {
+            InterleafHaptics.soft()
+        }
+    }
+
+    private func handleFormatCommand() {
+        if store.viewMode == .raw, let rawFormat = InterleafCommandHub.shared.onRawFormat {
+            rawFormat()
+        } else {
+            _ = store.formatSource()
+        }
+    }
+
+    @discardableResult
+    private func handleEscapeCommand() -> Bool {
+        if store.selection != nil {
+            if store.xrefCompare != nil {
+                store.xrefCompare = nil
+                return true
+            }
+            if store.quickRule != nil {
+                store.quickRule = nil
+                return true
+            }
+            store.clearSelection()
+            return true
+        }
+        if store.engraveRequest != nil {
+            store.engraveRequest = nil
+            return true
+        }
+        switch store.openPanel {
+        case .omnibox:
+            if store.filterPickerOpen {
+                store.filterPickerOpen = false
+                return true
+            }
+            store.openPanel = .none
+            return true
+        case .chapter:
+            if store.chapterPickerBook != nil {
+                store.chapterPickerBook = nil
+                return true
+            }
+            store.openPanel = .none
+            return true
+        case .display, .controls, .docs, .spaces:
+            store.openPanel = .none
+            return true
+        case .none:
+            break
+        }
+        if store.viewMode == .raw {
+            if InterleafCommandHub.shared.onRawCloseFind?() == true {
+                return true
+            }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            return true
+        }
+        if !store.arrivalSpotlightVerses.isEmpty {
+            store.clearArrivalSpotlight()
+            return true
+        }
+        return false
+    }
+
+    private func handleBareReadingKey(_ action: ReaderBareKeyAction) {
+        switch action {
+        case .omnibox:
+            handleToggleOmniboxCommand()
+        case .chapterPicker:
+            handleOpenPanelCommand(.chapter)
+        case .prevChapter:
+            handleStepChapterCommand(delta: -1)
+        case .nextChapter:
+            handleStepChapterCommand(delta: 1)
+        case .toggleRaw:
+            handleToggleRawCommand(openAll: false)
+        case .openRawAll:
+            handleToggleRawCommand(openAll: true)
+        case .displaySettings:
+            handleOpenPanelCommand(.display)
+        case .studyControls:
+            handleOpenPanelCommand(.controls)
+        case .switchTranslation:
+            InterleafHaptics.select()
+            store.translation = store.translation == .bsb ? .kjv : .bsb
+        case .toggleTheme:
+            InterleafHaptics.select()
+            store.theme = store.theme == .paper ? .ink : .paper
+        case .toggleLayout:
+            InterleafHaptics.select()
+            store.layout = store.layout == .paragraph ? .vbv : .paragraph
+        case .markRead:
+            store.markReadToday(ref: store.currentChapter)
+        case .openDocs:
+            handleOpenPanelCommand(.docs)
+        }
+    }
 }
 
 // MARK: - <=85ms Native UISheetPresentationController Host
 
-private enum RootSheetKind: Equatable {
+enum RootSheetKind: Equatable {
     case chapter
     case display
     case passage(PassageSelection)
@@ -498,6 +712,63 @@ private enum RootSheetKind: Equatable {
     case docs
     case spaces
     case engraver(EngraveRequest)
+}
+
+enum ReaderBareKeyAction: Equatable {
+    case omnibox
+    case chapterPicker
+    case prevChapter
+    case nextChapter
+    case toggleRaw
+    case openRawAll
+    case displaySettings
+    case studyControls
+    case switchTranslation
+    case toggleTheme
+    case toggleLayout
+    case markRead
+    case openDocs
+}
+
+enum FastSheetPresentationMode: Equatable {
+    case compactBottomSheet
+    case desktopFormSheet(CGSize)
+}
+
+enum FastSheetLayoutSpec {
+    /// Resolves compact iPhone bottom-sheet vs centered Mac/iPad form-sheet geometry.
+    /// Standard iPhones ALWAYS resolve to `.compactBottomSheet` (zero visual change).
+    @MainActor
+    static func resolve(
+        kind: RootSheetKind,
+        isDesktop: Bool,
+        chapterBookChapters: Int?,
+        compareOpen: Bool
+    ) -> FastSheetPresentationMode {
+        guard isDesktop else { return .compactBottomSheet }
+        switch kind {
+        case .omnibox:
+            return .desktopFormSheet(CGSize(width: 640, height: 580))
+        case .chapter:
+            if let ch = chapterBookChapters,
+               let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: ch) {
+                return .desktopFormSheet(CGSize(width: 540, height: min(560, max(320, fitted + 24))))
+            }
+            return .desktopFormSheet(CGSize(width: 560, height: 580))
+        case .display:
+            return .desktopFormSheet(CGSize(width: 460, height: 490))
+        case .passage:
+            return .desktopFormSheet(CGSize(width: 560, height: compareOpen ? 640 : 600))
+        case .spaces:
+            return .desktopFormSheet(CGSize(width: 600, height: 640))
+        case .controls:
+            return .desktopFormSheet(CGSize(width: 620, height: 660))
+        case .docs:
+            return .desktopFormSheet(CGSize(width: 640, height: 680))
+        case .engraver:
+            return .desktopFormSheet(CGSize(width: 660, height: 700))
+        }
+    }
 }
 
 private enum FastDetent: Equatable {
@@ -555,10 +826,40 @@ private struct FastSheetDetentSpec: Equatable {
 private final class FastSheetHostingController: UIHostingController<AnyView> {
     var onFastDismissRequest: (() -> Void)?
     var onExternalDismiss: (() -> Void)?
+    var onEscapeKey: (() -> Void)?
+    var onToggleOmniboxKey: (() -> Void)?
+
+    override var canBecomeFirstResponder: Bool {
+        InterleafPlatform.shouldClaimHardwareKeyFocus()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = []
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        cmds.append(esc)
+        let cmdK = UIKeyCommand(input: "k", modifierFlags: .command, action: #selector(handleCmdK))
+        cmdK.wantsPriorityOverSystemBehavior = true
+        cmds.append(cmdK)
+        if let base = super.keyCommands {
+            cmds.append(contentsOf: base)
+        }
+        return cmds
+    }
+
+    @objc private func handleEscape() {
+        onEscapeKey?()
+    }
+
+    @objc private func handleCmdK() {
+        onToggleOmniboxKey?()
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        Self.focusAutoFocusResponder(in: view)
+        if !Self.focusAutoFocusResponder(in: view), InterleafPlatform.shouldClaimHardwareKeyFocus() {
+            becomeFirstResponder()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -574,14 +875,18 @@ private final class FastSheetHostingController: UIHostingController<AnyView> {
         }
     }
 
-    static func focusAutoFocusResponder(in root: UIView) {
+    @discardableResult
+    static func focusAutoFocusResponder(in root: UIView) -> Bool {
         if let target = root as? AutoFocusableTextView {
             target.focusIfAutoFocusEnabled()
-            return
+            return true
         }
         for sub in root.subviews {
-            focusAutoFocusResponder(in: sub)
+            if focusAutoFocusResponder(in: sub) {
+                return true
+            }
         }
+        return false
     }
 
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
@@ -612,6 +917,15 @@ private final class FastSheetAnchorView: UIView {
 
 private final class FastSheetAnchorController: UIViewController {
     var onAppearInWindow: (() -> Void)?
+    var canHandleBareReadingKeys: (() -> Bool)?
+    var onEscapeKey: (() -> Void)?
+    var onBareKeyAction: ((ReaderBareKeyAction) -> Void)?
+
+    /// Non-`UIKeyInput` responder: never triggers the software keyboard on iPhone/iPad,
+    /// while catching hardware keyboard shortcuts (Escape + single-key reading shortcuts) on Mac & iPad.
+    override var canBecomeFirstResponder: Bool {
+        InterleafPlatform.shouldClaimHardwareKeyFocus()
+    }
 
     override func loadView() {
         let v = FastSheetAnchorView()
@@ -626,18 +940,151 @@ private final class FastSheetAnchorController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         onAppearInWindow?()
+        reclaimKeyFocusIfIdle()
+    }
+
+    func reclaimKeyFocusIfIdle() {
+        guard InterleafPlatform.shouldClaimHardwareKeyFocus(),
+              view.window != nil,
+              presentedViewController == nil,
+              view.window?.rootViewController?.presentedViewController == nil,
+              !Self.isEditingText(in: view.window)
+        else { return }
+        if !isFirstResponder {
+            becomeFirstResponder()
+        }
+    }
+
+    private static func isEditingText(in root: UIView?) -> Bool {
+        guard let root else { return false }
+        if root.isFirstResponder && (root is UITextView || root is UITextField || root is UITextInput) {
+            return true
+        }
+        for sub in root.subviews {
+            if isEditingText(in: sub) { return true }
+        }
+        return false
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = []
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        cmds.append(esc)
+
+        if canHandleBareReadingKeys?() == true && !Self.isEditingText(in: view.window) {
+            let bareBindings: [(String, UIKeyModifierFlags, Selector)] = [
+                ("/", [], #selector(cmdBareOmnibox)),
+                ("c", [], #selector(cmdBareChapter)),
+                ("[", [], #selector(cmdBarePrevChapter)),
+                ("]", [], #selector(cmdBareNextChapter)),
+                ("r", [], #selector(cmdBareToggleRaw)),
+                ("r", .shift, #selector(cmdBareRawAll)),
+                ("d", [], #selector(cmdBareDisplay)),
+                ("s", [], #selector(cmdBareControls)),
+                ("t", [], #selector(cmdBareTranslation)),
+                ("t", .shift, #selector(cmdBareTheme)),
+                ("v", [], #selector(cmdBareLayout)),
+                ("m", [], #selector(cmdBareMarkRead)),
+                ("/", .shift, #selector(cmdBareDocs)),
+                (UIKeyCommand.inputDownArrow, [], #selector(cmdScrollLineDown)),
+                (UIKeyCommand.inputUpArrow, [], #selector(cmdScrollLineUp)),
+                (UIKeyCommand.inputPageDown, [], #selector(cmdScrollPageDown)),
+                (UIKeyCommand.inputPageUp, [], #selector(cmdScrollPageUp)),
+                (" ", [], #selector(cmdScrollPageDown)),
+                (" ", .shift, #selector(cmdScrollPageUp)),
+                (UIKeyCommand.inputUpArrow, .command, #selector(cmdScrollTop)),
+                (UIKeyCommand.inputDownArrow, .command, #selector(cmdScrollBottom)),
+            ]
+            for (input, mods, sel) in bareBindings {
+                let cmd = UIKeyCommand(input: input, modifierFlags: mods, action: sel)
+                cmd.wantsPriorityOverSystemBehavior = true
+                cmds.append(cmd)
+            }
+        }
+        if let base = super.keyCommands {
+            cmds.append(contentsOf: base)
+        }
+        return cmds
+    }
+
+    @objc private func handleEscape() { onEscapeKey?() }
+    @objc private func cmdBareOmnibox() { onBareKeyAction?(.omnibox) }
+    @objc private func cmdBareChapter() { onBareKeyAction?(.chapterPicker) }
+    @objc private func cmdBarePrevChapter() { onBareKeyAction?(.prevChapter) }
+    @objc private func cmdBareNextChapter() { onBareKeyAction?(.nextChapter) }
+    @objc private func cmdBareToggleRaw() { onBareKeyAction?(.toggleRaw) }
+    @objc private func cmdBareRawAll() { onBareKeyAction?(.openRawAll) }
+    @objc private func cmdBareDisplay() { onBareKeyAction?(.displaySettings) }
+    @objc private func cmdBareControls() { onBareKeyAction?(.studyControls) }
+    @objc private func cmdBareTranslation() { onBareKeyAction?(.switchTranslation) }
+    @objc private func cmdBareTheme() { onBareKeyAction?(.toggleTheme) }
+    @objc private func cmdBareLayout() { onBareKeyAction?(.toggleLayout) }
+    @objc private func cmdBareMarkRead() { onBareKeyAction?(.markRead) }
+    @objc private func cmdBareDocs() { onBareKeyAction?(.openDocs) }
+    @objc private func cmdScrollLineDown() { scrollActiveReader(deltaRatio: nil, fixedDelta: 88) }
+    @objc private func cmdScrollLineUp() { scrollActiveReader(deltaRatio: nil, fixedDelta: -88) }
+    @objc private func cmdScrollPageDown() { scrollActiveReader(deltaRatio: 0.84, fixedDelta: nil) }
+    @objc private func cmdScrollPageUp() { scrollActiveReader(deltaRatio: -0.84, fixedDelta: nil) }
+    @objc private func cmdScrollTop() { scrollActiveReaderToEdge(top: true) }
+    @objc private func cmdScrollBottom() { scrollActiveReaderToEdge(top: false) }
+
+    private func findActiveVerticalScrollView() -> UIScrollView? {
+        guard let root = view.window else { return nil }
+        func search(_ v: UIView) -> UIScrollView? {
+            if !v.isHidden && v.alpha > 0.01 && v.isUserInteractionEnabled,
+               let sv = v as? UIScrollView,
+               sv.isScrollEnabled,
+               sv.contentSize.height > sv.bounds.height + 16 {
+                return sv
+            }
+            for sub in v.subviews {
+                if let found = search(sub) { return found }
+            }
+            return nil
+        }
+        return search(root)
+    }
+
+    private func scrollActiveReader(deltaRatio: CGFloat?, fixedDelta: CGFloat?) {
+        guard let sv = findActiveVerticalScrollView() else { return }
+        let step: CGFloat
+        if let fixedDelta {
+            step = fixedDelta
+        } else if let deltaRatio {
+            step = max(120, sv.bounds.height * abs(deltaRatio)) * (deltaRatio < 0 ? -1 : 1)
+        } else {
+            return
+        }
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+        let targetY = min(max(minY, sv.contentOffset.y + step), maxY)
+        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: true)
+    }
+
+    private func scrollActiveReaderToEdge(top: Bool) {
+        guard let sv = findActiveVerticalScrollView() else { return }
+        let minY = -sv.adjustedContentInset.top
+        let maxY = max(minY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: top ? minY : maxY), animated: true)
     }
 }
 
 private struct FastSheetHost: UIViewControllerRepresentable {
     let activeSheet: RootSheetKind?
     let detentSpec: FastSheetDetentSpec
+    let chapterBookChapters: Int?
+    let compareOpen: Bool
     let isDark: Bool
     let hasImmediatePendingAction: Bool
+    let canHandleBareReadingKeys: () -> Bool
     let makeContent: (RootSheetKind) -> AnyView
     let onDetentChanged: (FastDetent) -> Void
     let onSwappedAway: (RootSheetKind) -> Void
     let onDismissed: (RootSheetKind) -> Void
+    let onEscapeKey: () -> Void
+    let onToggleOmniboxKey: () -> Void
+    let onBareKeyAction: (ReaderBareKeyAction) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -645,6 +1092,9 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> FastSheetAnchorController {
         let vc = FastSheetAnchorController()
+        vc.canHandleBareReadingKeys = canHandleBareReadingKeys
+        vc.onEscapeKey = onEscapeKey
+        vc.onBareKeyAction = onBareKeyAction
         vc.onAppearInWindow = { [weak coord = context.coordinator, weak vc] in
             guard let coord, let vc else { return }
             coord.sync(host: vc)
@@ -654,6 +1104,9 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: FastSheetAnchorController, context: Context) {
         context.coordinator.parent = self
+        uiViewController.canHandleBareReadingKeys = canHandleBareReadingKeys
+        uiViewController.onEscapeKey = onEscapeKey
+        uiViewController.onBareKeyAction = onBareKeyAction
         context.coordinator.sync(host: uiViewController)
     }
 
@@ -664,6 +1117,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
         weak var presentedHC: FastSheetHostingController?
         var presentedSheet: RootSheetKind?
         var appliedDetentSpec: FastSheetDetentSpec?
+        var appliedPresentationMode: FastSheetPresentationMode?
         var isDismissing = false
 
         init(_ parent: FastSheetHost) {
@@ -674,6 +1128,19 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             host.view.window?.rootViewController ?? host
         }
 
+        private func resolvePresentationMode(for sheetKind: RootSheetKind, host: FastSheetAnchorController) -> FastSheetPresentationMode {
+            let activePresenter = presenter(for: host)
+            let isDesktop = InterleafPlatform.isDesktopSheet(
+                uiHorizontalSizeClass: activePresenter.traitCollection.horizontalSizeClass
+            )
+            return FastSheetLayoutSpec.resolve(
+                kind: sheetKind,
+                isDesktop: isDesktop,
+                chapterBookChapters: parent.chapterBookChapters,
+                compareOpen: parent.compareOpen
+            )
+        }
+
         func sync(host: FastSheetAnchorController) {
             hostVC = host
             guard host.view.window != nil, !isDismissing else { return }
@@ -681,62 +1148,105 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             if let stale = presentedSheet, presentedHC == nil {
                 presentedSheet = nil
                 appliedDetentSpec = nil
+                appliedPresentationMode = nil
                 parent.onDismissed(stale)
+                host.reclaimKeyFocusIfIdle()
                 return
             }
 
             let target = parent.activeSheet
 
-            // 1. Same sheet still active -> update theme & detents in place (<= 80ms)
+            // 1. Same sheet still active -> update theme & detents (iPhone) or preferredContentSize (Mac/iPad) in place (<= 80ms)
             if let target, target == presentedSheet, let hc = presentedHC {
                 let style: UIUserInterfaceStyle = parent.isDark ? .dark : .light
                 if hc.overrideUserInterfaceStyle != style {
                     hc.overrideUserInterfaceStyle = style
                 }
-                if appliedDetentSpec != parent.detentSpec, let sheet = hc.sheetPresentationController {
-                    let prev = appliedDetentSpec
-                    appliedDetentSpec = parent.detentSpec
-                    let detentsChanged = prev?.detents != parent.detentSpec.detents
-                    UIView.animate(
-                        withDuration: InterleafMotion.snapDuration,
-                        delay: 0,
-                        options: [.curveEaseOut, .allowUserInteraction]
-                    ) {
-                        if detentsChanged {
-                            sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
+                hc.onEscapeKey = parent.onEscapeKey
+                hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
+
+                let mode = resolvePresentationMode(for: target, host: host)
+                switch mode {
+                case .desktopFormSheet(let size):
+                    if appliedPresentationMode != mode {
+                        appliedPresentationMode = mode
+                        UIView.animate(
+                            withDuration: InterleafMotion.snapDuration,
+                            delay: 0,
+                            options: [.curveEaseOut, .allowUserInteraction]
+                        ) {
+                            hc.preferredContentSize = size
+                            hc.presentationController?.containerView?.layoutIfNeeded()
                         }
-                        sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
-                        sheet.containerView?.layoutIfNeeded()
+                    }
+                case .compactBottomSheet:
+                    appliedPresentationMode = mode
+                    if appliedDetentSpec != parent.detentSpec, let sheet = hc.sheetPresentationController {
+                        let prev = appliedDetentSpec
+                        appliedDetentSpec = parent.detentSpec
+                        let detentsChanged = prev?.detents != parent.detentSpec.detents
+                        UIView.animate(
+                            withDuration: InterleafMotion.snapDuration,
+                            delay: 0,
+                            options: [.curveEaseOut, .allowUserInteraction]
+                        ) {
+                            if detentsChanged {
+                                sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
+                            }
+                            sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
+                            sheet.containerView?.layoutIfNeeded()
+                        }
                     }
                 }
                 return
             }
 
-            // 2. Sheet A -> Sheet B in-place swap (0ms VC teardown, <= 80ms detent morph)
+            // 2. Sheet A -> Sheet B in-place swap (0ms VC teardown, <= 80ms detent/size morph)
             if let target, let old = presentedSheet, let hc = presentedHC {
-                guard !hc.isBeingPresented else { return }
                 presentedSheet = target
                 appliedDetentSpec = parent.detentSpec
+                let mode = resolvePresentationMode(for: target, host: host)
+                let isDesktop: Bool = if case .desktopFormSheet = mode { true } else { false }
+                appliedPresentationMode = mode
                 hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
+                hc.onEscapeKey = parent.onEscapeKey
+                hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
                 UIView.performWithoutAnimation {
                     hc.view.endEditing(true)
-                    hc.rootView = parent.makeContent(target)
+                    hc.rootView = AnyView(
+                        parent.makeContent(target)
+                            .environment(\.interleafDesktopSheet, isDesktop)
+                    )
                 }
-                if let sheet = hc.sheetPresentationController {
+                switch mode {
+                case .desktopFormSheet(let size):
                     UIView.animate(
                         withDuration: InterleafMotion.snapDuration,
                         delay: 0,
                         options: [.curveEaseOut, .allowUserInteraction]
                     ) {
-                        sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
-                        sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
+                        hc.preferredContentSize = size
+                        hc.presentationController?.containerView?.layoutIfNeeded()
+                    }
+                case .compactBottomSheet:
+                    if let sheet = hc.sheetPresentationController {
+                        UIView.animate(
+                            withDuration: InterleafMotion.snapDuration,
+                            delay: 0,
+                            options: [.curveEaseOut, .allowUserInteraction]
+                        ) {
+                            sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
+                            sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
+                        }
                     }
                 }
                 if target == .omnibox {
-                    DispatchQueue.main.async { [weak hc] in
-                        guard let view = hc?.view else { return }
+                    DispatchQueue.main.async { [weak self, weak hc] in
+                        guard let self, !self.isDismissing, self.presentedSheet == .omnibox, let view = hc?.view else { return }
                         FastSheetHostingController.focusAutoFocusResponder(in: view)
                     }
+                } else if InterleafPlatform.shouldClaimHardwareKeyFocus() {
+                    hc.becomeFirstResponder()
                 }
                 if old == .omnibox || old == .chapter {
                     parent.onSwappedAway(old)
@@ -760,15 +1270,39 @@ private struct FastSheetHost: UIViewControllerRepresentable {
         private func presentSheet(_ sheetKind: RootSheetKind, from host: FastSheetAnchorController) {
             let activePresenter = presenter(for: host)
             guard activePresenter.presentedViewController == nil else { return }
-            let hc = FastSheetHostingController(rootView: parent.makeContent(sheetKind))
-            hc.modalPresentationStyle = .pageSheet
+            let mode = resolvePresentationMode(for: sheetKind, host: host)
+            let isDesktop: Bool = if case .desktopFormSheet = mode { true } else { false }
+            let hc = FastSheetHostingController(
+                rootView: AnyView(
+                    parent.makeContent(sheetKind)
+                        .environment(\.interleafDesktopSheet, isDesktop)
+                )
+            )
             hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
-            if let sheet = hc.sheetPresentationController {
-                sheet.prefersGrabberVisible = true
-                sheet.preferredCornerRadius = 22
-                sheet.detents = parent.detentSpec.detents.map { $0.uiDetent() }
-                sheet.selectedDetentIdentifier = parent.detentSpec.selected.identifier
-                sheet.delegate = self
+            hc.isModalInPresentation = false
+            hc.onEscapeKey = parent.onEscapeKey
+            hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
+
+            switch mode {
+            case .desktopFormSheet(let size):
+                hc.modalPresentationStyle = .formSheet
+                hc.preferredContentSize = size
+                if let sheet = hc.sheetPresentationController {
+                    sheet.prefersGrabberVisible = false
+                    sheet.preferredCornerRadius = 18
+                    sheet.prefersEdgeAttachedInCompactHeight = true
+                    sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+                    sheet.delegate = self
+                }
+            case .compactBottomSheet:
+                hc.modalPresentationStyle = .pageSheet
+                if let sheet = hc.sheetPresentationController {
+                    sheet.prefersGrabberVisible = true
+                    sheet.preferredCornerRadius = 22
+                    sheet.detents = parent.detentSpec.detents.map { $0.uiDetent() }
+                    sheet.selectedDetentIdentifier = parent.detentSpec.selected.identifier
+                    sheet.delegate = self
+                }
             }
             hc.presentationController?.delegate = self
             hc.onFastDismissRequest = { [weak self, weak hc, weak host] in
@@ -781,12 +1315,15 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 self.presentedHC = nil
                 self.presentedSheet = nil
                 self.appliedDetentSpec = nil
+                self.appliedPresentationMode = nil
                 self.parent.onDismissed(current)
+                self.hostVC?.reclaimKeyFocusIfIdle()
             }
 
             presentedHC = hc
             presentedSheet = sheetKind
             appliedDetentSpec = parent.detentSpec
+            appliedPresentationMode = mode
 
             // Note: keep initial alpha >= 0.2 (> 0.01 UIKit hidden threshold) so first-responder focus
             // and software keyboard presentation succeed immediately on frame 1.
@@ -794,9 +1331,14 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 guard let self, let h = self.hostVC else { return }
                 self.sync(host: h)
             }
-            if let sheetView = hc.sheetPresentationController?.presentedView {
+            if let sheetView = hc.presentationController?.presentedView {
                 sheetView.alpha = 0.2
-                sheetView.transform = CGAffineTransform(translationX: 0, y: 18)
+                switch mode {
+                case .desktopFormSheet:
+                    sheetView.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+                case .compactBottomSheet:
+                    sheetView.transform = CGAffineTransform(translationX: 0, y: 18)
+                }
                 UIView.animate(
                     withDuration: InterleafMotion.snapDuration,
                     delay: 0,
@@ -816,6 +1358,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
         ) {
             guard !isDismissing else { return }
             let immediate = instant || old == .omnibox || old == .chapter
+            let wasDesktop = if case .desktopFormSheet = appliedPresentationMode { true } else { false }
             isDismissing = true
             hc.onFastDismissRequest = nil
             hc.onExternalDismiss = nil
@@ -824,7 +1367,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 if immediate {
                     // Hide sheet + scrim immediately on the current display frame so the destination
                     // underneath is visible in <= 1 frame without waiting ~250ms for UIKit sheet teardown.
-                    hc.sheetPresentationController?.containerView?.isHidden = true
+                    hc.presentationController?.containerView?.isHidden = true
                 }
             }
 
@@ -836,10 +1379,12 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                     self.presentedHC = nil
                     self.presentedSheet = nil
                     self.appliedDetentSpec = nil
+                    self.appliedPresentationMode = nil
                     self.isDismissing = false
                     self.parent.onDismissed(old)
                     if let h = self.hostVC {
                         self.sync(host: h)
+                        h.reclaimKeyFocusIfIdle()
                     }
                 }
                 if let activePresenter, activePresenter.presentedViewController != nil {
@@ -856,26 +1401,28 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 return
             }
 
-            let sheetView = hc.sheetPresentationController?.presentedView ?? hc.view
+            let sheetView = hc.presentationController?.presentedView ?? hc.view
             UIView.animate(
                 withDuration: InterleafMotion.pressDuration,
                 delay: 0,
                 options: [.curveEaseIn, .beginFromCurrentState]
             ) {
                 sheetView?.alpha = 0
-                sheetView?.transform = CGAffineTransform(translationX: 0, y: 18)
+                sheetView?.transform = wasDesktop
+                    ? CGAffineTransform(scaleX: 0.97, y: 0.97)
+                    : CGAffineTransform(translationX: 0, y: 18)
             } completion: { _ in
                 finish()
             }
         }
 
-        // Native interactive swipe-down dismiss starting -> resign keyboard immediately so it never sticks over Reader
+        // Native interactive swipe-down or backdrop-click dismiss starting -> resign keyboard immediately
         func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
             presentationController.presentedViewController.view.endEditing(true)
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
 
-        // Native interactive swipe-down dismiss finished
+        // Native interactive swipe-down or backdrop-click dismiss finished
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
             presentationController.presentedViewController.view.endEditing(true)
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -883,8 +1430,10 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             presentedHC = nil
             presentedSheet = nil
             appliedDetentSpec = nil
+            appliedPresentationMode = nil
             isDismissing = false
             parent.onDismissed(old)
+            hostVC?.reclaimKeyFocusIfIdle()
         }
 
         // Native interactive detent drag changed

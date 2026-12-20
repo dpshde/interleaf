@@ -153,6 +153,7 @@ struct FlowingParagraphView: UIViewRepresentable {
     let corpus: BibleCorpus
     let hitRegistry: VerseDragHitRegistry
     let onTapVerse: (String) -> Void
+    var onShiftTapVerse: ((String) -> Void)? = nil
     let onDragSelectBegan: (String) -> Void
     let onDragSelectMoved: (CGPoint) -> Void
     let onDragSelectEnded: () -> Void
@@ -220,6 +221,7 @@ struct FlowingParagraphView: UIViewRepresentable {
         Coordinator(
             hitRegistry: hitRegistry,
             onTapVerse: onTapVerse,
+            onShiftTapVerse: onShiftTapVerse,
             onDragSelectBegan: onDragSelectBegan,
             onDragSelectMoved: onDragSelectMoved,
             onDragSelectEnded: onDragSelectEnded,
@@ -260,6 +262,20 @@ struct FlowingParagraphView: UIViewRepresentable {
         longPress.delegate = context.coordinator
         tv.addGestureRecognizer(longPress)
 
+        // Mac / iPad mouse & trackpad click-drag range selection (zero 280ms hold; indirectPointer only,
+        // so direct finger touches on iPhone/iPad keep native scroll fluidity untouched).
+        let pointerDrag = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePointerDrag(_:))
+        )
+        pointerDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        pointerDrag.maximumNumberOfTouches = 1
+        pointerDrag.cancelsTouchesInView = true
+        pointerDrag.delegate = context.coordinator
+        tv.addGestureRecognizer(pointerDrag)
+
+        tv.addInteraction(UIPointerInteraction(delegate: context.coordinator))
+
         hitRegistry.register(tv)
         return tv
     }
@@ -267,6 +283,7 @@ struct FlowingParagraphView: UIViewRepresentable {
     func updateUIView(_ tv: VerseTextView, context: Context) {
         context.coordinator.hitRegistry = hitRegistry
         context.coordinator.onTapVerse = onTapVerse
+        context.coordinator.onShiftTapVerse = onShiftTapVerse
         context.coordinator.onDragSelectBegan = onDragSelectBegan
         context.coordinator.onDragSelectMoved = onDragSelectMoved
         context.coordinator.onDragSelectEnded = onDragSelectEnded
@@ -756,9 +773,10 @@ struct FlowingParagraphView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var hitRegistry: VerseDragHitRegistry
         var onTapVerse: (String) -> Void
+        var onShiftTapVerse: ((String) -> Void)?
         var onDragSelectBegan: (String) -> Void
         var onDragSelectMoved: (CGPoint) -> Void
         var onDragSelectEnded: () -> Void
@@ -772,6 +790,7 @@ struct FlowingParagraphView: UIViewRepresentable {
         init(
             hitRegistry: VerseDragHitRegistry,
             onTapVerse: @escaping (String) -> Void,
+            onShiftTapVerse: ((String) -> Void)? = nil,
             onDragSelectBegan: @escaping (String) -> Void,
             onDragSelectMoved: @escaping (CGPoint) -> Void,
             onDragSelectEnded: @escaping () -> Void,
@@ -779,6 +798,7 @@ struct FlowingParagraphView: UIViewRepresentable {
         ) {
             self.hitRegistry = hitRegistry
             self.onTapVerse = onTapVerse
+            self.onShiftTapVerse = onShiftTapVerse
             self.onDragSelectBegan = onDragSelectBegan
             self.onDragSelectMoved = onDragSelectMoved
             self.onDragSelectEnded = onDragSelectEnded
@@ -819,8 +839,71 @@ struct FlowingParagraphView: UIViewRepresentable {
             let location = gesture.location(in: tv)
             if let ref = VerseDragHitRegistry.verseRef(in: tv, at: location) {
                 InterleafHaptics.tap()
-                onTapVerse(ref)
+                if gesture.modifierFlags.contains(.shift), let onShiftTapVerse {
+                    onShiftTapVerse(ref)
+                } else {
+                    onTapVerse(ref)
+                }
             }
+        }
+
+        @objc func handlePointerDrag(_ gesture: UIPanGestureRecognizer) {
+            guard let tv = gesture.view as? VerseTextView else { return }
+            switch gesture.state {
+            case .began:
+                let local = gesture.location(in: tv)
+                guard let ref = VerseDragHitRegistry.verseRef(in: tv, at: local) else {
+                    gesture.isEnabled = false
+                    gesture.isEnabled = true
+                    return
+                }
+                dragActive = true
+                if let sv = Self.findEnclosingScrollView(from: tv) {
+                    lockedScrollView = sv
+                    sv.panGestureRecognizer.isEnabled = false
+                }
+                onDragSelectBegan(ref)
+
+            case .changed:
+                guard dragActive else { return }
+                let windowPt = gesture.location(in: nil)
+                onDragSelectMoved(windowPt)
+
+            case .ended:
+                let wasActive = dragActive
+                unlockScrollViewIfNeeded()
+                if wasActive {
+                    onDragSelectEnded()
+                }
+
+            case .cancelled, .failed:
+                let wasActive = dragActive
+                unlockScrollViewIfNeeded()
+                if wasActive {
+                    onDragSelectCancelled()
+                }
+
+            default:
+                break
+            }
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            regionFor request: UIPointerRegionRequest,
+            defaultRegion: UIPointerRegion
+        ) -> UIPointerRegion? {
+            guard let tv = interaction.view as? UITextView,
+                  VerseDragHitRegistry.verseRef(in: tv, at: request.location) != nil
+            else { return nil }
+            return defaultRegion
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            styleFor region: UIPointerRegion
+        ) -> UIPointerStyle? {
+            UIPointerStyle(shape: .verticalBeam(length: 20), constrainedAxes: [])
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {

@@ -5,6 +5,7 @@ import UIKit
 /// with live deterministic syntax highlighting, chapter vs full-file scope, block ordering, canonical format,
 /// and live diagnostics tray with 1-tap repair actions.
 struct RawWorkspaceView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
@@ -92,6 +93,7 @@ struct RawWorkspaceView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .accessibilityLabel(scope == .chapter ? "Current chapter, \(chapterLabel)" : "All notes")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
@@ -135,6 +137,8 @@ struct RawWorkspaceView: View {
                     )
                     .contentShape(Rectangle())
                 }
+                .hoverEffect(.highlight)
+                .help("Sort blocks")
                 .fixedSize(horizontal: true, vertical: false)
 
                 Spacer(minLength: 4)
@@ -186,6 +190,8 @@ struct RawWorkspaceView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .hoverEffect(.highlight)
+                    .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
                     formatToolbarButton(isReadOnly: isReadOnly, showFormatDirty: showFormatDirty, palette: p)
@@ -201,12 +207,16 @@ struct RawWorkspaceView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .hoverEffect(.highlight)
+                    .help("Docs & keyboard shortcuts (⌘/)")
                     .accessibilityLabel("Open syntax and AI documentation")
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+            .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity)
+            .frame(maxWidth: .infinity)
             .background(p.bg)
             .zIndex(10)
 
@@ -457,6 +467,13 @@ struct RawWorkspaceView: View {
                     onFormat: {
                         applyFormatPreservingPosition()
                     },
+                    onEscape: {
+                        if findOpen {
+                            closeFindBar()
+                        } else {
+                            editorBridge.resignFirstResponder()
+                        }
+                    },
                     onEditorBeginEditing: {
                         if activeFindField != nil {
                             activeFindField = nil
@@ -472,6 +489,11 @@ struct RawWorkspaceView: View {
                         .foregroundStyle(p.inkFaint)
                         .padding(.horizontal, 21)
                         .padding(.top, 16)
+                        .frame(
+                            maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity,
+                            alignment: .leading
+                        )
+                        .frame(maxWidth: .infinity)
                         .allowsHitTesting(false)
                 }
             }
@@ -519,10 +541,25 @@ struct RawWorkspaceView: View {
                 jumpForOrderMode(store.orderMode)
             }
             scheduleFormatCheck(immediate: true)
+            InterleafCommandHub.shared.onRawOpenFind = { withReplace in
+                openFindBar(withReplace: withReplace)
+            }
+            InterleafCommandHub.shared.onRawCloseFind = {
+                guard findOpen else { return false }
+                closeFindBar()
+                return true
+            }
+            InterleafCommandHub.shared.onRawFormat = {
+                guard store.isPrimarySolo else { return }
+                applyFormatPreservingPosition()
+            }
         }
         .onDisappear {
             formatCheckTask?.cancel()
             formatCheckTask = nil
+            InterleafCommandHub.shared.onRawOpenFind = nil
+            InterleafCommandHub.shared.onRawCloseFind = nil
+            InterleafCommandHub.shared.onRawFormat = nil
         }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
@@ -595,6 +632,8 @@ struct RawWorkspaceView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+        .hoverEffect(.highlight)
+        .help("Format .leaf document (⌥⇧F)")
         .disabled(!showFormatDirty)
         .fixedSize(horizontal: true, vertical: false)
         .animation(reduceMotion ? nil : InterleafMotion.snap, value: showFormatDirty)
@@ -673,6 +712,34 @@ struct RawWorkspaceView: View {
             offset += (nextLines[i] as NSString).length + 1
         }
         return max(0, min(offset + nextCol, nextNS.length))
+    }
+
+    private func openFindBar(withReplace: Bool) {
+        if store.isPrimarySolo {
+            store.rawScope = .all
+        } else {
+            findReplaceExpanded = false
+        }
+        findOpen = true
+        if withReplace && store.isPrimarySolo {
+            findReplaceExpanded = true
+        }
+        findNotice = nil
+        editorBridge.resignFirstResponder()
+        if withReplace && store.isPrimarySolo && !findQuery.isEmpty {
+            activeFindField = .replace
+            findReplaceFocusToken += 1
+        } else {
+            activeFindField = .query
+            findQueryFocusToken += 1
+        }
+    }
+
+    private func closeFindBar() {
+        findOpen = false
+        activeFindField = nil
+        findBlurToken += 1
+        findNotice = nil
     }
 
     private func scheduleFormatCheck(immediate: Bool) {
@@ -1254,6 +1321,9 @@ struct RawWorkspaceView: View {
                             },
                             onSubmit: {
                                 stepFindMatch(delta: 1, matches: result.matches)
+                            },
+                            onEscape: {
+                                closeFindBar()
                             }
                         )
                         .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 32)
@@ -1352,6 +1422,9 @@ struct RawWorkspaceView: View {
                             },
                             onSubmit: {
                                 replaceCurrentMatch(in: activeText, matches: result.matches, activeIdx: activeIdx)
+                            },
+                            onEscape: {
+                                closeFindBar()
                             }
                         )
                         .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 32)
@@ -1423,6 +1496,8 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity)
+        .frame(maxWidth: .infinity)
         .background(p.subtle)
         .onAppear {
             if findQueryFocusToken == 0 && findReplaceFocusToken == 0 {
@@ -1871,6 +1946,22 @@ final class LeafEditorBridge {
 private final class LeafFindInputField: UITextField {
     private var wantsAutoFocus = false
     private var focusEpoch = 0
+    var onEscape: (() -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = []
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cmdEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        cmds.append(esc)
+        if let base = super.keyCommands {
+            cmds.append(contentsOf: base)
+        }
+        return cmds
+    }
+
+    @objc private func cmdEscape() {
+        onEscape?()
+    }
 
     func requestFocus(remainingRetries: Int = 6) {
         wantsAutoFocus = true
@@ -1928,6 +2019,7 @@ private struct RawFindTextField: UIViewRepresentable {
     let accessibilityLabel: String
     let onFocusChange: (Bool) -> Void
     let onSubmit: () -> Void
+    var onEscape: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1935,6 +2027,9 @@ private struct RawFindTextField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LeafFindInputField {
         let tf = LeafFindInputField()
+        tf.onEscape = { [weak coord = context.coordinator] in
+            coord?.parent.onEscape?()
+        }
         tf.borderStyle = .none
         tf.backgroundColor = .clear
         tf.font = InterleafFonts.uiMonoFont(13, weight: .regular)
@@ -2694,15 +2789,26 @@ final class LeafTextView: UITextView {
         case format
         case openFind(withReplace: Bool)
         case stepFind(delta: Int)
+        case escape
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Center Raw .leaf text along a calm 728pt reading measure on wide iPad/Mac windows
+        // (1:1 with Web `.raw-editor-host .code-stage`) while keeping iPhone inset untouched at 16pt.
+        let sideInset: CGFloat = bounds.width > 760 ? max(16, floor((bounds.width - 728) / 2)) : 16
+        if abs(textContainerInset.left - sideInset) > 0.5 || abs(textContainerInset.right - sideInset) > 0.5 {
+            var inset = textContainerInset
+            inset.left = sideInset
+            inset.right = sideInset
+            textContainerInset = inset
+        }
         onDidLayout?()
     }
 
     override var keyCommands: [UIKeyCommand]? {
         var cmds: [UIKeyCommand] = [
+            makeCommand(UIKeyCommand.inputEscape, [], #selector(cmdEscape)),
             makeCommand(UIKeyCommand.inputUpArrow, .alternate, #selector(cmdMoveUp)),
             makeCommand(UIKeyCommand.inputDownArrow, .alternate, #selector(cmdMoveDown)),
             makeCommand(UIKeyCommand.inputUpArrow, [.alternate, .shift], #selector(cmdDupUp)),
@@ -2750,6 +2856,7 @@ final class LeafTextView: UITextView {
     @objc private func cmdOpenReplace() { onCommand?(.openFind(withReplace: true)) }
     @objc private func cmdFindNext() { onCommand?(.stepFind(delta: 1)) }
     @objc private func cmdFindPrev() { onCommand?(.stepFind(delta: -1)) }
+    @objc private func cmdEscape() { onCommand?(.escape) }
 }
 
 /// Discrete single-tap recognizer for `[[ref]]`, `@REF`, and URL links inside a selectable `UITextView`.
@@ -2827,6 +2934,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var onOpenFind: ((Bool) -> Void)? = nil
     var onStepFind: ((Int) -> Void)? = nil
     var onFormat: (() -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
     var onEditorBeginEditing: (() -> Void)? = nil
 
     static func moveLines(
@@ -2958,6 +3066,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         linkTap.delegate = context.coordinator
         tv.addGestureRecognizer(linkTap)
 
+        tv.addInteraction(UIPointerInteraction(delegate: context.coordinator))
+
         return tv
     }
 
@@ -2985,7 +3095,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             }
         }
 
-        let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 148, right: 16)
+        let sideInset: CGFloat = tv.bounds.width > 760 ? max(16, floor((tv.bounds.width - 728) / 2)) : 16
+        let desiredInset = UIEdgeInsets(top: 16, left: sideInset, bottom: keyboardVisible ? 20 : 148, right: sideInset)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
         }
@@ -3081,7 +3192,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var parent: LeafSyntaxEditor
         weak var textView: UITextView?
         var isUpdating = false
@@ -3241,10 +3352,12 @@ struct LeafSyntaxEditor: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let tv = textView else { return false }
-            // When actively editing with keyboard open, let taps place the caret normally.
+            let isCmdClick = gestureRecognizer.modifierFlags.contains(.command)
+            // When actively editing with keyboard open, let plain taps place the caret normally
+            // (while ⌘+Click on Mac/iPad still jumps straight into [[ref]], @REF, or URL links).
             // In read-only layers (commentaries) or when browsing with keyboard closed, single-tapping
             // any [[ref]], @REF, or URL opens it immediately without popping up the keyboard.
-            if tv.isEditable && (tv.isFirstResponder || parent.keyboardVisible) {
+            if !isCmdClick && tv.isEditable && (tv.isFirstResponder || parent.keyboardVisible) {
                 return false
             }
             let pt = touch.location(in: tv)
@@ -3253,6 +3366,25 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 return true
             }
             return false
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            regionFor request: UIPointerRegionRequest,
+            defaultRegion: UIPointerRegion
+        ) -> UIPointerRegion? {
+            guard let tv = textView,
+                  Self.linkTarget(at: request.location, in: tv) != nil
+            else { return nil }
+            let rect = CGRect(x: request.location.x - 16, y: request.location.y - 10, width: 32, height: 20)
+            return UIPointerRegion(rect: rect, identifier: "leaf.link" as NSString)
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            styleFor region: UIPointerRegion
+        ) -> UIPointerStyle? {
+            UIPointerStyle(shape: .roundedRect(region.rect, radius: 5))
         }
 
         func gestureRecognizer(
@@ -3378,10 +3510,16 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             }
             let newY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             let maxY = max(0, scrollView.contentSize.height + scrollView.adjustedContentInset.top + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
+            let panState = scrollView.panGestureRecognizer.state
+            let isUserScroll = scrollView.isDragging
+                || scrollView.isDecelerating
+                || scrollView.isTracking
+                || panState == .began
+                || panState == .changed
             if let nextHidden = dockTracker.update(
                 newY: newY,
                 maxY: maxY,
-                isUserDriven: scrollView.isDragging || scrollView.isDecelerating,
+                isUserDriven: isUserScroll,
                 currentlyHidden: parent.dockHidden
             ) {
                 parent.dockHidden = nextHidden
@@ -3451,6 +3589,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             case .stepFind(let delta):
                 parent.onStepFind?(delta)
                 return
+            case .escape:
+                parent.onEscape?()
+                return
             default:
                 break
             }
@@ -3476,7 +3617,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 res = LeafLineEditor.insertLine(in: raw, selection: sel, above: true)
             case .indent(let outdent, let forceLine):
                 res = LeafLineEditor.indentLines(in: raw, selection: sel, outdent: outdent, forceLine: forceLine)
-            case .format, .openFind, .stepFind:
+            case .format, .openFind, .stepFind, .escape:
                 return
             }
             guard res.text != raw || res.selection != sel else { return }

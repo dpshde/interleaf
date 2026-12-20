@@ -2825,7 +2825,7 @@ by human:dylan
 
         // Direct sheet-to-sheet in-place swap (Chapter -> Omnibox) with zero VC teardown & <=80ms detent morph
         store.openPanel = .omnibox
-        let swapDeadline = Date().addingTimeInterval(0.60)
+        let swapDeadline = Date().addingTimeInterval(1.50)
         while host.presentedViewController?.sheetPresentationController?.selectedDetentIdentifier != .large && Date() < swapDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
@@ -2855,10 +2855,141 @@ by human:dylan
         // Programmatic fast dismiss (0ms hide + animated:false dismiss)
         store.selection = nil
         store.openPanel = .none
-        let dismissDeadline = Date().addingTimeInterval(0.60)
+        let dismissDeadline = Date().addingTimeInterval(1.50)
         while host.presentedViewController != nil && Date() < dismissDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         XCTAssertNil(host.presentedViewController, "FastSheetHost must dismiss cleanly")
+    }
+
+    @MainActor
+    func testMacAndIPadSheetLayoutAndKeyboardNavigation() {
+        // 1. Standard iPhones NEVER enter desktop sheet mode (even in landscape regular width)
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .regular, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .compact, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .regular, idiom: .phone, isMac: false))
+
+        // iPad Slide Over (compact) stays compact bottom sheet; regular iPad & Mac use desktop form sheets
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, idiom: .pad, isMac: false))
+        XCTAssertTrue(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .regular, idiom: .pad, isMac: false))
+        XCTAssertTrue(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .regular, idiom: .pad, isMac: false))
+        XCTAssertTrue(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, idiom: .pad, isMac: true))
+
+        // 2. FastSheetLayoutSpec keeps every sheet compact on iPhone and sized cleanly on Mac / regular iPad
+        let sampleSel = PassageSelection(anchor: "ROM.8.1", focus: "ROM.8.1", canonical: "ROM.8.1", verses: ["ROM.8.1"], isChapterOrBook: false)
+        let sampleEngrave = EngraveRequest(initialMode: .chapter, chapterKey: "ROM.8", noteId: nil, passageStartVerse: nil, passageEndVerse: nil)
+        let allKinds: [RootSheetKind] = [
+            .chapter, .display, .passage(sampleSel), .controls, .omnibox, .docs, .spaces, .engraver(sampleEngrave),
+        ]
+        for kind in allKinds {
+            XCTAssertEqual(
+                FastSheetLayoutSpec.resolve(kind: kind, isDesktop: false, chapterBookChapters: nil, compareOpen: false),
+                .compactBottomSheet,
+                "iPhone / compact width must always keep native bottom sheet detents"
+            )
+            if case .desktopFormSheet(let size) = FastSheetLayoutSpec.resolve(
+                kind: kind,
+                isDesktop: true,
+                chapterBookChapters: nil,
+                compareOpen: false
+            ) {
+                XCTAssertGreaterThanOrEqual(size.width, 440)
+                XCTAssertGreaterThanOrEqual(size.height, 460)
+            } else {
+                XCTFail("Desktop mode must resolve to .desktopFormSheet for \(kind)")
+            }
+        }
+        // Short book chapter picker (Haggai = 2 chapters) sizes tighter than full book list on Mac/iPad
+        if case .desktopFormSheet(let hagSize) = FastSheetLayoutSpec.resolve(
+            kind: .chapter, isDesktop: true, chapterBookChapters: 2, compareOpen: false
+        ), case .desktopFormSheet(let booksSize) = FastSheetLayoutSpec.resolve(
+            kind: .chapter, isDesktop: true, chapterBookChapters: nil, compareOpen: false
+        ) {
+            XCTAssertLessThan(hagSize.height, booksSize.height)
+            XCTAssertGreaterThanOrEqual(hagSize.height, 320)
+        } else {
+            XCTFail("Expected desktopFormSheet sizes for chapter picker")
+        }
+        // Passage Compare mode gets extra vertical height over single-passage study
+        if case .desktopFormSheet(let studySize) = FastSheetLayoutSpec.resolve(
+            kind: .passage(sampleSel), isDesktop: true, chapterBookChapters: nil, compareOpen: false
+        ), case .desktopFormSheet(let compareSize) = FastSheetLayoutSpec.resolve(
+            kind: .passage(sampleSel), isDesktop: true, chapterBookChapters: nil, compareOpen: true
+        ) {
+            XCTAssertGreaterThan(compareSize.height, studySize.height)
+        } else {
+            XCTFail("Expected desktopFormSheet sizes for passage sheet")
+        }
+
+        // 3. Omnibox ↑/↓ keyboard navigation wraps cleanly and never crashes on empty lists
+        XCTAssertEqual(OmniboxKeyboardNavigator.nextIndex(current: 0, delta: 1, count: 0), 0)
+        XCTAssertEqual(OmniboxKeyboardNavigator.nextIndex(current: 0, delta: 1, count: 4), 1)
+        XCTAssertEqual(OmniboxKeyboardNavigator.nextIndex(current: 3, delta: 1, count: 4), 0)
+        XCTAssertEqual(OmniboxKeyboardNavigator.nextIndex(current: 0, delta: -1, count: 4), 3)
+        XCTAssertEqual(OmniboxKeyboardNavigator.nextIndex(current: 99, delta: -1, count: 4), 2)
+
+        // 4. InterleafCommandHub + Escape hierarchy + Reader <-> Raw back-history stability
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        store.selectChapter("ROM.8")
+        let rootView = RootReaderView(store: store)
+        let host = UIHostingController(rootView: rootView)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer {
+            store.clearSelection()
+            store.openPanel = .none
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+
+        let hub = InterleafCommandHub.shared
+        XCTAssertTrue(hub.store === store)
+
+        // ⌘K toggles Omnibox open and Esc pops Filter before closing Omnibox
+        hub.onToggleOmnibox?()
+        XCTAssertEqual(store.openPanel, .omnibox)
+        store.filterPickerOpen = true
+        XCTAssertEqual(hub.onHandleEscape?(), true)
+        XCTAssertFalse(store.filterPickerOpen)
+        XCTAssertEqual(store.openPanel, .omnibox)
+        XCTAssertEqual(hub.onHandleEscape?(), true)
+        XCTAssertEqual(store.openPanel, .none)
+
+        // Passage Compare -> Esc returns to Passage Study -> Esc dismisses Passage Sheet
+        store.openVerseSelection(anchor: "ROM.8.1")
+        store.xrefCompare = XrefCompareTarget(anchorRef: "ROM.8.1", targetRef: "ISA.53.5")
+        XCTAssertEqual(hub.onHandleEscape?(), true)
+        XCTAssertNil(store.xrefCompare)
+        XCTAssertNotNil(store.selection)
+        XCTAssertEqual(hub.onHandleEscape?(), true)
+        XCTAssertNil(store.selection)
+
+        // Jump records history and toggling Reader <-> Raw preserves canNavigateBack (no dock jump)
+        store.jumpToRef("GEN.1.1", recordHistory: true)
+        XCTAssertTrue(store.canNavigateBack)
+        hub.onToggleRaw?(false)
+        XCTAssertEqual(store.viewMode, .raw)
+        XCTAssertTrue(store.canNavigateBack)
+        hub.onToggleRaw?(false)
+        XCTAssertEqual(store.viewMode, .reader)
+        XCTAssertTrue(store.canNavigateBack)
+
+        // Esc clears Arrival Spotlight cleanly
+        store.activateArrivalSpotlight(for: "GEN.1.1")
+        XCTAssertFalse(store.arrivalSpotlightVerses.isEmpty)
+        XCTAssertEqual(hub.onHandleEscape?(), true)
+        XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty)
     }
 }

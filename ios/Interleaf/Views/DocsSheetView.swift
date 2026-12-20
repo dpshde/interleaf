@@ -349,6 +349,19 @@ struct DocsSheetView: View {
             palette: p
         )
 
+        sectionHeader("KEYBOARD & MOUSE (MAC / IPAD)", palette: p)
+        referenceCard(
+            rows: [
+                ("⌘K or /", "Open Search & Query Omnibox (↑ / ↓ to step results, Return to open, Esc to close)."),
+                ("⌘E or r", "Toggle between calm Reader and full-page Raw .leaf (⇧⌘E opens full file)."),
+                ("⌘G or c", "Open the 66-book chapter picker; ⌥← / ⌥→ or [ / ] step chapters; ⌘[ / ⌘] step history."),
+                ("⌘, / ⌘L / ⌘J", "Open Display settings, Spaces & Library, or Study controls (⇧⌘D toggles Paper/Ink)."),
+                ("⌘F / ⌥⇧F", "Find & replace in Raw .leaf (Esc closes), or format the document cleanly."),
+                ("Mouse & trackpad", "Click a verse to study, drag or Shift+Click across verses to select a range, ⌘+Click [[refs]] while editing Raw, and press ⌘↩ to save notes."),
+            ],
+            palette: p
+        )
+
         sectionHeader("SYNC, IMPORT & EXPORT", palette: p)
         referenceCard(
             rows: [

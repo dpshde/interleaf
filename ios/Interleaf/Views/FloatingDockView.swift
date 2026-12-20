@@ -11,14 +11,12 @@ struct FloatingDockView: View {
 
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                // Sibling Circular Native Liquid Glass Back FAB when a jump nav stack is active
-                // Single tap steps back; long-press shows the full trail back to origin.
-                if store.viewMode == .reader && store.canNavigateBack {
+                // Sibling Circular Native Liquid Glass Back FAB when a jump nav stack is active.
+                // Kept visible across both Reader and Raw so toggling modes never shifts or re-morphs the pill.
+                if store.canNavigateBack {
                     Button {
                         InterleafHaptics.soft()
-                        withAnimation(InterleafMotion.snap) {
-                            store.navigateBack()
-                        }
+                        _ = store.navigateBack()
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .semibold))
@@ -28,6 +26,8 @@ struct FloatingDockView: View {
                     }
                     .buttonStyle(LiquidGlassCircleButtonStyle())
                     .glassEffectID("navBackFab", in: glassNamespace)
+                    .hoverEffect(.lift)
+                    .help("Back to \(store.navBackLabel ?? "previous passage") (⌘[)")
                     .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
                     .contextMenu {
                         ForEach(Array(store.navBackStack.enumerated().reversed()), id: \.element.id) { idx, entry in
@@ -120,6 +120,8 @@ struct FloatingDockView: View {
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                     }
+                    .hoverEffect(.highlight)
+                    .help("Spaces & Library (⌘L)")
                     .accessibilityLabel(store.isPrimarySolo ? "Spaces" : "Spaces, external space active")
 
                     // Passage selector button (`Romans 8`) -> Native Chapter Sheet
@@ -138,6 +140,8 @@ struct FloatingDockView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Go to passage (⌘G)")
                     .accessibilityLabel("Choose book and chapter, currently \(BibleCanon.humanRefLabel(store.currentChapter))")
 
                     // Subtle hairline separator
@@ -159,6 +163,8 @@ struct FloatingDockView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Display settings (⌘,)")
                     .accessibilityLabel("Display and translation settings")
 
                     // Study Controls (Files, History, JSON, Skill)
@@ -181,6 +187,8 @@ struct FloatingDockView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Study controls (⌘J)")
                     .accessibilityLabel("Study controls, files, history, and JSON")
 
                     // Omnibox Search button
@@ -195,6 +203,8 @@ struct FloatingDockView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Search & query (⌘K)")
                     .accessibilityLabel("Search passages, notes, and Strong's")
                 }
                 .padding(.horizontal, 6)
@@ -203,21 +213,23 @@ struct FloatingDockView: View {
                 .glassEffectID("readerPill", in: glassNamespace)
 
                 // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
+                // Instant non-animated mode flip keeps the Liquid Glass pill & FAB completely steady (zero flash).
                 Button {
                     InterleafHaptics.medium()
-                    withAnimation(InterleafMotion.snap) {
-                        store.openPanel = .none
-                        store.viewMode = store.viewMode == .raw ? .reader : .raw
-                    }
+                    store.openPanel = .none
+                    store.viewMode = store.viewMode == .raw ? .reader : .raw
                 } label: {
                     Image(systemName: store.viewMode == .raw ? "book" : "chevron.left.forwardslash.chevron.right")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(store.viewMode == .raw ? p.accent : p.inkSoft)
                         .frame(width: 50, height: 50)
                         .contentShape(Circle())
+                        .animation(nil, value: store.viewMode)
                 }
                 .buttonStyle(LiquidGlassCircleButtonStyle())
                 .glassEffectID("modeFab", in: glassNamespace)
+                .hoverEffect(.lift)
+                .help(store.viewMode == .raw ? "Switch to Reader (⌘E)" : "Switch to Raw .leaf (⌘E)")
                 .accessibilityLabel(store.viewMode == .raw ? "Switch to Reader view" : "Switch to Raw .leaf view")
             }
         }
@@ -242,6 +254,7 @@ struct LiquidGlassCircleButtonStyle: ButtonStyle {
 // MARK: - Native Book & Chapter Navigation Sheet
 
 struct ChapterPickerSheetView: View {
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
 
     private static let chapterColumns = 6
@@ -306,6 +319,7 @@ struct ChapterPickerSheetView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .hoverEffect(.highlight)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -349,6 +363,20 @@ struct ChapterPickerSheetView: View {
                             Image(systemName: "magnifyingglass")
                         }
                         .accessibilityLabel("Search passages and queries")
+                    }
+                }
+                if isDesktopSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            InterleafHaptics.soft()
+                            store.chapterPickerBook = nil
+                            store.openPanel = .none
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .accessibilityLabel("Close")
                     }
                 }
             }
@@ -406,6 +434,7 @@ struct ChapterPickerSheetView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                 }
             }
         }
@@ -415,6 +444,7 @@ struct ChapterPickerSheetView: View {
 // MARK: - Native Display Settings (`Aa`) Sheet
 
 struct DisplaySettingsSheetView: View {
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
     @Binding var detent: PresentationDetent
     @State private var authorDraft: String = ""
@@ -578,6 +608,20 @@ struct DisplaySettingsSheetView: View {
             .navigationTitle("Display")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if isDesktopSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            InterleafHaptics.soft()
+                            store.commitAuthor(authorDraft)
+                            store.openPanel = .none
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {

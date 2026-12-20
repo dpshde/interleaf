@@ -1,4 +1,5 @@
 import CoreText
+import GameController
 import SwiftUI
 import UIKit
 
@@ -9,6 +10,79 @@ enum InterleafMotion {
     static let snapDuration: TimeInterval = 0.08
     static let press: Animation = .easeOut(duration: pressDuration)
     static let snap: Animation = .easeOut(duration: snapDuration)
+}
+
+/// Platform & regular-width layout classifier.
+/// Guarantees standard iPhones (`idiom == .phone`, non-Mac) ALWAYS remain untouched compact layouts,
+/// while Apple Silicon Macs ("Designed for iPad") and regular-width iPads get desktop-caliber
+/// floating form sheets, close chrome, pointer hover, and keyboard ergonomics.
+@MainActor
+enum InterleafPlatform {
+    static var isMac: Bool {
+        ProcessInfo.processInfo.isiOSAppOnMac
+    }
+
+    static func isDesktopSheet(
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
+        isMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac
+    ) -> Bool {
+        if isMac { return true }
+        return idiom == .pad && horizontalSizeClass == .regular
+    }
+
+    static func isDesktopSheet(
+        uiHorizontalSizeClass: UIUserInterfaceSizeClass,
+        idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
+        isMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac
+    ) -> Bool {
+        if isMac { return true }
+        return idiom == .pad && uiHorizontalSizeClass == .regular
+    }
+
+    /// True on Apple Silicon Macs, iPads, or any iOS device with a paired hardware keyboard.
+    /// Keeps touch-only iPhones completely untouched (never invokes `becomeFirstResponder` on non-text VCs).
+    static func shouldClaimHardwareKeyFocus(
+        idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
+        isMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac
+    ) -> Bool {
+        isMac || idiom == .pad || GCKeyboard.coalesced != nil
+    }
+}
+
+private struct InterleafDesktopSheetKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    /// True when the sheet is presented as a centered Mac / regular-iPad `.formSheet`
+    /// (independent of UIKit's narrow-modal `.compact` inner `horizontalSizeClass`).
+    var interleafDesktopSheet: Bool {
+        get { self[InterleafDesktopSheetKey.self] }
+        set { self[InterleafDesktopSheetKey.self] = newValue }
+    }
+}
+
+/// Lightweight main-actor command bridge wiring macOS Menu Bar `.commands` and iPadOS Hold-⌘ HUD
+/// to the live `RootReaderView` / `ReaderStore` even while a UIKit modal sheet is presented.
+@MainActor
+final class InterleafCommandHub {
+    static let shared = InterleafCommandHub()
+
+    weak var store: ReaderStore?
+    var onToggleOmnibox: (() -> Void)?
+    var onOpenPanel: ((ActivePanel) -> Void)?
+    var onToggleRaw: ((Bool) -> Void)?
+    var onTriggerFind: (() -> Void)?
+    var onStepChapter: ((Int) -> Void)?
+    var onNavigateHistory: ((Int) -> Void)?
+    var onHandleEscape: (() -> Bool)?
+    var onFormatDocument: (() -> Void)?
+
+    // Optional Raw `.leaf` workspace hooks (installed only while `RawWorkspaceView` is mounted)
+    var onRawOpenFind: ((Bool) -> Void)?
+    var onRawCloseFind: (() -> Bool)?
+    var onRawFormat: (() -> Void)?
 }
 
 enum ReaderTheme: String, CaseIterable, Codable, Sendable {

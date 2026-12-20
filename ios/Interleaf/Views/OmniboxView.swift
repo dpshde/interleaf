@@ -1,15 +1,29 @@
 import SwiftUI
 import UIKit
 
+/// Pure, testable index stepper for hardware-keyboard ↑/↓ navigation in Omnibox & Filter lists.
+enum OmniboxKeyboardNavigator {
+    static func nextIndex(current: Int, delta: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        let clamped = max(0, min(current, count - 1))
+        return ((clamped + delta) % count + count) % count
+    }
+}
+
 /// Layer 1 — Old Growth Mobile Search Sheet:
 /// One job — find any passage, phrase, tag, Strong's word, or study artifact — at the calculator floor.
 /// Single unified syntax-highlighted wrapping search bar (filter integrated inline), zero duplicated settings/chrome,
 /// inset-grouped Fold-White cards, and human-formatted Scripture citations throughout.
 struct OmniboxView: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
     @State private var inputFocused: Bool = true
     @State private var blurToken: Int = 0
+    @State private var selectedIndex: Int = 0
+    @State private var selectedFilterIndex: Int = 0
+    @State private var keyboardNavActive: Bool = false
+    @State private var hoveredRowId: String? = nil
     @State private var saveViewAlertOpen: Bool = false
     @State private var saveViewNameDraft: String = ""
     @State private var saveViewQueryDraft: String = ""
@@ -25,10 +39,11 @@ struct OmniboxView: View {
         let saveableQuery = results.error == nil ? cachedSaveableQuery : nil
 
         VStack(spacing: 0) {
-            // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber
+            // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber (compact)
+            // or flush inside the floating dialog (Mac / regular iPad)
             searchBar(palette: p, isStructured: structured != nil, results: results)
                 .padding(.horizontal, 16)
-                .padding(.top, 24)
+                .padding(.top, isDesktopSheet ? 16 : 24)
                 .padding(.bottom, 10)
 
             // Interactive QL Token Bar (when a structured or saveable query is active)
@@ -60,7 +75,17 @@ struct OmniboxView: View {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         .onChange(of: store.omniInput) { _, _ in
+            selectedIndex = 0
+            keyboardNavActive = false
             refreshCachedResults()
+        }
+        .onChange(of: store.filterSearch) { _, _ in
+            selectedFilterIndex = 0
+            keyboardNavActive = false
+        }
+        .onChange(of: store.filterPickerOpen) { _, _ in
+            selectedFilterIndex = 0
+            keyboardNavActive = false
         }
         .onChange(of: store.workspaceRevision) { _, _ in
             refreshCachedResults()
@@ -130,9 +155,43 @@ struct OmniboxView: View {
                             inputFocused = focused
                         }
                     },
+                    onMoveSelection: { delta in
+                        keyboardNavActive = true
+                        if store.filterPickerOpen {
+                            let count = buildFilterChoices().count
+                            selectedFilterIndex = OmniboxKeyboardNavigator.nextIndex(
+                                current: selectedFilterIndex,
+                                delta: delta,
+                                count: count
+                            )
+                        } else if !results.entries.isEmpty {
+                            selectedIndex = OmniboxKeyboardNavigator.nextIndex(
+                                current: selectedIndex,
+                                delta: delta,
+                                count: results.entries.count
+                            )
+                        }
+                    },
+                    onEscape: {
+                        if store.filterPickerOpen {
+                            store.filterPickerOpen = false
+                        } else {
+                            closeOmnibox()
+                        }
+                    },
                     onSubmit: {
-                        if !store.filterPickerOpen, let first = results.entries.first {
-                            executeEntry(first)
+                        if store.filterPickerOpen {
+                            let choices = buildFilterChoices()
+                            let idx = max(0, min(selectedFilterIndex, choices.count - 1))
+                            if choices.indices.contains(idx) {
+                                InterleafHaptics.select()
+                                store.omniInput = choices[idx].query
+                                store.filterPickerOpen = false
+                                store.filterSearch = ""
+                            }
+                        } else if !results.entries.isEmpty {
+                            let idx = max(0, min(selectedIndex, results.entries.count - 1))
+                            executeEntry(results.entries[idx])
                         }
                     }
                 )
@@ -168,7 +227,31 @@ struct OmniboxView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .help(store.filterPickerOpen ? "Close filters" : "Browse filters")
             .accessibilityLabel(store.filterPickerOpen ? "Close filters" : "Browse filters")
+
+            if isDesktopSheet {
+                Button {
+                    InterleafHaptics.soft()
+                    closeOmnibox()
+                } label: {
+                    Text("ESC")
+                        .font(InterleafFonts.mono(10.5, weight: .semibold))
+                        .foregroundStyle(p.inkFaint)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .background(p.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Close search (Esc)")
+                .accessibilityLabel("Close search")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -407,60 +490,86 @@ struct OmniboxView: View {
     @ViewBuilder
     private func filterBuilderBody(palette p: ThemePalette) -> some View {
         let choices = buildFilterChoices()
+        let safeIdx = choices.isEmpty ? 0 : max(0, min(selectedFilterIndex, choices.count - 1))
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("FILTERS")
-                    .font(InterleafFonts.ui(11, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(p.inkFaint)
-                    .padding(.leading, 4)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("FILTERS")
+                        .font(InterleafFonts.ui(11, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(p.inkFaint)
+                        .padding(.leading, 4)
 
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(choices.enumerated()), id: \.element.id) { idx, opt in
-                        Button {
-                            InterleafHaptics.select()
-                            store.omniInput = opt.query
-                            store.filterPickerOpen = false
-                            store.filterSearch = ""
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(opt.category)
-                                    .font(InterleafFonts.mono(10, weight: .semibold))
-                                    .foregroundStyle(p.inkFaint)
-                                    .frame(width: 56, alignment: .leading)
-                                Text(opt.label)
-                                    .font(InterleafFonts.ui(14.5, weight: .medium))
-                                    .foregroundStyle(p.ink)
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(opt.detail)
-                                    .font(InterleafFonts.mono(11))
-                                    .foregroundStyle(p.inkFaint)
-                                    .lineLimit(1)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(choices.enumerated()), id: \.element.id) { idx, opt in
+                            let isActive = (isDesktopSheet || keyboardNavActive) && idx == safeIdx
+                            let isHovered = hoveredRowId == "flt:\(opt.id)"
+                            Button {
+                                InterleafHaptics.select()
+                                store.omniInput = opt.query
+                                store.filterPickerOpen = false
+                                store.filterSearch = ""
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Text(opt.category)
+                                        .font(InterleafFonts.mono(10, weight: .semibold))
+                                        .foregroundStyle(isActive ? p.accentInk : p.inkFaint)
+                                        .frame(width: 56, alignment: .leading)
+                                    Text(opt.label)
+                                        .font(InterleafFonts.ui(14.5, weight: .medium))
+                                        .foregroundStyle(p.ink)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 6)
+                                    Text(opt.detail)
+                                        .font(InterleafFonts.mono(11))
+                                        .foregroundStyle(p.inkFaint)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 46)
+                                .background(
+                                    isActive
+                                        ? p.accentSoft
+                                        : (isHovered ? p.hover.opacity(0.6) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 46)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                            .buttonStyle(.plain)
+                            .id(opt.id)
+                            .onHover { hovering in
+                                let key = "flt:\(opt.id)"
+                                if hovering {
+                                    hoveredRowId = key
+                                } else if hoveredRowId == key {
+                                    hoveredRowId = nil
+                                }
+                            }
 
-                        if idx + 1 < choices.count {
-                            Rectangle()
-                                .fill(p.border.opacity(0.6))
-                                .frame(height: 0.5)
-                                .padding(.leading, 14)
+                            if idx + 1 < choices.count {
+                                Rectangle()
+                                    .fill(p.border.opacity(0.6))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 14)
+                            }
                         }
                     }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.cardBorder, lineWidth: 1))
                 }
-                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.cardBorder, lineWidth: 1))
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 24)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: selectedFilterIndex) { _, next in
+                guard keyboardNavActive, choices.indices.contains(next) else { return }
+                withAnimation(InterleafMotion.snap) {
+                    proxy.scrollTo(choices[next].id, anchor: .center)
+                }
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
     }
 
     private func buildFilterChoices() -> [FilterChoice] {
@@ -781,9 +890,14 @@ struct OmniboxView: View {
                                 }
                                 .padding(.horizontal, 15)
                                 .frame(minHeight: 50)
+                                .background(hoveredRowId == "study:\(row.id)" ? p.hover.opacity(0.6) : Color.clear)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .onHover { hovering in
+                                let key = "study:\(row.id)"
+                                if hovering { hoveredRowId = key } else if hoveredRowId == key { hoveredRowId = nil }
+                            }
 
                             if idx + 1 < rows.count {
                                 Rectangle()
@@ -870,88 +984,109 @@ struct OmniboxView: View {
     @ViewBuilder
     private func activeResultsList(results: OmniResults, palette p: ThemePalette) -> some View {
         let groups = groupBySection(results.entries)
+        let safeSelectedIdx = results.entries.isEmpty
+            ? 0
+            : max(0, min(selectedIndex, results.entries.count - 1))
+        let activeEntryId: String? = (isDesktopSheet || keyboardNavActive) && results.entries.indices.contains(safeSelectedIdx)
+            ? results.entries[safeSelectedIdx].id
+            : nil
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let err = results.error {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(p.guide)
-                        Text(err)
-                            .font(InterleafFonts.ui(13.5))
-                            .foregroundStyle(p.inkSoft)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.guideSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                if results.entries.isEmpty && results.error == nil {
-                    VStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 22))
-                            .foregroundStyle(p.inkFaint.opacity(0.6))
-                        Text("No matches")
-                            .font(InterleafFonts.ui(15, weight: .semibold))
-                            .foregroundStyle(p.inkSoft)
-                        Text("Try Romans 8:15, grace, #justification, or G5485")
-                            .font(InterleafFonts.ui(13))
-                            .foregroundStyle(p.inkFaint)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 44)
-                }
-
-                ForEach(groups) { group in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(group.title.uppercased())
-                                .font(InterleafFonts.ui(11, weight: .semibold))
-                                .tracking(0.6)
-                                .foregroundStyle(p.inkFaint)
-                            Spacer()
-                            if groups.count == 1 && results.totalMatches > 0 {
-                                Text("\(results.totalMatches)")
-                                    .font(InterleafFonts.mono(11, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(p.inkFaint)
-                            }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let err = results.error {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(p.guide)
+                            Text(err)
+                                .font(InterleafFonts.ui(13.5))
+                                .foregroundStyle(p.inkSoft)
                         }
-                        .padding(.horizontal, 4)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.guideSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
 
-                        VStack(spacing: 0) {
-                            ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
-                                resultRow(entry, palette: p)
-                                if idx + 1 < group.entries.count {
-                                    Rectangle()
-                                        .fill(p.border.opacity(0.6))
-                                        .frame(height: 0.5)
-                                        .padding(.leading, 46)
+                    if results.entries.isEmpty && results.error == nil {
+                        VStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 22))
+                                .foregroundStyle(p.inkFaint.opacity(0.6))
+                            Text("No matches")
+                                .font(InterleafFonts.ui(15, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                            Text("Try Romans 8:15, grace, #justification, or G5485")
+                                .font(InterleafFonts.ui(13))
+                                .foregroundStyle(p.inkFaint)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 44)
+                    }
+
+                    ForEach(groups) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(group.title.uppercased())
+                                    .font(InterleafFonts.ui(11, weight: .semibold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(p.inkFaint)
+                                Spacer()
+                                if groups.count == 1 && results.totalMatches > 0 {
+                                    Text("\(results.totalMatches)")
+                                        .font(InterleafFonts.mono(11, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.inkFaint)
                                 }
                             }
+                            .padding(.horizontal, 4)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
+                                    resultRow(entry, isActive: entry.id == activeEntryId, palette: p)
+                                        .id(entry.id)
+                                    if idx + 1 < group.entries.count {
+                                        Rectangle()
+                                            .fill(p.border.opacity(0.6))
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 46)
+                                    }
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(p.cardBg)
+                                    .shadow(color: p.cardShadow, radius: 5, y: 2)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
                         }
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(p.cardBg)
-                                .shadow(color: p.cardShadow, radius: 5, y: 2)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(p.cardBorder, lineWidth: 1)
-                        )
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 30)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 30)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: selectedIndex) { _, next in
+                guard keyboardNavActive, results.entries.indices.contains(next) else { return }
+                withAnimation(InterleafMotion.snap) {
+                    proxy.scrollTo(results.entries[next].id, anchor: .center)
+                }
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder
-    private func resultRow(_ entry: OmniEntry, palette p: ThemePalette) -> some View {
+    private func resultRow(_ entry: OmniEntry, isActive: Bool, palette p: ThemePalette) -> some View {
+        let isHovered = hoveredRowId == "res:\(entry.id)"
+        let rowBg: Color = isActive
+            ? (entry.blame?.isUnverifiedAi == true ? p.aiSoft : p.accentSoft)
+            : (isHovered ? p.hover.opacity(0.6) : Color.clear)
+
         HStack(alignment: .top, spacing: 11) {
             Button {
                 executeEntry(entry)
@@ -1012,11 +1147,24 @@ struct OmniboxView: View {
                         .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("Verify AI suggestion")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .background(rowBg)
+        .onHover { hovering in
+            let key = "res:\(entry.id)"
+            if hovering {
+                hoveredRowId = key
+                if let idx = cachedResults.entries.firstIndex(where: { $0.id == entry.id }) {
+                    selectedIndex = idx
+                }
+            } else if hoveredRowId == key {
+                hoveredRowId = nil
+            }
+        }
     }
 
     // MARK: - Query Evaluation & Human Formatting
@@ -1682,7 +1830,30 @@ struct OmniboxView: View {
 
 private final class FocusableQueryTextView: UITextView, AutoFocusableTextView {
     var autoFocusOnAttach: Bool = false
+    var onMoveSelection: ((Int) -> Void)?
+    var onEscape: (() -> Void)?
     private var didFocusOnAttach: Bool = false
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = []
+        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(cmdMoveDown))
+        down.wantsPriorityOverSystemBehavior = true
+        cmds.append(down)
+        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(cmdMoveUp))
+        up.wantsPriorityOverSystemBehavior = true
+        cmds.append(up)
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cmdEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        cmds.append(esc)
+        if let base = super.keyCommands {
+            cmds.append(contentsOf: base)
+        }
+        return cmds
+    }
+
+    @objc private func cmdMoveDown() { onMoveSelection?(1) }
+    @objc private func cmdMoveUp() { onMoveSelection?(-1) }
+    @objc private func cmdEscape() { onEscape?() }
 
     func focusIfAutoFocusEnabled() {
         guard window != nil, autoFocusOnAttach, !isFirstResponder else { return }
@@ -1718,6 +1889,8 @@ private struct SyntaxQueryField: UIViewRepresentable {
     let palette: ThemePalette
     let isStructured: Bool
     let onFocusChange: (Bool) -> Void
+    let onMoveSelection: (Int) -> Void
+    let onEscape: () -> Void
     let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1729,6 +1902,12 @@ private struct SyntaxQueryField: UIViewRepresentable {
         // avoids a ~420ms warm / ~2.3s cold TextKit 2 focus stall on in-place `textStorage` syntax highlighting.
         let tv = FocusableQueryTextView(usingTextLayoutManager: false)
         tv.delegate = context.coordinator
+        tv.onMoveSelection = { [weak coord = context.coordinator] delta in
+            coord?.parent.onMoveSelection(delta)
+        }
+        tv.onEscape = { [weak coord = context.coordinator] in
+            coord?.parent.onEscape()
+        }
         tv.backgroundColor = .clear
         tv.tintColor = palette.uiAccent
         tv.textContainerInset = .zero

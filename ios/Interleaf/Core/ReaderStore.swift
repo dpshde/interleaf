@@ -780,12 +780,10 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        withAnimation(InterleafMotion.snap) {
-            viewMode = .reader
-            openPanel = .none
-            selection = nil
-            xrefCompare = nil
-        }
+        viewMode = .reader
+        openPanel = .none
+        selection = nil
+        xrefCompare = nil
         if let vs = parsed.verseStart {
             scrollToRef = "\(parsed.book).\(parsed.chapter ?? 1).\(vs)"
             activateArrivalSpotlight(for: parsed.canonical)

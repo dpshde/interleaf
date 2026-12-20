@@ -281,6 +281,7 @@ struct ReaderStreamView: View {
     @State private var dragFocusRef: String?
     @State private var dragSelectedVerses: Set<String> = []
     @State private var dragRangeLabel: String?
+    @State private var lastTappedVerseRef: String?
 
     var body: some View {
         let p = store.palette
@@ -583,6 +584,8 @@ struct ReaderStreamView: View {
                     .foregroundStyle(store.selection?.canonical == chapKey ? p.accent : p.ink)
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .help("Open chapter notes & summary")
 
             Spacer(minLength: 6)
 
@@ -601,6 +604,8 @@ struct ReaderStreamView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Show key verse and echo")
                     .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
                 }
 
@@ -612,6 +617,8 @@ struct ReaderStreamView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Open in route.bible")
                     .accessibilityLabel("Open \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n)) in route.bible")
                 }
 
@@ -626,6 +633,8 @@ struct ReaderStreamView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Engrave chapter card")
                 .accessibilityLabel("Engrave \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
 
                 Button {
@@ -645,6 +654,8 @@ struct ReaderStreamView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help(chapReadToday ? "Read today" : "Mark chapter read (⇧⌘M)")
                 .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
             }
         }
@@ -804,7 +815,14 @@ struct ReaderStreamView: View {
                                 if store.consumeSpotlightDismissTapIfNeeded() {
                                     return
                                 }
+                                lastTappedVerseRef = tappedRef
                                 store.openVerseSelection(anchor: tappedRef)
+                            },
+                            onShiftTapVerse: { tappedRef in
+                                store.clearArrivalSpotlight()
+                                let anchor = store.selection?.anchor ?? lastTappedVerseRef ?? tappedRef
+                                lastTappedVerseRef = anchor
+                                store.openVerseSelection(anchor: anchor, focus: tappedRef)
                             },
                             onDragSelectBegan: { anchorRef in
                                 beginDragSelection(at: anchorRef)

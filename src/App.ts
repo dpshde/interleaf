@@ -810,7 +810,7 @@ export const App = AppDef.make({
             .attr("data-dock-edge", effectiveDockEdge)
             .attr("aria-label", "Reader navigation and controls")
             .children(
-              model.viewMode === "reader" && model.navBackStack.length > 0
+              model.navBackStack.length > 0
                 ? (() => {
                     const back = model.navBackStack[model.navBackStack.length - 1];
                     const backLabel = humanRefLabel(back.ref ?? back.chapter);

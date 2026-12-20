@@ -3,6 +3,7 @@ import SwiftUI
 /// Study Controls Sheet (`Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
 struct StudyControlsSheet: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
     let onOpenFileImporter: () -> Void
 
@@ -151,7 +152,7 @@ struct StudyControlsSheet: View {
             .navigationTitle("Study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     NavigationLink {
                         DocsSheetView(
                             store: store,
@@ -164,6 +165,18 @@ struct StudyControlsSheet: View {
                             .foregroundStyle(p.inkSoft)
                     }
                     .accessibilityLabel("Docs and syntax guide")
+
+                    if isDesktopSheet {
+                        Button {
+                            InterleafHaptics.soft()
+                            store.openPanel = .none
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .accessibilityLabel("Close study controls")
+                    }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()

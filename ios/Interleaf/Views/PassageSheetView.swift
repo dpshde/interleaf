@@ -3,6 +3,7 @@ import SwiftUI
 /// Layer 1 — Native iOS 26 Passage Sheet (Study + Compare) with genuine `NavigationStack` chrome,
 /// Liquid Glass toolbar icon buttons, clear visual hierarchy, and luminous Fold-White vellum cards.
 struct PassageSheetView: View {
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
     let selection: PassageSelection
     @Binding var detent: PresentationDetent
@@ -215,6 +216,7 @@ struct PassageSheetView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .hoverEffect(.lift)
                                 .accessibilityLabel("Highlight \(st.rawValue)")
                             }
                         }
@@ -823,6 +825,18 @@ struct PassageSheetView: View {
                         .foregroundStyle(p.inkSoft)
                 }
                 .accessibilityLabel("Engrave \(BibleCanon.humanRefLabel(selection.canonical))")
+
+                if isDesktopSheet {
+                    Button {
+                        InterleafHaptics.soft()
+                        store.clearSelection()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .accessibilityLabel("Close passage sheet")
+                }
             }
 
             ToolbarItemGroup(placement: .keyboard) {
@@ -989,7 +1003,7 @@ struct PassageSheetView: View {
                 .accessibilityLabel("Back to passage")
             }
 
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     InterleafHaptics.tap()
                     store.jumpToRef(compare.targetRef)
@@ -997,6 +1011,18 @@ struct PassageSheetView: View {
                     Image(systemName: "arrow.up.right")
                 }
                 .accessibilityLabel("Open \(BibleCanon.humanRefLabel(compare.targetRef))")
+
+                if isDesktopSheet {
+                    Button {
+                        InterleafHaptics.soft()
+                        store.clearSelection()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .accessibilityLabel("Close compare sheet")
+                }
             }
         }
     }
@@ -1423,6 +1449,9 @@ struct PassageSheetView: View {
                             .foregroundStyle(p.accent)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Save note (⌘↩)")
                     .accessibilityLabel("Save note")
                 }
             }
@@ -1864,6 +1893,9 @@ struct PassageSheetView: View {
                             .background(p.accent, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Save changes (⌘↩)")
                     .accessibilityLabel("Save note")
                 }
             } else {
