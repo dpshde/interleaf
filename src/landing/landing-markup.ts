@@ -79,6 +79,23 @@ export function renderCaptureMicIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.75" y="1.75" width="4.5" height="6.5" rx="2.25" stroke="currentColor" stroke-width="1.35"/><path d="M2.75 6.75a4.25 4.25 0 0 0 8.5 0M7 11v1.5M5 12.5h4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`;
 }
 
+export function renderImportSourceLogoSvg(sampleId: string): string {
+  switch (sampleId) {
+    case "capture":
+      return `<svg class="il-port-source-logo" viewBox="16 8 68 82" fill="none" aria-hidden="true"><g transform="rotate(14 50 50)" fill="currentColor"><path d="M36 15a3 3 0 0 1 3-3h22a3 3 0 0 1 3 3v3.7a1.8 1.8 0 0 1-1.8 1.8H37.8a1.8 1.8 0 0 1-1.8-1.8Z"/><path d="M48.4 85.4 48.2 56.8c-4.2-1.2-6-4.8-5.4-9.4.6-4.2 4-8.8 8-12.4 4 4.2 6.6 8.8 6.4 13.2-.2 4.2-2.2 7.4-5.4 8.6l-.2 28.6 20.99-34.87a3.6 3.6 0 0 0 .25-3.18L64.05 25.38A2.2 2.2 0 0 0 62.01 24H37.99a2.2 2.2 0 0 0-2.04 1.38L27.16 47.35a3.6 3.6 0 0 0 .25 3.18Z"/></g></svg>`;
+    case "youversion":
+      return `<svg class="il-port-source-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M6.2 2.2H18A2.2 2.2 0 0 1 20.2 4.4V17.4A2.2 2.2 0 0 1 18 19.6H16.8V23L14.8 20.9L12.8 23V19.6H6.2A2.2 2.2 0 0 1 4 17.4V4.4A2.2 2.2 0 0 1 6.2 2.2ZM7.2 4.4H6.2V17.4H7.2V4.4ZM10.4 7H17V8.9H10.4V7ZM10.4 10.6H15.6V12.5H10.4V10.6Z"/></svg>`;
+    case "logos":
+      return `<svg class="il-port-source-logo" viewBox="-6 30 177 177" fill="none" aria-hidden="true"><polygon fill="currentColor" points="124.46,83.44 109.05,83.44 109.05,68.03 96.73,68.03 96.73,83.44 81.32,83.44 81.32,95.77 96.73,95.77 96.73,126.59 109.05,126.59 109.05,95.77 124.46,95.77"/><path fill="currentColor" d="M9.91 201.34c11.38-11.38 52.4-52.4 52.4-52.4s1.16-1.23 1.79-1.27c.69-.04 1.08.32 1.63.73 10.31 7.68 23.08 12.22 36.92 12.22 34.21 0 61.93-27.73 61.93-61.93 0-34.2-27.73-61.94-61.93-61.94-34.2 0-61.93 27.73-61.93 61.94 0 13.87 4.57 26.68 12.28 37 .39.53.56 1.05.52 1.7-.04.63-1.11 1.65-1.11 1.65S9.24 182.23.45 191.02c-2.47 2.47 6.61 13.17 9.46 10.32Zm92.76-54.7c-26.48 0-47.95-21.47-47.95-47.95 0-26.48 21.47-47.94 47.95-47.94 26.48 0 47.95 21.47 47.95 47.94 0 26.48-21.47 47.95-47.95 47.95Z"/></svg>`;
+    case "obsidian":
+      return `<svg class="il-port-source-logo" viewBox="0 0 256 256" fill="none" aria-hidden="true"><path fill="currentColor" d="M94.82 149.44c6.53-1.94 17.13-4.9 29.26-5.71a102.97 102.97 0 0 1-7.64-48.84c1.63-16.51 7.54-30.38 13.25-42.1l3.47-7.14 4.48-9.18c2.35-5 4.08-9.38 4.9-13.56.81-4.07.81-7.64-.2-11.11-1.03-3.47-3.07-7.14-7.15-11.21a17.02 17.02 0 0 0-15.8 3.77l-52.81 47.5a17.12 17.12 0 0 0-5.5 10.2l-4.5 30.18a149.26 149.26 0 0 1 38.24 57.2ZM54.45 106l-1.02 3.06-27.94 62.2a17.33 17.33 0 0 0 3.27 18.96l43.94 45.16a88.7 88.7 0 0 0 8.97-88.5A139.47 139.47 0 0 0 54.45 106Zm28.45 134.79 2.34.2c8.26.2 22.33 1.02 33.64 3.06 9.28 1.73 27.73 6.83 42.82 11.21 11.52 3.47 23.45-5.8 25.08-17.73 1.23-8.67 3.57-18.46 7.75-27.53a94.81 94.81 0 0 0-25.9-40.99 56.48 56.48 0 0 0-29.56-13.35 96.55 96.55 0 0 0-40.99 4.79 98.89 98.89 0 0 1-15.29 80.34h.1Zm118.97-43.03a574.87 574.87 0 0 0 19.78-31.6 8.67 8.67 0 0 0-.61-9.48 185.58 185.58 0 0 1-21.82-35.9c-5.91-14.16-6.73-36.08-6.83-46.69 0-4.07-1.22-8.05-3.77-11.21l-34.16-43.33c0 1.94-.4 3.87-.81 5.81a76.42 76.42 0 0 1-5.71 15.9l-4.7 9.8-3.36 6.72a111.95 111.95 0 0 0-12.03 38.23 93.9 93.9 0 0 0 8.67 47.92 67.9 67.9 0 0 1 39.56 16.52 99.4 99.4 0 0 1 25.8 37.31Z"/></svg>`;
+    case "route-bible":
+      return `<svg class="il-port-source-logo" viewBox="16 11.5 68 68" fill="none" aria-hidden="true"><path fill="currentColor" d="M32.5 32.5 45 45V35h10v10l12.5-12.5-14.672-14.672a4 4 0 0 0-5.656 0ZM67.5 32.5 55 45h10v10H55l12.5 12.5 14.672-14.672a4 4 0 0 0 0-5.656Zm0 35L55 55v3l2.111 14.247a2.5 2.5 0 0 0 4.241 1.401Zm-35 0 6.148 6.148a2.5 2.5 0 0 0 4.241-1.401L45 58v-3Zm0 0L45 55H35V45h10L32.5 32.5 17.828 47.172a4 4 0 0 0 0 5.656Z"/></svg>`;
+    default:
+      return "";
+  }
+}
+
 export function renderChevronSvg(): string {
   return `<svg class="il-res-chevron" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1.5 1.25L5 4.75l3.5-3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
@@ -403,7 +420,7 @@ export function buildImportTabsHtml(activeSampleId: string, activeFilename: stri
             class="il-preset-btn"
             data-import-sample="${sample.id}"
             aria-pressed="${pressed ? "true" : "false"}"
-          >${escapeHtml(sample.label)}</button>
+          >${renderImportSourceLogoSvg(sample.id)}<span>${escapeHtml(sample.label)}</span></button>
         `;
     },
   ).join("");

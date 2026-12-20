@@ -2747,12 +2747,14 @@ body {
 }
 
 .il-port-tabs {
-  display: grid;
-  gap: 8px;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  max-width: 100%;
 }
 
 .il-port-tabs--sources {
-  grid-template-columns: repeat(5, 108px);
+  flex-wrap: nowrap;
 }
 
 .il-mini-action[data-recording="true"] {
@@ -2777,14 +2779,51 @@ body {
 }
 
 .il-port-tabs--outputs {
-  grid-template-columns: repeat(2, 102px);
+  flex-shrink: 0;
 }
 
 .il-port-tabs .il-preset-btn {
-  width: 100%;
+  position: relative;
+  width: auto;
   height: var(--w-btn-h-sm);
   min-height: var(--w-btn-h-sm);
-  padding: 0 8px;
+  padding: 0 13px;
+  gap: 7px;
+  border-radius: 0;
+  flex-shrink: 0;
+}
+
+.il-port-tabs .il-preset-btn + .il-preset-btn {
+  margin-left: -1px;
+}
+
+.il-port-tabs .il-preset-btn:first-child {
+  border-top-left-radius: var(--w-btn-radius);
+  border-bottom-left-radius: var(--w-btn-radius);
+}
+
+.il-port-tabs .il-preset-btn:last-child {
+  border-top-right-radius: var(--w-btn-radius);
+  border-bottom-right-radius: var(--w-btn-radius);
+}
+
+.il-port-tabs .il-preset-btn:hover {
+  z-index: 1;
+}
+
+.il-port-tabs .il-preset-btn[aria-pressed="true"] {
+  z-index: 2;
+}
+
+.il-port-tabs .il-preset-btn:focus-visible {
+  z-index: 3;
+}
+
+.il-port-source-logo {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .il-port-grid {
@@ -3794,16 +3833,25 @@ body {
 
   .il-port-tabs--sources {
     width: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
-  .il-port-tabs--sources .il-preset-btn:first-child {
-    grid-column: 1 / -1;
+  .il-port-tabs--sources::-webkit-scrollbar {
+    display: none;
+  }
+
+  .il-port-tabs--sources .il-preset-btn {
+    flex: 1 0 auto;
+    padding: 0 11px;
   }
 
   .il-port-tabs--outputs {
     width: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .il-port-tabs--outputs .il-preset-btn {
+    flex: 1 1 0;
   }
 
   .il-port-stats {
