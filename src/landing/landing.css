@@ -78,6 +78,10 @@ body {
   color: #1a1a1a;
 }
 
+.il-landing [hidden] {
+  display: none !important;
+}
+
 .il-landing button,
 .il-landing input,
 .il-landing select,
