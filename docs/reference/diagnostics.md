@@ -15,7 +15,7 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | Code | Meaning | Fix |
 | --- | --- | --- |
 | `E001` | Missing required top-level `by <actor>` header | Add `by human:<id>`, `by source:<id>`, `by ai:<model>`, `by group:<id>`, or `by tool:<id>` at top of file |
-| `E002` | Invalid actor format (`by` or `via`) | Use one of the five valid prefixes (`human:`, `source:`, `ai:`, `group:`, `tool:`) with a non-empty slug |
+| `E002` | Invalid actor format (`by` or `via`) | Use a valid prefix (`human:`, `source:`, `group:` with a bare handle or quoted name like `human:"Dylan Shade"`, or `ai:`/`tool:` with a bare slug like `ai:claude-sonnet-4`) |
 | `E003` | Unverified AI/tool actor or mediator attempted `status verified` | Remove `status verified`; leave `ai:*`/`tool:*` authored or mediated artifacts `proposed` until a human stamps `verified human:<id> YYYY-MM-DD` |
 | `E004` | Invalid Bible reference or verse out of canonical `v11n: eng` bounds | Fix book code, reversed range, or out-of-bounds chapter/verse (e.g. `ROM.13.15` exceeds Romans 13's 14 verses) |
 | `E005` | Non-human actor listed in `verified` | Only `human:<id>` actors may verify an artifact (`verified human:dylan 2026-12-16`) |

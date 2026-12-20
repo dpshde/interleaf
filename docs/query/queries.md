@@ -47,7 +47,7 @@ Operator precedence from lowest to highest:
 
 | Operator / Predicate | Meaning | Examples |
 | --- | --- | --- |
-| `=` / `!=` | Exact match, trailing `*` wildcard, or `none` for missing optional fields | `by = ai:*`, `tag = #just*`, `date = 2026-*`, `ref = ROM.8.1`, `plan = none` |
+| `=` / `!=` | Exact match, trailing `*` wildcard, or `none` for missing optional fields | `by = ai:*`, `by = human:"Dylan Shade"`, `tag = #just*`, `date = 2026-*`, `ref = ROM.8.1`, `plan = none` |
 | `in` / `not in` | Scripture scope containment/overlap (including human refs & sections), or parenthesized list `(a, b, ...)` | `ref in ROM.8`, `ref in Rom 8`, `ref in "Pauline Epistles"`, `tag in (#justification, #adoption)`, `book not in (ROM, GAL)` |
 | `contains` / `not contains`, `~` / `!~` | Case-insensitive Unicode substring `"..."` or regex `/.../i` (and negation); prefix `[not] contains` defaults to `text` | `ref in ROM.8 contains "condemnation"`, `text contains "grace"`, `text !~ /sin/i`, `notes where not contains "draft"`, `plan contains "Church"` |
 | `<`, `<=`, `>`, `>=` | ISO date range or canonical Scripture order | `date >= 2026-01-01 and date <= 2026-03-31`, `ref >= ROM.8.1 and ref <= ROM.8.17` |

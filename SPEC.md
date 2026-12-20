@@ -22,10 +22,11 @@ Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
 ```text
 title "Romans 8 — Life in the Spirit"
 v11n eng                      # canonical Paratext eng (all 85 books; default)
-by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id> | tool:<id>
+by human:dylan                # required: human/source/group:<id|"<name>"> | ai:<model> | tool:<id>
 date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 ```
 
+* **Actor quoting & real names:** Single-word handles stay bare (`human:dylan`, `human:Dylan`, `source:tsk`, `ai:claude-sonnet-4`). `human:`, `source:`, and `group:` names containing spaces, apostrophes, periods, commas, `&`, or Unicode letters are quoted canonically after the colon (`by human:"Dylan Shade"`, `[by source:"Lewis, C. S."]`, `[verified human:"Dylan Shade" 2026-12-20]`, `where by = human:"Dylan Shade"`). Machine actors (`ai:`, `tool:`, `rule:`) remain bare ASCII slugs (`[A-Za-z0-9._-]+`). Lenient unquoted multi-word header/`[by ...]` names and outer-quoted `"human:Dylan Shade"` normalize to `human:"Dylan Shade"` on `fmt`, while `[verified ...]` requires quoting when spaces appear so a malformed date cannot be absorbed into a name.
 * **Inherited authorship protection:** Top-level `by <actor>` defines the default author for every unmarked statement in the file. Tools that change a file's top-level `by` from a real prior author (for example, when a family member adopts a handed-down `.leaf` file) MUST first materialize explicit `[by <prior_actor>]` onto existing unmarked entries so historical attribution is never silently reassigned.
 * `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `via` + `verified`. Legacy `status verified` on an unverified `ai:*`/`tool:*` actor or mediator MUST fail validation with `E003`.
 * Top-level `translation` is **not** part of canonical syntax (files are translation-agnostic across a lifetime). Legacy top-level `translation <CODE>` emits `W002` and is stripped by `fmt`; tag phrase marks or reads locally with `[tr <CODE>]` instead.
@@ -81,7 +82,7 @@ To keep plain-text editing forgiving without duplicating syntax, the parser and 
 ## 4. Strict Trailing Metadata (`[...]`) & Tags
 
 * Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
-* Allowed bracket keys: `by <actor>`, `via <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
+* Allowed bracket keys: `by <actor>`, `via <actor>`, `verified <human-actor> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
   * `via <actor>` records the tool or model that placed, imported, or transcribed an artifact without altering its author (`by`). When `via` is `ai:*` or `tool:*`, the artifact resolves to `proposed` until a `human:*` stamps `verified human:<id> [YYYY-MM-DD]` (for example, `note: [via tool:capture, date 2026-12-20]` under `by human:dylan`). Curated external exports (`via source:*`) resolve to `verified`.
 * **Forward-compatible metadata (`W004`) vs. strict authoring:** Unrecognized comma-separated segments inside valid `[...]` brackets emit warning `W004` and MUST be preserved losslessly across `fmt`, serialization, and 3-way sync merges so older readers never corrupt files written by future minor versions. Authoring/proposal gates (`leaf check --strict` and `leaf:propose`) reject `W004` so AI agents cannot hallucinate metadata.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
@@ -131,7 +132,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 
 * **Precedence (lowest to highest):** `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
 * **Operators & predicates:**
-  * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`); `none` matches missing optional fields (`verified = none`, `plan = none`, `tr = none`, `date = none`).
+  * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `by = human:"Dylan Shade"`, `date = 2026-*`, `tag = #just*`); `none` matches missing optional fields (`verified = none`, `plan = none`, `tr = none`, `date = none`).
   * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, `DC`, section or traditional alias, book, chapter, or pericope, including unquoted human refs like `ref in Rom 8` and `ref in 1 John 4`), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
   * `contains` / `not contains` and `~` / `!~` — case-insensitive Unicode substring `"..."` or bounded NFA regex `/.../i` match (supporting `^`, `$`, `.`, `|`, `(...)`, `[...]`, `\d`/`\w`/`\s`/`\b`, `*`, `+`, `?`, and `{m,n}` up to 64 repetitions, max 4,096 NFA states) and negation on `text`, `text[<TR>]`, and string fields (`text contains "condemnation"`, `text !~ /sin/i`, `plan contains "Church"`). Prefix `[not] contains "..."` defaults its subject to `text` and attaches directly after a preceding clause (`ref in ROM.8 contains "condemnation"`).
   * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
@@ -163,7 +164,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | Code | Severity | Meaning |
 |---|---|---|
 | `E001` | error | Missing required top-level `by <actor>` header |
-| `E002` | error | Invalid actor format (expected `human:\|source:\|ai:\|group:\|tool:<id>`) |
+| `E002` | error | Invalid actor format (expected `human:\|source:\|group:<id\|"<name>">` or `ai:\|tool:<id>`) |
 | `E003` | error | Unverified AI or tool actor/mediator attempted `status verified` without human verification |
 | `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
 | `E005` | error | Non-human actor listed in `verified` |
