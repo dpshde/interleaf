@@ -174,7 +174,7 @@ function parseMarkdown(body, pageSection) {
       const rawCode = codeLines.join("\n");
       if (isLive) {
         blocks.push(
-          `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>`,
+          `<figure class="live-demo"><figcaption class="live-demo-head"><span class="live-demo-tag">&lt;interleaf-passage&gt;</span><span class="live-demo-meta">Live widget</span></figcaption><interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage></figure>`,
         );
       } else {
         const highlighted = highlightCode(lang, rawCode);

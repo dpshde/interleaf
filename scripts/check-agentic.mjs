@@ -219,14 +219,19 @@ for (const slug of [
   }
 }
 
-// 2c. Verify /docs/automate/embed has a live sample at top and highlights bash, js, html (including embedded .leaf), and css
+// 2c. Verify /docs/automate/embed has a framed live sample at top and highlights bash, js, html (including embedded .leaf), and css
 {
   const embedDocHtml = readDist("docs/automate/embed/index.html");
-  const liveIdx = embedDocHtml.indexOf("<interleaf-passage ");
+  const liveIdx = embedDocHtml.indexOf('<figure class="live-demo">');
   const installIdx = embedDocHtml.indexOf('<h2 id="install">');
   assert(
-    liveIdx > 0 && installIdx > liveIdx,
-    "docs/automate/embed must render a live <interleaf-passage> sample at the top before Install",
+    liveIdx > 0 && installIdx > liveIdx && embedDocHtml.includes("<interleaf-passage "),
+    "docs/automate/embed must render a framed live <interleaf-passage> sample at the top before Install",
+  );
+  const tourDocHtml = readDist("docs/learn-in-y-minutes/index.html");
+  assert(
+    tourDocHtml.includes('<figure class="live-demo">') && tourDocHtml.includes("<interleaf-passage "),
+    "docs/learn-in-y-minutes must render a framed live <interleaf-passage> sample",
   );
   assert(
     /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),

@@ -999,10 +999,50 @@ h1, h2, h3 {
   overflow-wrap: anywhere;
 }
 
-/* Live interactive <interleaf-passage> blocks (transparent paper ground, zero wrapper chrome) */
+/* Framed live interactive <interleaf-passage> canvas (clear boundary vs docs prose) */
+.article .live-demo {
+  margin: 1.4rem 0 1.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 30%, var(--color-rule));
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-surface);
+  overflow: hidden;
+}
+
+.article .live-demo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 1.2rem;
+  background: var(--color-paper-soft);
+  border-bottom: 1px solid var(--color-rule);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+@media (prefers-color-scheme: dark) {
+  .article .live-demo-head {
+    background: color-mix(in srgb, var(--color-ink) 5%, var(--color-surface));
+  }
+}
+
+.article .live-demo-tag {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--color-accent-ink);
+}
+
+.article .live-demo-meta {
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
 .article interleaf-passage {
   display: block;
-  margin-top: 1.25rem;
   --il-bg: transparent;
   --il-max-width: 100%;
   --il-font-sans: var(--font-sans);
@@ -1020,9 +1060,33 @@ h1, h2, h3 {
   --il-raw-ink: var(--code-ink);
 }
 
-.article interleaf-passage:not(:defined) pre {
+.article .live-demo interleaf-passage::part(sheet) {
+  border-top: 0;
+  border-bottom: 0;
+}
+
+.article .live-demo interleaf-passage::part(doc-header),
+.article .live-demo interleaf-passage::part(block),
+.article .live-demo interleaf-passage::part(bar),
+.article .live-demo interleaf-passage::part(panel-notes),
+.article .live-demo interleaf-passage::part(panel-xrefs),
+.article .live-demo interleaf-passage::part(panel-reads),
+.article .live-demo interleaf-passage::part(panel-chains) {
+  padding-inline: 1.2rem;
+}
+
+.article .live-demo interleaf-passage::part(block) {
+  padding-top: 1.05rem;
+}
+
+.article .live-demo interleaf-passage::part(raw-code),
+.article .live-demo interleaf-passage::part(raw-editor) {
+  padding-inline: 1.2rem;
+}
+
+.article .live-demo interleaf-passage:not(:defined) pre {
   margin-top: 0;
-  padding: 0.85rem 1.05rem;
+  padding: 0.95rem 1.2rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
@@ -1030,8 +1094,8 @@ h1, h2, h3 {
   line-height: 1.62;
   background: var(--code-bg);
   color: var(--code-ink);
-  border: 1px solid rgba(242, 237, 226, 0.1);
-  border-radius: var(--radius-panel);
+  border: 0;
+  border-radius: 0;
 }
 
 .article .copy-code {
