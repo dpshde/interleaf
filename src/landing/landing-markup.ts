@@ -68,6 +68,26 @@ export function renderYouVersionConnectIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 2.5h5.75A1.75 1.75 0 0 1 10.5 4.25v7.25H4.25A1.25 1.25 0 0 1 3 10.25V2.5Zm0 7.75h7.5M5.25 5.25h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
+export function renderCaptureMicIconSvg(): string {
+  return `<svg class="il-capture-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.75" y="1.75" width="4.5" height="6.5" rx="2.25" stroke="currentColor" stroke-width="1.3"/><path d="M2.75 6.75a4.25 4.25 0 0 0 8.5 0M7 11v1.5M5 12.5h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+}
+
+export function renderCaptureStylusIconSvg(): string {
+  return `<svg class="il-capture-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9.6 2.15 11.85 4.4 5.1 11.15l-2.85.6.6-2.85 6.75-6.75Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8.2 3.55 10.45 5.8" stroke="currentColor" stroke-width="1.3"/></svg>`;
+}
+
+export function renderCaptureTabletIconSvg(): string {
+  return `<svg class="il-capture-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2.5" y="1.75" width="9" height="10.5" rx="1.25" stroke="currentColor" stroke-width="1.3"/><path d="M4.75 4.75h4.5M4.75 7.25h4.5M4.75 9.75h2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>`;
+}
+
+export function renderCaptureScanIconSvg(): string {
+  return `<svg class="il-capture-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 4.75V3a1 1 0 0 1 1-1h1.75M9.25 2H11a1 1 0 0 1 1 1v1.75M12 9.25V11a1 1 0 0 1-1 1H9.25M4.75 12H3a1 1 0 0 1-1-1V9.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="7" cy="7" r="2" stroke="currentColor" stroke-width="1.3"/></svg>`;
+}
+
+export function renderCaptureTextIconSvg(): string {
+  return `<svg class="il-capture-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.25 3.5h9.5M2.25 6.25h9.5M2.25 9h7M2.25 11.75h4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+}
+
 export function renderChevronSvg(): string {
   return `<svg class="il-res-chevron" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1.5 1.25L5 4.75l3.5-3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
@@ -687,10 +707,41 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
       <section class="il-section il-snap-section il-surface-washi" id="portability">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Bring your highlights. Leave anytime.</h2>
+            <h2 class="il-h2">Convert any type of notes into .leaf.</h2>
             <p class="il-sub">
-              Convert exports locally in WASM, import from YouVersion, or sync straight to route.bible.
+              Voice memos, handwritten pages, scans, plain text, or app exports—verified verbatim and portable forever.
             </p>
+          </div>
+
+          <div class="il-capture-highlight" aria-label="Interleaf Capture universal converter">
+            <div class="il-panel-head il-panel-head--between">
+              <span>Interleaf Capture</span>
+              <span class="il-capture-host">capture.interleaf.bible</span>
+            </div>
+            <div class="il-capture-body">
+              <div class="il-capture-copy">
+                <h3 class="il-capture-title">Turn any study note into canonical .leaf—without changing a word.</h3>
+                <p class="il-capture-desc">
+                  Record a voice reflection, drop a Supernote or reMarkable file, photograph a handwritten page, or paste rough notes. Your exact wording is SHA-256 verified verbatim, anchored to Scripture verses and cross-references, and stamped <code>proposed</code> for your review.
+                </p>
+                <ul class="il-capture-kinds" aria-label="Supported capture sources">
+                  <li>${renderCaptureMicIconSvg()}<span>Voice memos</span></li>
+                  <li>${renderCaptureStylusIconSvg()}<span>Supernote .note / .mark</span></li>
+                  <li>${renderCaptureTabletIconSvg()}<span>reMarkable</span></li>
+                  <li>${renderCaptureScanIconSvg()}<span>Scans &amp; photos</span></li>
+                  <li>${renderCaptureTextIconSvg()}<span>Plain text</span></li>
+                </ul>
+              </div>
+              <div class="il-capture-action">
+                <a class="il-btn-vermilion il-capture-cta" href="https://capture.interleaf.bible">Open Capture</a>
+                <span class="il-capture-note">Offline in WASM · AI optional</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="il-port-group-head">
+            <h3 class="il-port-group-title">Structured app exports</h3>
+            <span class="il-port-group-meta">Local in WASM · YouVersion, Logos CSV, Obsidian, or route.bible</span>
           </div>
 
           <div class="il-port-bar">
@@ -803,6 +854,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
           <div class="il-footer-actions">
             <a class="il-btn-vermilion" href="/">Open Web Reader</a>
             <nav class="il-footer-links" aria-label="Project links">
+              <a href="https://capture.interleaf.bible">Capture</a>
               <a href="/SPEC.md">Specification (SPEC.md)</a>
               <a href="/docs">Documentation</a>
               <a href="/examples/romans-8-study.leaf">Sample .leaf File</a>

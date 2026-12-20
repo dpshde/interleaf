@@ -2517,6 +2517,18 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (!isDesktopSnapActive()) return;
       if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
 
+      // Allow tall snap sections (e.g. #portability) to scroll through their own
+      // overflow smoothly before releasing to outer section navigation.
+      const snapSection = target?.closest<HTMLElement>(".il-snap-section");
+      if (snapSection && snapSection.scrollHeight > snapSection.clientHeight + 2) {
+        const atTop = snapSection.scrollTop <= 1;
+        const atBottom = snapSection.scrollTop + snapSection.clientHeight >= snapSection.scrollHeight - 2;
+        if ((ev.deltaY > 0 && !atBottom) || (ev.deltaY < 0 && !atTop)) {
+          wheelAccum = 0;
+          return;
+        }
+      }
+
       ev.preventDefault();
 
       const now = performance.now();
@@ -2558,6 +2570,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (isDesktopSnapActive()) {
       const idx = snapStops.indexOf(targetEl);
       if (idx >= 0) {
+        if (targetEl.scrollTop > 0) targetEl.scrollTop = 0;
         snapToStop(idx);
         return;
       }
