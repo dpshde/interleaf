@@ -83,26 +83,55 @@ fn prov_code(rank: u8) -> &'static str {
 }
 
 fn parse_bracket_prov(line: &str, default_prov: u8) -> u8 {
-    let Some(open) = line.rfind('[') else {
+    let clean = crate::parser::strip_comment(line);
+    let Some(open) = clean.rfind('[') else {
         return default_prov;
     };
-    let Some(close_rel) = line[open..].rfind(']') else {
+    let Some(close_rel) = clean[open..].rfind(']') else {
         return default_prov;
     };
-    let inner = &line[open + 1..open + close_rel];
-    let verified = inner.contains("verified ") || inner.contains("status verified");
-    if let Some(by_idx) = inner.find("by ") {
-        let rest = inner[by_idx + 3..].trim_start();
-        let actor_end = rest
-            .find(|c: char| c == ',' || c == ']' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let actor = &rest[..actor_end];
-        let r = prov_rank(actor, verified);
+    let inner = &clean[open + 1..open + close_rel];
+    let mut by_actor: Option<&str> = None;
+    let mut via_actor: Option<&str> = None;
+    let mut verifier_is_human = false;
+    for raw_part in inner.split(',') {
+        let part = raw_part.trim();
+        let mut ws = part.split_whitespace();
+        let (Some(k), Some(v)) = (ws.next(), ws.next()) else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("by") {
+            by_actor = Some(v);
+        } else if k.eq_ignore_ascii_case("via") {
+            via_actor = Some(v);
+        } else if k.eq_ignore_ascii_case("verified") {
+            if matches!(parse_actor(v), Some((crate::parser::ActorKind::Human, _))) {
+                verifier_is_human = true;
+            }
+        }
+    }
+    let via_needs_verify = via_actor.is_some_and(|v| {
+        matches!(
+            parse_actor(v),
+            Some((
+                crate::parser::ActorKind::Ai | crate::parser::ActorKind::Tool,
+                _
+            )) | None
+        )
+    });
+    if let Some(actor) = by_actor {
+        let r = prov_rank(actor, verifier_is_human);
+        if via_needs_verify {
+            return if verifier_is_human { 3 } else { 2 };
+        }
         if r > 0 {
             return r;
         }
     }
-    if verified && default_prov == 2 {
+    if via_needs_verify {
+        return if verifier_is_human { 3 } else { 2 };
+    }
+    if verifier_is_human && default_prov == 2 {
         return 3;
     }
     default_prov
@@ -749,6 +778,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
     let mut cur_ref: Option<(String, String, String)> = None; // (canonical, book, chapter_key)
     let mut in_note = false;
     let mut note_indent: usize = 0;
+    let mut note_prov: u8 = 1;
     let mut in_chain = false;
     let mut cur_chain_prov: u8 = 1;
     let mut cur_chain_name: Option<String> = None;
@@ -774,7 +804,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
                 in_note = false;
                 in_chain = false;
                 cur_chain_name = None;
-                let ref_raw = strip_trailing_bracket(rest).trim();
+                let ref_raw = strip_trailing_bracket(crate::parser::strip_comment(rest)).trim();
                 if let Some(parsed) = parse_ref(ref_raw) {
                     total_blocks += 1;
                     let bk = parsed.book;
@@ -881,16 +911,16 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
         };
 
         if in_note && indent > note_indent {
-            // Note continuation line: extract [[REF]] and @REF inline links
+            // Note continuation line: extract [[REF]] and @REF inline links with the note's own provenance
             for target in extract_inline_refs(trimmed) {
                 total_inline_links += 1;
-                acc.record_edge(canon, bk, ch, &target, KIND_INLINE, false, default_prov);
+                acc.record_edge(canon, bk, ch, &target, KIND_INLINE, false, note_prov);
             }
             at_refs_buf.clear();
             extract_at_refs(trimmed, &mut at_refs_buf);
             for target in &at_refs_buf {
                 total_inline_links += 1;
-                acc.record_edge(canon, bk, ch, target, KIND_INLINE, false, default_prov);
+                acc.record_edge(canon, bk, ch, target, KIND_INLINE, false, note_prov);
             }
             continue;
         }
@@ -913,6 +943,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
             if trimmed.starts_with("note:") {
                 in_note = true;
                 note_indent = indent;
+                note_prov = prov;
             }
             for target in extract_inline_refs(trimmed) {
                 total_inline_links += 1;

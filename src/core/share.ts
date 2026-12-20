@@ -20,17 +20,16 @@ import { formatDocument } from "./format";
 import {
   parseDocument,
   type Artifact,
-  type Blame,
   type ChainDef,
   type ParsedDocument,
 } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
 import {
-  compareCanonicalRef,
   evaluateQuery,
   evaluateRules,
   liftShorthandToQuery,
 } from "./query";
+import { serializeDocumentWasm } from "./wasm-bridge";
 
 /** Safe ceiling for compressed `#v1.<base64url>` URL fragments across modern browsers & chat apps. */
 export const MAX_SHARE_HASH_CHARS = 32_000;
@@ -72,88 +71,6 @@ export interface DecodedSharePayload {
   readonly error: string | null;
 }
 
-function escapeQuoted(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-function formatMetaBracket(
-  blame: Blame,
-  headerBy: string | null,
-  headerDate: string | null,
-  extras: readonly string[] = [],
-): string {
-  const parts: string[] = [...extras];
-  const sameBy = headerBy !== null && blame.by === headerBy;
-  if (!sameBy && blame.by && !blame.by.startsWith("rule:")) {
-    parts.push(`by ${blame.by}`);
-  }
-  if (blame.verifiedBy) {
-    parts.push(
-      blame.verifiedDate
-        ? `verified ${blame.verifiedBy} ${blame.verifiedDate}`
-        : `verified ${blame.verifiedBy}`,
-    );
-  }
-  if (blame.date && blame.date !== headerDate) {
-    parts.push(`date ${blame.date}`);
-  }
-  return parts.length > 0 ? ` [${parts.join(", ")}]` : "";
-}
-
-function renderArtifactLine(
-  a: Artifact,
-  headerBy: string | null,
-  headerDate: string | null,
-): string {
-  switch (a.kind) {
-    case "mark": {
-      const extras: string[] = [];
-      if (a.tr) extras.push(`tr ${a.tr}`);
-      const quotePart = a.quote ? ` "${escapeQuoted(a.quote)}"` : "";
-      const tagPart = a.tags.length > 0 ? ` ${a.tags.join(" ")}` : "";
-      const meta = formatMetaBracket(a.blame, headerBy, headerDate, extras);
-      return `  mark ${a.style}${quotePart}${tagPart}${meta}`;
-    }
-    case "xref": {
-      const arrow = a.bidirectional ? "<->" : "->";
-      const extras: string[] = [];
-      if (a.rel && a.rel !== "see") extras.push(`rel ${a.rel}`);
-      const meta = formatMetaBracket(a.blame, headerBy, headerDate, extras);
-      return `  xref ${arrow} ${a.to}${meta}`;
-    }
-    case "note": {
-      const tagPart = a.tags.length > 0 ? ` ${a.tags.join(" ")}` : "";
-      const meta = formatMetaBracket(a.blame, headerBy, headerDate);
-      const bodyLines = a.text.split("\n").map((line) => (line.trim().length === 0 ? "" : `    ${line}`));
-      return `  note:${tagPart}${meta}\n${bodyLines.join("\n")}`;
-    }
-    case "read": {
-      const extras: string[] = [];
-      if (a.plan) extras.push(`plan "${escapeQuoted(a.plan)}"`);
-      if (a.tr) extras.push(`tr ${a.tr}`);
-      // Read date is positional; avoid repeating it in trailing [date ...]
-      const meta = formatMetaBracket(
-        { ...a.blame, date: null },
-        headerBy,
-        headerDate,
-        extras,
-      );
-      return `  read ${a.date}${meta}`;
-    }
-  }
-}
-
-function renderChainBlock(
-  c: ChainDef,
-  headerBy: string | null,
-  headerDate: string | null,
-): string {
-  const extras: string[] = [];
-  if (c.rel && c.rel !== "see") extras.push(`rel ${c.rel}`);
-  const meta = formatMetaBracket(c.blame, headerBy, headerDate, extras);
-  return `chain "${escapeQuoted(c.name)}"${meta}\n  ${c.refs.join(" -> ")}`;
-}
-
 function emitCleanLeaf(
   doc: ParsedDocument,
   artifacts: readonly Artifact[],
@@ -163,47 +80,26 @@ function emitCleanLeaf(
   const headerBy = doc.header.by ?? "human:reader";
   const headerDate = doc.header.date;
   const title = (titleOverride?.trim() || doc.header.title || "Shared Bible Study").trim();
+  const cleanArtifacts = artifacts.filter((a) => !(a.kind === "xref" && a.id.startsWith("chain:")));
 
-  const lines: string[] = [];
-  lines.push(`title "${escapeQuoted(title)}"`);
-  lines.push(`v11n ${doc.header.v11n || "eng"}`);
-  lines.push(`by ${headerBy}`);
-  if (headerDate) {
-    lines.push(`date ${headerDate}`);
-  }
-
-  const byRef = new Map<string, Artifact[]>();
-  for (const a of artifacts) {
-    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
-    const key = a.kind === "xref" ? a.from : a.ref;
-    const list = byRef.get(key);
-    if (list) list.push(a);
-    else byRef.set(key, [a]);
-  }
-
-  const sortedRefs = [...byRef.keys()].sort(compareCanonicalRef);
-  for (const refKey of sortedRefs) {
-    lines.push("");
-    lines.push(`@${refKey}`);
-    const list = byRef.get(refKey)!;
-    for (const a of list) {
-      lines.push(renderArtifactLine(a, headerBy, headerDate));
-    }
-  }
-
-  for (const c of chains) {
-    lines.push("");
-    lines.push(renderChainBlock(c, headerBy, headerDate));
-  }
-
-  const raw = `${lines.join("\n")}\n`;
-  return formatDocument(raw);
+  const serialized = serializeDocumentWasm({
+    header: {
+      title,
+      v11n: doc.header.v11n || "eng",
+      by: headerBy,
+      date: headerDate,
+    },
+    artifacts: cleanArtifacts,
+    chains,
+    rules: [],
+  });
+  return formatDocument(serialized);
 }
 
 function applyTitleOverride(formattedLeaf: string, titleOverride?: string): string {
   const clean = titleOverride?.trim();
   if (!clean) return formattedLeaf;
-  const escaped = `title "${escapeQuoted(clean)}"`;
+  const escaped = `title "${clean.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   if (/^title\s+"[^"]*"/m.test(formattedLeaf)) {
     return formattedLeaf.replace(/^title\s+"[^"]*"/m, escaped);
   }
@@ -362,7 +258,7 @@ export function sliceLeafByQuery(
     } else if (/\b(?:ref|tag|by|actor|verified|trusted|style|rel|plan|tr|date|kind|text|strongs|has)\b/i.test(q)) {
       resolvedQuery = `artifacts where ${q}`;
     } else {
-      resolvedQuery = `verses where text ~ "${escapeQuoted(q)}"`;
+      resolvedQuery = `verses where text ~ "${q.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
     }
   }
 

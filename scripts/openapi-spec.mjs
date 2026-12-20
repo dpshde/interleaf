@@ -90,7 +90,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
               name: "q",
               in: "query",
               required: false,
-              description: "Optional Part II `.leaf` query expression (e.g. `notes where ref in ROM.8 and status = proposed`). Always returns JSON.",
+              description: "Optional Part II `.leaf` query expression (e.g. `notes where ref in ROM.8 and trusted = false`). Always returns JSON.",
               schema: { type: "string" },
             },
           ],

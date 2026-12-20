@@ -13,7 +13,7 @@ Interleaf enforces that boundary in the grammar itself. Illegal blame states are
 
 ## Actor Prefixes
 
-Every file requires a top-level `by <actor>` header (`E001`), and any individual artifact, `chain`, or `rule` may override it with `[by <actor>]`. Five authorable actor namespaces are valid (`E002`):
+Every file requires a top-level `by <actor>` header (`E001`), and any individual artifact, `chain`, or `rule` may override it with `[by <actor>]` or record mediation with `[via <actor>]`. Five authorable actor namespaces are valid (`E002`):
 
 | Prefix | Example | Default Trust State | Meaning |
 | --- | --- | --- | --- |

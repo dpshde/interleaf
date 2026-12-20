@@ -11,7 +11,8 @@ use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
 };
 use crate::parser::{
-    parse_document, parsed_document_from_json, validate_where_expr, ParsedDocument,
+    parse_document, parsed_document_from_json, validate_proposal_fragment, validate_where_expr,
+    ParsedDocument,
 };
 use crate::phrase::{find_phrase_spans_utf16, find_phrase_spans_utf8};
 use crate::query::{
@@ -114,10 +115,6 @@ impl SearchEngineCache {
         };
         if self.state.is_none() {
             let engine = ScriptureSearchEngine::build(&corpus.verses, self.pack.as_ref());
-            // Once built against the full aligned 31,086-verse pack, free raw JSON pack RAM.
-            if engine.is_pack_aligned() && engine.doc_count() >= 30_000 {
-                self.pack = None;
-            }
             let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
             self.state = Some(CachedSearchState { engine, scratch });
         }
@@ -465,6 +462,10 @@ pub fn build_leaf_atlas_request_json(raw: &str) -> String {
         }
     }
     build_leaf_atlas_json(raw, DEFAULT_ATLAS_MAX_PASSAGES)
+}
+
+pub fn validate_proposal_json(source: &str) -> String {
+    validate_proposal_fragment(source).to_json()
 }
 
 pub fn find_phrase_spans_json(raw: &str) -> String {

@@ -143,7 +143,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
   * `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
-  * `order by`: `ref | date | by | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
+  * `order by`: `ref | date | by | via | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
 * **Strict validation:** Unknown fields, out-of-bounds references, invalid `has` / enum / `date` / `strongs` / `group by` / `order by` values, or illegal field-operator pairs (such as `date ~ "2026"` or `ref ~ ROM`) MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
 * **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `leaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`leaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`leaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 * **Saved query views stay outside `.leaf`:** Host clients (Web, iOS) may save named Part II queries as 2-way editable workspace views, stored in client preferences rather than as `.leaf` directives, so UI lenses never expand the core format or dirty `.leaf` files.
@@ -163,18 +163,23 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | `E005` | error | Non-human actor listed in `verified` |
 | `E006` | error | Incomplete `rule` block (missing `where`, or missing both `mark` and `tag`) |
 | `E007` | error | Unsupported `v11n` identifier (canonical coordinate space is `v11n eng`) |
+| `E009` | error | Invalid or unrecognized top-level line |
+| `E010` | error | Malformed `chain` or `rule` header/body |
 | `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
 | `E017` | error | Unmatched `]` or unterminated string quote |
 | `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
 | `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
+| `W001` | warning | Empty `@REF` block with no statements |
 | `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
 | `W004` | warning | Unrecognized `[key value]` bracket metadata (preserved losslessly on read/fmt/merge; rejected by `--strict` and `leaf:propose`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `via` + `verified`) |
+| `W006` | warning | Deprecated or normalized syntax auto-repaired by `fmt` |
 
 ## 9. Conformance & Round-Trip Contract
 
 * **Self-contained vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors, and `queryFixture` + query vectors. No client test suite may rely on out-of-band fixtures to prove conformance.
 * **Formatter idempotence:** For every valid document `x`, `fmt(fmt(x)) == fmt(x)` MUST hold.
+* **Canonical phrase spans:** `find_phrase_spans` resolves phrase-mark quotes (`mark <style> "phrase"`) with word-boundary-first matching, punctuation/case/sigma folding, and UTF-16 code-unit spans for JS/DOM and Apple `NSRange` parity.
 * **Importers are non-normative:** Third-party format bridges (YouVersion, Logos, Obsidian, CSV, TSK, `route.bible`, JSON) emit valid Part I `.leaf` documents and are intentionally outside this specification so external schema churn never alters `.leaf`.
 

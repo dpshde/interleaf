@@ -28,6 +28,7 @@ interface WorkerWasmExports {
   wasm_expand_ref(ptr: number, len: number): number;
   wasm_normalize_tag(ptr: number, len: number): number;
   wasm_apply_mutation(ptr: number, len: number): number;
+  wasm_validate_proposal(ptr: number, len: number): number;
 }
 
 type WorkerWasmFn =
@@ -44,7 +45,8 @@ type WorkerWasmFn =
   | "wasm_human_ref_label"
   | "wasm_expand_ref"
   | "wasm_normalize_tag"
-  | "wasm_apply_mutation";
+  | "wasm_apply_mutation"
+  | "wasm_validate_proposal";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -370,4 +372,15 @@ export function applyStructuredOpsWasm(
       }),
     ),
   ) as WorkerStructuredOpsResult;
+}
+
+export interface WorkerProposalValidation {
+  readonly ok: boolean;
+  readonly kind: "ok" | "validation_error" | "strict_meta" | "forbidden_actor";
+  readonly error: string | null;
+  readonly diagnostics: WorkerParsedDoc["diagnostics"];
+}
+
+export function validateProposalWasm(source: string): WorkerProposalValidation {
+  return JSON.parse(callWorkerWasm("wasm_validate_proposal", source)) as WorkerProposalValidation;
 }

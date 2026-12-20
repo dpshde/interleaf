@@ -636,6 +636,13 @@ export type WasmInput =
   | WebAssembly.Module
   | WebAssembly.Instance;
 
+export interface ProposalValidation {
+  readonly ok: boolean;
+  readonly kind: "ok" | "validation_error" | "strict_meta" | "forbidden_actor";
+  readonly error: string | null;
+  readonly diagnostics: readonly Diagnostic[];
+}
+
 export interface InterleafEngine {
   parse(source: string): ParsedDocument;
   mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument;
@@ -689,6 +696,7 @@ export interface InterleafEngine {
   completeLeaf(request: Record<string, unknown>): IntelliSenseResult;
   findPhraseSpan(text: string, quote: string): PhraseSpan | null;
   findPhraseSpans(text: string, quote: string, all?: boolean): readonly PhraseSpan[];
+  validateProposal(source: string): ProposalValidation;
 
   detectImportFormat(content: string, filename?: string | null): Exclude<ImportFormat, "auto">;
   mapColorToStyle(raw: string | null | undefined, fallback?: MarkStyle): MarkStyle;

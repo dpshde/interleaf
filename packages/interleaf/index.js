@@ -350,6 +350,9 @@ function buildEngine(instance) {
       const spans = JSON.parse(out);
       return spans[0] ?? null;
     },
+    validateProposal(source) {
+      return JSON.parse(call("wasm_validate_proposal", String(source ?? "")));
+    },
 
     // --- Importers & Exporters (interleaf-import) ---
     detectImportFormat(content, filename = null) {

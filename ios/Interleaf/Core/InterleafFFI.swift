@@ -55,6 +55,11 @@ enum InterleafFFI {
         source.withCString { takeString(interleaf_format_document($0)) }
     }
 
+    nonisolated static func serializeDocument(_ payload: [String: Any]) -> String {
+        guard let jsonStr = encodeJSON(payload) else { return "" }
+        return jsonStr.withCString { takeString(interleaf_serialize_document($0)) }
+    }
+
     static func hasSemanticLeafChanges(before: String, after: String) -> Bool {
         if before == after { return false }
         guard let str = encodeJSON(["before": before, "after": after]) else { return true }
@@ -574,6 +579,23 @@ enum InterleafFFI {
     nonisolated static func findPhraseSpan(in text: String, quote: String) -> CorePhraseSpan? {
         findPhraseSpans(in: text, quote: quote, all: false).first
     }
+
+    nonisolated static func validateProposal(_ source: String) -> CoreProposalValidation {
+        let out = source.withCString { takeString(interleaf_validate_proposal($0)) }
+        guard let data = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreProposalValidation.self, from: data)
+        else {
+            return CoreProposalValidation(ok: false, kind: "validation_error", error: "Failed to decode proposal validation", diagnostics: [])
+        }
+        return res
+    }
+}
+
+struct CoreProposalValidation: Codable, Sendable, Hashable {
+    let ok: Bool
+    let kind: String
+    let error: String?
+    let diagnostics: [Diagnostic]
 }
 
 struct CorePhraseSpan: Codable, Sendable, Hashable {

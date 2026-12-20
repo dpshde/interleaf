@@ -39,6 +39,7 @@ interface InterleafWasmExports {
   wasm_build_verse_range(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
+  wasm_serialize_document(ptr: number, len: number): number;
   wasm_canonicalize_document(ptr: number, len: number): number;
   wasm_safe_canonicalize_document(ptr: number, len: number): number;
   wasm_has_semantic_leaf_changes(ptr: number, len: number): number;
@@ -65,6 +66,7 @@ interface InterleafWasmExports {
   wasm_query_layer(ptr: number, len: number): number;
   wasm_build_leaf_atlas(ptr: number, len: number): number;
   wasm_find_phrase_spans(ptr: number, len: number): number;
+  wasm_validate_proposal(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -192,6 +194,7 @@ export type WasmFnName =
   | "wasm_build_verse_range"
   | "wasm_merge_leaf_for_sync"
   | "wasm_format_document"
+  | "wasm_serialize_document"
   | "wasm_canonicalize_document"
   | "wasm_safe_canonicalize_document"
   | "wasm_has_semantic_leaf_changes"
@@ -217,7 +220,8 @@ export type WasmFnName =
   | "wasm_register_layer"
   | "wasm_query_layer"
   | "wasm_build_leaf_atlas"
-  | "wasm_find_phrase_spans";
+  | "wasm_find_phrase_spans"
+  | "wasm_validate_proposal";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -575,4 +579,24 @@ export function findPhraseSpans(text: string, quote: string, all = false): reado
 
 export function findPhraseSpan(text: string, quote: string): PhraseSpan | null {
   return findPhraseSpans(text, quote, false)[0] ?? null;
+}
+
+export function serializeDocumentWasm(doc: unknown): string {
+  return callWasm("wasm_serialize_document", JSON.stringify(doc));
+}
+
+export interface ProposalValidation {
+  readonly ok: boolean;
+  readonly kind: "ok" | "validation_error" | "strict_meta" | "forbidden_actor";
+  readonly error: string | null;
+  readonly diagnostics: readonly {
+    readonly line: number;
+    readonly severity: string;
+    readonly code: string;
+    readonly message: string;
+  }[];
+}
+
+export function validateProposalWasm(source: string): ProposalValidation {
+  return JSON.parse(callWasm("wasm_validate_proposal", source)) as ProposalValidation;
 }

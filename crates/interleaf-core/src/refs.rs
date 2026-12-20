@@ -41,7 +41,7 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "2CH", short: "2 Chr", name: "2 Chronicles", aliases: &["2ch", "2chr", "2 chronicles"], testament: "OT", section: "History", chapters: 36, order: 13 },
     BookMeta { code: "EZR", short: "Ezra", name: "Ezra", aliases: &["ezr", "ezra"], testament: "OT", section: "History", chapters: 10, order: 14 },
     BookMeta { code: "NEH", short: "Neh", name: "Nehemiah", aliases: &["neh", "nehemiah"], testament: "OT", section: "History", chapters: 13, order: 15 },
-    BookMeta { code: "EST", short: "Esth", name: "Esther", aliases: &["est", "esther"], testament: "OT", section: "History", chapters: 10, order: 16 },
+    BookMeta { code: "EST", short: "Esth", name: "Esther", aliases: &["est", "esth", "esther"], testament: "OT", section: "History", chapters: 10, order: 16 },
     BookMeta { code: "JOB", short: "Job", name: "Job", aliases: &["job"], testament: "OT", section: "Wisdom", chapters: 42, order: 17 },
     BookMeta { code: "PSA", short: "Ps", name: "Psalms", aliases: &["psa", "ps", "pss", "psalm", "psalms"], testament: "OT", section: "Wisdom", chapters: 150, order: 18 },
     BookMeta { code: "PRO", short: "Prov", name: "Proverbs", aliases: &["pro", "pr", "prov", "proverbs"], testament: "OT", section: "Wisdom", chapters: 31, order: 19 },
@@ -106,7 +106,7 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "2MA", short: "2 Macc", name: "2 Maccabees", aliases: &["2ma", "2macc", "2 macc", "2 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 15, order: 77 },
     BookMeta { code: "1ES", short: "1 Esd", name: "1 Esdras", aliases: &["1es", "1esd", "1 esd", "1 esdras"], testament: "DC", section: "Deuterocanon", chapters: 9, order: 78 },
     BookMeta { code: "MAN", short: "Pr Man", name: "Prayer of Manasseh", aliases: &["man", "prman", "pr man", "prayer of manasseh"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 79 },
-    BookMeta { code: "PS2", short: "Ps 151", name: "Psalm 151", aliases: &["ps2", "addps", "psalm 151"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 80 },
+    BookMeta { code: "PS2", short: "Ps 151", name: "Psalm 151", aliases: &["ps2", "addps", "ps 151", "psalm 151"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 80 },
     BookMeta { code: "3MA", short: "3 Macc", name: "3 Maccabees", aliases: &["3ma", "3macc", "3 macc", "3 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 7, order: 81 },
     BookMeta { code: "2ES", short: "2 Esd", name: "2 Esdras", aliases: &["2es", "2esd", "2 esd", "2 esdras", "4 ezra"], testament: "DC", section: "Deuterocanon", chapters: 16, order: 82 },
     BookMeta { code: "4MA", short: "4 Macc", name: "4 Maccabees", aliases: &["4ma", "4macc", "4 macc", "4 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 18, order: 83 },
@@ -376,6 +376,21 @@ fn split_book_and_nums(s: &str) -> Option<(&'static BookMeta, &str)> {
         }
     }
 
+    // Handle "Psalm 151 ..." / "Ps 151 ..." before digit-splitting into PSA 151.
+    for prefix in ["psalm 151", "ps 151"] {
+        if bytes.len() > prefix.len()
+            && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+            && matches!(bytes[prefix.len()], b' ' | b'\t' | b'.' | b':')
+        {
+            let book = lookup_book("PS2")?;
+            let num_part = s[prefix.len()..]
+                .trim()
+                .trim_start_matches(['.', ':'])
+                .trim();
+            return Some((book, num_part));
+        }
+    }
+
     let mut split_at = bytes.len();
     for i in 0..bytes.len() {
         if bytes[i].is_ascii_digit() {
@@ -451,7 +466,21 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
         None => (norm, None),
     };
 
-    let (ch, vs) = parse_num_pair(lhs)?;
+    let (mut ch, mut vs) = parse_num_pair(lhs)?;
+    // Single-chapter books (Jude, Phlm, Obad, 2 John, 3 John, Psalm 151, etc.):
+    // `Jude 5`, `Jude 24-25`, `Phlm 1-5`, `Obad 3`, `2 John 6`, `3 John 4` omit chapter 1.
+    if book.chapters == 1 && vs.is_none() {
+        let single_chap_rhs_verse = match rhs {
+            Some(r) if !r.bytes().any(|b| b.is_ascii_alphabetic()) => {
+                matches!(parse_num_pair(r), Some((a, None)) if a > 1)
+            }
+            _ => false,
+        };
+        if ch > 1 || (ch == 1 && single_chap_rhs_verse) {
+            vs = Some(ch);
+            ch = 1;
+        }
+    }
     let max_start = eng_max_verse_by_order(book.order, ch)?;
     if let Some(v) = vs {
         if v == 0 || v > max_start {
@@ -487,8 +516,12 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
         }
         Some(r) => match parse_num_pair(r)? {
             (a, Some(b)) => {
+                // Reject mixed chapter-to-verse ranges like `ROM.8-8.4`.
+                let Some(s_v) = vs else {
+                    return None;
+                };
                 let max_end = eng_max_verse_by_order(book.order, a)?;
-                if a < ch || (a == ch && b < vs.unwrap_or(0)) || b == 0 || b > max_end {
+                if a < ch || (a == ch && b < s_v) || b == 0 || b > max_end {
                     return None;
                 }
                 (a, Some(b))
@@ -767,8 +800,14 @@ pub fn extract_inline_refs(text: &str) -> Vec<String> {
         let raw = &after[..close];
         if let Some(canon) = parse_ref_canonical(raw) {
             out.push(canon);
+            rest = &after[close + 2..];
+        } else if let Some(inner_open) = raw.find("[[") {
+            rest = &after[inner_open..];
+        } else if raw.starts_with('[') {
+            rest = &rest[open + 1..];
+        } else {
+            rest = &after[close + 2..];
         }
-        rest = &after[close + 2..];
     }
     out
 }

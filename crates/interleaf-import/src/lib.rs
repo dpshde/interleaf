@@ -4635,6 +4635,56 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
 
     let mut detected_title: Option<String> = None;
     let mut md_meta: Option<MarkdownDocMeta> = None;
+    if fmt == "json" {
+        if let Ok(root) = parse_json(content) {
+            if root.get("artifacts").and_then(JsonVal::as_arr).is_some()
+                && (root.get("header").is_some()
+                    || root.get("chains").is_some()
+                    || root.get("rules").is_some())
+            {
+                let mut doc = interleaf_core::parsed_document_from_json(&root);
+                if doc.header.by.is_none() {
+                    if let Some(by) = opts.by.as_deref().filter(|b| parse_actor(b).is_some()) {
+                        doc.header.by = Some(by.to_string());
+                    }
+                }
+                if doc.header.title.is_none() {
+                    if let Some(t) = opts.title.clone() {
+                        doc.header.title = Some(t);
+                    }
+                }
+                let source = interleaf_core::serialize_document(&doc);
+                let reparsed = parse_document(&source);
+                return ImportResult {
+                    format: fmt,
+                    source,
+                    imported_marks: reparsed
+                        .artifacts
+                        .iter()
+                        .filter(|a| matches!(a, Artifact::Mark { .. }))
+                        .count(),
+                    imported_notes: reparsed
+                        .artifacts
+                        .iter()
+                        .filter(|a| matches!(a, Artifact::Note { .. }))
+                        .count(),
+                    imported_xrefs: reparsed
+                        .artifacts
+                        .iter()
+                        .filter(|a| matches!(a, Artifact::Xref { .. }))
+                        .count(),
+                    imported_reads: reparsed
+                        .artifacts
+                        .iter()
+                        .filter(|a| matches!(a, Artifact::Read { .. }))
+                        .count(),
+                    skipped: 0,
+                    warnings,
+                };
+            }
+        }
+    }
+
     let (mut entries, mut skipped) = match fmt.as_str() {
         "route-bible" => {
             let (e, s, t) = import_route_bible(content, default_style, default_tr.as_deref(), &mut warnings);

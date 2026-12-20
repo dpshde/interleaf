@@ -333,13 +333,6 @@ struct EngraveSourceData: Sendable {
             title = "\(chapterLabel) Notes — \(studyTitle)"
         }
 
-        lines.append("title \"\(escapeQ(title))\"")
-        lines.append("v11n eng")
-        lines.append("by \(headerBy)")
-        if let headerDate, !headerDate.isEmpty {
-            lines.append("date \(headerDate)")
-        }
-
         let entries: [EngraveNoteEntry]
         if mode == .note {
             entries = selectedNote.map { [$0] } ?? []
@@ -347,44 +340,39 @@ struct EngraveSourceData: Sendable {
             entries = chapterOverviewNotes + chapterVerseNotes
         }
 
-        var orderedRefs: [String] = []
-        var byRef: [String: [EngraveNoteEntry]] = [:]
-        for entry in entries {
-            if byRef[entry.ref] == nil {
-                orderedRefs.append(entry.ref)
-            }
-            byRef[entry.ref, default: []].append(entry)
+        var headerObj: [String: Any] = [
+            "title": title,
+            "v11n": "eng",
+            "by": headerBy,
+        ]
+        if let headerDate, !headerDate.isEmpty {
+            headerObj["date"] = headerDate
         }
-
-        for ref in orderedRefs {
-            guard let list = byRef[ref] else { continue }
-            lines.append("")
-            lines.append("@\(ref)")
-            for n in list {
-                let tagPart = n.tags.isEmpty ? "" : " " + n.tags.joined(separator: " ")
-                var metaParts: [String] = []
-                if !n.blame.by.isEmpty && n.blame.by != headerBy {
-                    metaParts.append("by \(n.blame.by)")
-                }
-                if let vb = n.blame.verifiedBy {
-                    if let vd = n.blame.verifiedDate, !vd.isEmpty {
-                        metaParts.append("verified \(vb) \(vd)")
-                    } else {
-                        metaParts.append("verified \(vb)")
-                    }
-                }
-                if let d = n.blame.date, !d.isEmpty && d != headerDate {
-                    metaParts.append("date \(d)")
-                }
-                let metaPart = metaParts.isEmpty ? "" : " [\(metaParts.joined(separator: ", "))]"
-                lines.append("  note:\(tagPart)\(metaPart)")
-                for row in n.text.components(separatedBy: "\n") {
-                    lines.append(row.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "    \(row)")
-                }
-            }
+        let artifactObjs: [[String: Any]] = entries.map { n in
+            var blameObj: [String: Any] = [
+                "by": n.blame.by,
+                "status": n.blame.status.rawValue,
+            ]
+            if let via = n.blame.via, !via.isEmpty { blameObj["via"] = via }
+            if let vb = n.blame.verifiedBy, !vb.isEmpty { blameObj["verifiedBy"] = vb }
+            if let vd = n.blame.verifiedDate, !vd.isEmpty { blameObj["verifiedDate"] = vd }
+            if let d = n.blame.date, !d.isEmpty { blameObj["date"] = d }
+            if let extra = n.blame.extraMeta, !extra.isEmpty { blameObj["extraMeta"] = extra }
+            return [
+                "kind": "note",
+                "ref": n.ref,
+                "text": n.text,
+                "tags": n.tags,
+                "blame": blameObj,
+            ]
         }
-
-        return lines.joined(separator: "\n") + "\n"
+        let payload: [String: Any] = [
+            "header": headerObj,
+            "artifacts": artifactObjs,
+            "chains": [] as [[String: Any]],
+            "rules": [] as [[String: Any]],
+        ]
+        return InterleafFFI.serializeDocument(payload)
     }
 
     func fileBase(options: EngraveOptions) -> String {

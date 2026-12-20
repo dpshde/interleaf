@@ -25,7 +25,7 @@ import {
 } from "../core/parser";
 import { compareCanonicalRef } from "../core/query";
 import { slugifyFilename } from "../core/share";
-import { engMaxVerse, findPhraseSpan } from "../core/wasm-bridge";
+import { engMaxVerse, findPhraseSpan, serializeDocumentWasm } from "../core/wasm-bridge";
 
 export const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
@@ -652,11 +652,6 @@ export function buildEngravedLeafSlice(data: EngraveSourceData): string {
       ? `${data.selectedNote.refLabel} — ${data.studyTitle}`
       : `${data.chapterLabel} Notes — ${data.studyTitle}`;
 
-  lines.push(`title "${escapeQ(title)}"`);
-  lines.push("v11n eng");
-  lines.push(`by ${headerBy}`);
-  if (data.headerDate) lines.push(`date ${data.headerDate}`);
-
   const entries: readonly EngraveNoteEntry[] =
     data.mode === "note"
       ? data.selectedNote
@@ -664,38 +659,23 @@ export function buildEngravedLeafSlice(data: EngraveSourceData): string {
         : []
       : [...data.chapterOverviewNotes, ...data.chapterVerseNotes];
 
-  const byRef = new Map<string, EngraveNoteEntry[]>();
-  for (const e of entries) {
-    const list = byRef.get(e.ref);
-    if (list) list.push(e);
-    else byRef.set(e.ref, [e]);
-  }
-
-  for (const [ref, list] of byRef.entries()) {
-    lines.push("");
-    lines.push(`@${ref}`);
-    for (const n of list) {
-      const tags = n.tags.length > 0 ? ` ${n.tags.join(" ")}` : "";
-      const metaParts: string[] = [];
-      if (n.blame.by && n.blame.by !== headerBy) metaParts.push(`by ${n.blame.by}`);
-      if (n.blame.verifiedBy) {
-        metaParts.push(
-          n.blame.verifiedDate
-            ? `verified ${n.blame.verifiedBy} ${n.blame.verifiedDate}`
-            : `verified ${n.blame.verifiedBy}`,
-        );
-      }
-      if (n.blame.date && n.blame.date !== data.headerDate) {
-        metaParts.push(`date ${n.blame.date}`);
-      }
-      const meta = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
-      lines.push(`  note:${tags}${meta}`);
-      for (const row of n.text.split("\n")) {
-        lines.push(row.trim().length === 0 ? "" : `    ${row}`);
-      }
-    }
-  }
-  return `${lines.join("\n")}\n`;
+  return serializeDocumentWasm({
+    header: {
+      title,
+      v11n: "eng",
+      by: headerBy,
+      date: data.headerDate ?? null,
+    },
+    artifacts: entries.map((n) => ({
+      kind: "note",
+      ref: n.ref,
+      text: n.text,
+      tags: n.tags,
+      blame: n.blame,
+    })),
+    chains: [],
+    rules: [],
+  });
 }
 
 /** Deterministic download filename for an engraved passage, note, or chapter card/deck. */

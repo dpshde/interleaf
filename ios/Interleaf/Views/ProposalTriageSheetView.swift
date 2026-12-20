@@ -136,10 +136,17 @@ struct ProposalTriageSheetView: View {
     ) -> some View {
         HStack(spacing: 8) {
             if let item {
+                let actorLabel: String = {
+                    let base = BibleCanon.formatActorDisplay(item.blame.by, compactAi: true)
+                    if let via = item.blame.via, !via.isEmpty {
+                        return "\(base) · via \(BibleCanon.formatActorDisplay(via, compactAi: true))"
+                    }
+                    return base
+                }()
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 10, weight: .semibold))
-                    Text(BibleCanon.formatActorDisplay(item.blame.by, compactAi: true))
+                    Text(actorLabel)
                         .font(InterleafFonts.mono(11, weight: .semibold))
                 }
                 .foregroundStyle(p.ai)

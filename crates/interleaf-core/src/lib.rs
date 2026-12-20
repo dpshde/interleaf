@@ -46,8 +46,8 @@ pub use mutations::{
 };
 pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
-    push_json_blame_pub, validate_where_expr, ActorKind, Artifact, Blame, ChainDef, Diagnostic,
-    DocHeader, ParsedDocument, RuleDef,
+    push_json_blame_pub, validate_proposal_fragment, validate_where_expr, ActorKind, Artifact,
+    Blame, ChainDef, Diagnostic, DocHeader, ParsedDocument, ProposalValidation, RuleDef,
 };
 pub use phrase::{
     find_phrase_span_utf16, find_phrase_spans_utf16, find_phrase_spans_utf8, PhraseSpan,
@@ -2102,6 +2102,7 @@ rule "Tag Romans 8 marks"
                 verified_by: Some("human:dylan"),
                 verified_date: Some("2026-12-19"),
                 origin_file: Some("john-calvin.leaf"),
+                ..SendArtifactRequest::default()
             },
         );
         assert!(send_note.added);
@@ -2148,6 +2149,7 @@ rule "Tag Romans 8 marks"
                 verified_by: Some("human:dylan"),
                 verified_date: Some("2026-12-19"),
                 origin_file: Some("john-calvin.leaf"),
+                ..SendArtifactRequest::default()
             },
         );
         assert!(!dup_send.added);
@@ -2172,6 +2174,7 @@ rule "Tag Romans 8 marks"
                 verified_by: None,
                 verified_date: None,
                 origin_file: Some("tsk.leaf"),
+                ..SendArtifactRequest::default()
             },
         );
         assert!(send_xref.added);
@@ -2409,5 +2412,185 @@ rule "Highlight verses with study questions" [by human:dylan]
         .unwrap();
         let inline_src = inline_out.get("source").and_then(JsonVal::as_str).unwrap();
         assert!(inline_src.contains("mark blue #servant # inline note"), "inline comment lost:\n{inline_src}");
+    }
+
+    #[test]
+    fn red_team_p0_blame_proposal_workspace_and_query_lockdown() {
+        // 1. Illegal [verified ai:...] & malformed by/via fail CLOSED to "proposed" + emit E005/E003/E002.
+        let p_bad_ver = parse_document(
+            "by ai:claude-sonnet\n@ROM.8.1\n  mark blue \"no condemnation\" [verified ai:gemini-4-neon, status verified]\n",
+        );
+        assert!(p_bad_ver.diagnostics.iter().any(|d| d.code == "E005"));
+        assert!(p_bad_ver.diagnostics.iter().any(|d| d.code == "E003"));
+        let Artifact::Mark { blame, .. } = &p_bad_ver.artifacts[0] else {
+            panic!("expected mark");
+        };
+        assert_eq!(blame.status, "proposed", "illegal AI verifier must fail closed");
+
+        let p_bad_by = parse_document("by human:dylan\n@ROM.8.1\n  mark gold [by ai:bad/id]\n");
+        assert!(p_bad_by.diagnostics.iter().any(|d| d.code == "E002"));
+        let Artifact::Mark { blame: b_by, .. } = &p_bad_by.artifacts[0] else {
+            panic!("expected mark");
+        };
+        assert_eq!(b_by.status, "proposed", "invalid by actor must fail closed");
+
+        let p_bad_via = parse_document("by human:dylan\n@ROM.8.1\n  mark gold [via tool:bad/id]\n");
+        assert!(p_bad_via.diagnostics.iter().any(|d| d.code == "E002"));
+        let Artifact::Mark { blame: b_via, .. } = &p_bad_via.artifacts[0] else {
+            panic!("expected mark");
+        };
+        assert_eq!(b_via.status, "proposed", "invalid via actor must fail closed");
+
+        // 2. Top-level `status verified` before `by tool:capture` or `by ai:*` emits E003.
+        let p_hdr_order = parse_document("status verified\nby tool:capture\n@ROM.8.1\n  mark gold\n");
+        assert!(p_hdr_order.diagnostics.iter().any(|d| d.code == "E003"));
+
+        // 3. workspace.rs grouping never collapses human xrefs/reads with `via` or `extra_meta` lines.
+        let grp_src = "by human:dylan\n@ROM.8.1\n  xref -> ROM.5.1\n  xref -> ISA.53.5 [via ai:gemini-4-neon, custom y]\n  read 2026-12-19\n  read 2026-12-20 [via tool:capture]\n";
+        let ordered = order_document(grp_src, OrderMode::Canonical);
+        assert!(ordered.contains("xref -> ROM.5.1\n"), "human xref must stay separate:\n{ordered}");
+        assert!(ordered.contains("via ai:gemini-4-neon"), "via must survive order_document:\n{ordered}");
+        assert!(ordered.contains("custom y"), "extra_meta must survive order_document:\n{ordered}");
+        assert!(ordered.contains("read 2026-12-19\n"), "human read must stay separate:\n{ordered}");
+        assert!(ordered.contains("read 2026-12-20 [via tool:capture]"), "via read must stay separate:\n{ordered}");
+
+        // 4. merge_blame never demotes a verified direct human mark with a `via` proposed duplicate.
+        let direct_src = "by human:dylan\n@ROM.8.1\n  mark gold\n";
+        let capture_src = "by human:dylan\n@ROM.8.1\n  mark gold [via tool:capture]\n";
+        let merged = merge_leaf_for_sync(direct_src, capture_src, None);
+        let merged_doc = parse_document(&merged.merged);
+        let Artifact::Mark { blame: mb, .. } = &merged_doc.artifacts[0] else {
+            panic!("expected mark");
+        };
+        assert_eq!(mb.status, "verified", "direct human mark must not be demoted:\n{}", merged.merged);
+        assert_eq!(mb.via, None, "direct human mark must not inherit unverified via:\n{}", merged.merged);
+
+        // 5. Unverified AI/tool tag rules never pollute trusted human notes; verified tag rules do.
+        let rule_doc = parse_document(
+            "by human:dylan\n@ROM.8.1\n  note: #grace\n    No condemnation.\n\nrule \"AI Unverified\" [by ai:claude]\n  where ref in ROM.8\n  tag #ai-leak\n\nrule \"AI Verified\" [by ai:claude, verified human:dylan 2026-12-20]\n  where ref in ROM.8\n  tag #verified-tag\n",
+        );
+        let applied = apply_tag_rules(&rule_doc);
+        let Artifact::Note { tags, .. } = &applied.artifacts[0] else {
+            panic!("expected note");
+        };
+        assert!(!tags.iter().any(|t| t == "#ai-leak"), "unverified tag rule leaked onto human note: {tags:?}");
+        assert!(tags.iter().any(|t| t == "#verified-tag"), "verified tag rule did not apply: {tags:?}");
+
+        // 6. Query engine: actor = tool, order by via, has ai matches via ai:*, has unverified scoped per artifact.
+        let q_doc = parse_document(
+            "by human:dylan\n@ROM.8.1\n  note: #trusted\n    Human note.\n  mark gold [by tool:capture]\n  mark blue [via ai:gemini]\n",
+        );
+        let q_tool = evaluate_query("artifacts where actor = tool", &q_doc);
+        assert!(q_tool.ok && q_tool.items.len() == 1, "actor = tool failed: {:?}", q_tool.error);
+        let q_via_ord = evaluate_query("artifacts where ref in ROM.8 order by via", &q_doc);
+        assert!(q_via_ord.ok && q_via_ord.items.len() == 3, "order by via failed: {:?}", q_via_ord.error);
+        let q_has_ai = evaluate_query("artifacts where has ai", &q_doc);
+        assert!(q_has_ai.ok && q_has_ai.items.len() == 1, "has ai should match only via ai:* artifact: {:?}", q_has_ai.items);
+        let q_unver = evaluate_query("notes where has unverified", &q_doc);
+        assert!(q_unver.ok && q_unver.items.is_empty(), "verified note must not match has unverified via sibling mark: {:?}", q_unver.items);
+
+        // 7. Single-source validate_proposal_fragment covers artifacts, chains, rules, tool:, and via.
+        assert!(validate_proposal_fragment("by ai:claude\n@ROM.8.1\n  mark gold\n").ok);
+        assert!(validate_proposal_fragment("by tool:capture\n@ROM.8.1\n  mark gold\n").ok);
+        assert!(validate_proposal_fragment("by human:dylan\n@ROM.8.1\n  note: [via tool:capture]\n    OCR margin note.\n").ok);
+        assert!(!validate_proposal_fragment("by human:dylan\n@ROM.8.1\n  mark gold\n").ok);
+        assert!(!validate_proposal_fragment("by ai:claude\n@ROM.8.1\n  mark gold [verified human:dylan 2026-12-20]\n").ok);
+        let forged_chain = validate_proposal_fragment(
+            "by ai:claude\nchain \"Forged\" [by human:dylan, verified human:dylan 2026-12-20]\n  GEN.3.15 -> ROM.8.1\n",
+        );
+        assert!(!forged_chain.ok && forged_chain.kind == "forbidden_actor");
+        let forged_rule = validate_proposal_fragment(
+            "by ai:claude\nrule \"Forged\" [by human:dylan]\n  where ref in ROM.8\n  mark gold\n",
+        );
+        assert!(!forged_rule.ok && forged_rule.kind == "forbidden_actor");
+    }
+
+    #[test]
+    fn red_team_p1_parser_refs_mutations_merge_atlas_and_query() {
+        // 1. Quote-state-aware smart quotes (BSB ROM.8.15) & plan escaping & invalid rel/tr preservation.
+        let bsb_src = "title \"Paul’s “No Condemnation” Gospel\"\nby human:dylan\n\n@ROM.8.15\n  mark underline \"by whom we cry, “Abba! Father!”\"\n  read 2026-12-19 [plan \"Read \\\"Romans\\\"\", rel bogus, tr x]\n";
+        let p_bsb = parse_document(bsb_src);
+        assert!(
+            p_bsb.diagnostics.iter().all(|d| d.severity != "error"),
+            "interior smart quotes / escaped plan must parse without errors: {:?}",
+            p_bsb.diagnostics
+        );
+        let fmt_bsb = format_document(bsb_src);
+        assert_eq!(format_document(&fmt_bsb), fmt_bsb, "formatter must be idempotent");
+        assert!(fmt_bsb.contains("plan \"Read \\\"Romans\\\"\""), "plan quote not escaped:\n{fmt_bsb}");
+        assert!(fmt_bsb.contains("rel bogus") && fmt_bsb.contains("tr x"), "invalid meta rewritten:\n{fmt_bsb}");
+        assert!(!fmt_bsb.contains("unknown rel") && !fmt_bsb.contains("invalid tr"), "prose leaked into meta:\n{fmt_bsb}");
+
+        // 2. Tabs vs spaces & inline comments & escaped \\" & [ratio 1/2] # comment.
+        let tab_src = "by human:dylan\n@ROM.8.1\n\tnote:\n\t\tBody\n  mark gold \"path\\\\\" # keep [status verified]\n  mark blue [ratio 1/2] # trailing\n";
+        let p_tab = parse_document(tab_src);
+        assert_eq!(p_tab.artifacts.len(), 3, "tab-indented note must not swallow sibling marks: {:?}", p_tab.artifacts);
+        let fmt_tab = format_document(tab_src);
+        assert!(fmt_tab.contains("# keep [status verified]"), "inline comment bracket mutated:\n{fmt_tab}");
+        assert!(fmt_tab.contains("[ratio 1/2] # trailing"), "unquoted / broke comment:\n{fmt_tab}");
+
+        // 3. Single-chapter refs, Esth alias, Psalm 151 round-trip, ROM.8-8.4 rejection, nested [[...]].
+        assert_eq!(parse_ref("Jude 5").map(|r| r.canonical), Some("JUD.1.5".into()));
+        assert_eq!(parse_ref("Jude 24-25").map(|r| r.canonical), Some("JUD.1.24-25".into()));
+        assert_eq!(parse_ref("Phlm 1-5").map(|r| r.canonical), Some("PHM.1.1-5".into()));
+        assert_eq!(parse_ref("Obad 3").map(|r| r.canonical), Some("OBA.1.3".into()));
+        assert_eq!(parse_ref("2 John 6").map(|r| r.canonical), Some("2JN.1.6".into()));
+        assert_eq!(parse_ref("3 John 4").map(|r| r.canonical), Some("3JN.1.4".into()));
+        assert_eq!(parse_ref("JUD.1").map(|r| r.canonical), Some("JUD.1".into()));
+        assert_eq!(parse_ref("Esth 4:14").map(|r| r.canonical), Some("EST.4.14".into()));
+        assert_eq!(parse_ref(&human_ref_label("PS2.1.1")).map(|r| r.canonical), Some("PS2.1.1".into()));
+        assert!(parse_ref("ROM.8-8.4").is_none(), "mixed chapter-to-verse range must reject");
+        assert_eq!(extract_inline_refs("[[[ROM.8.1]]]"), vec!["ROM.8.1".to_string()]);
+        assert_eq!(extract_inline_refs("[[draft and [[ROM.8.1]]"), vec!["ROM.8.1".to_string()]);
+
+        // 4. Inline # comments & quoted commas in verify_line, update_note_lines, batch_apply_lines, delete_lines.
+        let mut_src = "by human:dylan\n\n@GEN.1.1\n  mark gold\n\n@ROM.8.1\n  mark blue\n\n  note: #grace [by ai:claude, via tool:capture, plan \"Daily, verified plan\"] # review\n    Draft note.\n";
+        let verified = verify_line(mut_src, 9, "human:dylan", "2026-12-20");
+        assert!(verified.contains("plan \"Daily, verified plan\", verified human:dylan 2026-12-20] # review"), "verify_line mangled comment/comma:\n{verified}");
+        let edited_note = update_note_lines(mut_src, 9, 10, "Edited body.");
+        assert!(edited_note.contains("[by ai:claude, via tool:capture, plan \"Daily, verified plan\"] # review"), "update_note_lines lost meta/comment:\n{edited_note}");
+        let del_mark = delete_lines(mut_src, 7, 7);
+        assert!(del_mark.contains("@ROM.8.1"), "delete_lines must not delete @ROM.8.1 when blank line separates child:\n{del_mark}");
+
+        // 5. LeafSpanIndex indexes all chapters of @ROM.5-8.
+        let span_src = "by human:dylan\n\n@ROM.5-8\n  note:\n    Justification.\n";
+        let span_idx = LeafSpanIndex::build(span_src.to_string());
+        let ch7 = span_idx.extract_scoped("chapter", "ROM.7", false, false);
+        assert!(ch7.text.contains("Justification."), "LeafSpanIndex missed chapter 7 of @ROM.5-8:\n{}", ch7.text);
+
+        // 6. 3-way sync merge defers on local parse error & preserves unrelated notes (no len==1 bypass).
+        let base_s = "by human:dylan\n\n@ROM.8.1\n  note: #a\n    First distinct theological reflection on justification.\n";
+        let remote_s = "by human:dylan\n\n@ROM.8.1\n  note: #a\n    First distinct theological reflection on justification.\n\n@JHN.3.16\n  mark gold\n";
+        let broken_local = "by human:dylan\n\n@ROM.8.99\n  mark gold\n";
+        let sync_err = merge_leaf_for_sync(broken_local, remote_s, Some(base_s));
+        assert_eq!(sync_err.strategy, "local-parse-error-deferred");
+        assert_eq!(sync_err.merged, broken_local);
+
+        // 7. Query engine: ref in Wisdom, curly apostrophe text contains & word =, verified ~ "on", file = path/a.leaf.
+        let corpus = vec![
+            CorpusVerse { ref_str: "PSA.23.1".into(), text: "The LORD is my shepherd.".into(), translations: Default::default(), strongs: vec![], entities: vec![] },
+            CorpusVerse { ref_str: "ROM.8.33".into(), text: "Who will bring any charge against God’s elect?".into(), translations: Default::default(), strongs: vec![], entities: vec![] },
+        ];
+        let q_doc = parse_document("by human:dylan\n@ROM.8.1\n  mark gold [by ai:claude]\n");
+        let q_wis = evaluate_query_with_corpus("verses where ref in Wisdom", &q_doc, Some(&corpus));
+        assert!(q_wis.ok && q_wis.items.len() == 1 && q_wis.items[0].ref_str == "PSA.23.1", "ref in Wisdom failed: {:?}", q_wis.items);
+        let q_ch_wis = evaluate_query("chapters where ref in Wisdom", &q_doc);
+        assert!(q_ch_wis.ok && q_ch_wis.items.iter().any(|i| i.ref_str == "PSA.23") && !q_ch_wis.items.iter().any(|i| i.ref_str.starts_with("WIS.")), "chapters ref in Wisdom collided with WIS");
+        let q_apos = evaluate_query_with_corpus("verses where ref in ROM.8 and text contains \"God's\"", &q_doc, Some(&corpus));
+        assert!(q_apos.ok && q_apos.items.len() == 1, "curly apostrophe text contains failed");
+        let q_word_s = evaluate_query_with_corpus("verses where word = \"s\"", &q_doc, Some(&corpus));
+        assert!(q_word_s.ok && q_word_s.items.is_empty(), "word = s must not match God's");
+        let q_word_gods = evaluate_query_with_corpus("verses where word = \"God's\"", &q_doc, Some(&corpus));
+        assert!(q_word_gods.ok && q_word_gods.items.len() == 1, "word = God's must match God’s");
+        let q_ver_on = evaluate_query("marks where verified ~ \"on\"", &q_doc);
+        assert!(q_ver_on.ok && q_ver_on.items.is_empty(), "verified ~ on must not match literal 'none'");
+        let q_file = parse_top_level_query("notes where file = notes/romans.leaf order by ref");
+        assert!(q_file.is_ok() && q_file.as_ref().unwrap().order_by.as_ref().map(|o| o.field.as_str()) == Some("ref"), "unquoted / broke order by: {q_file:?}");
+
+        // 8. Atlas handles @REF # comment, via tool:capture (proposed), and AI note [[REF]] provenance.
+        let atlas_src = "by human:dylan\n\n@ROM.8.1 # key passage\n  note: [via tool:capture]\n    See [[ISA.53.5]].\n";
+        let atlas_json = build_leaf_atlas_json(atlas_src, 60);
+        assert!(atlas_json.contains("ROM.8.1") && atlas_json.contains("ISA.53.5"), "atlas dropped @REF # comment: {atlas_json}");
+        assert!(atlas_json.contains("\"p\":\"a\""), "atlas should mark unverified via tool:capture as proposed 'a': {atlas_json}");
     }
 }

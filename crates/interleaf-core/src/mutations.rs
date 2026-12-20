@@ -61,6 +61,59 @@ pub fn split_trailing_bracket(line: &str) -> (String, String) {
     )
 }
 
+/// Splits a `.leaf` statement line into `(indent, body, bracket, comment_suffix)` so mutations
+/// preserve both trailing `[meta]` brackets and trailing inline `# comments`.
+fn split_statement_parts(line: &str) -> (&str, String, String, String) {
+    let indent_len = line
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+    let (code_part, inline_comment) = crate::parser::split_inline_comment(rest);
+    let (body, bracket) = split_trailing_bracket(code_part);
+    let comment_suffix = match inline_comment {
+        Some(c) => format!(" {c}"),
+        None => String::new(),
+    };
+    (indent, body, bracket, comment_suffix)
+}
+
+/// Quote-aware comma splitter for `[meta, ...]` contents (preserves commas inside `plan "A, B"`).
+fn split_meta_csv(inner: &str) -> Vec<&str> {
+    let bytes = inner.as_bytes();
+    let mut parts = Vec::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_quote = true;
+        } else if b == b',' {
+            let seg = inner[start..i].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            start = i + 1;
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
 pub fn sanitize_author_slug(raw: &str) -> String {
     let lowered = raw.trim().to_ascii_lowercase();
     let stripped = lowered.strip_prefix("human:").unwrap_or(&lowered);
@@ -490,7 +543,7 @@ fn normalize_bracket_natural_dates(bracket: &str, today_iso: &str) -> (String, b
         return (bracket.to_string(), false);
     }
     let inner = &trimmed[1..trimmed.len() - 1];
-    let raw_segs: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let raw_segs: Vec<&str> = split_meta_csv(inner);
     let mut out_segs: Vec<String> = Vec::with_capacity(raw_segs.len());
     let mut changed = false;
     let mut i = 0;
@@ -722,9 +775,14 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     }
 
     // Handle `read <dates> [meta]` natural-date conversion (`read today`, `read yesterday`, `read Dec 14, 2026`).
-    let low_start = trimmed.to_ascii_lowercase();
+    let (code_trimmed, inline_comment) = crate::parser::split_inline_comment(trimmed);
+    let comment_suffix = match inline_comment {
+        Some(c) => format!(" {c}"),
+        None => String::new(),
+    };
+    let low_start = code_trimmed.to_ascii_lowercase();
     if low_start.starts_with("read ") {
-        let (body, bracket) = split_trailing_bracket(trimmed);
+        let (body, bracket) = split_trailing_bracket(code_trimmed);
         let after_read = body[5..].trim();
         let (norm_bracket, br_changed) = normalize_bracket_natural_dates(&bracket, clean_date);
         let mut dates_changed = false;
@@ -772,9 +830,9 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         if let Some(canon_dates) = next_dates {
             if dates_changed || br_changed {
                 let rebuilt = if norm_bracket.is_empty() {
-                    format!("{indent}read {canon_dates}")
+                    format!("{indent}read {canon_dates}{comment_suffix}")
                 } else {
-                    format!("{indent}read {canon_dates} {norm_bracket}")
+                    format!("{indent}read {canon_dates} {norm_bracket}{comment_suffix}")
                 };
                 lines[idx] = rebuilt;
                 return lines.join("\n");
@@ -784,12 +842,12 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     }
 
     // Normalize any natural dates inside trailing `[date ...]` / `[verified ...]` before validating.
-    let (body_pre, bracket_pre) = split_trailing_bracket(trimmed);
+    let (body_pre, bracket_pre) = split_trailing_bracket(code_trimmed);
     let (norm_bracket_pre, bracket_date_changed) = normalize_bracket_natural_dates(&bracket_pre, clean_date);
     let effective_trimmed = if bracket_date_changed {
         format!("{body_pre} {norm_bracket_pre}")
     } else {
-        trimmed.to_string()
+        code_trimmed.to_string()
     };
 
     let is_multiline_note_header = is_note_hdr(&effective_trimmed);
@@ -801,12 +859,12 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         || low_start.starts_with("link ")
         || low_start.starts_with("cf ")
         || low_start.starts_with("note ")
-        || trimmed.starts_with("->")
-        || trimmed.starts_with("<->")
-        || trimmed.starts_with("=>")
-        || trimmed.starts_with("<=>")
-        || trimmed.starts_with('→')
-        || trimmed.starts_with('↔');
+        || code_trimmed.starts_with("->")
+        || code_trimmed.starts_with("<->")
+        || code_trimmed.starts_with("=>")
+        || code_trimmed.starts_with("<=>")
+        || code_trimmed.starts_with('→')
+        || code_trimmed.starts_with('↔');
     if !is_stampable_stmt {
         return source.to_string();
     }
@@ -830,7 +888,7 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     };
     if blame.date.is_some() || blame.verified_date.is_some() {
         if bracket_date_changed {
-            lines[idx] = format!("{indent}{effective_trimmed}");
+            lines[idx] = format!("{indent}{effective_trimmed}{comment_suffix}");
             return lines.join("\n");
         }
         return source.to_string();
@@ -838,7 +896,7 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
 
     let (body, bracket) = split_trailing_bracket(&effective_trimmed);
     let stamped = if bracket.is_empty() {
-        format!("{indent}{body} [date {clean_date}]")
+        format!("{indent}{body} [date {clean_date}]{comment_suffix}")
     } else {
         let inner = bracket
             .trim()
@@ -846,9 +904,9 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
             .trim_end_matches(']')
             .trim();
         if inner.is_empty() {
-            format!("{indent}{body} [date {clean_date}]")
+            format!("{indent}{body} [date {clean_date}]{comment_suffix}")
         } else {
-            format!("{indent}{body} [{inner}, date {clean_date}]")
+            format!("{indent}{body} [{inner}, date {clean_date}]{comment_suffix}")
         }
     };
     lines[idx] = stamped;
@@ -953,7 +1011,11 @@ pub fn apply_gui_phrase_mark_dated(
     tr: Option<&str>,
     date: Option<&str>,
 ) -> String {
-    let clean_phrase = phrase.trim().replace('"', "\\\"");
+    let clean_phrase = phrase
+        .trim()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ");
     if clean_phrase.is_empty() {
         return apply_gui_mark_dated(source, ref_str, style, actor, date);
     }
@@ -1111,12 +1173,16 @@ fn extract_trailing_bracket_meta(source: &str, target_line: usize) -> String {
     let Some(raw) = source.split('\n').nth(target_line.saturating_sub(1)) else {
         return String::new();
     };
-    let trimmed = raw.trim_end();
-    if let (Some(open), true) = (trimmed.find('['), trimmed.ends_with(']')) {
-        format!(" {}", &trimmed[open..])
-    } else {
-        String::new()
+    let (_, _, bracket, comment_suffix) = split_statement_parts(raw);
+    let mut out = String::new();
+    if !bracket.is_empty() {
+        out.push(' ');
+        out.push_str(&bracket);
     }
+    if !comment_suffix.is_empty() {
+        out.push_str(&comment_suffix);
+    }
+    out
 }
 
 pub fn set_gui_xref_direction(
@@ -1244,7 +1310,7 @@ pub fn set_gui_xref_direction(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SendArtifactRequest<'a> {
     pub kind: &'a str,
     pub ref_str: &'a str,
@@ -1257,9 +1323,11 @@ pub struct SendArtifactRequest<'a> {
     pub tr: Option<&'a str>,
     pub tags: Vec<String>,
     pub by: Option<&'a str>,
+    pub via: Option<&'a str>,
     pub date: Option<&'a str>,
     pub verified_by: Option<&'a str>,
     pub verified_date: Option<&'a str>,
+    pub extra_meta: Vec<String>,
     pub origin_file: Option<&'a str>,
 }
 
@@ -1350,10 +1418,37 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
     let emit_by = !effective_by.is_empty()
         && (effective_by != target_header_by
             || effective_by.starts_with("source:")
-            || effective_by.starts_with("ai:"));
+            || effective_by.starts_with("ai:")
+            || effective_by.starts_with("tool:"));
+    let valid_via = req.via.map(str::trim).filter(|s| !s.is_empty());
     let valid_date = req.date.map(str::trim).filter(|d| is_valid_iso_date(d));
     let valid_vby = req.verified_by.map(str::trim).filter(|s| !s.is_empty());
     let valid_vdate = req.verified_date.map(str::trim).filter(|d| is_valid_iso_date(d));
+    let push_common_provenance = |parts: &mut Vec<String>| {
+        if emit_by {
+            parts.push(format!("by {effective_by}"));
+        }
+        if let Some(via) = valid_via {
+            parts.push(format!("via {via}"));
+        }
+        if let Some(vb) = valid_vby {
+            match valid_vdate {
+                Some(vd) => parts.push(format!("verified {vb} {vd}")),
+                None => parts.push(format!("verified {vb}")),
+            }
+        }
+        if let Some(dt) = valid_date {
+            if target_header_date != Some(dt) {
+                parts.push(format!("date {dt}"));
+            }
+        }
+        for ext in &req.extra_meta {
+            let trimmed = ext.trim();
+            if !trimmed.is_empty() && !parts.iter().any(|p| p == trimmed) {
+                parts.push(trimmed.to_string());
+            }
+        }
+    };
 
     let stmt = match req.kind {
         "note" => {
@@ -1372,6 +1467,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                         if ref_str == &canon_ref
                             && text.trim().replace("\r\n", "\n") == norm_new
                             && (effective_by.is_empty() || blame.by == effective_by)
+                            && blame.via.as_deref() == valid_via
                 )
             });
             if dup {
@@ -1380,20 +1476,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                     added: false,
                 };
             }
-            if emit_by {
-                meta_parts.push(format!("by {effective_by}"));
-            }
-            if let Some(vb) = valid_vby {
-                match valid_vdate {
-                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
-                    None => meta_parts.push(format!("verified {vb}")),
-                }
-            }
-            if let Some(dt) = valid_date {
-                if target_header_date != Some(dt) {
-                    meta_parts.push(format!("date {dt}"));
-                }
-            }
+            push_common_provenance(&mut meta_parts);
             let tag_str = if merged_tags.is_empty() {
                 String::new()
             } else {
@@ -1433,6 +1516,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                             && to == &canon_to
                             && *bidirectional == req.bidirectional
                             && (effective_by.is_empty() || blame.by == effective_by)
+                            && blame.via.as_deref() == valid_via
                 )
             });
             if dup {
@@ -1444,20 +1528,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
             if let Some(rel) = req.rel.map(str::trim).filter(|r| !r.is_empty() && *r != "see") {
                 meta_parts.push(format!("rel {rel}"));
             }
-            if emit_by {
-                meta_parts.push(format!("by {effective_by}"));
-            }
-            if let Some(vb) = valid_vby {
-                match valid_vdate {
-                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
-                    None => meta_parts.push(format!("verified {vb}")),
-                }
-            }
-            if let Some(dt) = valid_date {
-                if target_header_date != Some(dt) {
-                    meta_parts.push(format!("date {dt}"));
-                }
-            }
+            push_common_provenance(&mut meta_parts);
             let arrow = if req.bidirectional { "<->" } else { "->" };
             let meta_str = if meta_parts.is_empty() {
                 String::new()
@@ -1477,6 +1548,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                             && s == style
                             && quote.as_deref() == clean_quote
                             && (effective_by.is_empty() || blame.by == effective_by)
+                            && blame.via.as_deref() == valid_via
                 )
             });
             if dup {
@@ -1485,20 +1557,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                     added: false,
                 };
             }
-            if emit_by {
-                meta_parts.push(format!("by {effective_by}"));
-            }
-            if let Some(vb) = valid_vby {
-                match valid_vdate {
-                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
-                    None => meta_parts.push(format!("verified {vb}")),
-                }
-            }
-            if let Some(dt) = valid_date {
-                if target_header_date != Some(dt) {
-                    meta_parts.push(format!("date {dt}"));
-                }
-            }
+            push_common_provenance(&mut meta_parts);
             if let Some(tr) = req.tr.map(str::trim).filter(|t| is_valid_tr_code(t)) {
                 meta_parts.push(format!("tr {}", tr.to_ascii_uppercase()));
             }
@@ -1563,13 +1622,14 @@ pub fn apply_gui_read(
         let mut lines = split_lines_owned(source);
         let idx = last_line.saturating_sub(1);
         if let Some(orig) = lines.get(idx) {
-            let (body, bracket) = split_trailing_bracket(orig);
+            let (indent, body, bracket, comment_suffix) = split_statement_parts(orig);
             let suffix = if bracket.is_empty() {
                 String::new()
             } else {
                 format!(" {bracket}")
             };
-            lines[idx] = format!("  {body}, {date}{suffix}");
+            let lead = if indent.is_empty() { "  " } else { indent };
+            lines[idx] = format!("{lead}{body}, {date}{suffix}{comment_suffix}");
             return lines.join("\n");
         }
     }
@@ -1635,7 +1695,7 @@ pub fn update_note_lines(
         .max(1)
         .min(lines.len() - s_idx);
     let orig_header = lines[s_idx].clone();
-    let (body, bracket) = split_trailing_bracket(&orig_header);
+    let (_, body, bracket, comment_suffix) = split_statement_parts(&orig_header);
     let meta_str = if bracket.is_empty() {
         String::new()
     } else {
@@ -1658,7 +1718,7 @@ pub fn update_note_lines(
         )
     };
 
-    let mut replacement: Vec<String> = vec![format!("  note:{tag_str}{meta_str}")];
+    let mut replacement: Vec<String> = vec![format!("  note:{tag_str}{meta_str}{comment_suffix}")];
     let normalized = next_text.replace("\r\n", "\n");
     let body_trimmed = normalized.trim_matches('\n');
     for l in body_trimmed.split('\n') {
@@ -1688,11 +1748,20 @@ pub fn delete_lines(source: &str, start_line: usize, end_line: usize) -> String 
     lines.drain(s_idx..s_idx + count);
 
     // Clean up an orphaned `@REF` header if deleting its last child left it empty
+    // (skip blank lines so `@ROM.8.1\n\n  note:` is never mistaken for an empty block!).
     if s_idx > 0 && lines[s_idx - 1].trim().starts_with('@') {
-        let next_is_indented = lines.get(s_idx).is_some_and(|next| {
-            (next.starts_with(' ') || next.starts_with('\t')) && !next.trim().is_empty()
-        });
-        if !next_is_indented {
+        let has_remaining_child = lines[s_idx..]
+            .iter()
+            .find_map(|next| {
+                let t = next.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(next.starts_with(' ') || next.starts_with('\t'))
+                }
+            })
+            .unwrap_or(false);
+        if !has_remaining_child {
             lines.remove(s_idx - 1);
         }
     }
@@ -1721,24 +1790,23 @@ pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) ->
         return source.to_string();
     }
     let orig = lines[idx].clone();
-    let indent_len = orig
-        .bytes()
-        .take_while(|b| *b == b' ' || *b == b'\t')
-        .count();
-    let indent = &orig[..indent_len];
-    let (body, bracket) = split_trailing_bracket(&orig);
+    let (indent, body, bracket, comment_suffix) = split_statement_parts(&orig);
+    if body.starts_with("- ") {
+        // Shorthand bullet note: lift to canonical `note:` header so `[verified ...]` is valid syntax.
+        lines[idx] = format!("{indent}note: [verified {verifier} {date}]{comment_suffix}\n{indent}  {body}");
+        return lines.join("\n");
+    }
     if !bracket.is_empty() {
         let inner = &bracket[1..bracket.len() - 1];
-        let mut parts: Vec<String> = inner
-            .split(',')
-            .map(|p| p.trim())
+        let mut parts: Vec<String> = split_meta_csv(inner)
+            .into_iter()
             .filter(|p| !p.is_empty() && !p.starts_with("status ") && !p.starts_with("verified "))
             .map(str::to_string)
             .collect();
         parts.push(format!("verified {verifier} {date}"));
-        lines[idx] = format!("{indent}{body} [{}]", parts.join(", "));
+        lines[idx] = format!("{indent}{body} [{}]{comment_suffix}", parts.join(", "));
     } else {
-        lines[idx] = format!("{} [verified {verifier} {date}]", orig.trim_end());
+        lines[idx] = format!("{indent}{body} [verified {verifier} {date}]{comment_suffix}");
     }
     lines.join("\n")
 }
@@ -1875,7 +1943,12 @@ pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor:
             }
             let target_idx = j - 1;
             if target_idx > i {
-                let updated = format!("{} -> {ref_str}", lines[target_idx].trim_end());
+                let (code_part, inline_comment) =
+                    crate::parser::split_inline_comment(&lines[target_idx]);
+                let updated = match inline_comment {
+                    Some(c) => format!("{} -> {ref_str} {c}", code_part.trim_end()),
+                    None => format!("{} -> {ref_str}", code_part.trim_end()),
+                };
                 lines[target_idx] = updated;
             } else {
                 lines.insert(i + 1, format!("  {ref_str}"));
@@ -1920,23 +1993,17 @@ pub fn apply_diagnostic_fix_dated(
                 return lines.join("\n");
             }
             let orig = lines[idx].clone();
-            let indent_len = orig
-                .bytes()
-                .take_while(|b| *b == b' ' || *b == b'\t')
-                .count();
-            let indent = &orig[..indent_len];
-            let (body, bracket) = split_trailing_bracket(&orig);
+            let (indent, body, bracket, comment_suffix) = split_statement_parts(&orig);
             if !bracket.is_empty() {
                 let inner = &bracket[1..bracket.len() - 1];
-                let kept: Vec<&str> = inner
-                    .split(',')
-                    .map(|p| p.trim())
+                let kept: Vec<&str> = split_meta_csv(inner)
+                    .into_iter()
                     .filter(|p| !p.is_empty() && !p.starts_with("status "))
                     .collect();
                 lines[idx] = if kept.is_empty() {
-                    format!("{indent}{body}")
+                    format!("{indent}{body}{comment_suffix}")
                 } else {
-                    format!("{indent}{body} [{}]", kept.join(", "))
+                    format!("{indent}{body} [{}]{comment_suffix}", kept.join(", "))
                 };
                 lines.join("\n")
             } else {
@@ -2723,8 +2790,9 @@ fn parse_anchor_book_chapters(raw_anchor: &str) -> Option<(String, Option<(u16, 
             let digits_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
             if digits_end > 0 {
                 let tail = &rest[digits_end..];
+                let is_chapter_range = tail.starts_with('-');
                 let has_cross_chapter_dash = tail.contains('-') && tail.split_once('-').is_some_and(|(_, rhs)| rhs.contains('.'));
-                if !has_cross_chapter_dash {
+                if !is_chapter_range && !has_cross_chapter_dash {
                     if let Ok(ch) = rest[..digits_end].parse::<u16>() {
                         if ch > 0 {
                             return Some((canon_book.to_string(), Some((ch, ch))));
@@ -3740,9 +3808,7 @@ pub fn batch_apply_lines(
             }
             for idx in targets {
                 let raw_line = lines[idx].clone();
-                let indent_len = raw_line.len() - raw_line.trim_start().len();
-                let indent = &raw_line[..indent_len];
-                let (body, meta) = split_trailing_bracket(&raw_line);
+                let (indent, body, meta, comment_suffix) = split_statement_parts(&raw_line);
                 let (prefix, existing_tags) = split_stmt_prefix_and_tags(&body);
                 let mut next_tags: Vec<String> =
                     existing_tags.iter().map(|s| (*s).to_string()).collect();
@@ -3767,6 +3833,9 @@ pub fn batch_apply_lines(
                 if !meta.is_empty() {
                     rebuilt.push(' ');
                     rebuilt.push_str(&meta);
+                }
+                if !comment_suffix.is_empty() {
+                    rebuilt.push_str(&comment_suffix);
                 }
                 lines[idx] = rebuilt;
             }
@@ -5298,9 +5367,19 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 tr: val.get("tr").and_then(JsonVal::as_str),
                 tags,
                 by: val.get("by").and_then(JsonVal::as_str),
+                via: val.get("via").and_then(JsonVal::as_str),
                 date: val.get("date").and_then(JsonVal::as_str),
                 verified_by: val.get("verifiedBy").and_then(JsonVal::as_str),
                 verified_date: val.get("verifiedDate").and_then(JsonVal::as_str),
+                extra_meta: val
+                    .get("extraMeta")
+                    .and_then(JsonVal::as_arr)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 origin_file: val.get("originFile").and_then(JsonVal::as_str),
             };
             send_artifact_to_leaf(source, &req).to_json()

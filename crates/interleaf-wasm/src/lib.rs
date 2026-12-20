@@ -5,7 +5,7 @@ use interleaf_core::bridge::{
     format_usize_json, has_semantic_leaf_changes_json, merge_documents_json,
     merge_leaf_for_sync_json, normalize_tag_str, order_document_json, parse_ref_json,
     prepare_semantic_leaf_diff_pair_json, ref_in_scope_json, resolve_commit_message_json,
-    serialize_document_json, validate_where_result, SearchEngineCache,
+    serialize_document_json, validate_proposal_json, validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
@@ -330,4 +330,9 @@ pub extern "C" fn wasm_build_leaf_atlas(ptr: *const u8, len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_find_phrase_spans(ptr: *const u8, len: usize) -> *mut u8 {
     write_output(&find_phrase_spans_json(read_input(ptr, len)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_validate_proposal(ptr: *const u8, len: usize) -> *mut u8 {
+    write_output(&validate_proposal_json(read_input(ptr, len)))
 }

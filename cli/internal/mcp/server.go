@@ -264,19 +264,12 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		if err != nil {
 			return toolErr(err.Error())
 		}
-		parsedFrag := leaf.Parse(frag)
-		for _, d := range parsedFrag.Diagnostics {
-			if d.Severity == "error" {
-				return toolErr(fmt.Sprintf("Validation failed (%s): %s", d.Code, d.Message))
+		if v := leaf.ValidateProposal(frag); !v.OK {
+			msg := v.Error
+			if msg == "" {
+				msg = "proposal validation failed"
 			}
-		}
-		for _, a := range parsedFrag.Artifacts {
-			if !strings.HasPrefix(a.Blame.By, "ai:") && !strings.HasPrefix(a.Blame.By, "source:") {
-				return toolErr(fmt.Sprintf("leaf_propose requires 'by ai:<id>' or 'by source:<id>' (got '%s').", a.Blame.By))
-			}
-			if a.Blame.VerifiedBy != nil {
-				return toolErr("leaf_propose cannot stamp human verification (`verified`).")
-			}
+			return toolErr(msg)
 		}
 		doc, _, err := s.store.AppendFragment(tctx, frag)
 		if err != nil {
@@ -427,8 +420,8 @@ func buildProposalFragment(args map[string]any) (string, error) {
 	if actor == "" {
 		actor = "ai:mcp"
 	}
-	if !strings.HasPrefix(actor, "ai:") && !strings.HasPrefix(actor, "source:") {
-		return "", fmt.Errorf("leaf_propose actor must start with 'ai:' or 'source:' (got %q)", actor)
+	if !strings.HasPrefix(actor, "ai:") && !strings.HasPrefix(actor, "source:") && !strings.HasPrefix(actor, "tool:") {
+		return "", fmt.Errorf("leaf_propose actor must start with 'ai:', 'tool:', or 'source:' (got %q)", actor)
 	}
 	ref := leaf.NormalizeRef(strArg(args, "ref"))
 	kind := strings.ToLower(strings.TrimSpace(strArg(args, "kind")))

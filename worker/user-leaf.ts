@@ -43,6 +43,7 @@ import {
   importToLeafWasm,
   mergeLeafForSyncWasm,
   parseDocumentWasm,
+  validateProposalWasm,
   type WorkerParsedDoc,
 } from "./wasm";
 import {
@@ -108,32 +109,6 @@ function ifNoneMatchMatches(raw: string | null, rev: number): boolean {
     if (parsed !== null && parsed === rev) return true;
   }
   return false;
-}
-
-function findDisallowedProposal(doc: WorkerParsedDoc): string | null {
-  const checkBlame = (blame: { readonly by: string; readonly verifiedBy: string | null; readonly status: string }): string | null => {
-    if (!blame.by.startsWith("ai:") && !blame.by.startsWith("source:")) {
-      return `Actor '${blame.by}' is not allowed under leaf:propose; attribute artifacts to ai:<id> or source:<id>.`;
-    }
-    if (blame.verifiedBy !== null || (blame.by.startsWith("ai:") && blame.status !== "proposed")) {
-      return "Artifacts written under leaf:propose cannot carry human verification.";
-    }
-    return null;
-  };
-  for (const a of doc.artifacts) {
-    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
-    const err = checkBlame(a.blame);
-    if (err) return err;
-  }
-  for (const c of doc.chains) {
-    const err = checkBlame(c.blame);
-    if (err) return err;
-  }
-  for (const r of doc.rules) {
-    const err = checkBlame(r.blame);
-    if (err) return err;
-  }
-  return null;
 }
 
 function sanitizePatName(raw: unknown): string | null {
@@ -1897,50 +1872,33 @@ export class UserLeafEngine {
       const fragment =
         fullWrite && !hasTopLevelByHeader(rawFragment) ? `by ${ownerActor}\n\n${rawFragment}` : rawFragment;
 
-      const parsedFragment = parseDocumentWasm(fragment);
-      const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
-      if (errors.length > 0) {
-        return jsonResp(
-          {
-            ok: false,
-            error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
-            diagnostics: parsedFragment.diagnostics,
-          },
-          422,
-        );
-      }
-
+      let parsedFragment: WorkerParsedDoc | null = null;
       if (!fullWrite) {
-        const strictMetaWarnings = parsedFragment.diagnostics.filter((d) => d.code === "W004");
-        if (strictMetaWarnings.length > 0) {
+        const check = validateProposalWasm(fragment);
+        if (!check.ok) {
+          if (check.kind === "forbidden_actor") {
+            return jsonResp({ ok: false, error: "insufficient_scope", detail: check.error }, 403);
+          }
           return jsonResp(
             {
               ok: false,
-              error: `Strict proposal check failed (${strictMetaWarnings[0]!.code}): ${strictMetaWarnings[0]!.message}`,
-              diagnostics: parsedFragment.diagnostics,
+              error: check.error ?? "Proposal validation failed.",
+              diagnostics: check.diagnostics,
             },
             422,
           );
         }
-        const violation = findDisallowedProposal(parsedFragment);
-        if (violation) {
-          return jsonResp({ ok: false, error: "insufficient_scope", detail: violation }, 403);
-        }
-        if (
-          parsedFragment.artifacts.length === 0 &&
-          parsedFragment.chains.length === 0 &&
-          parsedFragment.rules.length === 0 &&
-          parsedFragment.header.by &&
-          !parsedFragment.header.by.startsWith("ai:") &&
-          !parsedFragment.header.by.startsWith("source:")
-        ) {
+      } else {
+        parsedFragment = parseDocumentWasm(fragment);
+        const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
+        if (errors.length > 0) {
           return jsonResp(
             {
               ok: false,
-              error: "insufficient_scope",
-              detail: "leaf:propose tokens must attribute fragments to ai:<id> or source:<id>.",
+              error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
+              diagnostics: parsedFragment.diagnostics,
             },
-            403,
+            422,
           );
         }
       }
@@ -1974,7 +1932,7 @@ export class UserLeafEngine {
       const nextRev = this.bumpRev();
       const nextLeafRev = this.bumpLeafRev();
       const entryCount = countParsedEntries(parsedNext);
-      const actor = parsedFragment.header.by?.trim() || ownerActor;
+      const actor = (parsedFragment ?? parseDocumentWasm(fragment)).header.by?.trim() || ownerActor;
       const opId = idempotencyKey || `v1-patch-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       this.setMeta("source", nextSource);

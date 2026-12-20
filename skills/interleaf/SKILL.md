@@ -59,7 +59,7 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
 - **`xref (->|<->) <REF>[, <REF>...] [meta]`**
   - `->` directed; `<->` bidirectional.
   - Allowed `rel` values: `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` (default `see`).
-- **`note: [#tag...] [meta]`** — canonical note block (indent body 4 spaces; supports single-line prose, multiple paragraphs, bullets, unescaped quotes, and inline `[[REF]]` links).
+- **`note: [#tag...] [meta]`** — canonical note block (indent body 4 spaces; supports single-line prose, multiple paragraphs, bullets, `*italic*`/`**bold**` inline emphasis, unescaped quotes, and inline `[[REF]]` links).
 - **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** — log only dates the user *actually* read the passage (never pre-fill unread future reading plan days).
 - **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside quoted phrases or indented `note:` bodies are safe literal prose.
 
@@ -88,7 +88,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 - Operators & predicates: `=` / `!=` (exact ref, `*` suffix wildcard, or `none` for missing optional fields), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref — including unquoted human refs like `ref in Rom 8` — or list `(a, b)`), `contains` / `not contains` and `~` / `!~` (Unicode case-insensitive substring `"..."` or regex `/.../i`; prefix `[not] contains` defaults to `text`, e.g. `ref in ROM.8 contains "condemnation"`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)`, and xref arrows `A -> B`, `A <-> B`, `A -- B`.
 - Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
 - `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
-- `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).
+- `order by`: `ref | date | by | via | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).
 
 ## 5. Interleaf MCP Servers
@@ -108,9 +108,9 @@ Both hosted `/mcp` and local `leaf mcp` expose the same surface:
 - **Tools (7):**
   - `leaf_summary` — header metadata, artifact counts, tags, and current `ETag`.
   - `leaf_read` — read raw `.leaf`, canonical `.leaf`, JSON AST, or Markdown, optionally scoped to a `ref` (e.g., `ROM.8`).
-  - `leaf_query` — run Part II queries (e.g., `artifacts where by = ai:* and verified = none`).
+  - `leaf_query` — run Part II queries (e.g., `artifacts where trusted = false`).
   - `leaf_validate` — validate `.leaf` text offline (`E001`–`E019`) without saving.
-  - `leaf_propose` — additive proposals attributed to `ai:<model>` or `source:<id>` only (structurally rejects `human:*` actors and `verified` stamps; never edits or deletes existing human study).
+  - `leaf_propose` — additive proposals attributed to `ai:<model>`, `tool:<id>`, `source:<id>`, or mediated `[via tool:<id>]` / `[via ai:<model>]` (structurally rejects forged `human:*` actors, `W004` unknown metadata, and `verified` stamps across artifacts, chains, and rules; never edits or deletes existing human study).
   - `leaf_patch` — additive union merge (requires `leaf:write`).
   - `leaf_put` — full document replace with `If-Match` ETag concurrency (requires `leaf:write`).
 - **Resources (3):** `leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`.
@@ -122,7 +122,7 @@ Whenever the `leaf` CLI is available, operate on either a single `.leaf` file (d
 
 ```bash
 leaf check path/to/study.leaf
-leaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
+leaf query path/to/study.leaf 'artifacts where trusted = false' --json
 leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
 leaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
 leaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf

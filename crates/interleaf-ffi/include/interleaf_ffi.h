@@ -51,6 +51,7 @@ char *interleaf_register_layer(const char *raw_layer);
 char *interleaf_query_layer(const char *input_json);
 char *interleaf_build_leaf_atlas(const char *input);
 char *interleaf_find_phrase_spans(const char *input_json);
+char *interleaf_validate_proposal(const char *source);
 
 #ifdef __cplusplus
 }

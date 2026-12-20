@@ -1,7 +1,8 @@
 use crate::json::{push_json_escaped, push_json_opt_str, push_json_str_array, push_json_usize};
 use crate::parser::{
-    push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, ParsedDocument,
+    parse_actor, push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, ParsedDocument,
 };
+use crate::phrase::{fold_lowercase_char, fold_punctuation, is_word_char};
 use crate::refs::{
     book_matches_section, book_sections, classify_ref_scope, compare_canonical_ref,
     expand_ref_to_verses, human_ref_label, is_valid_section_name, lookup_book, parse_ref,
@@ -42,7 +43,7 @@ pub const VALID_GROUP_BY: &[&str] = &[
     "file",
 ];
 
-pub const VALID_ORDER_BY: &[&str] = &["ref", "date", "by", "book", "kind", "line", "title", "file"];
+pub const VALID_ORDER_BY: &[&str] = &["ref", "date", "by", "via", "book", "kind", "line", "title", "file"];
 
 const REF_FIELDS: &[&str] = &["ref", "from", "to", "links"];
 const RANGE_FIELDS: &[&str] = &["date", "ref", "from", "to"];
@@ -99,7 +100,7 @@ const REL_VALUES: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "cont
 const KIND_VALUES: &[&str] = &["mark", "note", "xref", "read", "chain"];
 const SCOPE_VALUES: &[&str] = &["book", "chapter", "verse", "range"];
 const TESTAMENT_VALUES: &[&str] = &["ot", "nt", "dc"];
-const ACTOR_VALUES: &[&str] = &["human", "source", "ai", "group", "rule"];
+const ACTOR_VALUES: &[&str] = &["human", "source", "ai", "tool", "group", "rule"];
 const BOOL_VALUES: &[&str] = &["true", "false"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1869,24 +1870,47 @@ pub fn parse_top_level_query(raw: &str) -> Result<ParsedTopLevelQuery, String> {
     let mut depth = 0usize;
     let mut in_quote = false;
     let mut in_regex = false;
+    let mut escaped = false;
     let mut prev = ' ';
 
     while i < rest.len() {
         let ch = rest[i..].chars().next().unwrap();
         let clen = ch.len_utf8();
-        if ch == '"' && !in_regex && prev != '\\' {
-            in_quote = !in_quote;
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quote = false;
+            }
             prev = ch;
             i += clen;
             continue;
         }
-        if ch == '/' && !in_quote && prev != '\\' {
-            in_regex = !in_regex;
+        if in_regex {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '/' {
+                in_regex = false;
+            }
             prev = ch;
             i += clen;
             continue;
         }
-        if in_quote || in_regex {
+        if ch == '"' {
+            in_quote = true;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == '/'
+            && (i == 0 || prev.is_whitespace() || matches!(prev, '~' | '(' | '!'))
+            && rest[i + clen..].contains('/')
+        {
+            in_regex = true;
             prev = ch;
             i += clen;
             continue;
@@ -2585,7 +2609,7 @@ impl DocRefIndex {
                 Artifact::Xref { .. } => mask |= HAS_XREF,
                 Artifact::Read { .. } => mask |= HAS_READ,
             }
-            if b.actor_kind == ActorKind::Ai {
+            if blame_involves_ai(b) {
                 mask |= HAS_AI;
             }
             if b.status == "proposed" {
@@ -2646,7 +2670,7 @@ impl DocRefIndex {
 
         for cm in extra_marks {
             let mut mask = HAS_ANY | HAS_MARK;
-            if cm.blame.actor_kind == ActorKind::Ai {
+            if blame_involves_ai(&cm.blame) {
                 mask |= HAS_AI;
             }
             if cm.blame.status == "proposed" {
@@ -2841,14 +2865,35 @@ struct EvalCtx<'a> {
     doc_index: Option<&'a DocRefIndex>,
 }
 
+fn fold_query_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if let Some(folded) = fold_punctuation(ch) {
+            out.push(folded);
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(fold_lowercase_char(lc));
+            }
+        }
+    }
+    out
+}
+
 fn extract_words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let mut words = Vec::new();
     let mut cur = String::new();
-    for ch in text.chars() {
-        if ch.is_alphanumeric() {
+    for (i, &ch) in chars.iter().enumerate() {
+        if is_word_char(ch) {
             for lc in ch.to_lowercase() {
-                cur.push(lc);
+                cur.push(fold_lowercase_char(lc));
             }
+        } else if (ch == '\'' || fold_punctuation(ch) == Some('\''))
+            && !cur.is_empty()
+            && i + 1 < chars.len()
+            && is_word_char(chars[i + 1])
+        {
+            cur.push('\'');
         } else if !cur.is_empty() {
             words.push(std::mem::take(&mut cur));
         }
@@ -3108,6 +3153,15 @@ fn computed_mark_has_metadata(m: &ComputedRuleMark, field: &str) -> bool {
     }
 }
 
+#[inline]
+fn blame_involves_ai(b: &Blame) -> bool {
+    b.actor_kind == ActorKind::Ai
+        || b.via
+            .as_deref()
+            .and_then(parse_actor)
+            .is_some_and(|(k, _)| k == ActorKind::Ai)
+}
+
 fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
     if ctx.artifact.is_none() && ctx.computed_mark.is_none() && ctx.chain.is_none() {
         if let (Some(idx), Some((order, ch, verse))) = (ctx.doc_index, ctx.ref_coord) {
@@ -3116,6 +3170,30 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
         }
     }
     let w = want.to_ascii_lowercase();
+    if matches!(w.as_str(), "ai" | "unverified") {
+        if let Some(a) = ctx.artifact {
+            let b = artifact_blame(a);
+            return if w == "ai" {
+                blame_involves_ai(b)
+            } else {
+                b.status == "proposed"
+            };
+        }
+        if let Some(cm) = ctx.computed_mark {
+            return if w == "ai" {
+                blame_involves_ai(&cm.blame)
+            } else {
+                cm.blame.status == "proposed"
+            };
+        }
+        if let Some(c) = ctx.chain {
+            return if w == "ai" {
+                blame_involves_ai(&c.blame)
+            } else {
+                c.blame.status == "proposed"
+            };
+        }
+    }
     if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr" | "question") {
         if let Some(a) = ctx.artifact {
             return artifact_has_metadata(a, &w);
@@ -3181,7 +3259,7 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
             "note" => matches!(art, Artifact::Note { .. }),
             "xref" => matches!(art, Artifact::Xref { .. }),
             "read" => matches!(art, Artifact::Read { .. }),
-            "ai" => artifact_blame(art).actor_kind == ActorKind::Ai,
+            "ai" => blame_involves_ai(artifact_blame(art)),
             "unverified" => artifact_blame(art).status == "proposed",
             _ => false,
         }
@@ -3195,7 +3273,7 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
         }
         match w.as_str() {
             "any" | "artifact" | "mark" | "highlight" => true,
-            "ai" => cm.blame.actor_kind == ActorKind::Ai,
+            "ai" => blame_involves_ai(&cm.blame),
             "unverified" => cm.blame.status == "proposed",
             _ => false,
         }
@@ -3362,12 +3440,18 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
     let f = field.to_ascii_lowercase();
     if is_text_field(&f) {
         let haystack = haystack_for_text_field(&f, "text", ctx);
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+            if let RhsValue::Scalar(s) = rhs {
+                let hit = fold_query_text(haystack).contains(&fold_query_text(s));
+                return if op == CompareOp::NotMatch { !hit } else { hit };
+            }
+        }
         return match_scalar_op(haystack, op, rhs);
     }
     if is_word_field(&f) {
         let haystack = haystack_for_text_field(&f, "word", ctx);
         let words = extract_words(haystack);
-        return match_set_op(&words, op, rhs, |s| s.to_lowercase());
+        return match_set_op(&words, op, rhs, fold_query_text);
     }
 
     match f.as_str() {
@@ -3544,10 +3628,7 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                 "by" => match_scalar_op(&blame.by, op, rhs),
                 "actor" => match_scalar_op(actor_kind_str(&blame.actor_kind), op, rhs),
                 "via" => match_nullable_scalar(blame.via.as_deref(), op, rhs),
-                "verified" => {
-                    let actual = blame.verified_by.as_deref().unwrap_or("none");
-                    match_scalar_op(actual, op, rhs)
-                }
+                "verified" => match_nullable_scalar(blame.verified_by.as_deref(), op, rhs),
                 "trusted" => {
                     let actual = if blame.status == "verified" { "true" } else { "false" };
                     match_scalar_op(actual, op, rhs)
@@ -3743,6 +3824,11 @@ fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
                 let bb = b.blame.as_ref().map(|x| x.by.as_str()).unwrap_or("");
                 ba.cmp(bb)
             }
+            "via" => {
+                let va = a.blame.as_ref().and_then(|x| x.via.as_deref()).unwrap_or("");
+                let vb = b.blame.as_ref().and_then(|x| x.via.as_deref()).unwrap_or("");
+                va.cmp(vb)
+            }
             "kind" => a.kind.cmp(&b.kind),
             "line" => a.source_line.unwrap_or(usize::MAX).cmp(&b.source_line.unwrap_or(usize::MAX)),
             "title" => a.title.cmp(&b.title),
@@ -3758,7 +3844,12 @@ fn extract_required_book_order(ast: &WhereAst) -> Option<u8> {
         WhereAst::Cmp { field, op, rhs } => {
             if field.eq_ignore_ascii_case("ref") && matches!(*op, CompareOp::In | CompareOp::Eq) {
                 if let RhsValue::Scalar(s) = rhs {
-                    if !s.ends_with('*') {
+                    if !s.ends_with('*')
+                        && !is_valid_section_name(s)
+                        && !s.eq_ignore_ascii_case("OT")
+                        && !s.eq_ignore_ascii_case("NT")
+                        && !s.eq_ignore_ascii_case("DC")
+                    {
                         if let Some(p) = parse_ref(s) {
                             if let Some(b) = lookup_book(&p.book) {
                                 return Some(b.order as u8);
@@ -3919,10 +4010,14 @@ pub fn evaluate_rules_with_corpus(
         } else {
             None
         };
+        let computed_via = rule.blame.via.clone().or_else(|| {
+            matches!(rule.blame.actor_kind, ActorKind::Ai | ActorKind::Tool)
+                .then(|| rule.blame.by.clone())
+        });
         let blame = Blame {
             by: format!("rule:{rule_slug}"),
             actor_kind: ActorKind::Rule,
-            via: rule.blame.via.clone(),
+            via: computed_via,
             status: rule.blame.status,
             verified_by: rule.blame.verified_by.clone(),
             verified_date: rule.blame.verified_date.clone(),
@@ -4008,14 +4103,17 @@ pub fn apply_tag_rules_with_corpus(
     active_tr: &str,
     corpus: Option<&CorpusIndex>,
 ) -> ParsedDocument {
-    let has_tag_rules = doc.rules.iter().any(|r| !r.apply_tags.is_empty());
+    let has_tag_rules = doc
+        .rules
+        .iter()
+        .any(|r| !r.apply_tags.is_empty() && r.blame.status == "verified");
     if !has_tag_rules {
         return doc.clone();
     }
 
     let mut current = doc.clone();
     for rule in &doc.rules {
-        if rule.apply_tags.is_empty() {
+        if rule.apply_tags.is_empty() || rule.blame.status != "verified" {
             continue;
         }
         let Ok(ast) = parse_where_ast(&rule.where_expr) else {
@@ -4240,6 +4338,12 @@ pub fn evaluate_query_with_index(
             || t.eq_ignore_ascii_case("Apocrypha")
         {
             return true;
+        }
+        if is_valid_section_name(t)
+            || t.eq_ignore_ascii_case("OT")
+            || t.eq_ignore_ascii_case("NT")
+        {
+            return false;
         }
         if let Some(p) = parse_ref(t) {
             if let Some(b) = lookup_book(&p.book) {
@@ -4707,7 +4811,10 @@ pub fn split_top_level_and(expr: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        if ch == b'/' && matches!(prev, 0 | b' ' | b'\t' | b'~' | b'(') {
+        if ch == b'/'
+            && matches!(prev, 0 | b' ' | b'\t' | b'~' | b'(' | b'!')
+            && bytes[i + 1..].contains(&b'/')
+        {
             in_regex = true;
             prev = ch;
             i += 1;

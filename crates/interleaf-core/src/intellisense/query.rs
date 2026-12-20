@@ -251,8 +251,10 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
         };
     }
 
-    // Must start with a valid QL target
-    let first_word = before.split_whitespace().next().unwrap_or("");
+    // Must start with a valid QL target (ignoring leading ASCII or Unicode whitespace)
+    let leading_ws = before.len() - before.trim_start().len();
+    let trimmed_before = &before[leading_ws..];
+    let first_word = trimmed_before.split_whitespace().next().unwrap_or("");
     let target = first_word.to_ascii_lowercase();
     if !matches!(
         target.as_str(),
@@ -260,7 +262,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
     ) {
         return IntelliSenseResult::empty();
     }
-    let after_target = &before[first_word.len()..];
+    let after_target = &trimmed_before[first_word.len()..];
     if after_target.is_empty() {
         return IntelliSenseResult::empty();
     }
@@ -273,6 +275,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
     {
         if !in_rest.chars().any(|c| matches!(c, '(' | ')' | '"' | '=' | '<' | '>' | '!' | '~')) {
             if let Some(parsed) = parse_ref(in_rest.trim()) {
+                let target_end_u16 = before[..leading_ws + first_word.len()].encode_utf16().count();
                 return IntelliSenseResult {
                     context: "query_scope",
                     label: "Passage scope".to_string(),
@@ -281,7 +284,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         format!(" where ref in {} ", parsed.canonical),
                         format!("{} · grab-bcv", human_ref_label(&parsed.canonical)),
                         "ref",
-                        first_word.encode_utf16().count(),
+                        target_end_u16,
                         cursor_u16,
                     )
                     .with_chain(false)],

@@ -251,7 +251,31 @@ fn normalize_smart_quotes(s: &str) -> Cow<'_, str> {
     if !s.as_bytes().contains(&0xE2) || !s.contains(['\u{201C}', '\u{201D}']) {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(s.replace(['\u{201C}', '\u{201D}'], "\""))
+    // Quote-state-aware folding: convert typographic quotes used as outer string delimiters,
+    // but preserve interior “/” inside an already-opened straight "..." string (e.g. BSB ROM.8.15).
+    let mut out = String::with_capacity(s.len());
+    let mut in_straight_quote = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if in_straight_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_straight_quote = false;
+            }
+            out.push(ch);
+        } else if ch == '"' {
+            in_straight_quote = true;
+            out.push(ch);
+        } else if ch == '\u{201C}' || ch == '\u{201D}' {
+            out.push('"');
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
 }
 
 #[inline]
@@ -514,19 +538,32 @@ struct Meta<'a> {
 fn for_each_meta_part<'a>(raw: &'a str, mut f: impl FnMut(&'a str)) {
     let bytes = raw.as_bytes();
     let mut in_quote = false;
-    let mut prev = b' ';
+    let mut escaped = false;
     let mut start = 0;
     for (i, &b) in bytes.iter().enumerate() {
-        if b == b'"' && prev != b'\\' {
-            in_quote = !in_quote;
-        } else if b == b',' && !in_quote {
+        if in_quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_quote = true;
+        } else if b == b',' {
             let seg = raw[start..i].trim();
             if !seg.is_empty() {
                 f(seg);
             }
             start = i + 1;
         }
-        prev = b;
     }
     let tail = raw[start..].trim();
     if !tail.is_empty() {
@@ -621,7 +658,7 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
                 if let Some(r) = canonical_rel(t1) {
                     meta.rel = Some(r);
                 } else {
-                    meta.invalid.push(Cow::Owned(format!("unknown rel '{t1}'")));
+                    meta.invalid.push(Cow::Borrowed(part));
                 }
             } else if k.eq_ignore_ascii_case("date") {
                 meta.date = Some(t1);
@@ -636,7 +673,7 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
                         Some(Cow::Borrowed(t1))
                     };
                 } else {
-                    meta.invalid.push(Cow::Owned(format!("invalid tr '{t1}'")));
+                    meta.invalid.push(Cow::Borrowed(part));
                 }
             } else {
                 meta.invalid.push(Cow::Borrowed(part));
@@ -652,20 +689,46 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
 }
 
 #[inline]
-fn strip_comment(line: &str) -> &str {
+pub(crate) fn strip_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     if !bytes.contains(&b'#') {
         return line;
     }
     let mut in_quote = false;
     let mut in_regex = false;
+    let mut escaped = false;
     let mut prev = b' ';
     for (i, &b) in bytes.iter().enumerate() {
-        if b == b'"' && !in_regex && prev != b'\\' {
-            in_quote = !in_quote;
-        } else if b == b'/' && !in_quote && prev != b'\\' {
-            in_regex = !in_regex;
-        } else if b == b'#' && !in_quote && !in_regex {
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quote = false;
+            }
+            prev = b;
+            continue;
+        }
+        if in_regex {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'/' {
+                in_regex = false;
+            }
+            prev = b;
+            continue;
+        }
+        if b == b'"' {
+            in_quote = true;
+        } else if b == b'/'
+            && (i == 0 || prev.is_ascii_whitespace() || matches!(prev, b'~' | b'(' | b'!'))
+            && bytes[i + 1..].contains(&b'/')
+        {
+            in_regex = true;
+        } else if b == b'#' {
             let next = bytes.get(i + 1).copied();
             if (i == 0 || prev.is_ascii_whitespace()) && matches!(next, None | Some(b' ') | Some(b'\t') | Some(b'#')) {
                 return &line[..i];
@@ -674,6 +737,16 @@ fn strip_comment(line: &str) -> &str {
         prev = b;
     }
     line
+}
+
+#[inline]
+pub(crate) fn split_inline_comment(line: &str) -> (&str, Option<&str>) {
+    let stripped = strip_comment(line);
+    if stripped.len() < line.len() {
+        (stripped.trim_end(), Some(line[stripped.len()..].trim_end()))
+    } else {
+        (line, None)
+    }
 }
 
 #[inline]
@@ -952,22 +1025,28 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         .unwrap_or("human:unknown");
     let raw_by = raw_by_str.to_string();
 
+    let mut invalid_by = false;
     let actor_kind = match parse_actor(raw_by_str) {
         Some((k, _)) => k,
         None => {
             if meta.and_then(|m| m.by.as_deref()).is_some() {
                 diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by_str}'")));
             }
+            invalid_by = true;
             ActorKind::Human
         }
     };
 
     let via_str = meta.and_then(|m| m.via.as_deref());
     let mut via_kind: Option<ActorKind> = None;
+    let mut invalid_via = false;
     if let Some(v) = via_str {
         match parse_actor(v) {
             Some((k, _)) => via_kind = Some(k),
-            None => diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid via actor '{v}'"))),
+            None => {
+                invalid_via = true;
+                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid via actor '{v}'")));
+            }
         }
     }
     let via = via_str.map(str::to_string);
@@ -975,19 +1054,23 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
     let verified_by_str = meta.and_then(|m| m.verified_by.as_deref());
     let verified_by = verified_by_str.map(str::to_string);
     let verified_date = meta.and_then(|m| m.verified_date).map(str::to_string);
+    let verifier_is_human = verified_by_str
+        .is_some_and(|vb| matches!(parse_actor(vb), Some((ActorKind::Human, _))));
 
     if let Some(vb) = verified_by_str {
-        if !matches!(parse_actor(vb), Some((ActorKind::Human, _))) {
+        if !verifier_is_human {
             diags.push(Diagnostic::new(line, "error", "E005", format!("Only human:<id> can verify (got '{vb}')")));
         }
     }
 
     let needs_verification = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool)
-        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool));
+        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool))
+        || invalid_by
+        || invalid_via;
 
     if let Some(st) = meta.and_then(|m| m.deprecated_status) {
         let st_low = st.to_ascii_lowercase();
-        if needs_verification && st_low == "verified" && verified_by.is_none() {
+        if needs_verification && st_low == "verified" && !verifier_is_human {
             diags.push(Diagnostic::new(
                 line,
                 "error",
@@ -999,7 +1082,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         }
     }
 
-    let status = if needs_verification && verified_by.is_none() {
+    let status = if needs_verification && !verifier_is_human {
         "proposed"
     } else {
         "verified"
@@ -1072,12 +1155,25 @@ impl<'a> LineIter<'a> {
 }
 
 #[inline]
+pub(crate) fn leading_indent_cols(line: &str) -> usize {
+    let mut cols = 0usize;
+    for b in line.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols = (cols / 4 + 1) * 4,
+            _ => break,
+        }
+    }
+    cols
+}
+
+#[inline]
 fn next_nonempty_indent(rest: &str) -> usize {
     let mut it = LineIter::new(rest);
     while let Some(later) = it.next_line() {
         let trimmed = later.trim_start();
         if !trimmed.is_empty() {
-            return later.len() - trimmed.len();
+            return leading_indent_cols(later);
         }
     }
     0
@@ -1269,10 +1365,11 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     let mut lines = LineIter::new(source);
     let mut line_num = 0usize;
+    let mut header_status_lines: Vec<(usize, String)> = Vec::new();
     while let Some(raw_line) = lines.next_line() {
         line_num += 1;
         let trimmed_start = raw_line.trim_start();
-        let indent = raw_line.len() - trimmed_start.len();
+        let indent = leading_indent_cols(raw_line);
 
         if let Some(ref mut n) = open_note {
             if n.shorthand_bullet {
@@ -1386,12 +1483,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "status") {
                 let st = rest.trim().to_ascii_lowercase();
-                let is_ai = header.by.as_deref().and_then(parse_actor).is_some_and(|(k, _)| k == ActorKind::Ai);
-                if is_ai && st == "verified" {
-                    diags.push(Diagnostic::new(line_num, "error", "E003", "AI header cannot set status verified"));
-                } else {
-                    diags.push(Diagnostic::new(line_num, "warning", "W005", format!("Redundant status '{st}'")));
-                }
+                header_status_lines.push((line_num, st));
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "date") {
                 header.date = Some(rest.trim().into());
@@ -1703,11 +1795,205 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
+    if !header_status_lines.is_empty() {
+        let header_needs_verify = header.by.as_deref().is_some_and(|b| {
+            matches!(
+                parse_actor(b),
+                Some((ActorKind::Ai | ActorKind::Tool, _)) | None
+            )
+        });
+        for (ln, st) in header_status_lines {
+            if header_needs_verify && st == "verified" {
+                diags.push(Diagnostic::new(
+                    ln,
+                    "error",
+                    "E003",
+                    "AI/tool header cannot set status verified",
+                ));
+            } else {
+                diags.push(Diagnostic::new(
+                    ln,
+                    "warning",
+                    "W005",
+                    format!("Redundant status '{st}'"),
+                ));
+            }
+        }
+        diags.sort_by_key(|d| d.line);
+    }
+
     if header.by.is_none() {
         diags.insert(0, Diagnostic::new(1, "error", "E001", "Missing top-level 'by <actor>' header"));
     }
 
     ParsedDocument { header, artifacts, chains, rules, diagnostics: diags }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProposalValidation {
+    pub ok: bool,
+    /// `"ok"`, `"validation_error"`, `"strict_meta"`, or `"forbidden_actor"`
+    pub kind: &'static str,
+    pub error: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ProposalValidation {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(256);
+        out.push_str("{\"ok\":");
+        out.push_str(if self.ok { "true" } else { "false" });
+        out.push_str(",\"kind\":");
+        push_json_escaped(&mut out, self.kind);
+        out.push_str(",\"error\":");
+        push_json_opt_str(&mut out, self.error.as_deref());
+        out.push_str(",\"diagnostics\":[");
+        for (i, d) in self.diagnostics.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"line\":");
+            push_json_usize(&mut out, d.line);
+            out.push_str(",\"severity\":");
+            push_json_escaped(&mut out, d.severity);
+            out.push_str(",\"code\":");
+            push_json_escaped(&mut out, d.code);
+            out.push_str(",\"message\":");
+            push_json_escaped(&mut out, &d.message);
+            out.push('}');
+        }
+        out.push_str("]}");
+        out
+    }
+}
+
+fn check_proposal_blame(blame: &Blame) -> Option<String> {
+    let via_kind = blame.via.as_deref().and_then(parse_actor).map(|(k, _)| k);
+    let direct_non_human = matches!(
+        blame.actor_kind,
+        ActorKind::Ai | ActorKind::Source | ActorKind::Tool
+    );
+    let mediated_by_ai_or_tool = matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool));
+    if !direct_non_human && !mediated_by_ai_or_tool {
+        return Some(format!(
+            "Actor '{}' is not allowed under leaf:propose; attribute proposals to ai:<id>, tool:<id>, source:<id>, or via tool:<id>/ai:<id>.",
+            blame.by
+        ));
+    }
+    if blame.verified_by.is_some()
+        || ((matches!(blame.actor_kind, ActorKind::Ai | ActorKind::Tool) || mediated_by_ai_or_tool)
+            && blame.status != "proposed")
+    {
+        return Some(
+            "Artifacts written under leaf:propose cannot carry human verification.".to_string(),
+        );
+    }
+    None
+}
+
+/// Single-source strict validation for `leaf:propose` / MCP `leaf_propose` fragments.
+///
+/// Enforces:
+/// 1. Zero parser errors (`E001`–`E019`).
+/// 2. Zero unrecognized metadata keys (`W004`) so agents cannot hallucinate metadata.
+/// 3. Every artifact, chain, and rule is strictly attributed to `ai:<id>`, `tool:<id>`,
+///    `source:<id>`, or mediated via `[via tool:<id>]` / `[via ai:<id>]` with zero human verification.
+pub fn validate_proposal_fragment(source: &str) -> ProposalValidation {
+    let doc = parse_document(source);
+    if let Some(err) = doc.diagnostics.iter().find(|d| d.severity == "error") {
+        let msg = format!("Validation failed ({}): {}", err.code, err.message);
+        return ProposalValidation {
+            ok: false,
+            kind: "validation_error",
+            error: Some(msg),
+            diagnostics: doc.diagnostics,
+        };
+    }
+    if let Some(warn) = doc.diagnostics.iter().find(|d| d.code == "W004") {
+        let msg = format!("Strict proposal check failed ({}): {}", warn.code, warn.message);
+        return ProposalValidation {
+            ok: false,
+            kind: "strict_meta",
+            error: Some(msg),
+            diagnostics: doc.diagnostics,
+        };
+    }
+    for a in &doc.artifacts {
+        if matches!(a, Artifact::Xref { from_chain: true, .. }) {
+            continue;
+        }
+        let blame = match a {
+            Artifact::Mark { blame, .. }
+            | Artifact::Xref { blame, .. }
+            | Artifact::Note { blame, .. }
+            | Artifact::Read { blame, .. } => blame,
+        };
+        if let Some(detail) = check_proposal_blame(blame) {
+            return ProposalValidation {
+                ok: false,
+                kind: "forbidden_actor",
+                error: Some(detail),
+                diagnostics: doc.diagnostics,
+            };
+        }
+    }
+    for c in &doc.chains {
+        if let Some(detail) = check_proposal_blame(&c.blame) {
+            return ProposalValidation {
+                ok: false,
+                kind: "forbidden_actor",
+                error: Some(detail),
+                diagnostics: doc.diagnostics,
+            };
+        }
+    }
+    for r in &doc.rules {
+        if let Some(detail) = check_proposal_blame(&r.blame) {
+            return ProposalValidation {
+                ok: false,
+                kind: "forbidden_actor",
+                error: Some(detail),
+                diagnostics: doc.diagnostics,
+            };
+        }
+    }
+    if doc.artifacts.is_empty() && doc.chains.is_empty() && doc.rules.is_empty() {
+        if let Some(ref hb) = doc.header.by {
+            if !matches!(
+                parse_actor(hb),
+                Some((ActorKind::Ai | ActorKind::Source | ActorKind::Tool, _))
+            ) {
+                return ProposalValidation {
+                    ok: false,
+                    kind: "forbidden_actor",
+                    error: Some(
+                        "leaf:propose tokens must attribute fragments to ai:<id>, tool:<id>, or source:<id>."
+                            .to_string(),
+                    ),
+                    diagnostics: doc.diagnostics,
+                };
+            }
+        }
+    }
+    ProposalValidation {
+        ok: true,
+        kind: "ok",
+        error: None,
+        diagnostics: doc.diagnostics,
+    }
+}
+
+fn escape_leaf_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn format_meta(meta: &Meta<'_>) -> String {
@@ -1716,7 +2002,7 @@ fn format_meta(meta: &Meta<'_>) -> String {
         parts.push(format!("rel {r}"));
     }
     if let Some(ref p) = meta.plan {
-        parts.push(format!("plan \"{p}\""));
+        parts.push(format!("plan \"{}\"", escape_leaf_quoted(p)));
     }
     if let Some(ref b) = meta.by {
         parts.push(format!("by {b}"));
@@ -1773,7 +2059,7 @@ fn push_meta_bracket(out: &mut String, meta: &Meta<'_>) {
     if let Some(ref p) = meta.plan {
         sep(out);
         out.push_str("plan \"");
-        out.push_str(p);
+        out.push_str(&escape_leaf_quoted(p));
         out.push('"');
     }
     if let Some(ref b) = meta.by {
@@ -1912,7 +2198,7 @@ pub fn format_document(source: &str) -> String {
 
     while let Some(raw) = lines.next_line() {
         let trimmed_start = raw.trim_start();
-        let indent = raw.len() - trimmed_start.len();
+        let indent = leading_indent_cols(raw);
         let trimmed_raw = trimmed_start.trim_end();
 
         if in_shorthand_bullet {
@@ -1975,7 +2261,13 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
         if trimmed_raw.starts_with('#') {
-            w.push_comment_line(trimmed_raw);
+            if indent > 0 && (in_ref || in_rule || in_chain) {
+                w.buf.push_str("  ");
+                w.buf.push_str(trimmed_raw);
+                w.finish_content_line();
+            } else {
+                w.push_comment_line(trimmed_raw);
+            }
             continue;
         }
 
@@ -1990,8 +2282,15 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
 
-        let trimmed_cow = normalize_smart_quotes(trimmed_raw);
+        let (code_raw, inline_comment) = split_inline_comment(trimmed_raw);
+        let trimmed_cow = normalize_smart_quotes(code_raw);
         let trimmed = trimmed_cow.as_ref();
+        let push_comment_tail = |buf: &mut String, ic: Option<&str>| {
+            if let Some(c) = ic {
+                buf.push(' ');
+                buf.push_str(c);
+            }
+        };
 
         if indent == 0 {
             in_rule = false;
@@ -2004,6 +2303,7 @@ pub fn format_document(source: &str) -> String {
                 in_ref = false;
                 w.buf.push_str("title ");
                 w.buf.push_str(rest.trim());
+                push_comment_tail(&mut w.buf, inline_comment);
                 w.finish_content_line();
                 continue;
             }
@@ -2013,6 +2313,7 @@ pub fn format_document(source: &str) -> String {
                 let canon_v = canonical_v11n(v).unwrap_or(v);
                 w.buf.push_str("v11n ");
                 w.buf.push_str(canon_v);
+                push_comment_tail(&mut w.buf, inline_comment);
                 w.finish_content_line();
                 continue;
             }
@@ -2021,6 +2322,7 @@ pub fn format_document(source: &str) -> String {
                 let actor = normalize_actor_prefix(rest);
                 w.buf.push_str("by ");
                 w.buf.push_str(&actor);
+                push_comment_tail(&mut w.buf, inline_comment);
                 w.finish_content_line();
                 continue;
             }
@@ -2028,6 +2330,7 @@ pub fn format_document(source: &str) -> String {
                 in_ref = false;
                 w.buf.push_str("date ");
                 w.buf.push_str(rest.trim());
+                push_comment_tail(&mut w.buf, inline_comment);
                 w.finish_content_line();
                 continue;
             }
@@ -2038,6 +2341,7 @@ pub fn format_document(source: &str) -> String {
                 if !push_canonical_ref(&mut w.buf, &ref_norm) {
                     w.buf.push_str(ref_norm.trim());
                 }
+                push_comment_tail(&mut w.buf, inline_comment);
                 w.finish_content_line();
                 in_ref = true;
                 continue;
@@ -2051,6 +2355,7 @@ pub fn format_document(source: &str) -> String {
                     if let Some(ref m) = meta {
                         push_meta_bracket(&mut w.buf, m);
                     }
+                    push_comment_tail(&mut w.buf, inline_comment);
                     w.finish_content_line();
                     in_ref = false;
                     in_chain = true;
@@ -2066,6 +2371,7 @@ pub fn format_document(source: &str) -> String {
                     if let Some(ref m) = meta {
                         push_meta_bracket(&mut w.buf, m);
                     }
+                    push_comment_tail(&mut w.buf, inline_comment);
                     w.finish_content_line();
                     in_ref = false;
                     in_rule = true;
@@ -2076,6 +2382,11 @@ pub fn format_document(source: &str) -> String {
 
         if in_chain && contains_chain_arrow(trimmed) {
             push_chain_line(&mut w, trimmed);
+            if let Some(c) = inline_comment {
+                w.buf.pop(); // remove trailing '\n'
+                push_comment_tail(&mut w.buf, Some(c));
+                w.finish_content_line();
+            }
             continue;
         }
 
@@ -2087,6 +2398,7 @@ pub fn format_document(source: &str) -> String {
             if let Some(ref m) = meta {
                 push_meta_bracket(&mut w.buf, m);
             }
+            push_comment_tail(&mut w.buf, inline_comment);
             w.finish_content_line();
             continue;
         }
@@ -2101,6 +2413,7 @@ pub fn format_document(source: &str) -> String {
             if let Some(ref m) = meta {
                 push_meta_bracket(&mut w.buf, m);
             }
+            push_comment_tail(&mut w.buf, inline_comment);
             w.finish_content_line();
             in_note = true;
             note_indent = indent;
@@ -2117,6 +2430,7 @@ pub fn format_document(source: &str) -> String {
                         if let Some(ref m) = meta {
                             push_meta_bracket(&mut w.buf, m);
                         }
+                        push_comment_tail(&mut w.buf, inline_comment);
                         w.finish_content_line();
                         for raw_nl in text.split('\n') {
                             let nl = raw_nl.strip_suffix('\r').unwrap_or(raw_nl);
@@ -2159,6 +2473,7 @@ pub fn format_document(source: &str) -> String {
             if let Some(ref m) = meta {
                 push_meta_bracket(&mut w.buf, m);
             }
+            push_comment_tail(&mut w.buf, inline_comment);
             w.finish_content_line();
             continue;
         }
@@ -2173,6 +2488,11 @@ pub fn format_document(source: &str) -> String {
                 .is_some_and(|first| parse_ref_canonical(first).is_some())
         {
             push_chain_line(&mut w, trimmed);
+            if let Some(c) = inline_comment {
+                w.buf.pop();
+                push_comment_tail(&mut w.buf, Some(c));
+                w.finish_content_line();
+            }
             continue;
         }
 
@@ -2181,6 +2501,7 @@ pub fn format_document(source: &str) -> String {
         if let Some(ref m) = meta {
             push_meta_bracket(&mut w.buf, m);
         }
+        push_comment_tail(&mut w.buf, inline_comment);
         w.finish_content_line();
     }
 
@@ -2553,19 +2874,33 @@ pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(default_by)
         .to_string();
-    let actor_kind = parse_actor(&by).map(|(k, _)| k).unwrap_or(ActorKind::Human);
+    let (actor_kind, invalid_by) = match parse_actor(&by) {
+        Some((k, _)) => (k, false),
+        None => (ActorKind::Human, true),
+    };
     let via = json_opt_nonempty(val.and_then(|b| b.get("via")));
-    let via_kind = via.as_deref().and_then(parse_actor).map(|(k, _)| k);
+    let (via_kind, invalid_via) = match via.as_deref() {
+        Some(v) => match parse_actor(v) {
+            Some((k, _)) => (Some(k), false),
+            None => (None, true),
+        },
+        None => (None, false),
+    };
     let verified_by = json_opt_nonempty(val.and_then(|b| b.get("verifiedBy")));
+    let verifier_is_human = verified_by
+        .as_deref()
+        .is_some_and(|vb| matches!(parse_actor(vb), Some((ActorKind::Human, _))));
     let verified_date = json_opt_nonempty(val.and_then(|b| b.get("verifiedDate")));
     let date = json_opt_nonempty(val.and_then(|b| b.get("date")));
     let needs_verification = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool)
-        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool));
+        || matches!(via_kind, Some(ActorKind::Ai | ActorKind::Tool))
+        || invalid_by
+        || invalid_via;
     let status = match val.and_then(|b| b.get("status")).and_then(JsonVal::as_str) {
         Some("proposed") => "proposed",
-        Some("verified") if !needs_verification || verified_by.is_some() => "verified",
+        Some("verified") if !needs_verification || verifier_is_human => "verified",
         _ => {
-            if needs_verification && verified_by.is_none() {
+            if needs_verification && !verifier_is_human {
                 "proposed"
             } else {
                 "verified"

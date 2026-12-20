@@ -5,7 +5,7 @@ use interleaf_core::bridge::{
     format_usize_json, has_semantic_leaf_changes_json, merge_documents_json,
     merge_leaf_for_sync_json, normalize_tag_str, order_document_json, parse_ref_json,
     prepare_semantic_leaf_diff_pair_json, ref_in_scope_json, resolve_commit_message_json,
-    serialize_document_json, validate_where_result, SearchEngineCache,
+    serialize_document_json, validate_proposal_json, validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
@@ -314,6 +314,11 @@ pub extern "C" fn interleaf_build_leaf_atlas(input: *const c_char) -> *mut c_cha
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_find_phrase_spans(input_json: *const c_char) -> *mut c_char {
     string_to_cptr(find_phrase_spans_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_validate_proposal(source: *const c_char) -> *mut c_char {
+    string_to_cptr(validate_proposal_json(cstr_to_str(source)))
 }
 
 #[cfg(test)]

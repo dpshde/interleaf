@@ -61,6 +61,7 @@ struct Blame: Codable, Sendable, Hashable {
     let verifiedBy: String?
     let verifiedDate: String?
     let date: String?
+    let extraMeta: [String]?
 
     init(
         by: String,
@@ -70,7 +71,8 @@ struct Blame: Codable, Sendable, Hashable {
         verifiedBy: String?,
         verifiedDate: String?,
         date: String?,
-        via: String? = nil
+        via: String? = nil,
+        extraMeta: [String]? = nil
     ) {
         self.by = by
         self.actorKind = actorKind
@@ -80,6 +82,7 @@ struct Blame: Codable, Sendable, Hashable {
         self.verifiedBy = verifiedBy
         self.verifiedDate = verifiedDate
         self.date = date
+        self.extraMeta = extraMeta
     }
 
     var isUnverifiedAi: Bool {
@@ -87,7 +90,7 @@ struct Blame: Codable, Sendable, Hashable {
     }
 
     var isVerifiedAi: Bool {
-        actorKind == .ai && verifiedBy != nil
+        (actorKind == .ai || actorKind == .tool || (via != nil && !(via?.isEmpty ?? true))) && verifiedBy != nil
     }
 }
 
@@ -324,6 +327,7 @@ struct ParsedDocument: Codable, Sendable, Hashable {
 
 struct CoreQueryBlame: Codable, Sendable, Hashable {
     let by: String
+    let via: String?
     let status: String
     let verifiedBy: String?
 }

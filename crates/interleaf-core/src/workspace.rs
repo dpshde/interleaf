@@ -581,16 +581,20 @@ fn render_buckets_to_source(
         }
         lines.push(format!("@{ref_key}"));
 
-        // Compact read lines grouped by (plan, tr, blame)
+        // Compact read lines grouped by (plan, tr, full blame signature including via/status/verified/extra_meta)
         let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> =
             Vec::new();
         for (dt, plan, tr, blame) in b.reads {
             let gk = format!(
-                "{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}",
                 plan.as_deref().unwrap_or(""),
                 tr.as_deref().unwrap_or(""),
                 blame.by,
-                blame.verified_by.as_deref().unwrap_or("")
+                blame.via.as_deref().unwrap_or(""),
+                blame.status,
+                blame.verified_by.as_deref().unwrap_or(""),
+                blame.verified_date.as_deref().unwrap_or(""),
+                blame.extra_meta.join("\x1f"),
             );
             if let Some(existing) = read_groups.iter_mut().find(|g| g.0 == gk) {
                 if !existing.1.contains(&dt) {
@@ -654,17 +658,20 @@ fn render_buckets_to_source(
             lines.push(format!("  mark {style}{q}{t}{meta}"));
         }
 
-        // Group xrefs with identical arrow/rel/blame
+        // Group xrefs with identical arrow/rel/full blame signature (including via/status/extra_meta)
         let mut xref_groups: Vec<(String, bool, String, Vec<String>, Blame)> = Vec::new();
         for (to, bidir, rel, blame) in b.xrefs {
             let gk = format!(
-                "{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 if bidir { "<->" } else { "->" },
                 rel,
                 blame.by,
+                blame.via.as_deref().unwrap_or(""),
+                blame.status,
                 blame.verified_by.as_deref().unwrap_or(""),
                 blame.verified_date.as_deref().unwrap_or(""),
-                blame.date.as_deref().unwrap_or("")
+                blame.date.as_deref().unwrap_or(""),
+                blame.extra_meta.join("\x1f"),
             );
             if let Some(existing) = xref_groups.iter_mut().find(|g| g.0 == gk) {
                 if !existing.3.contains(&to) {
@@ -1221,7 +1228,8 @@ fn union_extra_meta(local: &[String], remote: &[String]) -> Vec<String> {
 }
 
 fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
-    // Never lose a human verification stamp, original date, or extension metadata if either side carries it
+    // Never lose a human verification stamp, original date, or extension metadata if either side carries it.
+    // Also never demote an independently verified direct human artifact by copying `via` from a proposed side.
     let mut out = if local.verified_by.is_some() && remote.verified_by.is_none() {
         local.clone()
     } else if remote.verified_by.is_some() && local.verified_by.is_none() {
@@ -1232,10 +1240,14 @@ fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
         } else {
             local.clone()
         }
+    } else if local.status == "verified" && remote.status != "verified" {
+        local.clone()
+    } else if remote.status == "verified" && local.status != "verified" {
+        remote.clone()
     } else {
         local.clone()
     };
-    if out.via.is_none() {
+    if out.via.is_none() && (out.verified_by.is_some() || out.status != "verified") {
         out.via = local.via.clone().or_else(|| remote.via.clone());
     }
     if out.date.is_none() {
@@ -1386,16 +1398,12 @@ fn merge_notes_smart(
             .filter(|(i, lv)| !consumed_local_added[*i] && lv.0 == bv.0 && lv.3.by == bv.3.by)
             .map(|(i, _)| i)
             .collect();
-        let best = if same_group.len() == 1 {
-            Some(same_group[0])
-        } else {
-            same_group
-                .into_iter()
-                .map(|i| (i, note_edit_similarity(&bv.1, &local_added[i].1)))
-                .filter(|(_, sim)| *sim >= 0.45)
-                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i)
-        };
+        let best = same_group
+            .into_iter()
+            .map(|i| (i, note_edit_similarity(&bv.1, &local_added[i].1)))
+            .filter(|(_, sim)| *sim >= 0.45)
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i);
         if let Some(idx) = best {
             consumed_local_added[idx] = true;
             let lv = &local_added[idx];
@@ -1421,16 +1429,12 @@ fn merge_notes_smart(
             .filter(|(i, rv)| !consumed_remote_added[*i] && rv.0 == bv.0 && rv.3.by == bv.3.by)
             .map(|(i, _)| i)
             .collect();
-        let best = if same_group.len() == 1 {
-            Some(same_group[0])
-        } else {
-            same_group
-                .into_iter()
-                .map(|i| (i, note_edit_similarity(&bv.1, &remote_added[i].1)))
-                .filter(|(_, sim)| *sim >= 0.45)
-                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(i, _)| i)
-        };
+        let best = same_group
+            .into_iter()
+            .map(|i| (i, note_edit_similarity(&bv.1, &remote_added[i].1)))
+            .filter(|(_, sim)| *sim >= 0.45)
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i);
         if let Some(idx) = best {
             consumed_remote_added[idx] = true;
             let rv = &remote_added[idx];
@@ -1638,6 +1642,26 @@ pub fn merge_leaf_for_sync(
     let base_doc = base_source.map(parse_document);
     let local_doc = parse_document(local_source);
     let remote_doc = parse_document(remote_source);
+
+    // Guard against mid-typing silent data loss during 3-way sync: if local has hard parse errors
+    // (e.g. half-typed `@ROM.8.99` or unclosed quote), defer merge rather than dropping the unparsed block.
+    if base_source.is_some()
+        && local_doc
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == "error")
+    {
+        return LeafSyncMergeResult {
+            merged: local_source.to_string(),
+            changed: false,
+            strategy: "local-parse-error-deferred",
+            stats: SyncMergeStats {
+                kept_local: 1,
+                kept_remote: 0,
+                respected_deletions: 0,
+            },
+        };
+    }
 
     type MarkVal = (String, String, Option<String>, Option<String>, Vec<String>, Blame);
     type XrefVal = (String, String, bool, String, Blame);

@@ -713,7 +713,9 @@ export function renderTriageModal(h: Html.H<Msg>, model: Model, ws: DerivedWorks
               current
                 ? h.span.class("blame-pill is-ai").children(
                     icon(h, I.sparkles, 11),
-                    formatActorDisplay(current.blame.by, { compactAi: true }),
+                    current.blame.via
+                      ? `${formatActorDisplay(current.blame.by, { compactAi: true })} · via ${formatActorDisplay(current.blame.via, { compactAi: true })}`
+                      : formatActorDisplay(current.blame.by, { compactAi: true }),
                   )
                 : h.span.class("triage-kicker").children(icon(h, I.sparkles, 12)),
               remaining > 0

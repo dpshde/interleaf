@@ -16,7 +16,7 @@ import {
   withRequestCors,
 } from "./auth/clients";
 import type { AuthEnv } from "./auth/types";
-import { parseDocumentWasm } from "./wasm";
+import { parseDocumentWasm, validateProposalWasm } from "./wasm";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
@@ -106,7 +106,7 @@ const MCP_TOOLS = [
   {
     name: "leaf_query",
     description:
-      "Evaluate a Part II Interleaf query expression (e.g. `notes where ref in ROM.8`, `marks where tag = #grace`, `artifacts where status = proposed`) via the canonical Rust WASM engine.",
+      "Evaluate a Part II Interleaf query expression (e.g. `notes where ref in ROM.8`, `marks where tag = #grace`, `artifacts where trusted = false`) via the canonical Rust WASM engine.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -252,8 +252,8 @@ function buildProposalFragmentFromArgs(args: Record<string, unknown>): { fragmen
     return { fragment: args.fragment };
   }
   const actor = typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : "ai:mcp";
-  if (!actor.startsWith("ai:") && !actor.startsWith("source:")) {
-    return { error: "leaf_propose actor must start with 'ai:' or 'source:' (never 'human:')." };
+  if (!actor.startsWith("ai:") && !actor.startsWith("source:") && !actor.startsWith("tool:")) {
+    return { error: "leaf_propose actor must start with 'ai:', 'tool:', or 'source:' (never 'human:')." };
   }
   const ref = typeof args.ref === "string" ? args.ref.trim().toUpperCase() : "";
   const kind = typeof args.kind === "string" ? args.kind.trim().toLowerCase() : "";
@@ -442,19 +442,11 @@ async function handleToolCall(
     const built = buildProposalFragmentFromArgs(args);
     if ("error" in built) return toolErr(built.error);
 
-    // Enforce strict AI/source attribution even when caller holds a wider `leaf:write` token!
-    const parsedFrag = parseDocumentWasm(built.fragment);
-    const parseErrs = parsedFrag.diagnostics.filter((d) => d.severity === "error");
-    if (parseErrs.length > 0) {
-      return toolErr(`Validation failed (${parseErrs[0]!.code}): ${parseErrs[0]!.message}`);
-    }
-    for (const a of parsedFrag.artifacts) {
-      if (!a.blame.by.startsWith("ai:") && !a.blame.by.startsWith("source:")) {
-        return toolErr(`leaf_propose requires 'by ai:<id>' or 'by source:<id>' (got '${a.blame.by}').`);
-      }
-      if (a.blame.verifiedBy !== null) {
-        return toolErr("leaf_propose cannot stamp human verification (`verified`); a human must verify proposals.");
-      }
+    // Enforce strict proposal attribution via canonical Rust WASM engine across artifacts, chains, and rules
+    // (even when caller holds a wider `leaf:write` token!).
+    const check = validateProposalWasm(built.fragment);
+    if (!check.ok) {
+      return toolErr(check.error ?? "Proposal validation failed.");
     }
 
     const extra: Record<string, string> = {
@@ -677,7 +669,7 @@ async function handleSingleRpc(
               role: "user",
               content: {
                 type: "text",
-                text: `Call leaf_query with query="artifacts where status = proposed" and present each proposed artifact grouped by passage reference so I can decide which ones to verify or discard.`,
+                text: `Call leaf_query with query="artifacts where trusted = false" and present each proposed artifact grouped by passage reference so I can decide which ones to verify or discard.`,
               },
             },
           ],

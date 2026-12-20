@@ -401,6 +401,48 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       captureOfflineSearch.includes("searchScripture("),
     "capture/src/core/offline-search.ts must call packages/interleaf loadSearchPack/searchScripture instead of raw WASM pointer pokes",
   );
+
+  // Single-source `.leaf` serializers: Share, Web Engraver, and iOS Engraver must delegate to Rust core `serialize_document`
+  const shareSrc = readRepoFile("src/core/share.ts");
+  assert(
+    !shareSrc.includes("function formatMetaBracket(") &&
+      !shareSrc.includes("function renderArtifactLine(") &&
+      shareSrc.includes("serializeDocumentWasm("),
+    "src/core/share.ts must delegate .leaf serialization to Rust core serializeDocumentWasm",
+  );
+  const engraveModelSrc = readRepoFile("src/engrave/model.ts");
+  assert(
+    !engraveModelSrc.includes("metaParts.push(`verified ") &&
+      engraveModelSrc.includes("serializeDocumentWasm("),
+    "src/engrave/model.ts must delegate .leaf serialization to Rust core serializeDocumentWasm",
+  );
+  const iosEngraverSrc = readRepoFile("ios/Interleaf/Core/NoteEngraver.swift");
+  assert(
+    !iosEngraverSrc.includes("metaParts.append(\"verified ") &&
+      iosEngraverSrc.includes("InterleafFFI.serializeDocument("),
+    "ios/Interleaf/Core/NoteEngraver.swift must delegate .leaf serialization to InterleafFFI.serializeDocument",
+  );
+
+  // Single-source proposal validation across Worker /v1/leaf, Worker MCP, and Go CLI MCP
+  const workerLeafSrc = readRepoFile("worker/user-leaf.ts");
+  assert(
+    !workerLeafSrc.includes("function findDisallowedProposal(") &&
+      workerLeafSrc.includes("validateProposalWasm("),
+    "worker/user-leaf.ts must delegate proposal validation to Rust core validateProposalWasm",
+  );
+  const workerMcpSrc = readRepoFile("worker/mcp.ts");
+  assert(
+    !workerMcpSrc.includes("for (const a of parsedFrag.artifacts)") &&
+      workerMcpSrc.includes("validateProposalWasm(") &&
+      !workerMcpSrc.includes("status = proposed"),
+    "worker/mcp.ts must delegate proposal validation to Rust core validateProposalWasm and never emit invalid `status = proposed` queries",
+  );
+  const goMcpSrc = readRepoFile("cli/internal/mcp/server.go");
+  assert(
+    !goMcpSrc.includes("for _, a := range parsedFrag.Artifacts") &&
+      goMcpSrc.includes("leaf.ValidateProposal("),
+    "cli/internal/mcp/server.go must delegate proposal validation to Rust core leaf.ValidateProposal",
+  );
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.
@@ -461,6 +503,25 @@ const allNoSpans = findPhraseSpans("Now no one says no to nowhere.", "no", true)
 assert(
   allNoSpans.length === 2 && allNoSpans[0]?.start === 4 && allNoSpans[1]?.start === 16,
   `findPhraseSpans(all=true) must match only whole-word occurrences (got ${JSON.stringify(allNoSpans)})`,
+);
+// Multi-char lowercasing (İ U+0130) must never panic across WASM boundary
+const turkishSpans = findPhraseSpans("\u0307\u0130i", "\u0307i", true);
+assert(Array.isArray(turkishSpans), "findPhraseSpans must safely handle U+0130 multi-char lowercase");
+
+// Single-source proposal validation via WASM (allows tool:/via, rejects forged chains/rules)
+const propOkTool = JSON.parse(
+  callWasm("wasm_validate_proposal", "by human:dylan\n@ROM.8.1\n  note: [via tool:capture]\n    Margin note.\n"),
+) as { ok: boolean };
+assert(propOkTool.ok === true, "wasm_validate_proposal must allow mediated human + via tool:capture");
+const propBadChain = JSON.parse(
+  callWasm(
+    "wasm_validate_proposal",
+    "by ai:claude\nchain \"Forged\" [by human:dylan, verified human:dylan 2026-12-20]\n  GEN.3.15 -> ROM.8.1\n",
+  ),
+) as { ok: boolean; kind: string };
+assert(
+  propBadChain.ok === false && propBadChain.kind === "forbidden_actor",
+  `wasm_validate_proposal must block forged human chains (got ${JSON.stringify(propBadChain)})`,
 );
 
 console.log(

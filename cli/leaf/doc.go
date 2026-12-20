@@ -1212,3 +1212,25 @@ func RefInScope(ref, scope string) bool {
 	out, err := callWasm("wasm_ref_in_scope", string(payload))
 	return err == nil && strings.TrimSpace(out) == "1"
 }
+
+// ProposalValidation is the single-source Rust engine validation result for `leaf:propose` / MCP `leaf_propose`.
+type ProposalValidation struct {
+	OK          bool         `json:"ok"`
+	Kind        string       `json:"kind"`
+	Error       string       `json:"error,omitempty"`
+	Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// ValidateProposal enforces strict proposal provenance (artifacts, chains, rules, W004, tool:/via)
+// via the canonical Rust WASM engine (`wasm_validate_proposal`).
+func ValidateProposal(source string) ProposalValidation {
+	out, err := callWasm("wasm_validate_proposal", source)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ProposalValidation{OK: false, Kind: "validation_error", Error: fmt.Sprintf("wasm_validate_proposal failed: %v", err)}
+	}
+	var res ProposalValidation
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ProposalValidation{OK: false, Kind: "validation_error", Error: fmt.Sprintf("invalid proposal validation JSON: %v", err)}
+	}
+	return res
+}

@@ -16,8 +16,9 @@ use crate::mutations::{
 };
 use crate::parser::{
     canonical_mark_style, format_document, parse_document, parsed_document_from_json,
-    validate_where_expr, ActorKind, Artifact,
+    validate_proposal_fragment, validate_where_expr, ActorKind, Artifact,
 };
+use crate::phrase::{find_phrase_spans_utf16, find_phrase_spans_utf8};
 use crate::query::{evaluate_query, parse_top_level_query, parse_where_ast, SimpleRegex};
 use crate::refs::{
     classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
@@ -185,8 +186,9 @@ fn exhaustive_strict_blame_matrix() {
 
                     let requires_verify = matches!(actor_kind, ActorKind::Ai | ActorKind::Tool);
 
-                    // Law 1 & 2: Unverified AI/tool ALWAYS resolves to "proposed", never "verified".
-                    if requires_verify && !has_verifier {
+                    // Law 1 & 2: Unverified AI/tool ALWAYS resolves to "proposed", never "verified"
+                    // (even when paired with an illegal non-human verifier like `verified ai:...`).
+                    if requires_verify && !verifier_is_human {
                         assert_eq!(blame.status, "proposed", "unverified AI/tool leaked verified:\n{doc_src}");
                     }
                     // Law 3: Non-AI/tool actors ALWAYS resolve to "verified".
@@ -205,8 +207,9 @@ fn exhaustive_strict_blame_matrix() {
                     } else {
                         assert!(!has_e005, "spurious E005:\n{doc_src}");
                     }
-                    // Law 6 (E003): Unverified AI/tool claiming `status verified` ALWAYS emits E003.
-                    if requires_verify && claims_verified && !has_verifier {
+                    // Law 6 (E003): Unverified AI/tool claiming `status verified` ALWAYS emits E003
+                    // (including when paired with an illegal non-human verifier).
+                    if requires_verify && claims_verified && !verifier_is_human {
                         assert!(has_e003, "missing E003 for AI/tool claiming status verified:\n{doc_src}");
                     } else {
                         assert!(!has_e003, "spurious E003:\n{doc_src}");
@@ -597,7 +600,7 @@ fn gen_adversarial_utf8(rng: &mut Rng) -> String {
     const TOKENS: &[&str] = &[
         "@", "#", "\"", "\\", "[", "]", ":", ".", "-", "/", "{", "}", "(", ")", ",",
         "|", "&", "~", "=", ">", "<", " ", "\t", "\n", "\r\n", "\0", "\x07", "\x1f",
-        "é", "—", "–", "“", "”", "→", "↔", "חֶסֶד", "ἀγάπη", "📖", "🙏🏽",
+        "é", "İ", "\u{0307}", "\u{00A0}", "—", "–", "“", "”", "→", "↔", "חֶסֶד", "ἀγάπη", "ς", "📖", "🙏🏽",
         "by", "mark", "xref", "note:", "note", "read", "chain", "rule", "where",
         "ROM.8.1", "PS2", "S3Y", "1CO", "text", "matches", "and", "or", "not",
         "has", "question", "[[JHN.3.16]]", "human:a", "ai:b", "verified", "rel",
@@ -680,13 +683,31 @@ fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
         let res = complete_leaf(&req);
         assert!(parse_json(&res.to_json()).is_ok(), "invalid intellisense JSON on case {case_id}");
 
-        // 7. Line-mutation helpers totality on adversarial UTF-8
+        // 7. Line-mutation helpers & phrase matcher totality on adversarial UTF-8
         let _ = stamp_statement_line_date(&s, 1, "2026-12-19");
         let _ = update_human_header_actor(&s, "human:dylan");
         let _ = apply_diagnostic_fix(&s, "E007", 1, "human:dylan");
+        let q_probe = gen_adversarial_utf8(&mut rng);
+        let _ = find_phrase_spans_utf8(&s, &q_probe, true);
+        let _ = find_phrase_spans_utf16(&s, &q_probe, true);
+        let _ = validate_proposal_fragment(&s);
     }
 
-    // Pinned Layer-4 counterexamples discovered by Law-Fuzz:
+    // Pinned Layer-4 counterexamples discovered by RED TEAMER & Law-Fuzz:
+    // 0a. Multi-char lowercasing (İ U+0130 -> i + U+0307) overlapping UTF-8 byte spans must never panic.
+    let _ = find_phrase_spans_utf16("\u{0307}\u{0130}i", "\u{0307}i", true);
+    // 0b. Leading non-ASCII whitespace (NBSP) in Query IntelliSense must never panic on byte slice.
+    let nbsp_req = IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "\u{00A0}\u{00A0}\u{00A0}notes ".to_string(),
+        cursor_utf16: 9,
+        manual: true,
+        current_chapter: Some("ROM.8".to_string()),
+        ..IntelliSenseRequest::default()
+    };
+    let nbsp_res = complete_leaf(&nbsp_req);
+    assert!(parse_json(&nbsp_res.to_json()).is_ok());
+    assert!(!nbsp_res.items.is_empty(), "leading NBSP query should still suggest clauses");
     // 1. Multi-byte smart quote at byte boundary inside top-level query keyword matching.
     let _ = parse_top_level_query("marks ”where in NT");
     let _ = evaluate_query("marks ”where in NT", &sample_doc);
