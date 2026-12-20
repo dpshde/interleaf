@@ -3,6 +3,9 @@ import UIKit
 
 extension NSAttributedString.Key {
     static let interleafVerseRef = NSAttributedString.Key("interleaf.verseRef")
+    /// Custom paper-highlighter wash attribute rendered by `HighlightLayoutManager` tightly
+    /// around text baselines (never bleeding into paragraph `lineSpacing` or superscript height).
+    static let interleafHighlightColor = NSAttributedString.Key("interleaf.highlightColor")
 }
 
 /// Weak registry of currently mounted `VerseTextView` instances in a `ReaderStreamView`
@@ -103,6 +106,8 @@ final class VerseDragHitRegistry {
 /// with tight inline translucent highlighter washes, Strong's word alignment, superscript verse numbers,
 /// exact per-verse tap detection, and press-hold + drag multi-verse range selection — zero verse boxes.
 struct FlowingParagraphView: UIViewRepresentable {
+    static let spotlightDimFactor: CGFloat = 0.42
+
     fileprivate struct RenderKey: Equatable {
         let firstRef: String
         let count: Int
@@ -114,6 +119,20 @@ struct FlowingParagraphView: UIViewRepresentable {
         let paragraphArtifactDigest: Int
         let corpusRevision: Int
         let selectedSubset: [String]
+        let spotlightSubset: [String]
+
+        func matchesIgnoringSpotlight(_ other: RenderKey) -> Bool {
+            firstRef == other.firstRef
+                && count == other.count
+                && translation == other.translation
+                && v11n == other.v11n
+                && layout == other.layout
+                && fontFamily == other.fontFamily
+                && isDark == other.isDark
+                && paragraphArtifactDigest == other.paragraphArtifactDigest
+                && corpusRevision == other.corpusRevision
+                && selectedSubset == other.selectedSubset
+        }
     }
 
     let verses: [VerseEntry]
@@ -129,6 +148,7 @@ struct FlowingParagraphView: UIViewRepresentable {
     let chainsByVerse: [String: [ChainDef]]
     let readsByVerse: [String: [ReadArtifact]]
     let selectedVerses: Set<String>
+    var spotlightVerses: Set<String> = []
     let workspaceRevision: Int
     let corpus: BibleCorpus
     let hitRegistry: VerseDragHitRegistry
@@ -142,6 +162,9 @@ struct FlowingParagraphView: UIViewRepresentable {
         let selSub = selectedVerses.isEmpty
             ? []
             : verses.compactMap { selectedVerses.contains($0.ref) ? $0.ref : nil }
+        let spotSub = spotlightVerses.isEmpty
+            ? []
+            : verses.compactMap { spotlightVerses.contains($0.ref) ? $0.ref : nil }
         var hasher = Hasher()
         for verse in verses {
             let ref = verse.ref
@@ -188,7 +211,8 @@ struct FlowingParagraphView: UIViewRepresentable {
             isDark: palette.isDark,
             paragraphArtifactDigest: hasher.finalize(),
             corpusRevision: corpus.revision,
-            selectedSubset: selSub
+            selectedSubset: selSub,
+            spotlightSubset: spotSub
         )
     }
 
@@ -204,12 +228,14 @@ struct FlowingParagraphView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> VerseTextView {
-        // TextKit 1 (`usingTextLayoutManager: false`) avoids TextKit 2 layout/WritingTools startup overhead
-        // when jumping between chapters and rendering read-only attributed Scripture paragraphs.
-        let tv = VerseTextView(usingTextLayoutManager: false)
+        // Explicit TextKit 1 stack (`NSTextStorage` + `HighlightLayoutManager` + `NSTextContainer`):
+        // avoids TextKit 2 startup overhead and renders tight paper-highlighter ribbons around text
+        // baselines without bleeding into paragraph `lineSpacing` or superscript line inflation.
+        let tv = VerseTextView()
         tv.isEditable = false
         tv.isSelectable = false
         tv.isScrollEnabled = false
+        tv.clipsToBounds = false
         tv.autocorrectionType = .no
         tv.spellCheckingType = .no
         if #available(iOS 18.0, *) {
@@ -248,13 +274,36 @@ struct FlowingParagraphView: UIViewRepresentable {
         hitRegistry.register(tv)
 
         let key = currentRenderKey()
-        if context.coordinator.lastRenderKey == key {
+        let prevKey = context.coordinator.lastRenderKey
+        if prevKey == key {
             return
         }
         context.coordinator.lastRenderKey = key
+        tv.highlightLayoutManager.highlightBodyFont = InterleafFonts.uiReadingFont(
+            family: fontFamily,
+            size: layout == .vbv ? 18.5 : 19.0
+        )
+        let nextAttr = buildAttributedText()
+        let isOnlySpotlightChange = prevKey.map { $0.matchesIgnoringSpotlight(key) } ?? false
+        if isOnlySpotlightChange {
+            // Color-only cross-dissolve preserves exact glyph metrics & intrinsic size (zero layout shift).
+            if !UIAccessibility.isReduceMotionEnabled {
+                let duration: TimeInterval = key.spotlightSubset.isEmpty ? 0.45 : 0.14
+                UIView.transition(
+                    with: tv,
+                    duration: duration,
+                    options: [.transitionCrossDissolve, .allowUserInteraction]
+                ) {
+                    tv.attributedText = nextAttr
+                }
+            } else {
+                tv.attributedText = nextAttr
+            }
+            return
+        }
         context.coordinator.lastMeasuredWidth = 0
         context.coordinator.lastMeasuredHeight = 0
-        tv.attributedText = buildAttributedText()
+        tv.attributedText = nextAttr
         tv.invalidateIntrinsicContentSize()
     }
 
@@ -288,6 +337,15 @@ struct FlowingParagraphView: UIViewRepresentable {
         }
     }
 
+    private static func dimmed(_ color: UIColor, factor: CGFloat) -> UIColor {
+        var alpha: CGFloat = 1
+        if color.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+            || color.getWhite(nil, alpha: &alpha) {
+            return color.withAlphaComponent(alpha * factor)
+        }
+        return color.withAlphaComponent(factor)
+    }
+
     func buildAttributedText() -> NSAttributedString {
         let result = NSMutableAttributedString()
         let isVbv = layout == .vbv
@@ -316,7 +374,11 @@ struct FlowingParagraphView: UIViewRepresentable {
             let spans: [TextSpan]
             let isSelected: Bool
             let bgWash: VerseBgWash?
+            let isSpotlightTarget: Bool
+            let isDimmedBySpotlight: Bool
         }
+
+        let hasSpotlight = !spotlightVerses.isEmpty
 
         // Pre-resolve each verse's marks & continuous background wash so verse numbers,
         // thin spaces, and inter-verse spaces between matching highlights flow seamlessly.
@@ -414,13 +476,18 @@ struct FlowingParagraphView: UIViewRepresentable {
                 bgWash = nil
             }
 
+            let isSpotlightTarget = hasSpotlight && spotlightVerses.contains(verse.ref)
+            let isDimmedBySpotlight = hasSpotlight && !isSpotlightTarget
+
             return PreparedVerse(
                 verse: verse,
                 fullText: fullText,
                 wholeWrap: wholeWrap,
                 spans: spans,
                 isSelected: isSelected,
-                bgWash: bgWash
+                bgWash: bgWash,
+                isSpotlightTarget: isSpotlightTarget,
+                isDimmedBySpotlight: isDimmedBySpotlight
             )
         }
 
@@ -444,14 +511,22 @@ struct FlowingParagraphView: UIViewRepresentable {
                 vChains.contains { $0.blame.isUnverifiedAi } ||
                 vReads.contains { $0.blame.isUnverifiedAi }
             let numDisp = BibleCanon.displayVerseNumber(book: verse.book, chapter: verse.chapter, verse: verse.verse, v11n: v11n)
-            let inlineBgColor: UIColor? = isVbv ? nil : item.bgWash?.uiColor(in: palette)
+            let rawInlineBgColor: UIColor? = isVbv ? nil : item.bgWash?.uiColor(in: palette)
+            let inlineBgColor: UIColor? = rawInlineBgColor.map {
+                item.isDimmedBySpotlight ? Self.dimmed($0, factor: Self.spotlightDimFactor) : $0
+            }
 
             // Verse number superscript (or aligned mono lead in VBV) — clean color semantics, zero stray dots.
             // In flowing paragraph mode, whole-verse highlight / selection wash includes the verse number and thin space
             // so consecutive highlighted verses never punch white notches through the highlight ribbon.
-            let numColor: UIColor = hasHumanArtifact
+            let baseNumColor: UIColor = item.isSpotlightTarget
                 ? palette.uiAccent
-                : (hasPendingAi ? palette.uiAi : (inlineBgColor != nil ? palette.uiInkSoft : palette.uiInkFaint))
+                : (hasHumanArtifact
+                    ? palette.uiAccent
+                    : (hasPendingAi ? palette.uiAi : (rawInlineBgColor != nil ? palette.uiInkSoft : palette.uiInkFaint)))
+            let numColor: UIColor = item.isDimmedBySpotlight
+                ? Self.dimmed(baseNumColor, factor: Self.spotlightDimFactor)
+                : baseNumColor
             var numAttrs: [NSAttributedString.Key: Any] = [
                 .font: numFont,
                 .foregroundColor: numColor,
@@ -459,7 +534,7 @@ struct FlowingParagraphView: UIViewRepresentable {
                 .interleafVerseRef: verse.ref,
             ]
             if let inlineBgColor {
-                numAttrs[.backgroundColor] = inlineBgColor
+                numAttrs[.interleafHighlightColor] = inlineBgColor
             }
             if numDisp.shifted {
                 numAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
@@ -475,19 +550,26 @@ struct FlowingParagraphView: UIViewRepresentable {
                 .interleafVerseRef: verse.ref,
             ]
             if let inlineBgColor {
-                leadSepAttrs[.backgroundColor] = inlineBgColor
+                leadSepAttrs[.interleafHighlightColor] = inlineBgColor
             }
             result.append(NSAttributedString(
                 string: isVbv ? "\t" : "\u{2009}",
                 attributes: leadSepAttrs
             ))
 
+            let bodyInk: UIColor = item.isDimmedBySpotlight
+                ? Self.dimmed(palette.uiInk, factor: Self.spotlightDimFactor)
+                : palette.uiInk
+            let underlineInk: UIColor = item.isDimmedBySpotlight
+                ? Self.dimmed(palette.uiAccent, factor: Self.spotlightDimFactor)
+                : palette.uiAccent
+
             let nsText = item.fullText as NSString
             let verseAttr = NSMutableAttributedString(
                 string: item.fullText,
                 attributes: [
                     .font: bodyFont,
-                    .foregroundColor: palette.uiInk,
+                    .foregroundColor: bodyInk,
                     .paragraphStyle: paraStyle,
                     .interleafVerseRef: verse.ref,
                 ]
@@ -499,10 +581,15 @@ struct FlowingParagraphView: UIViewRepresentable {
                 if wrap.style == .underline {
                     verseAttr.addAttributes([
                         .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        .underlineColor: palette.uiAccent,
+                        .underlineColor: underlineInk,
                     ], range: fullRange)
                 } else {
-                    verseAttr.addAttribute(.backgroundColor, value: palette.uiHighlightColor(for: wrap.style), range: fullRange)
+                    let hlColor = palette.uiHighlightColor(for: wrap.style)
+                    verseAttr.addAttribute(
+                        .interleafHighlightColor,
+                        value: item.isDimmedBySpotlight ? Self.dimmed(hlColor, factor: Self.spotlightDimFactor) : hlColor,
+                        range: fullRange
+                    )
                 }
             }
 
@@ -512,16 +599,24 @@ struct FlowingParagraphView: UIViewRepresentable {
                 if sp.style == .underline {
                     verseAttr.addAttributes([
                         .underlineStyle: NSUnderlineStyle.single.rawValue,
-                        .underlineColor: palette.uiAccent,
+                        .underlineColor: underlineInk,
                     ], range: r)
                 } else {
-                    verseAttr.addAttribute(.backgroundColor, value: palette.uiHighlightColor(for: sp.style), range: r)
+                    let hlColor = palette.uiHighlightColor(for: sp.style)
+                    verseAttr.addAttribute(
+                        .interleafHighlightColor,
+                        value: item.isDimmedBySpotlight ? Self.dimmed(hlColor, factor: Self.spotlightDimFactor) : hlColor,
+                        range: r
+                    )
                 }
             }
 
             // Selection wash overrides background gently when verse is focused
             if item.isSelected {
-                verseAttr.addAttribute(.backgroundColor, value: palette.uiSelTint, range: NSRange(location: 0, length: nsText.length))
+                let selColor = item.isDimmedBySpotlight
+                    ? Self.dimmed(palette.uiSelTint, factor: Self.spotlightDimFactor)
+                    : palette.uiSelTint
+                verseAttr.addAttribute(.interleafHighlightColor, value: selColor, range: NSRange(location: 0, length: nsText.length))
             }
 
             result.append(verseAttr)
@@ -531,8 +626,14 @@ struct FlowingParagraphView: UIViewRepresentable {
                     .font: bodyFont,
                     .paragraphStyle: paraStyle,
                 ]
-                if !isVbv, let wash = item.bgWash, prepared[vIdx + 1].bgWash == wash {
-                    joinAttrs[.backgroundColor] = wash.uiColor(in: palette)
+                if !isVbv,
+                   let wash = item.bgWash,
+                   prepared[vIdx + 1].bgWash == wash,
+                   prepared[vIdx + 1].isDimmedBySpotlight == item.isDimmedBySpotlight {
+                    let washColor = wash.uiColor(in: palette)
+                    joinAttrs[.interleafHighlightColor] = item.isDimmedBySpotlight
+                        ? Self.dimmed(washColor, factor: Self.spotlightDimFactor)
+                        : washColor
                 }
                 result.append(NSAttributedString(
                     string: isVbv ? "\n" : " ",
@@ -544,7 +645,115 @@ struct FlowingParagraphView: UIViewRepresentable {
         return result
     }
 
-    final class VerseTextView: UITextView {}
+    final class HighlightLayoutManager: NSLayoutManager {
+        var highlightBodyFont: UIFont = InterleafFonts.uiReadingFont(family: .serif, size: 19.0)
+
+        /// Computes tight paper-highlighter vertical bounds around the text baseline,
+        /// excluding paragraph `lineSpacing` below descenders and superscript inflation above.
+        static func highlightVerticalBounds(baselineY: CGFloat, font: UIFont) -> (top: CGFloat, bottom: CGFloat) {
+            let above = min(font.ascender + 0.5, max(font.capHeight + 4.0, font.ascender - 2.0))
+            let below = max(abs(font.descender) + 0.5, 4.0)
+            return (baselineY - above, baselineY + below)
+        }
+
+        override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            guard let storage = textStorage, storage.length > 0, glyphsToShow.length > 0 else { return }
+            let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            guard charRange.location != NSNotFound, charRange.length > 0 else { return }
+
+            let nsString = storage.string as NSString
+            let ctx = UIGraphicsGetCurrentContext()
+            ctx?.saveGState()
+            defer { ctx?.restoreGState() }
+
+            storage.enumerateAttribute(.interleafHighlightColor, in: charRange, options: []) { value, attrRange, _ in
+                guard let color = value as? UIColor else { return }
+                let runGlyphRange = self.glyphRange(forCharacterRange: attrRange, actualCharacterRange: nil)
+                guard runGlyphRange.length > 0 else { return }
+                color.setFill()
+
+                self.enumerateLineFragments(forGlyphRange: runGlyphRange) { lineRect, _, textContainer, lineGlyphRange, _ in
+                    var segGlyphRange = NSIntersectionRange(lineGlyphRange, runGlyphRange)
+                    guard segGlyphRange.length > 0 else { return }
+
+                    // Trim trailing soft-wrap whitespace at the right edge of a line so phrases
+                    // wrapping across lines (e.g. "on | the first day") never leave a dangling yellow tail.
+                    let lineCharRange = self.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
+                    while segGlyphRange.length > 0 {
+                        let lastGlyph = NSMaxRange(segGlyphRange) - 1
+                        let lastChar = self.characterIndexForGlyph(at: lastGlyph)
+                        guard lastChar < nsString.length else { break }
+                        let ch = nsString.character(at: lastChar)
+                        if ch == 0x20 || ch == 0x0A || ch == 0x0D || ch == 0x09 {
+                            segGlyphRange.length -= 1
+                        } else {
+                            break
+                        }
+                    }
+                    guard segGlyphRange.length > 0 else { return }
+
+                    let segRect = self.boundingRect(forGlyphRange: segGlyphRange, in: textContainer)
+                    guard segRect.width > 0 else { return }
+
+                    // Resolve exact nominal baseline of this line from a non-superscript body glyph.
+                    var sampleGlyph = segGlyphRange.location
+                    if lineCharRange.location != NSNotFound && lineCharRange.length > 0 {
+                        for c in lineCharRange.location..<(lineCharRange.location + lineCharRange.length) {
+                            if storage.attribute(.baselineOffset, at: c, effectiveRange: nil) == nil {
+                                let g = self.glyphIndexForCharacter(at: c)
+                                if NSLocationInRange(g, lineGlyphRange) {
+                                    sampleGlyph = g
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    let baselineY = origin.y + lineRect.minY + self.location(forGlyphAt: sampleGlyph).y
+                    let (topY, bottomY) = Self.highlightVerticalBounds(baselineY: baselineY, font: self.highlightBodyFont)
+
+                    let segCharRange = self.characterRange(forGlyphRange: segGlyphRange, actualGlyphRange: nil)
+                    let hasLeftNeighbor = lineCharRange.location != NSNotFound
+                        && segCharRange.location > lineCharRange.location
+                        && storage.attribute(.interleafHighlightColor, at: segCharRange.location - 1, effectiveRange: nil) != nil
+                    let hasRightNeighbor = lineCharRange.location != NSNotFound
+                        && NSMaxRange(segCharRange) < NSMaxRange(lineCharRange)
+                        && storage.attribute(.interleafHighlightColor, at: NSMaxRange(segCharRange), effectiveRange: nil) != nil
+                    let padLeft: CGFloat = hasLeftNeighbor ? 0 : 1.5
+                    let padRight: CGFloat = hasRightNeighbor ? 0 : 1.5
+
+                    let drawRect = CGRect(
+                        x: origin.x + segRect.minX - padLeft,
+                        y: topY,
+                        width: segRect.width + padLeft + padRight,
+                        height: max(1, bottomY - topY)
+                    )
+                    UIBezierPath(roundedRect: drawRect, cornerRadius: 3.0).fill()
+                }
+            }
+        }
+    }
+
+    final class VerseTextView: UITextView {
+        let highlightLayoutManager: HighlightLayoutManager
+
+        init() {
+            let storage = NSTextStorage()
+            let lm = HighlightLayoutManager()
+            let tc = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+            tc.widthTracksTextView = true
+            tc.lineFragmentPadding = 0
+            lm.addTextContainer(tc)
+            storage.addLayoutManager(lm)
+            self.highlightLayoutManager = lm
+            super.init(frame: .zero, textContainer: tc)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) not supported")
+        }
+    }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {

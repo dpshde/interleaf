@@ -88,6 +88,7 @@ import { loadSavedEngraveOptions } from "./engrave/model";
 import "./engrave/engraver.css";
 
 import {
+  arrivalSpotlightCancelStream,
   checkScrollPosition,
   dockEdgeDragStream,
   pullPrevChapterStream,
@@ -266,6 +267,8 @@ export const App = AppDef.make({
           ? saved.dockEdge
           : "bottom",
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
+      arrivalSpotlightVerses: [],
+      arrivalSpotlightNonce: 0,
       openPanel: "none",
       viewMode: "reader",
       chapterPickerBook: null,
@@ -652,6 +655,9 @@ export const App = AppDef.make({
           model.openPanel !== "none",
         ),
       ),
+      ...(model.arrivalSpotlightVerses.length > 0
+        ? [Subscription.make("arrival-spotlight-cancel", arrivalSpotlightCancelStream)]
+        : []),
       HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
@@ -1321,7 +1327,9 @@ export const App = AppDef.make({
           )
         : null,
 
-      h.main.class("book-main").children(
+      h.main
+        .class("book-main", model.arrivalSpotlightVerses.length > 0 && "has-arrival-spotlight")
+        .children(
         model.layers.length === 0 &&
           !model.welcomeDismissed &&
           !model.accountUserId &&
@@ -1780,6 +1788,9 @@ export const App = AppDef.make({
                     );
                 };
 
+                const spotlightSet = new Set(model.arrivalSpotlightVerses);
+                const hasArrivalSpotlight = spotlightSet.size > 0;
+
                 const resolveVerseBgWash = (vr: string): string | null => {
                   const v = VERSE_BY_REF.get(vr);
                   if (!v) return null;
@@ -1833,6 +1844,7 @@ export const App = AppDef.make({
                       "v-inline",
                       outerHighlightStyle && `book-hl hl-${outerHighlightStyle}`,
                       isSelected && "is-selected",
+                      spotlightSet.has(vr) && "is-arrival-spotlight",
                       joinPrev && "hl-join-prev",
                       joinNext && "hl-join-next",
                     )
@@ -1930,9 +1942,18 @@ export const App = AppDef.make({
                     h.p.class("bible-para").children(
                       ...block.verses.flatMap((vr, vIdx) => {
                         const wash = paraWashes[vIdx];
-                        const joinPrev = Boolean(wash && vIdx > 0 && paraWashes[vIdx - 1] === wash);
+                        const isSpot = spotlightSet.has(vr);
+                        const joinPrev = Boolean(
+                          wash &&
+                            vIdx > 0 &&
+                            paraWashes[vIdx - 1] === wash &&
+                            (!hasArrivalSpotlight || isSpot === spotlightSet.has(block.verses[vIdx - 1])),
+                        );
                         const joinNext = Boolean(
-                          wash && vIdx < block.verses.length - 1 && paraWashes[vIdx + 1] === wash,
+                          wash &&
+                            vIdx < block.verses.length - 1 &&
+                            paraWashes[vIdx + 1] === wash &&
+                            (!hasArrivalSpotlight || isSpot === spotlightSet.has(block.verses[vIdx + 1])),
                         );
                         const node = renderVerseNode(vr, joinPrev, joinNext);
                         if (!node) return [];

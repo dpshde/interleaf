@@ -2264,7 +2264,35 @@ body.is-dock-dragging * {
   cursor: pointer;
   border-radius: 2px;
   scroll-margin-top: 84px;
-  transition: background 0.08s ease;
+  transition: background 0.08s ease, opacity 0.45s var(--ease);
+}
+
+.chapter-head-row,
+.section-heading,
+.chapter-notes,
+.chapter-note-starter,
+.wide-margin {
+  transition: opacity 0.45s var(--ease);
+}
+
+/* Transient Spotlight arrival emphasis on ref jump: keep landed verse(s) at 100% ink & intact highlights,
+   gently dim surrounding context with zero layout shift (prefers-reduced-motion disables transitions globally). */
+.book-main.has-arrival-spotlight .v-inline:not(.is-arrival-spotlight),
+.book-main.has-arrival-spotlight .chapter-head-row,
+.book-main.has-arrival-spotlight .section-heading,
+.book-main.has-arrival-spotlight .chapter-notes,
+.book-main.has-arrival-spotlight .chapter-note-starter,
+.book-main.has-arrival-spotlight .wide-margin {
+  opacity: 0.42;
+  transition: opacity 0.14s var(--ease), background 0.08s ease;
+}
+
+.book-main.has-arrival-spotlight .v-inline.is-arrival-spotlight {
+  opacity: 1;
+}
+
+.book-main.has-arrival-spotlight .v-inline.is-arrival-spotlight > .v-sup {
+  color: var(--accent);
 }
 
 .chapter-loading {

@@ -192,11 +192,16 @@ final class ReaderStore {
     var currentChapter: String
     var scrollToRef: String?
     var streamEpoch: Int = 0
+    /// Transient canonical verse refs emphasized after jumping to a reference
+    /// (surrounding verses gently dim while the landed passage stays at 100% ink/highlights).
+    var arrivalSpotlightVerses: Set<String> = []
+    @ObservationIgnored private var arrivalSpotlightTask: Task<Void, Never>?
 
     // UI state
     var openPanel: ActivePanel = .none {
         didSet {
             if openPanel != .none && oldValue != openPanel {
+                clearArrivalSpotlight()
                 ensureReaderWorkspaceFresh()
             }
         }
@@ -204,6 +209,7 @@ final class ReaderStore {
     var viewMode: ViewMode = .reader {
         didSet {
             if viewMode == .raw && oldValue != .raw {
+                clearArrivalSpotlight()
                 syncRawOrderIfClean()
             } else if viewMode == .reader && oldValue != .reader {
                 ensureReaderWorkspaceFresh()
@@ -592,6 +598,42 @@ final class ReaderStore {
         navForwardStack.removeAll()
     }
 
+    func activateArrivalSpotlight(for rawRef: String?, holdMilliseconds: UInt64 = 1200) {
+        arrivalSpotlightTask?.cancel()
+        arrivalSpotlightTask = nil
+        guard let rawRef,
+              let parsed = BibleCanon.parseRef(rawRef),
+              parsed.verseStart != nil else {
+            if !arrivalSpotlightVerses.isEmpty {
+                arrivalSpotlightVerses = []
+            }
+            return
+        }
+        let verses = Set(BibleCanon.expandRefToVerses(parsed.canonical))
+        guard !verses.isEmpty else {
+            if !arrivalSpotlightVerses.isEmpty {
+                arrivalSpotlightVerses = []
+            }
+            return
+        }
+        arrivalSpotlightVerses = verses
+        arrivalSpotlightTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(holdMilliseconds))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.clearArrivalSpotlight()
+            }
+        }
+    }
+
+    func clearArrivalSpotlight() {
+        arrivalSpotlightTask?.cancel()
+        arrivalSpotlightTask = nil
+        if !arrivalSpotlightVerses.isEmpty {
+            arrivalSpotlightVerses = []
+        }
+    }
+
     private func applyNavEntry(_ entry: NavHistoryEntry) {
         let chapChanged = entry.chapter != currentChapter || visibleChapters.first != entry.chapter
         currentChapter = entry.chapter
@@ -604,7 +646,13 @@ final class ReaderStore {
         chapterPickerBook = nil
         selection = nil
         xrefCompare = nil
-        scrollToRef = entry.ref
+        if let ref = entry.ref, let parsed = BibleCanon.parseRef(ref), let vs = parsed.verseStart {
+            scrollToRef = "\(parsed.book).\(parsed.chapter ?? 1).\(vs)"
+            activateArrivalSpotlight(for: parsed.canonical)
+        } else {
+            scrollToRef = entry.ref
+            clearArrivalSpotlight()
+        }
         if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(entry.chapter) {
             corpus.loadFullCorpusIfNeeded()
         }
@@ -660,6 +708,7 @@ final class ReaderStore {
         visibleChapters = Self.initialStream(around: chapter)
         streamEpoch += 1
         scrollToRef = nil
+        clearArrivalSpotlight()
         openPanel = .none
         chapterPickerBook = nil
         selection = nil
@@ -705,9 +754,11 @@ final class ReaderStore {
             let vEnd = parsed.verseEnd.map { "\(parsed.book).\(parsed.endChapter ?? parsed.chapter ?? 1).\($0)" } ?? vStart
             scrollToRef = vStart
             openVerseSelection(anchor: vStart, focus: vEnd)
+            activateArrivalSpotlight(for: parsed.canonical)
         } else {
             scrollToRef = nil
             selection = nil
+            clearArrivalSpotlight()
         }
         if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
             corpus.loadFullCorpusIfNeeded()
@@ -735,7 +786,13 @@ final class ReaderStore {
             selection = nil
             xrefCompare = nil
         }
-        scrollToRef = parsed.canonical
+        if let vs = parsed.verseStart {
+            scrollToRef = "\(parsed.book).\(parsed.chapter ?? 1).\(vs)"
+            activateArrivalSpotlight(for: parsed.canonical)
+        } else {
+            scrollToRef = chap
+            clearArrivalSpotlight()
+        }
         if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
             corpus.loadFullCorpusIfNeeded()
         }

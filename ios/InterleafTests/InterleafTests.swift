@@ -1504,20 +1504,22 @@ by human:reader
         XCTAssertNotEqual(range14.location, NSNotFound)
 
         // Verse 10 and the space before verse 11 must remain unhighlighted
-        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range10.location, effectiveRange: nil))
-        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range11To13.location - 1, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.interleafHighlightColor, at: range10.location, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.interleafHighlightColor, at: range11To13.location - 1, effectiveRange: nil))
 
-        // Every single character from `11` through `Strength.` must have the continuous gold wash (zero white notches)
+        // Every single character from `11` through `Strength.` must have the continuous gold wash (zero white notches),
+        // and standard `.backgroundColor` must stay nil so TextKit never paints bloated lineSpacing blocks.
         for pos in range11To13.location..<(range11To13.location + range11To13.length) {
             XCTAssertNotNil(
-                paraAttr.attribute(.backgroundColor, at: pos, effectiveRange: nil),
+                paraAttr.attribute(.interleafHighlightColor, at: pos, effectiveRange: nil),
                 "Missing highlight wash at offset \(pos) ('\(paraNS.substring(with: NSRange(location: pos, length: 1)))')"
             )
+            XCTAssertNil(paraAttr.attribute(.backgroundColor, at: pos, effectiveRange: nil))
         }
 
         // Space after verse 13 and verse 14 must remain unhighlighted
-        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range14.location - 1, effectiveRange: nil))
-        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range14.location, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.interleafHighlightColor, at: range14.location - 1, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.interleafHighlightColor, at: range14.location, effectiveRange: nil))
 
         // VBV mode keeps left-gutter verse numbers unhighlighted while highlighting verse text
         let vbvAttr = makeView(layout: .vbv).buildAttributedText()
@@ -1525,8 +1527,15 @@ by human:reader
         let vbvNum11 = vbvNS.range(of: "11\t")
         let vbvText11 = vbvNS.range(of: "Not in need.")
         XCTAssertNotEqual(vbvNum11.location, NSNotFound)
-        XCTAssertNil(vbvAttr.attribute(.backgroundColor, at: vbvNum11.location, effectiveRange: nil))
-        XCTAssertNotNil(vbvAttr.attribute(.backgroundColor, at: vbvText11.location, effectiveRange: nil))
+        XCTAssertNil(vbvAttr.attribute(.interleafHighlightColor, at: vbvNum11.location, effectiveRange: nil))
+        XCTAssertNotNil(vbvAttr.attribute(.interleafHighlightColor, at: vbvText11.location, effectiveRange: nil))
+
+        // HighlightLayoutManager vertical bounds hug the baseline tightly without bleeding into 8.5pt lineSpacing
+        let bodyFont = InterleafFonts.uiReadingFont(family: .serif, size: 19.0)
+        let bounds = FlowingParagraphView.HighlightLayoutManager.highlightVerticalBounds(baselineY: 20.0, font: bodyFont)
+        let ribbonHeight = bounds.bottom - bounds.top
+        XCTAssertLessThan(ribbonHeight, bodyFont.lineHeight + 3.0, "Paper highlight ribbon must not include 8.5pt lineSpacing")
+        XCTAssertLessThan(bounds.bottom - 20.0, abs(bodyFont.descender) + 2.0, "Highlight must hug descenders tightly")
     }
 
     @MainActor
@@ -1597,6 +1606,136 @@ by human:reader
             dockHidden = next
         }
         XCTAssertFalse(dockHidden, "Upward scroll must reveal pill even when prior anchorY was below current offset")
+    }
+
+    @MainActor
+    func testArrivalSpotlightPreservesHighlightsDimsSiblingsAndCancelsCleanly() {
+        // 1. Store navigation: range jump scrolls to start verse and spotlights full range; chapter jump clears spotlight
+        let store = ReaderStore()
+        store.openRefFromRaw("ROM.8.1-2")
+        XCTAssertEqual(store.scrollToRef, "ROM.8.1", "Range jump should target start verse for paragraph scroll")
+        XCTAssertEqual(store.arrivalSpotlightVerses, Set(["ROM.8.1", "ROM.8.2"]))
+
+        store.openRefFromRaw("ROM.8")
+        XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty, "Chapter-only jump must not dim chapter text")
+
+        store.openRefFromRaw("ROM.8.2")
+        XCTAssertEqual(store.arrivalSpotlightVerses, Set(["ROM.8.2"]))
+        store.clearArrivalSpotlight()
+        XCTAssertTrue(store.arrivalSpotlightVerses.isEmpty)
+
+        // 2. FlowingParagraphView: landed verse keeps 100% ink, untouched highlight wash, vermilion verse number,
+        // and identical font metrics (zero bold / zero reflow), while sibling verses dim cleanly.
+        let goldMark = MarkArtifact(
+            id: "spot-gold",
+            line: 1,
+            endLine: 1,
+            ref: "PHP.4.11-12",
+            style: .gold,
+            quote: nil,
+            tr: nil,
+            tags: [],
+            computedTags: nil,
+            blame: Blame(by: "human:dylan", actorKind: .human, actorId: "dylan", status: .verified, verifiedBy: nil, verifiedDate: nil, date: nil),
+            sourceFile: nil,
+            ruleName: nil,
+            matchedStrongs: nil
+        )
+        let v11 = VerseEntry(ref: "PHP.4.11", book: "PHP", chapter: 4, verse: 11, bsb: "Not in need.", kjv: "Not in need.", entities: [], strongs: [])
+        let v12 = VerseEntry(ref: "PHP.4.12", book: "PHP", chapter: 4, verse: 12, bsb: "I know how.", kjv: "I know how.", entities: [], strongs: [])
+        let marksByVerse: [String: [MarkArtifact]] = [
+            "PHP.4.11": [goldMark],
+            "PHP.4.12": [goldMark],
+        ]
+
+        func alphaOf(_ color: UIColor?) -> CGFloat {
+            var a: CGFloat = -1
+            if let c = color, c.getRed(nil, green: nil, blue: nil, alpha: &a) || c.getWhite(nil, alpha: &a) {
+                return a
+            }
+            return -1
+        }
+
+        let normalView = FlowingParagraphView(
+            verses: [v11, v12],
+            translation: .bsb,
+            v11n: .eng,
+            layout: .paragraph,
+            fontFamily: .serif,
+            palette: .paper,
+            marksByVerse: marksByVerse,
+            notesByVerse: [:],
+            xrefsByVerse: [:],
+            incomingXrefsByVerse: [:],
+            chainsByVerse: [:],
+            readsByVerse: [:],
+            selectedVerses: [],
+            spotlightVerses: [],
+            workspaceRevision: 1,
+            corpus: BibleCorpus.shared,
+            hitRegistry: VerseDragHitRegistry(),
+            onTapVerse: { _ in },
+            onDragSelectBegan: { _ in },
+            onDragSelectMoved: { _ in },
+            onDragSelectEnded: {},
+            onDragSelectCancelled: {}
+        )
+        let spotlightView = FlowingParagraphView(
+            verses: [v11, v12],
+            translation: .bsb,
+            v11n: .eng,
+            layout: .paragraph,
+            fontFamily: .serif,
+            palette: .paper,
+            marksByVerse: marksByVerse,
+            notesByVerse: [:],
+            xrefsByVerse: [:],
+            incomingXrefsByVerse: [:],
+            chainsByVerse: [:],
+            readsByVerse: [:],
+            selectedVerses: [],
+            spotlightVerses: Set(["PHP.4.12"]),
+            workspaceRevision: 1,
+            corpus: BibleCorpus.shared,
+            hitRegistry: VerseDragHitRegistry(),
+            onTapVerse: { _ in },
+            onDragSelectBegan: { _ in },
+            onDragSelectMoved: { _ in },
+            onDragSelectEnded: {},
+            onDragSelectCancelled: {}
+        )
+
+        let normalAttr = normalView.buildAttributedText()
+        let spotAttr = spotlightView.buildAttributedText()
+        let spotNS = spotAttr.string as NSString
+        let v11TextLoc = spotNS.range(of: "Not in need.").location
+        let v12NumLoc = spotNS.range(of: "12\u{2009}").location
+        let v12TextLoc = spotNS.range(of: "I know how.").location
+        XCTAssertNotEqual(v11TextLoc, NSNotFound)
+        XCTAssertNotEqual(v12NumLoc, NSNotFound)
+        XCTAssertNotEqual(v12TextLoc, NSNotFound)
+
+        // Exact font parity (zero bolding / zero layout shift)
+        XCTAssertEqual(
+            normalAttr.attribute(.font, at: v12TextLoc, effectiveRange: nil) as? UIFont,
+            spotAttr.attribute(.font, at: v12TextLoc, effectiveRange: nil) as? UIFont
+        )
+        // Target verse keeps 100% full ink & untouched gold highlight alpha
+        let normalInkAlpha = alphaOf(normalAttr.attribute(.foregroundColor, at: v12TextLoc, effectiveRange: nil) as? UIColor)
+        let targetInkAlpha = alphaOf(spotAttr.attribute(.foregroundColor, at: v12TextLoc, effectiveRange: nil) as? UIColor)
+        let siblingInkAlpha = alphaOf(spotAttr.attribute(.foregroundColor, at: v11TextLoc, effectiveRange: nil) as? UIColor)
+        XCTAssertEqual(targetInkAlpha, normalInkAlpha, accuracy: 0.01)
+        XCTAssertEqual(siblingInkAlpha, normalInkAlpha * FlowingParagraphView.spotlightDimFactor, accuracy: 0.02)
+
+        let normalGoldAlpha = alphaOf(normalAttr.attribute(.interleafHighlightColor, at: v12TextLoc, effectiveRange: nil) as? UIColor)
+        let targetGoldAlpha = alphaOf(spotAttr.attribute(.interleafHighlightColor, at: v12TextLoc, effectiveRange: nil) as? UIColor)
+        let siblingGoldAlpha = alphaOf(spotAttr.attribute(.interleafHighlightColor, at: v11TextLoc, effectiveRange: nil) as? UIColor)
+        XCTAssertEqual(targetGoldAlpha, normalGoldAlpha, accuracy: 0.01, "Landed verse highlight must stay 100% untouched")
+        XCTAssertEqual(siblingGoldAlpha, normalGoldAlpha * FlowingParagraphView.spotlightDimFactor, accuracy: 0.02)
+
+        // Landed verse number adopts vermilion accent cue
+        let targetNumColor = spotAttr.attribute(.foregroundColor, at: v12NumLoc, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(targetNumColor, ThemePalette.paper.uiAccent)
     }
 
     func testCanonicalNoteSyntaxTyposAndProseHighlighting() {

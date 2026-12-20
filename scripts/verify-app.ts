@@ -241,10 +241,39 @@ let navM = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
 navM = step(navM, { _tag: "JumpToRef", ref: "ISA.53.5" }).model;
 assert(navM.currentChapter === "ISA.53" && navM.navBackStack.length === 1, "JumpToRef pushes origin");
 assert(navM.navBackStack[0].ref === "ROM.8.1", "Origin preserves specific verse ref ROM.8.1");
+assert(
+  navM.arrivalSpotlightVerses.length === 1 && navM.arrivalSpotlightVerses[0] === "ISA.53.5",
+  "JumpToRef activates arrival spotlight on landed verse",
+);
+const staleNonce = navM.arrivalSpotlightNonce - 1;
+navM = step(navM, { _tag: "ClearArrivalSpotlight", nonce: staleNonce }).model;
+assert(navM.arrivalSpotlightVerses.length === 1, "Stale spotlight nonce must not clear active spotlight");
+navM = step(navM, { _tag: "ClearArrivalSpotlight", nonce: navM.arrivalSpotlightNonce }).model;
+assert(navM.arrivalSpotlightVerses.length === 0, "Matching spotlight nonce clears spotlight cleanly");
+
+// Range ref jump spotlights every verse in range; chapter-only jump does not dim
+let rangeSpot = step(booted.model, { _tag: "JumpToRef", ref: "ROM.8.1-2" }).model;
+assert(
+  rangeSpot.arrivalSpotlightVerses.join(",") === "ROM.8.1,ROM.8.2",
+  `Range jump should spotlight all verses in range, got ${rangeSpot.arrivalSpotlightVerses.join(",")}`,
+);
+rangeSpot = step(rangeSpot, { _tag: "ClearSelection" }).model;
+assert(rangeSpot.arrivalSpotlightVerses.length === 0, "User selection clear immediately cancels spotlight");
+const chapOnlyJump = step(booted.model, { _tag: "JumpToRef", ref: "ROM.8" }).model;
+assert(chapOnlyJump.arrivalSpotlightVerses.length === 0, "Chapter-only jump must not activate spotlight");
+
 navM = step(navM, { _tag: "NavBack" }).model;
 assert(navM.currentChapter === "ROM.8" && navM.navBackStack.length === 0 && navM.navForwardStack.length === 1, "NavBack restores origin and records forward entry");
+assert(
+  navM.arrivalSpotlightVerses.length === 1 && navM.arrivalSpotlightVerses[0] === "ROM.8.1",
+  "NavBack to specific verse activates arrival spotlight on origin verse",
+);
 navM = step(navM, { _tag: "NavForward" }).model;
 assert(navM.currentChapter === "ISA.53" && navM.navBackStack.length === 1, "NavForward replays jump");
+assert(
+  navM.arrivalSpotlightVerses.length === 1 && navM.arrivalSpotlightVerses[0] === "ISA.53.5",
+  "NavForward to specific verse activates arrival spotlight",
+);
 
 // OmniSetQuery via OmniConfirm keeps omnibox open and selects query text
 m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;

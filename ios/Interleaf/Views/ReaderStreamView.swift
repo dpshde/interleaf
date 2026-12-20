@@ -270,6 +270,7 @@ struct ReaderStreamView: View {
         let maxOffsetY: Int
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
 
@@ -371,6 +372,7 @@ struct ReaderStreamView: View {
             .onScrollPhaseChange { _, newPhase in
                 if newPhase == .interacting {
                     snapMetrics.dockTracker.beginDrag(at: snapMetrics.lastOffsetY)
+                    store.clearArrivalSpotlight()
                 }
                 snapMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
                 snapMetrics.isDecelerating = (newPhase == .decelerating)
@@ -446,6 +448,7 @@ struct ReaderStreamView: View {
     }
 
     private func beginDragSelection(at ref: String) {
+        store.clearArrivalSpotlight()
         dragAnchorRef = ref
         dragFocusRef = ref
         dragSelectedVerses = [ref]
@@ -542,6 +545,9 @@ struct ReaderStreamView: View {
         let visibleChapNotes = chapNotes.filter { !$0.blame.isUnverifiedAi }
         let chapReads = store.readsByChapter[chapKey] ?? []
         let chapReadToday = chapReads.contains { $0.date == todayIso }
+        let spotlightActive = !store.arrivalSpotlightVerses.isEmpty
+        let spotlightDim = Double(FlowingParagraphView.spotlightDimFactor)
+        let spotlightAnim: Animation? = reduceMotion ? nil : .easeOut(duration: spotlightActive ? 0.14 : 0.45)
 
         if isNewBookBreak {
             Color.clear.frame(height: 24)
@@ -635,6 +641,8 @@ struct ReaderStreamView: View {
         }
         .id(chapKey)
         .padding(.bottom, 14)
+        .opacity(spotlightActive ? spotlightDim : 1.0)
+        .animation(spotlightAnim, value: spotlightActive)
         .onGeometryChange(for: Int.self) { geo in
             Int(geo.frame(in: .named("readerStreamContent")).minY.rounded())
         } action: { contentMinY in
@@ -661,6 +669,8 @@ struct ReaderStreamView: View {
                 }
             }
             .padding(.bottom, 18)
+            .opacity(spotlightActive ? spotlightDim : 1.0)
+            .animation(spotlightAnim, value: spotlightActive)
         } else if store.isPrimaryEffectivelyEnabled && !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
             ChapterNoteStarterCardView(
                 chapterKey: chapKey,
@@ -703,6 +713,8 @@ struct ReaderStreamView: View {
                 }
             )
             .padding(.bottom, 18)
+            .opacity(spotlightActive ? spotlightDim : 1.0)
+            .animation(spotlightAnim, value: spotlightActive)
         }
 
         if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
@@ -749,10 +761,17 @@ struct ReaderStreamView: View {
                     .foregroundStyle(p.inkSoft)
                     .padding(.top, 16)
                     .padding(.bottom, 10)
+                    .opacity(spotlightActive ? spotlightDim : 1.0)
+                    .animation(spotlightAnim, value: spotlightActive)
 
             case .para(let blockId, let poetry, let verseRefs):
                 let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
                 if !loadedVerses.isEmpty {
+                    let paraSpotlight: Set<String> = spotlightActive
+                        ? Set(verseRefs.filter { store.arrivalSpotlightVerses.contains($0) })
+                        : []
+                    let isParaDimmed = spotlightActive && paraSpotlight.isEmpty
+
                     VStack(alignment: .leading, spacing: 8) {
                         FlowingParagraphView(
                             verses: loadedVerses,
@@ -768,10 +787,12 @@ struct ReaderStreamView: View {
                             chainsByVerse: store.chainsByVerse,
                             readsByVerse: store.readsByVerse,
                             selectedVerses: selectedSet,
+                            spotlightVerses: paraSpotlight,
                             workspaceRevision: store.workspaceRevision,
                             corpus: store.corpus,
                             hitRegistry: verseHitRegistry,
                             onTapVerse: { tappedRef in
+                                store.clearArrivalSpotlight()
                                 store.openVerseSelection(anchor: tappedRef)
                             },
                             onDragSelectBegan: { anchorRef in
@@ -788,6 +809,8 @@ struct ReaderStreamView: View {
                             }
                         )
                         .padding(.leading, poetry ? 14 : 0)
+                        .opacity(isParaDimmed ? spotlightDim : 1.0)
+                        .animation(spotlightAnim, value: isParaDimmed)
 
                         if store.marginNotes == .preview {
                             let previewNotes = collectParagraphMarginNotes(verseRefs: verseRefs)
@@ -800,9 +823,11 @@ struct ReaderStreamView: View {
                                             note: item.note,
                                             palette: p,
                                             onTapCard: {
+                                                store.clearArrivalSpotlight()
                                                 store.openVerseSelection(anchor: item.verseRef)
                                             },
                                             onTapTag: { tag in
+                                                store.clearArrivalSpotlight()
                                                 store.omniInput = "artifacts where tag = \(tag)"
                                                 store.openPanel = .omnibox
                                             }
@@ -811,6 +836,8 @@ struct ReaderStreamView: View {
                                 }
                                 .padding(.top, 4)
                                 .padding(.bottom, 4)
+                                .opacity(spotlightActive ? spotlightDim : 1.0)
+                                .animation(spotlightAnim, value: spotlightActive)
                             }
                         }
                     }

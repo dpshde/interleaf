@@ -4,6 +4,7 @@ import {
   AnimatePrevChapter,
   BuildShareLink,
   CopyToClipboard,
+  FlashArrivalSpotlight,
   LoadFullBsb,
   LoadKjv,
   LoadLibraryCatalog,
@@ -54,6 +55,7 @@ import {
   pushOmniHistory,
   ReaderTopRef,
   resetRawEscape,
+  resolveArrivalSpotlightVerses,
   resolveLoadedChapterForRef,
   sanitizeAuthorSlug,
   scheduleWarmSearchIndexes,
@@ -102,7 +104,7 @@ export function enterReaderFromRaw($: AppUpdate) {
   });
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -114,6 +116,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const step = $.evolve({
       openPanel: next,
       pillHidden: false,
+      arrivalSpotlightVerses: next !== "none" ? [] : $.model.arrivalSpotlightVerses,
       chapterPickerBook: null,
       ...(next === "script" ? { scriptTab: "source" as const } : {}),
       ...(next === "spaces" || next === "spaces-sheet"
@@ -211,6 +214,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         viewMode: "raw",
         scriptScope: effectiveScope,
         pillHidden: false,
+        arrivalSpotlightVerses: [],
         source: nextSource,
         chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
         editorCursor: jumpBottom ? activeText.length : 0,
@@ -312,6 +316,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       currentChapter: chapter,
       pillHidden: false,
       pendingScrollRef: null,
+      arrivalSpotlightVerses: [],
       rawWindowStart: 0,
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
@@ -331,6 +336,11 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     resetPillScrollState(true);
     return $.evolve(res.patch).run(...res.cmds);
   },
+  ClearArrivalSpotlight: ($, { nonce }) => {
+    if ($.model.arrivalSpotlightVerses.length === 0) return $.model;
+    if (nonce !== undefined && $.model.arrivalSpotlightNonce !== nonce) return $.model;
+    return $.evolve({ arrivalSpotlightVerses: [] });
+  },
   NavBack: ($) => {
     if ($.model.navBackStack.length === 0) return $.model;
     resetPillScrollState(true);
@@ -341,6 +351,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const stream = initialStreamFor(target.chapter);
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
+    const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
+    const nextSpotlightNonce =
+      spotlightVerses.length > 0 ? $.model.arrivalSpotlightNonce + 1 : $.model.arrivalSpotlightNonce;
     const nextModel = { ...$.model, currentChapter: target.chapter };
     const cmds: AppCmd[] = [
       canScrollVerseNow
@@ -349,11 +362,20 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
+    if (spotlightVerses.length > 0 && canScrollVerseNow) {
+      cmds.push(
+        FlashArrivalSpotlight.make({ nonce: nextSpotlightNonce }).pipe(
+          Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
+        ),
+      );
+    }
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
+      arrivalSpotlightVerses: [...spotlightVerses],
+      arrivalSpotlightNonce: nextSpotlightNonce,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
       navForwardStack: nextFwd,
@@ -377,6 +399,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const stream = initialStreamFor(target.chapter);
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
+    const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
+    const nextSpotlightNonce =
+      spotlightVerses.length > 0 ? $.model.arrivalSpotlightNonce + 1 : $.model.arrivalSpotlightNonce;
     const nextModel = { ...$.model, currentChapter: target.chapter };
     const cmds: AppCmd[] = [
       canScrollVerseNow
@@ -385,11 +410,20 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
+    if (spotlightVerses.length > 0 && canScrollVerseNow) {
+      cmds.push(
+        FlashArrivalSpotlight.make({ nonce: nextSpotlightNonce }).pipe(
+          Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
+        ),
+      );
+    }
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
+      arrivalSpotlightVerses: [...spotlightVerses],
+      arrivalSpotlightNonce: nextSpotlightNonce,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
       navForwardStack: nextFwd,
@@ -722,9 +756,17 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     scheduleWarmSearchIndexes($.model.translation);
     const pending = $.model.pendingScrollRef;
     if (pending && VERSE_BY_REF.has(pending)) {
-      return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
+      const cmds: AppCmd[] = [
         HtmlCommand.scrollIntoView(VerseRef.at(pending), () => Msg.Noop(), { block: "center" }),
-      );
+      ];
+      if ($.model.arrivalSpotlightVerses.length > 0) {
+        cmds.push(
+          FlashArrivalSpotlight.make({ nonce: $.model.arrivalSpotlightNonce }).pipe(
+            Command.map((nonce) => Msg.ClearArrivalSpotlight({ nonce })),
+          ),
+        );
+      }
+      return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(...cmds);
     }
     return $.evolve({ dataRev: $.model.dataRev + 1 });
   },
