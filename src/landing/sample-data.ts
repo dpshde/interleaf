@@ -36,7 +36,7 @@ export interface ImportSample {
   readonly id: string;
   readonly label: string;
   readonly filename: string;
-  readonly format: "youversion" | "logos" | "obsidian" | "leaf";
+  readonly format: "markdown" | "youversion" | "logos" | "obsidian" | "leaf";
   readonly content: string;
 }
 
@@ -251,6 +251,22 @@ export const SYNTAX_ANATOMY: readonly SyntaxAnatomyItem[] = [
 ];
 
 export const IMPORT_SAMPLES: readonly ImportSample[] = [
+  {
+    id: "capture",
+    label: "Capture",
+    filename: "study-notes.txt",
+    format: "markdown",
+    content: `Romans 8:1
+Forensic acquittal: no condemnation in Christ Jesus.
+cf. John 3:18
+
+1 Samuel 14:6
+Nothing can hinder the Lord from saving by many or by few.
+cf. 1 Samuel 17:47
+
+Psalm 23:1-3
+The LORD is my shepherd — memorized with the kids.`,
+  },
   {
     id: "youversion",
     label: "YouVersion",

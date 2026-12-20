@@ -263,6 +263,31 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let importFeedback = "";
   let importFeedbackKind: "info" | "error" = "info";
   let importFeedbackShowWorkbench = false;
+  let importFeedbackActionHref: string | null = null;
+  let importFeedbackActionLabel: string | null = null;
+
+  interface BrowserSpeechRecognitionEvent {
+    readonly results: {
+      readonly length: number;
+      [index: number]: {
+        readonly isFinal: boolean;
+        readonly 0?: { readonly transcript?: string };
+      };
+    };
+  }
+  interface BrowserSpeechRecognition {
+    continuous: boolean;
+    interimResults: boolean;
+    lang: string;
+    onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
+    onerror: ((ev: { readonly error?: string }) => void) | null;
+    onend: (() => void) | null;
+    start(): void;
+    stop(): void;
+  }
+  let captureRec: BrowserSpeechRecognition | null = null;
+  let captureRecording = false;
+  let captureBaseText = "";
   let youversionConfig: YouVersionServerConfig = {
     enabled: false,
     appKey: null,
@@ -336,6 +361,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const queryRecipesEl = container.querySelector<HTMLElement>("[data-query-recipes]")!;
   const importTabsEl = container.querySelector<HTMLElement>("[data-import-tabs]")!;
   const importFilenameEl = container.querySelector<HTMLElement>("[data-import-filename]")!;
+  const captureMicBtnEl = container.querySelector<HTMLButtonElement>("[data-capture-mic-btn]")!;
+  const captureMicLabelEl = container.querySelector<HTMLElement>("[data-capture-mic-label]")!;
+  const importHintEl = container.querySelector<HTMLElement>("[data-import-hint]");
   const yvConnectBtnEl = container.querySelector<HTMLButtonElement>("[data-yv-connect-btn]")!;
   const yvConnectLabelEl = container.querySelector<HTMLElement>("[data-yv-connect-label]")!;
   const importFileInputEl = container.querySelector<HTMLInputElement>("[data-import-file-input]")!;
@@ -1505,6 +1533,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const isSampleActive = (sample: ImportSample): boolean =>
       sample.id === activeImportSample.id &&
       (importFilename === sample.filename ||
+        (sample.id === "capture" && importFilename === "voice-note.txt") ||
         (sample.id === "youversion" && importFilename === "youversion-account.json"));
 
     if (importTabEls.length === 0) {
@@ -1517,6 +1546,18 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         const pressed = sample && isSampleActive(sample) ? "true" : "false";
         if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
       }
+    }
+
+    const isCaptureTab = activeImportSample.id === "capture";
+    captureMicBtnEl.hidden = !isCaptureTab;
+    captureMicBtnEl.dataset.recording = captureRecording ? "true" : "false";
+    const nextMicLabel = captureRecording ? "Stop" : "Mic";
+    if (captureMicLabelEl.textContent !== nextMicLabel) captureMicLabelEl.textContent = nextMicLabel;
+    if (importHintEl) {
+      const wantHtml = isCaptureTab
+        ? `Local in WASM · voice, text, or <a class="il-port-capture-link" href="https://capture.interleaf.bible">Supernote &amp; scans</a>`
+        : `Local in WASM · paste or drop any export`;
+      if (importHintEl.innerHTML !== wantHtml) importHintEl.innerHTML = wantHtml;
     }
 
     const showYouVersionBtn =
@@ -1677,9 +1718,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const wbAction = importFeedbackShowWorkbench
         ? `<button type="button" class="il-link-btn" data-action="view-imported-top">View in workbench ↑</button>`
         : "";
+      const extAction =
+        importFeedbackActionHref && importFeedbackActionLabel
+          ? `<a class="il-mini-action il-yv-open-reader" href="${escapeHtml(importFeedbackActionHref)}">${escapeHtml(importFeedbackActionLabel)}</a>`
+          : "";
       portNoticeEl.innerHTML = `
         <span>${escapeHtml(importFeedback)}</span>
         <span class="il-account-actions">
+          ${extAction}
           ${wbAction}
           <button type="button" class="il-link-btn" data-action="dismiss-import-notice">Dismiss</button>
         </span>
@@ -2004,6 +2050,82 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             // Ignore invalid input
           }
         });
+      } else if (action === "capture-mic") {
+        stopAutoCycle();
+        if (captureRecording && captureRec) {
+          captureRec.stop();
+          return;
+        }
+        const win = window as unknown as {
+          SpeechRecognition?: new () => BrowserSpeechRecognition;
+          webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+        };
+        const SpeechRecCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+        if (!SpeechRecCtor) {
+          importFeedbackKind = "info";
+          importFeedbackShowWorkbench = false;
+          importFeedbackActionHref = "https://capture.interleaf.bible";
+          importFeedbackActionLabel = "Open Capture";
+          importFeedback = "Live browser voice dictation isn't supported here — open Capture for voice, Supernote, and scans.";
+          withWasm(() => renderPortability());
+          return;
+        }
+        try {
+          const rec = new SpeechRecCtor();
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.lang = navigator.language || "en-US";
+          const isDefaultSample = importInputText.trim() === activeImportSample.content.trim();
+          captureBaseText = isDefaultSample ? "" : importInputText.trimEnd();
+          if (isDefaultSample) {
+            importFilename = "voice-note.txt";
+            importInputText = "";
+          }
+          rec.onresult = (ev) => {
+            const parts: string[] = [];
+            for (let i = 0; i < ev.results.length; i++) {
+              const t = ev.results[i]?.[0]?.transcript?.trim();
+              if (t) parts.push(t);
+            }
+            const spoken = parts.join("\n");
+            importInputText = captureBaseText && spoken ? `${captureBaseText}\n${spoken}` : spoken || captureBaseText;
+            withWasm(() => renderPortability());
+          };
+          rec.onerror = (ev) => {
+            captureRecording = false;
+            captureRec = null;
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
+            importFeedbackActionHref = null;
+            importFeedbackActionLabel = null;
+            importFeedback =
+              ev.error === "not-allowed"
+                ? "Microphone permission was denied."
+                : `Voice dictation stopped (${ev.error ?? "unavailable"}).`;
+            withWasm(() => renderPortability());
+          };
+          rec.onend = () => {
+            captureRecording = false;
+            captureRec = null;
+            withWasm(() => renderPortability());
+          };
+          captureRec = rec;
+          captureRecording = true;
+          importFeedback = "";
+          importFeedbackActionHref = null;
+          importFeedbackActionLabel = null;
+          rec.start();
+          withWasm(() => renderPortability());
+        } catch {
+          captureRecording = false;
+          captureRec = null;
+          importFeedbackKind = "error";
+          importFeedbackShowWorkbench = false;
+          importFeedbackActionHref = "https://capture.interleaf.bible";
+          importFeedbackActionLabel = "Open Capture";
+          importFeedback = "Could not start browser voice dictation — try Interleaf Capture instead.";
+          withWasm(() => renderPortability());
+        }
       } else if (action === "connect-youversion") {
         stopAutoCycle();
         if (youversionBusy) return;
@@ -2037,11 +2159,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "upload-import-file") {
         importFileInputEl.click();
       } else if (action === "reset-import-sample") {
+        if (captureRecording && captureRec) captureRec.stop();
         importFilename = activeImportSample.filename;
         importInputText = activeImportSample.content;
         importFeedback = "";
         importFeedbackKind = "info";
         importFeedbackShowWorkbench = false;
+        importFeedbackActionHref = null;
+        importFeedbackActionLabel = null;
         withWasm(() => renderPortability());
       } else if (action === "import-to-account") {
         if (!accountGrant) return;
@@ -2124,6 +2249,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         qbTargetEl.focus();
       } else if (action === "dismiss-import-notice") {
         importFeedback = "";
+        importFeedbackActionHref = null;
+        importFeedbackActionLabel = null;
         withWasm(() => renderPortability());
       } else if (action === "dismiss-yv-review") {
         youversionReview = null;
@@ -2194,10 +2321,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (importTab?.dataset.importSample) {
       const sample = IMPORT_SAMPLES.find((s) => s.id === importTab.dataset.importSample);
       if (sample) {
+        if (captureRecording && captureRec) captureRec.stop();
         activeImportSample = sample;
         importFilename = sample.filename;
         importInputText = sample.content;
         importFeedback = "";
+        importFeedbackActionHref = null;
+        importFeedbackActionLabel = null;
         withWasm(() => renderPortability());
       }
       return;
@@ -2366,14 +2496,27 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   importInputEl.addEventListener("input", () => {
     importInputText = importInputEl.value;
     importFeedback = "";
+    importFeedbackActionHref = null;
+    importFeedbackActionLabel = null;
     withWasm(() => renderPortability());
   });
 
   const loadUploadedFile = (file: File): void => {
+    if (/\.(note|mark|rmdoc|png|jpe?g|webp)$/i.test(file.name)) {
+      importFeedbackKind = "info";
+      importFeedbackShowWorkbench = false;
+      importFeedbackActionHref = "https://capture.interleaf.bible";
+      importFeedbackActionLabel = "Open Capture";
+      importFeedback = `${file.name} needs handwritten ink or scan decoding — open Capture to convert it verbatim into .leaf.`;
+      withWasm(() => renderPortability());
+      return;
+    }
     void file.text().then((text) => {
       importFilename = file.name;
       importInputText = text;
       importFeedback = "";
+      importFeedbackActionHref = null;
+      importFeedbackActionLabel = null;
       withWasm(() => renderPortability());
     });
   };
@@ -2865,6 +3008,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
   return {
     pause() {
+      if (captureRecording && captureRec) {
+        captureRec.stop();
+      }
       if (autoCycleTimer !== null) {
         window.clearInterval(autoCycleTimer);
         autoCycleTimer = null;

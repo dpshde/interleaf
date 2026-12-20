@@ -2708,147 +2708,7 @@ body {
   font-weight: 500;
 }
 
-/* SECTION 5: UNIVERSAL CAPTURE HIGHLIGHT + LIVE ZERO-LOCK-IN PORTABILITY CONVERTER */
-#portability.il-section {
-  padding-block: clamp(44px, 5vw, 68px);
-}
-
-#portability .il-section-head {
-  margin-bottom: 24px;
-}
-
-.il-capture-highlight {
-  margin-bottom: 28px;
-  border: 1px solid var(--w-rule-vermilion);
-  border-radius: var(--w-rad-sm);
-  background: #fffefa;
-  overflow: hidden;
-}
-
-.il-capture-host {
-  font-family: var(--w-font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: none;
-  color: var(--w-fade);
-}
-
-.il-capture-body {
-  padding: 20px 22px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 18px 32px;
-  align-items: center;
-}
-
-.il-capture-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.il-capture-title {
-  margin: 0;
-  font-family: var(--w-font-display);
-  font-size: clamp(1.3rem, 1.8vw, 1.55rem);
-  font-weight: 700;
-  line-height: 1.18;
-  letter-spacing: -0.015em;
-  color: var(--w-sumi);
-}
-
-.il-capture-desc {
-  margin: 0;
-  max-width: 68ch;
-  font-size: 15px;
-  line-height: 1.54;
-  color: var(--w-fade);
-}
-
-.il-capture-desc code {
-  font-family: var(--w-font-mono);
-  font-size: 0.88em;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--w-ai-soft);
-  color: var(--w-ai);
-}
-
-.il-capture-kinds {
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-}
-
-.il-capture-kinds li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: var(--w-rad-xs);
-  background: var(--w-paper);
-  font-family: var(--w-font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--w-sumi);
-  white-space: nowrap;
-}
-
-.il-capture-ico {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  color: var(--w-vermilion-ink);
-}
-
-.il-capture-action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.il-capture-note {
-  font-family: var(--w-font-mono);
-  font-size: 11.5px;
-  color: var(--w-fade);
-  white-space: nowrap;
-}
-
-.il-port-group-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 16px;
-  flex-wrap: wrap;
-  margin: 0 0 12px;
-}
-
-.il-port-group-title {
-  margin: 0;
-  font-family: var(--w-font-display);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-  color: var(--w-sumi);
-}
-
-.il-port-group-meta {
-  font-family: var(--w-font-mono);
-  font-size: 12px;
-  color: var(--w-fade);
-}
-
+/* SECTION 5: LIVE ZERO-LOCK-IN PORTABILITY CONVERTER */
 .il-port-bar {
   display: flex;
   align-items: center;
@@ -2864,7 +2724,28 @@ body {
 }
 
 .il-port-tabs--sources {
-  grid-template-columns: repeat(4, 114px);
+  grid-template-columns: repeat(5, 108px);
+}
+
+.il-mini-action[data-recording="true"] {
+  border-color: var(--w-vermilion);
+  background: var(--w-vermilion);
+  color: var(--w-on-vermilion);
+}
+
+.il-mini-action[data-recording="true"]:hover {
+  border-color: var(--w-vermilion-deep);
+  background: var(--w-vermilion-deep);
+  color: var(--w-on-vermilion);
+}
+
+.il-port-capture-link {
+  color: var(--w-vermilion-ink);
+  font-weight: 600;
+}
+
+.il-port-capture-link:hover {
+  color: var(--w-vermilion-deep);
 }
 
 .il-port-tabs--outputs {
@@ -3158,15 +3039,6 @@ body {
 }
 
 @media (max-width: 820px) {
-  .il-capture-body {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
-
-  .il-capture-action {
-    align-items: flex-start;
-  }
-
   .il-lib-row {
     flex-direction: column;
     align-items: stretch;
@@ -3795,6 +3667,10 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .il-port-tabs--sources .il-preset-btn:first-child {
+    grid-column: 1 / -1;
+  }
+
   .il-port-tabs--outputs {
     width: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3890,26 +3766,6 @@ body {
 
   .il-section {
     padding: 44px 20px;
-  }
-
-  #portability.il-section {
-    padding: 44px 20px;
-  }
-
-  .il-capture-body {
-    padding: 16px;
-  }
-
-  .il-capture-action {
-    width: 100%;
-  }
-
-  .il-capture-cta {
-    width: 100%;
-  }
-
-  .il-capture-note {
-    white-space: normal;
   }
 
   .il-section-head {
