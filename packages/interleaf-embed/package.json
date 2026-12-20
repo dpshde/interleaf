@@ -1,0 +1,59 @@
+{
+  "name": "interleaf-embed",
+  "version": "0.1.0",
+  "description": "Drop-in <interleaf-passage> Web Component rendering plain-text .leaf Scripture study snippets via interleaf (Rust/WASM) and @faith-tools/bible-sdk.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./index.js",
+    "./core.js"
+  ],
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./core": {
+      "types": "./core.d.ts",
+      "default": "./core.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "core.js",
+    "core.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "peerDependencies": {
+    "@faith-tools/bible-sdk": "^0.14.1",
+    "interleaf": "^0.1.0"
+  },
+  "keywords": [
+    "interleaf",
+    "leaf",
+    "bible",
+    "bible-sdk",
+    "scripture",
+    "web-components",
+    "embed",
+    "plain-text",
+    "study"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dpshde/interleaf.git",
+    "directory": "packages/interleaf-embed"
+  },
+  "homepage": "https://interleaf.bible/docs/automate/embed",
+  "bugs": {
+    "url": "https://github.com/dpshde/interleaf/issues"
+  }
+}

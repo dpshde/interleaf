@@ -145,6 +145,7 @@ for (const slug of [
   "workflows/self-hosting",
   "automate/cli",
   "automate/agents",
+  "automate/embed",
   "reference/cli",
   "reference/diagnostics",
   "reference/conformance",

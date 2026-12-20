@@ -3,7 +3,14 @@ import { humanRefLabel, parseRef } from "../core/bible";
 import { tokenizeScriptLine, type HighlightToken } from "../core/highlight";
 import type { Artifact, ChainDef } from "../core/parser";
 import type { QueryResultItem } from "../core/query";
-import { DECADE_FOLDS, IMPORT_SAMPLES, QUERY_PRESETS, SYNTAX_ANATOMY, type DecadeFold, type VerseSnippet } from "./sample-data";
+import {
+  DECADE_FOLDS,
+  IMPORT_SAMPLES,
+  QUERY_PRESETS,
+  SYNTAX_ANATOMY,
+  type DecadeFold,
+  type VerseSnippet,
+} from "./sample-data";
 
 export function escapeHtml(text: string): string {
   return text
@@ -402,6 +409,15 @@ export function buildImportTabsHtml(activeSampleId: string, activeFilename: stri
   ).join("");
 }
 
+export function formatEmbedHtmlSnippet(source: string): string {
+  const indented = source
+    .trimEnd()
+    .split("\n")
+    .map((ln) => (ln ? `    ${ln}` : ""))
+    .join("\n");
+  return `<interleaf-passage version="BSB" editable>\n  <pre>\n${indented}\n  </pre>\n</interleaf-passage>`;
+}
+
 export interface LandingSsrSlots {
   readonly decadeRailHtml?: string;
   readonly scriptCodeHtml?: string;
@@ -429,6 +445,8 @@ export interface LandingSsrSlots {
   readonly exportFilename?: string;
   readonly portOutputHtml?: string;
   readonly portStatsHtml?: string;
+  readonly embedSnippetText?: string;
+  readonly embedInitialLeaf?: string;
   readonly provSpecimenHtml?: string;
 }
 
@@ -473,6 +491,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             <a class="il-nav-link" href="#one-file">One File</a>
             <a class="il-nav-link" href="#syntax">Syntax</a>
             <a class="il-nav-link" href="#queries">Queries</a>
+            <a class="il-nav-link" href="#embed">Embed</a>
             <a class="il-nav-link" href="/docs">Docs</a>
           </nav>
           <a class="il-btn-reader" href="/">Open Reader</a>
@@ -636,6 +655,19 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
+      <section class="il-provenance-band il-snap-section il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
+        <div class="il-prov-grid">
+          <div>
+            <h2 class="il-prov-title">Your children always know which notes were yours.</h2>
+            <p class="il-prov-copy">
+              Every line declares its author. AI drafts stay <code>proposed</code> until you stamp <code>verified</code>—preserving attribution.
+            </p>
+          </div>
+
+          <div class="il-prov-specimen" data-prov-specimen>${slots.provSpecimenHtml ?? ""}</div>
+        </div>
+      </section>
+
       <section class="il-section il-snap-section il-surface-washi" id="syntax">
         <div class="il-wrap">
           <div class="il-section-head">
@@ -762,24 +794,26 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             </div>
           </div>
           <div class="il-inline-notice il-port-notice" data-port-notice hidden></div>
+        </div>
+      </section>
 
-          <div class="il-lib-shelf" data-library-shelf>
-            <div class="il-lib-head">
-              <div>
-                <h3 class="il-lib-title">Open .leaf library</h3>
-                <p class="il-lib-sub">
-                  Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—open as its own space, download, or send notes to your study file with full attribution.
-                </p>
-              </div>
-              <div class="il-port-tabs il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs></div>
+      <section class="il-section il-snap-section il-surface-paper" id="library" data-library-shelf>
+        <div class="il-wrap">
+          <div class="il-lib-head">
+            <div>
+              <h2 class="il-h2">Open .leaf library</h2>
+              <p class="il-sub">
+                Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—open as its own space, download, or merge into your study file with full attribution.
+              </p>
             </div>
-            <div class="il-lib-frame">
-              <div class="il-lib-list" data-library-list>
-                <div class="il-lib-empty">Loading open .leaf library…</div>
-              </div>
-              <div class="il-lib-foot" data-library-foot>
-                <span>Brotli-11 text compression · verified 0-error canonical .leaf</span>
-              </div>
+            <div class="il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs></div>
+          </div>
+          <div class="il-lib-frame">
+            <div class="il-lib-list" data-library-list>
+              <div class="il-lib-empty">Loading open .leaf library…</div>
+            </div>
+            <div class="il-lib-foot" data-library-foot>
+              <span>Brotli-11 text compression · verified 0-error canonical .leaf</span>
             </div>
           </div>
         </div>
@@ -787,16 +821,31 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
     </main>
 
     <div class="il-close-snap">
-      <section class="il-provenance-band il-surface-vermilion" aria-label="Strict human and AI provenance">
-        <div class="il-prov-grid">
-          <div>
-            <h2 class="il-prov-title">Your children always know which notes were yours.</h2>
-            <p class="il-prov-copy">
-              Every line declares its author. AI drafts stay <code>proposed</code> until you stamp <code>verified</code>—preserving attribution.
+      <section class="il-section il-embed-section il-surface-washi" id="embed" data-embed-section>
+        <div class="il-wrap">
+          <div class="il-section-head">
+            <h2 class="il-h2">Embed a .leaf passage anywhere.</h2>
+            <p class="il-sub">
+              Drop plain .leaf syntax into any web page with <code>interleaf-embed</code> and <code>@faith-tools/bible-sdk</code>.
             </p>
           </div>
 
-          <div class="il-prov-specimen" data-prov-specimen>${slots.provSpecimenHtml ?? ""}</div>
+          <div class="il-embed-split">
+            <div class="il-embed-source">
+              <button type="button" class="il-script-btn il-embed-copy" data-action="copy-embed-snippet">Copy</button>
+              <pre class="il-embed-code" data-embed-snippet>${escapeHtml(slots.embedSnippetText ?? "")}</pre>
+              <div class="il-embed-foot">
+                <code>npm i interleaf-embed interleaf @faith-tools/bible-sdk</code>
+                <a class="il-embed-doc-link" href="/docs/automate/embed">Docs</a>
+              </div>
+            </div>
+
+            <div class="il-embed-live">
+              <interleaf-passage version="BSB" theme="light" editable data-embed-widget>
+                <pre>${escapeHtml(slots.embedInitialLeaf ?? "")}</pre>
+              </interleaf-passage>
+            </div>
+          </div>
         </div>
       </section>
 

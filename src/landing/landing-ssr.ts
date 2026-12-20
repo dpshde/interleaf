@@ -15,6 +15,7 @@ import {
   buildTimelineStepsHtml,
   buildVerseStageHtml,
   escapeHtml,
+  formatEmbedHtmlSnippet,
   renderChevronSvg,
   renderHighlightedLine,
   renderHighlightedQueryHtml,
@@ -24,6 +25,7 @@ import {
 } from "./landing-markup";
 import {
   DECADE_FOLDS,
+  EMBED_SAMPLE_LEAF,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
   QUERY_PRESETS,
@@ -287,6 +289,9 @@ export async function renderLandingSsrHtml(): Promise<string> {
         <button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in to import</button>
       `;
 
+  // 8b. Embed widget section (#embed)
+  const embedSnippetText = formatEmbedHtmlSnippet(EMBED_SAMPLE_LEAF);
+
   // 9. Provenance specimen (.il-close-snap)
   const provLine = `xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]`;
   const provLineHtml = provLine
@@ -342,6 +347,8 @@ export async function renderLandingSsrHtml(): Promise<string> {
     exportFilename: "converted-study.leaf",
     portOutputHtml,
     portStatsHtml,
+    embedSnippetText,
+    embedInitialLeaf: EMBED_SAMPLE_LEAF,
     provSpecimenHtml,
   });
 

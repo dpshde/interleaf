@@ -27,7 +27,7 @@ outputs = ["src/core/interleaf_wasm.wasm", "packages/interleaf/interleaf_wasm.wa
 run = "bun run build:wasm"
 
 [tasks."sync:packages"]
-description = "Sync WASM binary, MIT LICENSE, and version parity across Cargo crates, packages/interleaf, and cli/leaf"
+description = "Sync WASM binary, MIT LICENSE, and version parity across Cargo crates, packages/interleaf, packages/interleaf-embed, and cli/leaf"
 depends = ["wasm"]
 run = "node scripts/sync-packages.mjs"
 
@@ -157,6 +157,11 @@ description = "Verify standalone zero-dependency npm package (packages/interleaf
 depends = ["sync:packages"]
 run = "bun run scripts/verify-npm-pkg.ts"
 
+[tasks."check:embed"]
+description = "Verify thin consumer embed package (packages/interleaf-embed) peerDependencies, single-source WASM ref splitting, TS declarations, and pack list"
+depends = ["sync:packages"]
+run = "bun run scripts/verify-embed-pkg.ts"
+
 [tasks."check:crates"]
 description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
 depends = ["sync:packages", "check:rust"]
@@ -173,14 +178,20 @@ depends = ["check:deploy", "check:all"]
 dir = "packages/interleaf"
 run = "npm publish --access public"
 
+[tasks."publish:embed"]
+description = "Publish thin consumer interleaf-embed Web Component package to npm (enforces clean trunk + full verification)"
+depends = ["check:deploy", "check:all"]
+dir = "packages/interleaf-embed"
+run = "npm publish --access public"
+
 [tasks."publish:packages"]
-description = "Publish both Rust crates (crates.io) and JS/WASM package (npm) in lockstep after full clean-trunk verification"
-depends = ["publish:crates", "publish:npm"]
-run = 'echo "Published interleaf-core, interleaf-import (crates.io), and interleaf (npm)."'
+description = "Publish Rust crates (crates.io) and JS packages (interleaf + interleaf-embed on npm) in lockstep after full clean-trunk verification"
+depends = ["publish:crates", "publish:npm", "publish:embed"]
+run = 'echo "Published interleaf-core, interleaf-import (crates.io), interleaf, and interleaf-embed (npm)."'
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, search parity, npm package, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"

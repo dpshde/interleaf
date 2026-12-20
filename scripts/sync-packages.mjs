@@ -8,9 +8,11 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const CARGO_WORKSPACE_PATH = path.join(ROOT, "crates/Cargo.toml");
 const CARGO_IMPORT_PATH = path.join(ROOT, "crates/interleaf-import/Cargo.toml");
 const NPM_PKG_PATH = path.join(ROOT, "packages/interleaf/package.json");
+const EMBED_PKG_PATH = path.join(ROOT, "packages/interleaf-embed/package.json");
 const ROOT_PKG_PATH = path.join(ROOT, "package.json");
 const ROOT_LICENSE_PATH = path.join(ROOT, "LICENSE");
 const NPM_LICENSE_PATH = path.join(ROOT, "packages/interleaf/LICENSE");
+const EMBED_LICENSE_PATH = path.join(ROOT, "packages/interleaf-embed/LICENSE");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
 const IOS_PROJ_GEN_SCRIPT = path.join(ROOT, "scripts/generate-ios-xcodeproj.py");
 
@@ -82,11 +84,14 @@ function replaceImportCoreDepVersion(toml, version) {
 
 function syncLicense() {
   const src = fs.readFileSync(ROOT_LICENSE_PATH);
-  if (!fs.existsSync(NPM_LICENSE_PATH) || !fs.readFileSync(NPM_LICENSE_PATH).equals(src)) {
-    fs.writeFileSync(NPM_LICENSE_PATH, src);
-    return true;
+  let updated = false;
+  for (const dest of [NPM_LICENSE_PATH, EMBED_LICENSE_PATH]) {
+    if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(src)) {
+      fs.writeFileSync(dest, src);
+      updated = true;
+    }
   }
-  return false;
+  return updated;
 }
 
 const { nextVersion: rawNextVersion } = parseArgs(process.argv.slice(2));
@@ -105,9 +110,12 @@ if (rawNextVersion !== null) {
   const impToml = fs.readFileSync(CARGO_IMPORT_PATH, "utf8");
   fs.writeFileSync(CARGO_IMPORT_PATH, replaceImportCoreDepVersion(impToml, nextVersion));
 
-  for (const jsonPath of [NPM_PKG_PATH, ROOT_PKG_PATH]) {
+  for (const jsonPath of [NPM_PKG_PATH, EMBED_PKG_PATH, ROOT_PKG_PATH]) {
     const pkg = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
     pkg.version = nextVersion;
+    if (jsonPath === EMBED_PKG_PATH && pkg.peerDependencies?.interleaf) {
+      pkg.peerDependencies.interleaf = `^${nextVersion}`;
+    }
     fs.writeFileSync(jsonPath, JSON.stringify(pkg, null, 2) + "\n");
   }
 
@@ -124,19 +132,25 @@ if (rawNextVersion !== null) {
   });
 
   console.log(
-    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, package.json, and ios/Interleaf.xcodeproj.`,
+    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, packages/interleaf-embed/package.json, package.json, and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
 
 // Default sync mode: refresh LICENSE mirror and assert version lockstep across all manifests
 const licenseUpdated = syncLicense();
+const embedPkg = JSON.parse(fs.readFileSync(EMBED_PKG_PATH, "utf8"));
+const embedPeerInterleaf = typeof embedPkg.peerDependencies?.interleaf === "string"
+  ? embedPkg.peerDependencies.interleaf.replace(/^\^/, "")
+  : null;
 const versions = {
   "crates/Cargo.toml": readWorkspaceVersion(fs.readFileSync(CARGO_WORKSPACE_PATH, "utf8")),
   "crates/interleaf-import/Cargo.toml (interleaf-core dep)": readImportCoreDepVersion(
     fs.readFileSync(CARGO_IMPORT_PATH, "utf8"),
   ),
   "packages/interleaf/package.json": JSON.parse(fs.readFileSync(NPM_PKG_PATH, "utf8")).version,
+  "packages/interleaf-embed/package.json": embedPkg.version,
+  "packages/interleaf-embed/package.json (peer interleaf)": embedPeerInterleaf,
   "package.json": JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")).version,
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
@@ -155,5 +169,5 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, packages/interleaf, root workspace, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, packages/interleaf, packages/interleaf-embed, root workspace, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}).`,
 );

@@ -14,7 +14,7 @@ PKG_CHANGED=0
 AGENTIC_CHANGED=0
 
 printf '%s\n' "$STAGED" | grep -Eq '^crates/(Cargo\.toml|Cargo\.lock|interleaf-core/|interleaf-import/|interleaf-wasm/)' && RUST_CHANGED=1 || true
-printf '%s\n' "$STAGED" | grep -Eq '^(packages/interleaf/|crates/Cargo\.toml|crates/interleaf-[^/]+/Cargo\.toml|package\.json|LICENSE$|scripts/interleaf-core\.mjs|scripts/sync-packages\.mjs)' && PKG_CHANGED=1 || true
+printf '%s\n' "$STAGED" | grep -Eq '^(packages/interleaf/|packages/interleaf-embed/|crates/Cargo\.toml|crates/interleaf-[^/]+/Cargo\.toml|package\.json|LICENSE$|scripts/interleaf-core\.mjs|scripts/sync-packages\.mjs|scripts/verify-embed-pkg\.ts|src/core/parser\.ts$|src/styles\.css$|docs/automate/embed\.md$)' && PKG_CHANGED=1 || true
 printf '%s\n' "$STAGED" | grep -Eq '^(SPEC\.md$|docs/|skills/interleaf/SKILL\.md$|vectors/v0\.1\.json$|editors/interleaf\.tmLanguage\.json$|scripts/sync-agentic\.mjs$|scripts/openapi-spec\.mjs$|packages/interleaf/index\.(js|d\.ts)$)' && AGENTIC_CHANGED=1 || true
 
 if [ "$RUST_CHANGED" -eq 0 ] && [ "$PKG_CHANGED" -eq 0 ] && [ "$AGENTIC_CHANGED" -eq 0 ]; then
@@ -31,7 +31,7 @@ if [ "$RUST_CHANGED" -eq 1 ] || [ "$PKG_CHANGED" -eq 1 ]; then
   mise run sync:packages
 
   DRIFTED=""
-  for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE crates/Cargo.lock; do
+  for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE packages/interleaf-embed/LICENSE crates/Cargo.lock; do
     if [ -e "$f" ] && ! git diff --quiet -- "$f"; then
       DRIFTED="$DRIFTED $f"
     fi
@@ -52,8 +52,8 @@ if [ "$RUST_CHANGED" -eq 1 ] || [ "$PKG_CHANGED" -eq 1 ]; then
     mise run check:v11n
   fi
 
-  echo "[pre-commit] Verifying standalone npm package & types (mise run check:pkg)..."
-  mise run check:pkg
+  echo "[pre-commit] Verifying standalone npm packages & types (mise run check:pkg ::: check:embed)..."
+  mise run check:pkg ::: check:embed
 fi
 
 if [ "$AGENTIC_CHANGED" -eq 1 ]; then

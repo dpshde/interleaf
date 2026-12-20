@@ -333,3 +333,14 @@ by human:dylan
   read 2026-01-14 [plan "Church 2026"]`,
   },
 ];
+
+export const EMBED_SAMPLE_LEAF = `by human:dylan
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification
+  mark gold "law of the Spirit of life" #spirit
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Forensic acquittal into union with Christ.
+    - Answers [[ROM.5.16]].`;

@@ -15,7 +15,7 @@ fi
 mise run sync:packages
 
 DRIFTED=""
-for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE crates/Cargo.lock; do
+for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE packages/interleaf-embed/LICENSE crates/Cargo.lock; do
   if [ -e "$f" ] && ! git diff --quiet -- "$f"; then
     DRIFTED="$DRIFTED $f"
   fi

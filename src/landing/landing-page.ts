@@ -22,7 +22,7 @@ import {
 } from "../core/parser";
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
 import { mergeLeafForSync } from "../core/sync-merge";
-import { initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
+import { engMaxVerse, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
 import {
   bookDisplayName,
@@ -62,6 +62,7 @@ import {
   buildTimelineStepsHtml,
   buildVerseStageHtml,
   escapeHtml,
+  formatEmbedHtmlSnippet,
   formatRichNoteText,
   renderChevronSvg,
   renderDownloadIconSvg,
@@ -75,6 +76,7 @@ import {
 } from "./landing-markup";
 import {
   DECADE_FOLDS,
+  EMBED_SAMPLE_LEAF,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
   QUERY_PRESETS,
@@ -257,6 +259,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let provDemoVerified = false;
 
   let activeImportSample: ImportSample = IMPORT_SAMPLES[0];
+  let embedLeafSource = EMBED_SAMPLE_LEAF;
+  let embedHydrated = false;
+  let embedHydrating = false;
   let importFilename = activeImportSample.filename;
   let importInputText = activeImportSample.content;
   let exportViewMode: "leaf" | "markdown" = "leaf";
@@ -371,6 +376,10 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const exportFilenameEl = container.querySelector<HTMLElement>("[data-export-filename]")!;
   const portOutputEl = container.querySelector<HTMLElement>("[data-port-output]")!;
   const portStatsEl = container.querySelector<HTMLElement>("[data-port-stats]")!;
+  const embedSectionEl = container.querySelector<HTMLElement>("[data-embed-section]");
+  const embedSnippetEl = container.querySelector<HTMLElement>("[data-embed-snippet]");
+  const embedCopyBtnEl = container.querySelector<HTMLButtonElement>('[data-action="copy-embed-snippet"]');
+  const embedWidgetEl = container.querySelector<HTMLElement & { leafSource?: string; editable?: boolean }>("[data-embed-widget]");
   const portNoticeEl = container.querySelector<HTMLElement>("[data-port-notice]")!;
   const yvReviewEl = container.querySelector<HTMLElement>("[data-yv-review]")!;
   const libraryTabsEl = container.querySelector<HTMLElement>("[data-library-tabs]");
@@ -2262,6 +2271,16 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "toggle-prov-demo") {
         provDemoVerified = !provDemoVerified;
         withWasm(() => renderProvenanceDemo());
+      } else if (action === "copy-embed-snippet") {
+        const text = formatEmbedHtmlSnippet(embedLeafSource);
+        void navigator.clipboard?.writeText(text).then(() => {
+          if (embedCopyBtnEl) {
+            embedCopyBtnEl.textContent = "Copied";
+            window.setTimeout(() => {
+              if (embedCopyBtnEl) embedCopyBtnEl.textContent = "Copy";
+            }, 1400);
+          }
+        });
       }
       return;
     }
@@ -2628,7 +2647,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (dedicated) return dedicated;
 
     const overflowable = target?.closest<HTMLElement>(
-      ".il-ui-pane, .il-anatomy-after, .il-recipe-preview, .il-lib-list",
+      ".il-ui-pane, .il-anatomy-after, .il-recipe-preview, .il-lib-list, .il-embed-code",
     );
     if (overflowable && overflowable.scrollHeight > overflowable.clientHeight + 1) {
       return overflowable;
@@ -2711,7 +2730,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (!targetEl) return;
     ev.preventDefault();
     if (isDesktopSnapActive()) {
-      const idx = snapStops.indexOf(targetEl);
+      const snapTarget = targetEl.closest<HTMLElement>(".il-snap-section, .il-close-snap") ?? targetEl;
+      const idx = snapStops.indexOf(snapTarget);
       if (idx >= 0) {
         if (targetEl.scrollTop > 0) targetEl.scrollTop = 0;
         snapToStop(idx);
@@ -2974,6 +2994,67 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderPortability();
   }
 
+  function renderEmbedControls(): void {
+    if (embedSnippetEl) {
+      embedSnippetEl.textContent = formatEmbedHtmlSnippet(embedLeafSource);
+    }
+    if (embedWidgetEl && !embedHydrated) {
+      const pre = embedWidgetEl.querySelector("pre");
+      if (pre) pre.textContent = embedLeafSource;
+    }
+  }
+
+  async function ensureEmbedHydrated(): Promise<void> {
+    if (embedHydrated || embedHydrating || !embedWidgetEl) return;
+    embedHydrating = true;
+    try {
+      if (!isWasmReady()) {
+        await initInterleafWasm();
+      }
+      const mod = await import("../../packages/interleaf-embed/core.js");
+      mod.defineInterleafPassage({
+        engine: {
+          parse: parseDocument,
+          parseRef,
+          humanRefLabel,
+          engMaxVerse,
+        },
+      });
+      embedHydrated = true;
+    } catch {
+      // Keep light-DOM .leaf fallback intact if dynamic import fails
+    } finally {
+      embedHydrating = false;
+    }
+  }
+
+  if (embedWidgetEl) {
+    embedWidgetEl.addEventListener("interleaf-change", (ev) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (typeof detail?.source === "string" && detail.source !== embedLeafSource) {
+        embedLeafSource = detail.source;
+        if (embedSnippetEl) {
+          embedSnippetEl.textContent = formatEmbedHtmlSnippet(embedLeafSource);
+        }
+      }
+    });
+  }
+
+  let embedObserver: IntersectionObserver | null = null;
+  if (embedSectionEl && typeof IntersectionObserver !== "undefined") {
+    embedObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          embedObserver?.disconnect();
+          embedObserver = null;
+          void ensureEmbedHydrated();
+        }
+      },
+      { rootMargin: "320px 0px" },
+    );
+    embedObserver.observe(embedSectionEl);
+  }
+
   const hasAuthCallback = new URLSearchParams(window.location.search).get("rb_auth") === "1";
   if (hydratedFromSsr) {
     if (prefersReducedMotion) {
@@ -2998,6 +3079,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderSyntaxAnatomy();
     renderQueryRecipes();
     renderPortability();
+    renderEmbedControls();
     renderProvenanceDemo();
     startAutoCycle();
     void initYouVersionImport();
@@ -3011,6 +3093,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (captureRecording && captureRec) {
         captureRec.stop();
       }
+      embedObserver?.disconnect();
+      embedObserver = null;
       if (autoCycleTimer !== null) {
         window.clearInterval(autoCycleTimer);
         autoCycleTimer = null;

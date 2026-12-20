@@ -2,7 +2,7 @@
 title: "Conformance & Architecture"
 description: "Workspace architecture, multi-client conformance test vectors (vectors/v0.1.json), WASM bridge, Worker API/MCP, Go CLI/TUI, and TextMate syntax grammar."
 section: "Reference"
-order: 16
+order: 17
 ---
 
 # Conformance & Architecture

@@ -2,7 +2,7 @@
 title: "CLI Commands"
 description: "Complete command and flag reference for leaf — Interleaf's unified CLI, Bubbletea TUI, batch automation tool, and stdio MCP server."
 section: "Reference"
-order: 14
+order: 15
 reference: "commands"
 ---
 
