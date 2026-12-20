@@ -1818,14 +1818,21 @@ body {
   font-weight: 600;
 }
 .il-tok-string,
+.il-tok-regex,
 .il-tok-blame-human {
   color: var(--w-sumi);
 }
 .il-tok-op,
+.il-tok-bracket,
+.il-tok-comment,
 .il-tok-date,
 .il-tok-blame-source,
 .il-tok-style-blue,
-.il-tok-style-gold {
+.il-tok-style-gold,
+.il-tok-style-green,
+.il-tok-style-pink,
+.il-tok-style-purple,
+.il-tok-style-orange {
   color: var(--w-fade);
 }
 .il-tok-blame-ai {

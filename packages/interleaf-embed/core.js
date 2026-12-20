@@ -719,7 +719,9 @@ mark.il-hl[data-ai-proposed="true"] { background: var(--ai-soft); text-decoratio
 .tok-kw { color: #e2b868; }
 .tok-op { color: var(--sumi-muted); }
 .tok-ref { color: #8ab8f0; }
+.tok-strongs { color: #e2b868; font-weight: 600; }
 .tok-string { color: #b7d9a8; }
+.tok-regex { color: #f0a169; }
 .tok-tag { color: var(--sumi-anchor); }
 .tok-bracket { color: var(--sumi-muted); }
 .tok-date { color: var(--sumi-muted); }
@@ -733,6 +735,10 @@ mark.il-hl[data-ai-proposed="true"] { background: var(--ai-soft); text-decoratio
 .tok-style-purple { color: #c2a0f2; font-weight: 600; }
 .tok-style-orange { color: #f0a268; font-weight: 600; }
 .tok-style-underline { color: var(--sumi-anchor); text-decoration: underline; }
+.tok-md-marker { color: var(--sumi-muted); opacity: 0.72; }
+.tok-md-bold { font-weight: 700; }
+.tok-md-italic { font-style: italic; }
+.tok-md-bold-italic { font-weight: 700; font-style: italic; }
 
 .il-diag-bar { padding: 0.5rem 0; border-top: 1px solid var(--border); font-size: 0.75rem; color: var(--accent-ink); display: flex; flex-direction: column; gap: 0.15rem; }
 `;

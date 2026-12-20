@@ -1,8 +1,13 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
-import { tokenizeLeafLine } from "../packages/interleaf/highlight.js";
 import { DOCS_CSS, DOCS_JS } from "./docs-assets.mjs";
+import {
+  escapeHtml,
+  highlightCode,
+  highlightInterleafLine,
+  highlightQueryLine,
+} from "./docs-highlight.mjs";
 
 const ROOT = process.cwd();
 const DOCS_SRC = path.join(ROOT, "docs");
@@ -11,14 +16,6 @@ const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
-}
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function slugify(text) {
@@ -74,67 +71,6 @@ function parseFrontmatter(raw) {
   return { meta, body: match[2].trim() };
 }
 
-// ============================================================================
-// Build-time syntax highlighters (zero dependencies, delegates .leaf to packages/interleaf)
-// ============================================================================
-const DOCS_TOK_CLASS = {
-  comment: "tok-comment",
-  "header-kw": "tok-header",
-  anchor: "tok-anchor",
-  kw: "tok-kw",
-  op: "tok-op",
-  ref: "tok-ref",
-  strongs: "tok-strongs",
-  string: "tok-str",
-  regex: "tok-str",
-  tag: "tok-tag",
-  "blame-ai": "tok-ai",
-  "blame-human": "tok-ok",
-  "blame-source": "tok-ok",
-  date: "tok-date",
-};
-
-function renderLeafTokensHtml(tokens) {
-  let out = "";
-  for (const tok of tokens) {
-    const cls = DOCS_TOK_CLASS[tok.kind] ?? (tok.kind.startsWith("style-") ? "tok-kw" : "");
-    out += cls ? `<span class="${cls}">${escapeHtml(tok.text)}</span>` : escapeHtml(tok.text);
-  }
-  return out;
-}
-
-function highlightInterleafLine(line) {
-  return renderLeafTokensHtml(tokenizeLeafLine(line));
-}
-
-function highlightQueryLine(line) {
-  if (/^\s*#/.test(line)) {
-    return `<span class="tok-comment">${escapeHtml(line)}</span>`;
-  }
-  const tokenRe =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)\b|\bai:[a-zA-Z0-9._*-]+|\b(?:human|source|group|rule|tool):[a-zA-Z0-9._*-]+|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
-  let out = "";
-  let last = 0;
-  for (const m of line.matchAll(tokenRe)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out += escapeHtml(line.slice(last, idx));
-    const tok = m[0];
-    let cls = "tok-ref";
-    if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("/")) cls = "tok-str";
-    else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc|contains)$/.test(tok)) cls = "tok-kw";
-    else if (tok.startsWith("ai:")) cls = "tok-ai";
-    else if (/^(human|source|group|rule|tool):/.test(tok)) cls = "tok-ok";
-    else if (/^[GH]\d{1,5}$/.test(tok)) cls = "tok-strongs";
-    else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
-    else if (tok.startsWith("#")) cls = "tok-tag";
-    else if (/^(<->|->|--|!=|<=|>=|[=<>~])$/.test(tok)) cls = "tok-op";
-    out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
-    last = idx + tok.length;
-  }
-  if (last < line.length) out += escapeHtml(line.slice(last));
-  return out;
-}
-
 const INLINE_QUERY_RE =
   /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|via|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
 
@@ -153,94 +89,6 @@ function highlightInlineSnippet(code) {
     return highlightInterleafLine(code);
   }
   return null;
-}
-
-function highlightBashLine(line) {
-  if (/^\s*#/.test(line)) {
-    return `<span class="tok-comment">${escapeHtml(line)}</span>`;
-  }
-  // Split trailing inline comment outside quotes
-  let codePart = line;
-  let commentPart = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
-      // Only treat as comment if preceded by >= 2 spaces or not a #tag arg
-      if (i >= 2 && line[i - 1] === " " && line[i - 2] === " ") {
-        codePart = line.slice(0, i);
-        commentPart = line.slice(i);
-        break;
-      }
-    }
-  }
-
-  const tokenRe = /('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\b(?:interleaf|leaf|mise|go|git|bun|cargo|curl|mkdir|cd)\b|--?[a-zA-Z0-9-]+|#[a-zA-Z0-9_-]+)/g;
-  let out = "";
-  let last = 0;
-  for (const m of codePart.matchAll(tokenRe)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out += escapeHtml(codePart.slice(last, idx));
-    const tok = m[0];
-    let cls = "";
-    if (tok.startsWith("'") || tok.startsWith('"')) cls = "tok-str";
-    else if (/^(interleaf|leaf|mise|go|git|bun|cargo|curl|mkdir|cd)$/.test(tok)) cls = "tok-fn";
-    else if (tok.startsWith("-")) cls = "tok-flag";
-    else if (tok.startsWith("#")) cls = "tok-tag";
-    out += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
-    last = idx + tok.length;
-  }
-  if (last < codePart.length) out += escapeHtml(codePart.slice(last));
-  if (commentPart) out += `<span class="tok-comment">${escapeHtml(commentPart)}</span>`;
-  return out;
-}
-
-function highlightNoteBodyLine(line) {
-  const tokenRe = /(\[\[[A-Z0-9.\s:-]+\]\]|\b[GH]\d{1,5}\b)/g;
-  let out = "";
-  let last = 0;
-  for (const m of line.matchAll(tokenRe)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out += escapeHtml(line.slice(last, idx));
-    const tok = m[0];
-    const cls = tok.startsWith("[[") ? "tok-ref" : "tok-strongs";
-    out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
-    last = idx + tok.length;
-  }
-  if (last < line.length) out += escapeHtml(line.slice(last));
-  return out;
-}
-
-function highlightCode(lang, code) {
-  const lines = code.split("\n");
-  if (lang === "interleaf" || lang === "leaf") {
-    let noteIndent = null;
-    return lines
-      .map((line) => {
-        if (noteIndent !== null) {
-          if (!line.trim()) return "";
-          const indent = (line.match(/^(\s*)/) || ["", ""])[1].length;
-          if (indent > noteIndent) return highlightNoteBodyLine(line);
-          noteIndent = null;
-        }
-        const noteStart = /^(\s+)note:(?:\s|$)/.exec(line);
-        if (noteStart) {
-          noteIndent = noteStart[1].length;
-        }
-        return highlightInterleafLine(line);
-      })
-      .join("\n");
-  }
-  if (lang === "query") {
-    return lines.map(highlightQueryLine).join("\n");
-  }
-  if (lang === "bash" || lang === "sh") {
-    return lines.map(highlightBashLine).join("\n");
-  }
-  return escapeHtml(code);
 }
 
 // ============================================================================
@@ -326,7 +174,7 @@ function parseMarkdown(body, pageSection) {
       const rawCode = codeLines.join("\n");
       if (isLive) {
         blocks.push(
-          `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${escapeHtml(rawCode)}</pre></interleaf-passage>`,
+          `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>`,
         );
       } else {
         const highlighted = highlightCode(lang, rawCode);

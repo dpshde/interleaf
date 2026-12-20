@@ -7,7 +7,20 @@ order: 14
 
 # Embed Widget
 
-**`interleaf-embed`** ships a single framework-agnostic custom element — **`<interleaf-passage>`** — that renders plain-text `.leaf` annotations over live Scripture on any web page.
+**`interleaf-embed`** ships a single framework-agnostic custom element — **`<interleaf-passage>`** — that renders plain-text `.leaf` annotations over live Scripture on any web page. Edit anything in `</>` below or switch tabs to try it live:
+
+```interleaf live
+by human:dylan
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification [tr BSB]
+  mark gold "law of the Spirit of life" #spirit [tr BSB]
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.
+    - "No condemnation" (G2631 katakrima) answers [[ROM.5.16]].
+```
 
 It is a thin consumer package with zero bundled runtime dependencies and two peer dependencies:
 

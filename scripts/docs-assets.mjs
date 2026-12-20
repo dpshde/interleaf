@@ -1126,6 +1126,7 @@ h1, h2, h3 {
 .tok-flag { color: var(--syn-flag); }
 .tok-ai { color: var(--syn-ai); }
 .tok-ok { color: var(--syn-ok); }
+.tok-punct { color: var(--code-muted); }
 
 /* Inline syntax-highlighted .leaf / query spans on Paper & Ink */
 .article code.code-hl .tok-kw { color: var(--isyn-kw); }
@@ -1139,6 +1140,7 @@ h1, h2, h3 {
 .article code.code-hl .tok-date { color: var(--isyn-date); }
 .article code.code-hl .tok-ai { color: var(--isyn-ai); }
 .article code.code-hl .tok-ok { color: var(--isyn-ok); }
+.article code.code-hl .tok-punct { color: var(--isyn-header); }
 
 /* Tables */
 .article .table-panel {

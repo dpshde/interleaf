@@ -348,6 +348,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const iosCanon = readRepoFile("ios/Interleaf/Core/BibleCanon.swift");
   const webHighlight = readRepoFile("src/core/highlight.ts");
   const docsBuild = readRepoFile("scripts/build-docs.mjs");
+  const docsHighlight = readRepoFile("scripts/docs-highlight.mjs");
 
   for (const kind of expectedActorKinds) {
     assert(pkgDts.includes(`"${kind}"`), `packages/interleaf/index.d.ts missing ActorKind '${kind}'`);
@@ -375,8 +376,10 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "src/core/highlight.ts must delegate .leaf line tokenization to packages/interleaf/highlight.js",
   );
   assert(
-    !docsBuild.includes("function highlightInterleafInline(") && docsBuild.includes("packages/interleaf/highlight.js"),
-    "scripts/build-docs.mjs must delegate .leaf line highlighting to packages/interleaf/highlight.js",
+    !docsBuild.includes("function highlightInterleafInline(") &&
+      !docsHighlight.includes("function highlightInterleafInline(") &&
+      docsHighlight.includes("packages/interleaf/highlight.js"),
+    "scripts/docs-highlight.mjs must delegate .leaf highlighting to packages/interleaf/highlight.js",
   );
 
   // Isolated Capture Worker (`capture/`): zero vendored WASM copies, zero raw WASM pointer pokes, zero duplicate highlighter

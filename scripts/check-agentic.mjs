@@ -119,16 +119,18 @@ readDist("docs/docs.js");
 readDist("docs/docs-embed.js");
 {
   const il = await loadInterleaf();
-  const tourDocMd = fs.readFileSync(path.join(process.cwd(), "docs/learn-in-y-minutes.md"), "utf8");
-  const liveMatch = /```interleaf\s+live\r?\n([\s\S]*?)\r?\n```/.exec(tourDocMd);
-  assert(liveMatch !== null, "docs/learn-in-y-minutes.md missing ```interleaf live block");
-  const liveSrc = `${liveMatch[1]}\n`;
-  const parsed = il.parse(liveSrc);
-  assert(
-    parsed.diagnostics.length === 0,
-    `docs/learn-in-y-minutes.md live snippet must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
-  );
-  assert(il.format(liveSrc) === liveSrc, "docs/learn-in-y-minutes.md live snippet must be canonically formatted");
+  for (const relDoc of ["docs/learn-in-y-minutes.md", "docs/automate/embed.md"]) {
+    const docMd = fs.readFileSync(path.join(process.cwd(), relDoc), "utf8");
+    const liveMatch = /```interleaf\s+live\r?\n([\s\S]*?)\r?\n```/.exec(docMd);
+    assert(liveMatch !== null, `${relDoc} missing \`\`\`interleaf live block`);
+    const liveSrc = `${liveMatch[1]}\n`;
+    const parsed = il.parse(liveSrc);
+    assert(
+      parsed.diagnostics.length === 0,
+      `${relDoc} live snippet must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
+    );
+    assert(il.format(liveSrc) === liveSrc, `${relDoc} live snippet must be canonically formatted`);
+  }
 }
 const docsPages = JSON.parse(readDist("docs/pages.json"));
 assert(
@@ -169,6 +171,79 @@ for (const slug of [
   const dHtml = readDist(`docs/${slug}/index.html`);
   const dMd = readDist(`docs/${slug}.md`);
   assert(dHtml.includes("<article") && dMd.includes("canonical_url:"), `docs/${slug} HTML or Markdown mirror malformed`);
+
+  // Every non-text fenced code block across every docs page must be syntax-highlighted
+  // and preserve exact source text byte-for-byte when highlight spans are stripped.
+  const srcMd = fs.readFileSync(path.join(process.cwd(), "docs", `${slug}.md`), "utf8");
+  const expectedFences = [];
+  const srcLines = srcMd.split(/\r?\n/);
+  for (let i = 0; i < srcLines.length; i++) {
+    const m = /^```([a-zA-Z0-9_-]*)(?:\s+(.*))?$/.exec(srcLines[i]);
+    if (!m) continue;
+    const lang = m[1].toLowerCase();
+    const flags = (m[2] || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const isLive = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
+    i++;
+    const body = [];
+    while (i < srcLines.length && !/^```\s*$/.test(srcLines[i])) {
+      body.push(srcLines[i]);
+      i++;
+    }
+    if (!isLive) expectedFences.push({ lang, raw: body.join("\n") });
+  }
+  const renderedBlocks = [...dHtml.matchAll(/<div class="code-block"><pre><code(?: class="language-([^"]+)")?>([\s\S]*?)<\/code><\/pre>/g)];
+  assert(
+    renderedBlocks.length === expectedFences.length,
+    `docs/${slug}: expected ${expectedFences.length} code blocks, found ${renderedBlocks.length}`,
+  );
+  const unescapeHtml = (s) =>
+    s
+      .replace(/&quot;/g, '"')
+      .replace(/&gt;/g, ">")
+      .replace(/&lt;/g, "<")
+      .replace(/&amp;/g, "&");
+  for (let i = 0; i < renderedBlocks.length; i++) {
+    const lang = (renderedBlocks[i][1] || "").toLowerCase();
+    const innerHtml = renderedBlocks[i][2];
+    const plain = unescapeHtml(innerHtml.replace(/<[^>]+>/g, ""));
+    assert(
+      plain === expectedFences[i].raw,
+      `docs/${slug} code block #${i + 1} (${lang || "plain"}) mutated source text during syntax highlighting`,
+    );
+    if (lang && lang !== "text" && expectedFences[i].raw.trim().length > 0) {
+      assert(
+        /<span class="tok-/.test(innerHtml),
+        `docs/${slug} code block #${i + 1} (${lang}) is missing syntax highlighting spans`,
+      );
+    }
+  }
+}
+
+// 2c. Verify /docs/automate/embed has a live sample at top and highlights bash, js, html (including embedded .leaf), and css
+{
+  const embedDocHtml = readDist("docs/automate/embed/index.html");
+  const liveIdx = embedDocHtml.indexOf("<interleaf-passage ");
+  const installIdx = embedDocHtml.indexOf('<h2 id="install">');
+  assert(
+    liveIdx > 0 && installIdx > liveIdx,
+    "docs/automate/embed must render a live <interleaf-passage> sample at the top before Install",
+  );
+  assert(
+    /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),
+    "docs/automate/embed bash install block must highlight npm command",
+  );
+  assert(
+    /<code class="language-js">[\s\S]*?<span class="tok-kw">import<\/span>[\s\S]*?<span class="tok-fn">defineInterleafPassage<\/span>/.test(embedDocHtml),
+    "docs/automate/embed js blocks must highlight keywords and function calls",
+  );
+  assert(
+    /<code class="language-html">[\s\S]*?<span class="tok-anchor">interleaf-passage<\/span>[\s\S]*?<span class="tok-anchor">@ROM\.8\.1-2<\/span>[\s\S]*?<span class="tok-ai">ai:gemini-4-neon<\/span>[\s\S]*?<span class="tok-strongs">G2631<\/span>/.test(embedDocHtml),
+    "docs/automate/embed html blocks must highlight HTML tags and embedded .leaf syntax",
+  );
+  assert(
+    /<code class="language-css">[\s\S]*?<span class="tok-anchor">interleaf-passage<\/span>[\s\S]*?<span class="tok-ref">--il-bg<\/span>[\s\S]*?<span class="tok-ai">::part<\/span>/.test(embedDocHtml),
+    "docs/automate/embed css block must highlight selectors, custom properties, and ::part()",
+  );
 }
 
 // 3. Verify /.well-known/agent-skills/index.json schema + exact SHA-256 digest match!
