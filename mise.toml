@@ -187,7 +187,7 @@ run = "bunx vite --host 0.0.0.0 --port 4182"
 description = "Verify clean trunk and deploy isolated Interleaf Capture Worker (capture.interleaf.bible) to Cloudflare"
 depends = ["check:deploy", "check:capture"]
 dir = "capture"
-run = "bunx cf deploy"
+run = "bunx cf deploy --prebuilt"
 
 [tasks."check:crates"]
 description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
