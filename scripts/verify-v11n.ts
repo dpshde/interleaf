@@ -496,7 +496,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "normalize_external_ref",
     "export_obsidian",
   ]);
-  const APP_INTERNAL_WASM_EXPORTS = new Set([
+  const APP_INTERNAL_EXPORTS = new Set([
     "register_layer",
     "query_layer",
     "build_leaf_atlas",
@@ -527,31 +527,34 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
         `crates/interleaf-ffi/include/interleaf_ffi.h missing declaration 'interleaf_${name}'`,
       );
     }
-    if (!APP_INTERNAL_WASM_EXPORTS.has(name)) {
+    if (!APP_INTERNAL_EXPORTS.has(name)) {
       assert(
         pkgIndexJs.includes(`"wasm_${name}"`),
         `packages/interleaf/index.js missing npm SDK binding for 'wasm_${name}'`,
       );
     }
   }
+  let publicFfiCount = 0;
   for (const ffiName of ffiExportNames) {
     if (ffiName === "free_string") continue;
     assert(
       hdrExportNames.has(ffiName),
       `crates/interleaf-ffi/include/interleaf_ffi.h missing header declaration for 'interleaf_${ffiName}'`,
     );
+    if (APP_INTERNAL_EXPORTS.has(ffiName)) continue;
+    publicFfiCount++;
     const fullSym = `interleaf_${ffiName}`;
     assert(
       pyInit.includes(`"${fullSym}"`),
-      `packages/python/interleaf_core/__init__.py missing C-FFI binding for '${fullSym}'`,
+      `packages/python/interleaf_core/__init__.py missing public C-FFI binding for '${fullSym}'`,
     );
     assert(
       swiftPkgCore.includes(`${fullSym}(`),
-      `packages/swift/Sources/InterleafCore/InterleafCore.swift missing C-FFI call for '${fullSym}'`,
+      `packages/swift/Sources/InterleafCore/InterleafCore.swift missing public C-FFI call for '${fullSym}'`,
     );
     assert(
       androidJniC.includes(fullSym),
-      `packages/android/jni/interleaf_jni.c missing C-FFI binding for '${fullSym}'`,
+      `packages/android/jni/interleaf_jni.c missing public C-FFI binding for '${fullSym}'`,
     );
   }
 
@@ -561,8 +564,8 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     (m) => m[1]!,
   );
   assert(
-    jniJavaNames.length === ffiExportNames.size - 1,
-    `packages/android/jni/interleaf_jni.c JNI count (${jniJavaNames.length}) must match interleaf-ffi export count (${ffiExportNames.size - 1})`,
+    jniJavaNames.length >= publicFfiCount,
+    `packages/android/jni/interleaf_jni.c JNI count (${jniJavaNames.length}) must cover all public interleaf-ffi exports (${publicFfiCount})`,
   );
   for (const javaName of jniJavaNames) {
     assert(

@@ -8,8 +8,8 @@ An entire 50-year Bible study—highlights (`mark`), cross-references (`xref`), 
 
 - **Canon & versification (`v11n: eng`):** Embedded Paratext `eng.vrs` verse-count table covering all 66 Protestant books (1,189 chapters) and 19 USFM 3.0 Deuterocanonical books—zero Bible text required to validate bounds (`ROM.13.14` valid; `ROM.13.15` fails with `E004`).
 - **References:** Canonical parsing, alias resolution (`Rom 8:1-4`, `Isa 52:13-53:12`, `ps 51 1`), cross-chapter pericope expansion, scope containment (`OT`, `NT`, `DC`, sections, books, chapters), canonical sorting, and human labels.
-- **Parser & strict provenance:** Part I core grammar (`SPEC.md`), diagnostics (`E001`–`E019`, `W002`–`W005`), and structural human–AI provenance enforcement (`ai:*` artifacts remain `proposed` until a `human:*` actor stamps `verified`).
-- **Formatting, canonicalization & 3-way sync merge:** Idempotent formatter (`fmt(fmt(x)) == fmt(x)`), permutation-invariant canonicalizer for clean Git diffs, semantic commit diff summaries, and deletion-preserving 3-way merge (`merge_leaf_for_sync`).
+- **Parser & strict provenance:** Part I core grammar (`SPEC.md`), diagnostics (`E001`–`E019`, `W002`–`W007`), `via tool:` mediation metadata, fenced `::: ... :::` draft capture blocks with offline conversion (`convert_draft_blocks`), and structural human–AI provenance enforcement (`ai:*` artifacts remain `proposed` until a `human:*` actor stamps `verified`).
+- **Formatting, canonicalization & 3-way sync merge:** Idempotent full-file and view-scoped formatters (`format_document`, `format_scoped_slice`), permutation-invariant canonicalizer for clean Git diffs, semantic commit diff summaries, and deletion-preserving 3-way merge (`merge_leaf_for_sync`).
 - **Part II query & rule engine:** Full `where` AST parser, strict validator, targetless shorthand lifting, `group by` / `order by` / `limit`, and pluggable corpus/Strong's/entity evaluation.
 - **2-way mutations & IntelliSense:** Line-preserving document mutations (`apply_gui_mark`, `apply_gui_xref`, `apply_gui_read`, `verify_line`, `batch_apply_lines`, chapter/book script extract & splice) and completion suggestions.
 

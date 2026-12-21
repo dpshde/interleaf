@@ -82,11 +82,14 @@ bunx cf workers secrets update BACKUP_ENCRYPTION_KEY --worker interleaf --type s
 
 Every platform embeds the same zero-dependency Rust core rather than duplicating parser or versification logic:
 
-- **JavaScript / TypeScript (`packages/interleaf`):** Zero-dependency ESM + TypeScript definitions wrapping `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, Obsidian plugins, VS Code extensions, and Cloudflare Workers (`loadInterleaf()` or `createInterleafSync(wasmModule)` via `interleaf/wasm`).
-- **Embeddable Web Component (`packages/interleaf-embed`):** Thin consumer package (`interleaf-embed`) rendering `<interleaf-passage>` over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](/docs/automate/embed)).
-- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates (`interleaf-core` has zero external dependencies).
+- **JavaScript / TypeScript (`npm i interleaf`):** Zero-dependency ESM + TypeScript definitions wrapping `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, Obsidian plugins, VS Code extensions, and Cloudflare Workers (`loadInterleaf()` or `createInterleafSync(wasmModule)` via `interleaf/wasm`).
+- **Embeddable Web Component (`npm i interleaf-embed`):** Thin consumer package (`<interleaf-passage>`) rendering plain `.leaf` syntax over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](https://interleaf.bible/docs/automate/embed)).
+- **Swift / Apple (SwiftPM `InterleafCore`):** `.package(url: "https://github.com/dpshde/interleaf", from: "0.2.2")` — prebuilt universal 5-slice Apple XCFramework (`ios-arm64`, fat Simulator, fat macOS) with zero Cargo install.
+- **Python (`interleaf-core`):** Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy) attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
+- **Android / Kotlin (`bible.interleaf:interleaf-android`):** Zero-dependency 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI shim attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
 - **Go (`github.com/dpshde/interleaf/cli/leaf`):** Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`, decoupled from the CLI's offline BSB corpus.
-- **C / Swift (`crates/interleaf-ffi`):** C ABI header (`crates/interleaf-ffi/include/interleaf_ffi.h`) and iOS/macOS `InterleafCore.xcframework` (`mise run ios:core`).
+- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates (`interleaf-core` has zero external dependencies).
+- **C ABI (`crates/interleaf-ffi`):** Zero-dependency C header (`crates/interleaf-ffi/include/interleaf_ffi.h`) backing SwiftPM, Python, Android JNI, and any custom FFI host.
 
 ---
 
