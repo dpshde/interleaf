@@ -1,6 +1,6 @@
 {
   "name": "interleaf",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Zero-dependency Rust/WASM parser, formatter, canonicalizer, query engine, 3-way sync merger, and importer/exporter for Interleaf (.leaf) plain-text Bible study files.",
   "license": "MIT",
   "type": "module",

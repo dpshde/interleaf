@@ -2,7 +2,7 @@
   "name": "interleaf-vscode",
   "displayName": "Interleaf (.leaf)",
   "description": "Syntax highlighting, live diagnostics, IntelliSense, hover references, and format-on-save for Interleaf (.leaf) plain-text Bible study files, powered by the single-source Rust/WASM engine.",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "publisher": "dpshde",
   "license": "MIT",
   "homepage": "https://interleaf.bible",
