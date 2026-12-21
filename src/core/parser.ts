@@ -352,6 +352,20 @@ export function sendArtifactToLeaf(
   }
 }
 
+export function sliceSelectedArtifacts(
+  source: string,
+  lines: readonly number[],
+  extraTags: readonly string[] = [],
+): string {
+  if (lines.length === 0) return "";
+  return callMutation({
+    op: "sliceSelectedArtifacts",
+    source,
+    lines: [...lines],
+    extraTags: [...extraTags],
+  });
+}
+
 export function sanitizeAuthorSlug(raw: string): string {
   return callMutation({ op: "sanitizeAuthorSlug", raw });
 }

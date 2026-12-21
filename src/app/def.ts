@@ -69,6 +69,9 @@ export type Panel = typeof Panel.Type;
 export const SpacesTab = Schema.Literals(["spaces", "library"]);
 export type SpacesTab = typeof SpacesTab.Type;
 
+export const ImportMode = Schema.Literals(["space", "pick"]);
+export type ImportMode = typeof ImportMode.Type;
+
 export const ViewMode = Schema.Literals(["reader", "raw"]);
 export type ViewMode = typeof ViewMode.Type;
 
@@ -215,6 +218,7 @@ export const LeafMergeConfigSchema = Schema.Struct({
   removeSource: Schema.Boolean,
   writeAsNewFile: Schema.Boolean,
   newFileName: Schema.String,
+  selectedLines: Schema.optional(Schema.NullOr(Schema.Array(Schema.Number))),
 });
 
 export const AutoImportedNoticeSchema = Schema.Struct({
@@ -312,6 +316,15 @@ export const Model = Schema.Struct({
   commits: Schema.Array(StudyCommit),
   expandedCommitId: Schema.NullOr(Schema.String),
   pendingImport: Schema.NullOr(PendingImport),
+  importMode: ImportMode,
+  importSelectedLines: Schema.Array(Schema.Number),
+  importPickKind: Schema.String,
+  importPickQuery: Schema.String,
+  importTargetSpaceId: Schema.String,
+  importConfirmArmed: Schema.Boolean,
+  mergePickQuery: Schema.String,
+  mergePickKind: Schema.String,
+  mergeConfirmArmed: Schema.Boolean,
   pendingConvert: Schema.NullOr(PendingConvert),
   importError: Schema.NullOr(ImportErrorState),
   pasteImportOpen: Schema.Boolean,
@@ -1006,9 +1019,15 @@ export const Msg = UiSchema.TaggedEnum({
     file: Schema.NullOr(Schema.Struct({ filename: Schema.String, content: Schema.String })),
   },
   SetImportTag: { tag: Schema.String },
-  CommitImportMerge: {},
+  SetImportMode: { mode: ImportMode },
+  ToggleImportLine: { line: Schema.Number },
+  SetImportSelectedLines: { lines: Schema.Array(Schema.Number) },
+  SetImportPickKind: { kind: Schema.String },
+  SetImportPickQuery: { query: Schema.String },
+  SetImportTargetSpace: { targetId: Schema.String },
+  SetImportConfirmArmed: { armed: Schema.Boolean },
+  CommitImportSelected: {},
   CommitImportLayer: {},
-  CommitImportReplace: {},
   CancelImport: {},
   ImportYouVersion: {},
   YouVersionOAuthFailed: { error: Schema.String },
@@ -1042,7 +1061,11 @@ export const Msg = UiSchema.TaggedEnum({
     removeSource: Schema.optional(Schema.Boolean),
     writeAsNewFile: Schema.optional(Schema.Boolean),
     newFileName: Schema.optional(Schema.String),
+    selectedLines: Schema.optional(Schema.NullOr(Schema.Array(Schema.Number))),
   },
+  SetMergePickQuery: { query: Schema.String },
+  SetMergePickKind: { kind: Schema.String },
+  SetMergeConfirmArmed: { armed: Schema.Boolean },
   ExecuteLeafMerge: {},
   CloseMergePanel: {},
   DismissAutoImportNotice: {},

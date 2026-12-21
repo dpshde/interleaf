@@ -22,19 +22,26 @@ import {
   uniqueSpaceFilename,
 } from "../core/leaf-library";
 import {
+  actorsDiffer,
   computeLeafMergePreview,
   defaultLeafMergeConfig,
   executeLeafMerge,
   listAllLeafFiles,
+  listSelectableAnnotations,
   PRIMARY_LEAF_ID,
+  type SelectableAnnotation,
+  type SelectableAnnotationKind,
 } from "../core/leaf-merge";
+import { tokenizeScript } from "../core/highlight";
 import {
+  formatActor,
   formatSpaceDeletePrompt,
   parseDocument,
+  sliceSelectedArtifacts,
   summarizeSpaceDeletion,
   todayIsoDate,
 } from "../core/parser";
-import { normalizeTag, tagFromFilename } from "../core/workspace";
+import { combineDocumentsToSource, normalizeTag, tagFromFilename } from "../core/workspace";
 import {
   CopySkillFromUrl,
   CopyToClipboard,
@@ -74,6 +81,7 @@ import {
   spaceDisplayName,
 } from "./def";
 import { commitSourceChange } from "./script-scope";
+import { renderCodeHighlightLayer } from "./script-overlay";
 
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
@@ -84,6 +92,12 @@ const CLEAR_IMPORT_STATE = {
   pasteImportOpen: false,
   pasteImportDraft: "",
   libraryDownloadingId: null,
+  importMode: "space" as const,
+  importSelectedLines: [] as number[],
+  importPickKind: "all",
+  importPickQuery: "",
+  importTargetSpaceId: PRIMARY_LEAF_ID,
+  importConfirmArmed: false,
 } as const;
 
 export type ScriptImportExportMsgTag =
@@ -125,9 +139,15 @@ export type ScriptImportExportMsgTag =
   | "LoadedLeafFile"
   | "ImportReady"
   | "SetImportTag"
-  | "CommitImportMerge"
+  | "SetImportMode"
+  | "ToggleImportLine"
+  | "SetImportSelectedLines"
+  | "SetImportPickKind"
+  | "SetImportPickQuery"
+  | "SetImportTargetSpace"
+  | "SetImportConfirmArmed"
+  | "CommitImportSelected"
   | "CommitImportLayer"
-  | "CommitImportReplace"
   | "CancelImport"
   | "ImportYouVersion"
   | "YouVersionOAuthFailed"
@@ -142,6 +162,9 @@ export type ScriptImportExportMsgTag =
   | "ExportLayerLeaf"
   | "OpenMergeLeafPanel"
   | "UpdateMergeConfig"
+  | "SetMergePickQuery"
+  | "SetMergePickKind"
+  | "SetMergeConfirmArmed"
   | "ExecuteLeafMerge"
   | "CloseMergePanel"
   | "DismissAutoImportNotice"
@@ -757,6 +780,12 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
 
     return $.evolve({
       pendingImport: pending,
+      importMode: "space" as const,
+      importSelectedLines: [],
+      importPickKind: "all",
+      importPickQuery: "",
+      importTargetSpaceId: PRIMARY_LEAF_ID,
+      importConfirmArmed: false,
       importError: null,
       pasteImportOpen: false,
       pasteImportDraft: "",
@@ -767,23 +796,67 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   },
   SetImportTag: ($, { tag }) =>
     $.model.pendingImport
-      ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag } })
+      ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag }, importConfirmArmed: false })
       : $.model,
-  CommitImportMerge: ($) => {
+  SetImportMode: ($, { mode }) =>
+    $.evolve({ importMode: mode, importConfirmArmed: false }),
+  ToggleImportLine: ($, { line }) => {
+    const cur = $.model.importSelectedLines;
+    const next = cur.includes(line) ? cur.filter((l) => l !== line) : [...cur, line];
+    return $.evolve({ importSelectedLines: next, importConfirmArmed: false });
+  },
+  SetImportSelectedLines: ($, { lines }) =>
+    $.evolve({ importSelectedLines: [...lines], importConfirmArmed: false }),
+  SetImportPickKind: ($, { kind }) =>
+    $.evolve({ importPickKind: kind }),
+  SetImportPickQuery: ($, { query }) =>
+    $.evolve({ importPickQuery: query }),
+  SetImportTargetSpace: ($, { targetId }) =>
+    $.evolve({ importTargetSpaceId: targetId, importConfirmArmed: false }),
+  SetImportConfirmArmed: ($, { armed }) =>
+    $.evolve({ importConfirmArmed: armed }),
+  CommitImportSelected: ($) => {
     const p = $.model.pendingImport;
-    const tools = getStudyTools();
-    if (!p || !tools) return $.model;
-    const combined = tools.combineDocumentsToSource(
+    const lines = $.model.importSelectedLines;
+    if (!p || lines.length === 0) return $.model;
+    const extraTags = parseImportTags(p.tag);
+    const sliced = sliceSelectedArtifacts(p.leafSource, lines, extraTags);
+    if (!sliced.trim()) return $.model;
+
+    const targetId = $.model.importTargetSpaceId || PRIMARY_LEAF_ID;
+    const countLabel = `${lines.length} ${lines.length === 1 ? "annotation" : "annotations"}`;
+
+    if (targetId === PRIMARY_LEAF_ID) {
+      const combined = combineDocumentsToSource(
+        [
+          { name: PRIMARY_FILE_NAME, source: $.model.source },
+          { name: p.filename, source: sliced },
+        ],
+        { dedupe: true },
+      ).source;
+      return commitSourceChange(
+        $,
+        { source: combined, presetId: "saved", openPanel: "none" as const, ...CLEAR_IMPORT_STATE },
+        { commitSummary: `Import ${countLabel} from ${p.filename}` },
+      );
+    }
+
+    const targetLayer = $.model.layers.find((l) => l.id === targetId && l.editable);
+    if (!targetLayer) return $.model;
+    const combined = combineDocumentsToSource(
       [
-        { name: PRIMARY_FILE_NAME, source: $.model.source },
-        { name: p.filename, source: applyImportTags(p) },
+        { name: targetLayer.name, source: targetLayer.source },
+        { name: p.filename, source: sliced },
       ],
       { dedupe: true },
     ).source;
+    const nextLayers = $.model.layers.map((l) =>
+      l.id === targetLayer.id ? { ...l, source: combined, enabled: true } : l,
+    );
     return commitSourceChange(
       $,
-      { source: combined, presetId: "saved", ...CLEAR_IMPORT_STATE },
-      { commitSummary: `Import & merge ${p.filename} (${p.format})` },
+      { layers: nextLayers, openPanel: "none" as const, ...CLEAR_IMPORT_STATE },
+      { commitSummary: `Import ${countLabel} from ${p.filename} into ${targetLayer.name}` },
     );
   },
   CommitImportLayer: ($) => {
@@ -798,27 +871,16 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     ];
     return commitSourceChange(
       $,
-      { layers: nextLayers, ...CLEAR_IMPORT_STATE },
-      { commitSummary: `Save separate file ${layerName}` },
+      { layers: nextLayers, openPanel: "none" as const, ...CLEAR_IMPORT_STATE },
+      { commitSummary: `Open separate space ${layerName}` },
     );
   },
-  CommitImportReplace: ($) => {
-    const p = $.model.pendingImport;
-    if (!p) return $.model;
-    const nextSource = applyImportTags(p);
-    const hasErr = parseDocument(nextSource).diagnostics.some((d) => d.severity === "error");
-    return commitSourceChange(
-      $,
-      {
-        source: nextSource,
-        presetId: "saved",
-        ...CLEAR_IMPORT_STATE,
-        openPanel: hasErr ? "script" : "none",
-      },
-      { commitSummary: `Replace with ${p.filename} (${p.format})` },
-    );
-  },
-  CancelImport: ($) => $.evolve({ pendingImport: null, yvImporting: false }),
+  CancelImport: ($) =>
+    $.evolve({
+      ...CLEAR_IMPORT_STATE,
+      yvImporting: false,
+      openPanel: "none" as const,
+    }),
   ViewLeafSolo: ($, { id, closePanel }) => {
     if (id === PRIMARY_LEAF_ID) {
       const nextLayers = $.model.layers.map((l) => (l.enabled ? { ...l, enabled: false } : l));
@@ -942,6 +1004,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       openPanel: "script",
       scriptTab: "merge",
       mergeConfig: cfg,
+      mergePickQuery: "",
+      mergePickKind: "all",
+      mergeConfirmArmed: false,
       autoImportNotice: null,
     });
     return getStudyTools()
@@ -960,6 +1025,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       openPanel: "script",
       scriptTab: "merge",
       mergeConfig: cfg,
+      mergePickQuery: "",
+      mergePickKind: "all",
+      mergeConfirmArmed: false,
       autoImportNotice: null,
     });
     return getStudyTools()
@@ -977,22 +1045,42 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         nextSourceId = base.targetId !== nextTargetId ? base.targetId : PRIMARY_LEAF_ID;
       }
     }
+    const sourceChanged = nextSourceId !== base.sourceId;
+    const nextSelectedLines =
+      patch.selectedLines !== undefined
+        ? patch.selectedLines === null
+          ? null
+          : [...patch.selectedLines]
+        : sourceChanged && base.selectedLines !== null && base.selectedLines !== undefined
+          ? []
+          : base.selectedLines;
     return $.evolve({
+      mergeConfirmArmed: false,
       mergeConfig: {
         ...base,
         ...patch,
         sourceId: nextSourceId,
         targetId: nextTargetId,
+        selectedLines: nextSelectedLines,
         removeSource:
           nextSourceId === PRIMARY_LEAF_ID ? false : (patch.removeSource ?? base.removeSource),
       },
     });
   },
+  SetMergePickQuery: ($, { query }) => $.evolve({ mergePickQuery: query }),
+  SetMergePickKind: ($, { kind }) => $.evolve({ mergePickKind: kind }),
+  SetMergeConfirmArmed: ($, { armed }) => $.evolve({ mergeConfirmArmed: armed }),
   ExecuteLeafMerge: ($) => {
     const cfg = $.model.mergeConfig;
+    if (!cfg) return $.model;
     const tools = getStudyTools();
-    if (!cfg || !tools) return $.model;
-    const outcome = executeLeafMerge(PRIMARY_LEAF_ID ? PRIMARY_FILE_NAME : PRIMARY_FILE_NAME, $.model.source, $.model.layers, cfg, tools);
+    const engine = tools ?? {
+      combineDocumentsToSource,
+      normalizeTag,
+      tagFromFilename,
+      sliceSelectedArtifacts,
+    };
+    const outcome = executeLeafMerge(PRIMARY_FILE_NAME, $.model.source, $.model.layers, cfg, engine);
     if (!outcome.ok) return $.model;
     return commitSourceChange(
       $,
@@ -1001,7 +1089,11 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         layers: [...outcome.nextLayers],
         presetId: outcome.nextPrimarySource !== $.model.source ? "saved" : $.model.presetId,
         scriptTab: "source",
+        openPanel: "none" as const,
         mergeConfig: null,
+        mergeConfirmArmed: false,
+        mergePickQuery: "",
+        mergePickKind: "all",
         autoImportNotice: null,
       },
       { commitSummary: outcome.commitSummary },
@@ -1011,6 +1103,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     $.evolve({
       scriptTab: "source",
       mergeConfig: null,
+      mergeConfirmArmed: false,
+      mergePickQuery: "",
+      mergePickKind: "all",
       autoImportNotice: null,
     }),
   DismissAutoImportNotice: ($) => $.evolve({ autoImportNotice: null }),
@@ -1213,6 +1308,163 @@ export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
   );
 }
 
+const PICK_KIND_LABELS: ReadonlyArray<{ readonly id: "all" | SelectableAnnotationKind; readonly label: string }> = [
+  { id: "all", label: "All" },
+  { id: "note", label: "Notes" },
+  { id: "mark", label: "Marks" },
+  { id: "xref", label: "Cross-refs" },
+  { id: "read", label: "Reads" },
+  { id: "chain", label: "Chains" },
+  { id: "rule", label: "Rules" },
+];
+
+const PICK_KIND_BADGE: Readonly<Record<SelectableAnnotationKind, string>> = {
+  note: "note",
+  mark: "mark",
+  xref: "xref",
+  read: "read",
+  chain: "chain",
+  rule: "rule",
+};
+
+const MAX_PICK_VISIBLE_ROWS = 120;
+
+function renderAnnotationPicker(
+  h: Html.H<Msg>,
+  opts: {
+    readonly items: readonly SelectableAnnotation[];
+    readonly counts: Readonly<Record<SelectableAnnotationKind, number>>;
+    readonly selectedLines: readonly number[];
+    readonly activeKind: string;
+    readonly query: string;
+    readonly onQuery: (value: string) => Msg;
+    readonly onKind: (kind: string) => Msg;
+    readonly onToggleLine: (line: number) => Msg;
+    readonly onSetLines: (lines: number[]) => Msg;
+  },
+) {
+  const selectedSet = new Set(opts.selectedLines);
+  const q = opts.query.trim().toLowerCase();
+  const visible = opts.items.filter((it) => {
+    if (opts.activeKind !== "all" && it.kind !== opts.activeKind) return false;
+    if (!q) return true;
+    return it.searchText.includes(q);
+  });
+  const rendered = visible.slice(0, MAX_PICK_VISIBLE_ROWS);
+  const visibleLines = visible.map((it) => it.line);
+  const allVisibleSelected =
+    visibleLines.length > 0 && visibleLines.every((ln) => selectedSet.has(ln));
+
+  const kindTabs = PICK_KIND_LABELS.filter(
+    (k) => k.id === "all" || opts.counts[k.id] > 0,
+  );
+
+  return h.div.class("pick-section").children(
+    h.div.class("spaces-search-bar pick-search-bar").children(
+      h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 14)),
+      h.input
+        .class("spaces-search-input")
+        .attr("type", "search")
+        .attr("aria-label", "Filter annotations by passage, text, or tag")
+        .attr("placeholder", "Filter by passage, text, or #tag…")
+        .value(opts.query)
+        .on("input", ({ value }) => opts.onQuery(value)),
+      opts.query
+        ? h.button
+            .class("spaces-search-clear")
+            .attr("type", "button")
+            .attr("aria-label", "Clear filter")
+            .on("click", opts.onQuery(""))
+            .children(icon(h, I.close, 13))
+        : null,
+    ),
+
+    h.div.class("pick-toolbar").children(
+      h.div.class("spaces-cat-links").attr("role", "group").attr("aria-label", "Annotation kinds").children(
+        ...kindTabs.map((k) => {
+          const count = k.id === "all" ? opts.items.length : opts.counts[k.id];
+          const isActive = opts.activeKind === k.id;
+          return h.button
+            .key(`pk:${k.id}`)
+            .class("spaces-cat-link", isActive && "is-active")
+            .attr("type", "button")
+            .attr("aria-pressed", isActive ? "true" : "false")
+            .on("click", opts.onKind(k.id))
+            .children(`${k.label} `, h.span.class("pick-kind-num").children(String(count)));
+        }),
+      ),
+      h.div.class("pick-bulk-actions").children(
+        visibleLines.length > 0
+          ? h.button
+              .class("pick-bulk-btn")
+              .attr("type", "button")
+              .on(
+                "click",
+                opts.onSetLines(
+                  allVisibleSelected
+                    ? opts.selectedLines.filter((ln) => !visibleLines.includes(ln))
+                    : Array.from(new Set([...opts.selectedLines, ...visibleLines])),
+                ),
+              )
+              .children(allVisibleSelected ? "Unselect visible" : `Select visible (${visibleLines.length})`)
+          : null,
+        opts.selectedLines.length > 0
+          ? h.button
+              .class("pick-bulk-btn")
+              .attr("type", "button")
+              .on("click", opts.onSetLines([]))
+              .children("Clear")
+          : null,
+      ),
+    ),
+
+    rendered.length === 0
+      ? h.div.class("library-empty-state").children(
+          opts.items.length === 0
+            ? "No selectable annotations found in this file."
+            : "No annotations match this filter.",
+        )
+      : h.div.class("pick-list").attr("role", "list").children(
+          ...rendered.map((item) => {
+            const checked = selectedSet.has(item.line);
+            return h.button
+              .key(`pi:${item.line}`)
+              .class("pick-row", checked && "is-selected")
+              .attr("type", "button")
+              .attr("role", "checkbox")
+              .attr("aria-checked", checked ? "true" : "false")
+              .on("click", opts.onToggleLine(item.line))
+              .children(
+                h.span.class("pick-check", checked && "is-on").attr("aria-hidden", "true").children(
+                  checked ? icon(h, I.check, 11) : null,
+                ),
+                h.span.class("pick-row-body").children(
+                  h.span.class("pick-row-top").children(
+                    h.span.class("pick-row-ref").children(item.refLabel),
+                    h.span.class("pick-row-kind", item.style ? `is-mark-${item.style}` : undefined).children(
+                      PICK_KIND_BADGE[item.kind],
+                    ),
+                    item.detail ? h.span.class("pick-row-detail").children(item.detail) : null,
+                    item.date && item.kind !== "read"
+                      ? h.span.class("pick-row-date").children(item.date)
+                      : null,
+                  ),
+                  item.summary ? h.span.class("pick-row-summary").children(item.summary) : null,
+                  item.tags.length > 0
+                    ? h.span.class("pick-row-tags").children(item.tags.join(" "))
+                    : null,
+                ),
+              );
+          }),
+          visible.length > MAX_PICK_VISIBLE_ROWS
+            ? h.div.class("pick-more-note").children(
+                `Showing first ${MAX_PICK_VISIBLE_ROWS} of ${visible.length} matches — narrow filter to browse remaining items.`,
+              )
+            : null,
+        ),
+  );
+}
+
 export function renderPendingImportBar(
   h: Html.H<Msg>,
   model: Model,
@@ -1221,6 +1473,19 @@ export function renderPendingImportBar(
 ) {
   const p = model.pendingImport;
   if (!p) return null;
+  const selectable = listSelectableAnnotations(p.leafSource);
+  const editableTargets = [
+    { id: PRIMARY_LEAF_ID, name: PRIMARY_FILE_NAME, label: `${PRIMARY_FILE_NAME} (My notes)`, source: model.source },
+    ...model.layers
+      .filter((l) => l.editable)
+      .map((l) => ({ id: l.id, name: l.name, label: l.name, source: l.source })),
+  ];
+  const resolvedTarget =
+    editableTargets.find((t) => t.id === model.importTargetSpaceId) ?? editableTargets[0];
+  const targetDocBy = parseDocument(resolvedTarget.source).header.by;
+  const diffAuthor = actorsDiffer(selectable.by, targetDocBy);
+  const authorLabel = selectable.by ? formatActor(selectable.by) : null;
+
   const activeTags = parseImportTags(p.tag);
   const formatTag = p.format !== "leaf" ? (tools?.normalizeTag ?? normalizeTag)(p.format) : null;
   const fileTag = (tools?.tagFromFilename ?? tagFromFilename)(p.filename);
@@ -1238,23 +1503,40 @@ export function renderPendingImportBar(
   for (const { tag } of allTags.slice(0, 4)) {
     pushChoice(tag, `Tag with existing study tag (${tag})`);
   }
+
   const detailsList = p.details ?? [];
   const warningList = p.warnings ?? [];
   const previewLines = p.leafSource.split("\n");
-  const maxPreviewLines = 24;
+  const maxPreviewLines = 48;
   const previewText =
     previewLines.length > maxPreviewLines
       ? `${previewLines.slice(0, maxPreviewLines).join("\n")}\n… (${previewLines.length - maxPreviewLines} more lines)`
       : p.leafSource;
+  const previewTokens =
+    model.importMode === "space" && previewText.trim().length > 0
+      ? (tools ? tools.tokenizeScript(previewText) : tokenizeScript(previewText))
+      : [];
 
-  return h.div.class("import-bar").children(
-    h.div.class("import-bar-head").children(
-      h.span.class("import-bar-title").children(
-        `${p.filename} `,
+  const selectedCount = model.importSelectedLines.length;
+  const countWord = selectedCount === 1 ? "annotation" : "annotations";
+
+  return h.div.class("import-ledger").children(
+    h.div.class("import-ledger-head").children(
+      h.div.class("import-ledger-title-row").children(
+        h.h2.class("import-ledger-title").children(selectable.title ?? p.filename),
         h.span.class("import-fmt-pill").children(p.format),
       ),
-      h.span.class("import-bar-meta").children(p.summary),
+      h.div.class("import-ledger-meta").children(
+        [
+          selectable.title ? p.filename : null,
+          p.summary,
+          authorLabel ? `by ${authorLabel}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
     ),
+
     detailsList.length > 0 || warningList.length > 0
       ? h.div.class("import-report-list").children(
           ...detailsList.map((line, i) =>
@@ -1265,67 +1547,170 @@ export function renderPendingImportBar(
           ),
         )
       : null,
-    p.leafSource.trim().length > 0
-      ? h.pre.class("import-preview-pre").children(previewText)
-      : null,
-    h.div.class("import-tag-section").children(
-      h.div
-        .class("import-tag-presets")
-        .attr("role", "group")
-        .attr("aria-label", "Import tag options")
+
+    h.div.class("import-mode-tabs").attr("role", "tablist").attr("aria-label", "Import mode").children(
+      h.button
+        .class("spaces-tab", model.importMode === "space" && "is-active")
+        .attr("type", "button")
+        .attr("role", "tab")
+        .attr("aria-selected", model.importMode === "space" ? "true" : "false")
+        .on("click", Msg.SetImportMode({ mode: "space" }))
+        .children("Open as space"),
+      h.button
+        .class("spaces-tab", model.importMode === "pick" && "is-active")
+        .attr("type", "button")
+        .attr("role", "tab")
+        .attr("aria-selected", model.importMode === "pick" ? "true" : "false")
+        .on("click", Msg.SetImportMode({ mode: "pick" }))
         .children(
-          h.span.class("import-tag-lbl").children("Tag"),
-          ...suggestedTags.map((opt) => {
-            const isSelected =
-              opt.value === ""
-                ? activeTags.length === 0
-                : activeTags.length === 1 && activeTags[0] === opt.value;
-            return h.button
-              .key(`itp:${opt.label}`)
-              .class("import-tag-chip", isSelected && "is-active")
-              .attr("type", "button")
-              .attr("title", opt.title)
-              .on("click", Msg.SetImportTag({ tag: opt.value }))
-              .children(opt.label);
-          }),
+          selectedCount > 0 ? `Pick annotations (${selectedCount})` : "Pick annotations",
         ),
-      h.input
-        .class("import-tag-input")
-        .attr("type", "text")
-        .attr("aria-label", "Import tag (leave blank to omit)")
-        .attr("placeholder", "No tag — or type #custom-tag to rename/add")
-        .value(p.tag)
-        .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
     ),
-    h.div.class("import-bar-controls").children(
-      h.button
-        .class("drop-pill is-active")
-        .attr("type", "button")
-        .attr("title", "Save as a separate .leaf file (toggleable & mergeable anytime)")
-        .on("click", Msg.CommitImportLayer())
-        .children("Save as .leaf"),
-      h.button
-        .class("drop-pill")
-        .attr("type", "button")
-        .attr(
-          "title",
-          activeTags.length > 0
-            ? `Merge into ${PRIMARY_FILE_NAME} tagged ${activeTags.join(" ")}`
-            : `Merge into ${PRIMARY_FILE_NAME} without adding a tag`,
+
+    model.importMode === "space"
+      ? h.div.class("import-space-pane").children(
+          previewText.trim().length > 0
+            ? h.div.class("import-code-preview").children(
+                renderCodeHighlightLayer(h, previewTokens, "", null, null),
+              )
+            : null,
+          h.div.class("import-ledger-foot").children(
+            h.span.class("import-safe-hint").children(
+              `Separate .leaf space · ${PRIMARY_FILE_NAME} untouched`,
+            ),
+            h.div.class("import-ledger-actions").children(
+              h.button
+                .class("library-mount-btn")
+                .attr("type", "button")
+                .on("click", Msg.CancelImport())
+                .children("Cancel"),
+              h.button
+                .class("spaces-form-submit")
+                .attr("type", "button")
+                .attr("title", `Open ${p.filename} as its own toggleable .leaf space`)
+                .on("click", Msg.CommitImportLayer())
+                .children("Open as space"),
+            ),
+          ),
         )
-        .on("click", Msg.CommitImportMerge())
-        .children("Merge into primary"),
-      h.button
-        .class("drop-pill")
-        .attr("type", "button")
-        .on("click", Msg.CommitImportReplace())
-        .children("Replace"),
-      h.button
-        .class("drop-pill")
-        .attr("type", "button")
-        .on("click", Msg.CancelImport())
-        .children("Cancel"),
-    ),
+      : h.div.class("import-pick-pane").children(
+          renderAnnotationPicker(h, {
+            items: selectable.items,
+            counts: selectable.counts,
+            selectedLines: model.importSelectedLines,
+            activeKind: model.importPickKind,
+            query: model.importPickQuery,
+            onQuery: (query) => Msg.SetImportPickQuery({ query }),
+            onKind: (kind) => Msg.SetImportPickKind({ kind }),
+            onToggleLine: (line) => Msg.ToggleImportLine({ line }),
+            onSetLines: (lines) => Msg.SetImportSelectedLines({ lines }),
+          }),
+
+          h.div.class("pick-footer").children(
+            h.div.class("pick-dest-row").children(
+              h.label.class("merge-field merge-field--inline pick-dest-field").children(
+                h.span.class("merge-field-lbl").children("Into"),
+                h.select
+                  .class("merge-select")
+                  .attr("aria-label", "Destination .leaf space")
+                  .value(resolvedTarget.id)
+                  .on("change", ({ value }) => Msg.SetImportTargetSpace({ targetId: value }))
+                  .children(
+                    ...editableTargets.map((t) =>
+                      h.option.key(`itgt:${t.id}`).attr("value", t.id).children(t.label),
+                    ),
+                  ),
+              ),
+              diffAuthor && authorLabel
+                ? h.span.class("pick-author-note").children(
+                    `Attribution preserved (${authorLabel})`,
+                  )
+                : null,
+            ),
+
+            selectedCount > 0
+              ? h.div.class("import-tag-section pick-tag-section").children(
+                  h.div
+                    .class("import-tag-presets")
+                    .attr("role", "group")
+                    .attr("aria-label", "Tag selected annotations")
+                    .children(
+                      h.span.class("import-tag-lbl").children("Tag"),
+                      ...suggestedTags.map((opt) => {
+                        const isSelected =
+                          opt.value === ""
+                            ? activeTags.length === 0
+                            : activeTags.length === 1 && activeTags[0] === opt.value;
+                        return h.button
+                          .key(`itp:${opt.label}`)
+                          .class("import-tag-chip", isSelected && "is-active")
+                          .attr("type", "button")
+                          .attr("title", opt.title)
+                          .on("click", Msg.SetImportTag({ tag: opt.value }))
+                          .children(opt.label);
+                      }),
+                    ),
+                  h.input
+                    .class("import-tag-input")
+                    .attr("type", "text")
+                    .attr("aria-label", "Optional tag for imported annotations")
+                    .attr("placeholder", "Optional #tag for selected items")
+                    .value(p.tag)
+                    .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
+                )
+              : null,
+
+            model.importConfirmArmed && selectedCount > 0
+              ? h.div
+                  .class("confirm-gate")
+                  .attr("role", "alertdialog")
+                  .attr("aria-label", `Confirm importing ${selectedCount} ${countWord} into ${resolvedTarget.name}`)
+                  .children(
+                    h.p.class("confirm-gate-msg").children(
+                      `Add ${selectedCount} ${countWord} from ${p.filename} into ${resolvedTarget.name}?`,
+                      diffAuthor && authorLabel
+                        ? ` Original author (${authorLabel}) stays attached.`
+                        : "",
+                    ),
+                    h.div.class("confirm-gate-actions").children(
+                      h.button
+                        .class("library-mount-btn")
+                        .attr("type", "button")
+                        .on("click", Msg.SetImportConfirmArmed({ armed: false }))
+                        .children("Cancel"),
+                      h.button
+                        .class("spaces-form-submit")
+                        .attr("type", "button")
+                        .on("click", Msg.CommitImportSelected())
+                        .children("Confirm import"),
+                    ),
+                  )
+              : h.div.class("import-ledger-foot").children(
+                  h.span.class("import-safe-hint").children(
+                    selectedCount === 0
+                      ? "Select one or more annotations above"
+                      : `${selectedCount} ${countWord} selected → ${resolvedTarget.name}`,
+                  ),
+                  h.div.class("import-ledger-actions").children(
+                    h.button
+                      .class("library-mount-btn")
+                      .attr("type", "button")
+                      .on("click", Msg.CancelImport())
+                      .children("Cancel"),
+                    h.button
+                      .class("spaces-form-submit")
+                      .attr("type", "button")
+                      .attr("disabled", selectedCount === 0 ? "true" : undefined)
+                      .on("click", Msg.SetImportConfirmArmed({ armed: true }))
+                      .children(
+                        selectedCount === 0
+                          ? "Import selected…"
+                          : `Import ${selectedCount} ${countWord}…`,
+                      ),
+                  ),
+                ),
+          ),
+        ),
   );
 }
 
@@ -1830,27 +2215,42 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
 
 export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools | null) {
   if (model.layers.length === 0) {
-    return h.div.class("import-bar").children(
-      h.div.class("import-error-msg").children("Import or add another .leaf file first to merge files."),
+    return h.div.class("import-ledger").children(
+      h.div.class("library-empty-state").children("Open or import another .leaf space first to merge files."),
     );
   }
 
   const allFiles = listAllLeafFiles(PRIMARY_FILE_NAME, model.source, model.layers);
   const cfg = model.mergeConfig ?? defaultLeafMergeConfig(model.layers);
   const srcFile = allFiles.find((f) => f.id === cfg.sourceId) ?? allFiles[1] ?? allFiles[0];
+  const dstFile = allFiles.find((f) => f.id === cfg.targetId) ?? allFiles[0];
   const srcTag = (tools?.tagFromFilename ?? tagFromFilename)(srcFile.name) ?? "#import";
+  const srcSelectable = listSelectableAnnotations(srcFile.source);
+  const dstDocBy = parseDocument(dstFile.source).header.by;
+  const diffAuthor = actorsDiffer(srcSelectable.by, dstDocBy);
+  const srcAuthorLabel = srcSelectable.by ? formatActor(srcSelectable.by) : null;
+  const isPickingSpecific = cfg.selectedLines !== null && cfg.selectedLines !== undefined;
+  const selectedLines = cfg.selectedLines ?? [];
 
-  const preview = tools
-    ? computeLeafMergePreview(PRIMARY_FILE_NAME, model.source, model.layers, cfg, tools)
-    : null;
-  const previewLines = preview?.ok ? preview.combinedSource.split("\n") : [];
-  const maxPreviewLines = 22;
+  const engine = tools ?? {
+    combineDocumentsToSource,
+    normalizeTag,
+    tagFromFilename,
+    sliceSelectedArtifacts,
+  };
+  const preview = computeLeafMergePreview(PRIMARY_FILE_NAME, model.source, model.layers, cfg, engine);
+  const previewLines = preview.ok ? preview.combinedSource.split("\n") : [];
+  const maxPreviewLines = 28;
   const previewSnippet =
     previewLines.length > maxPreviewLines
       ? `${previewLines.slice(0, maxPreviewLines).join("\n")}\n… (${previewLines.length - maxPreviewLines} more lines)`
-      : (preview?.combinedSource ?? "");
+      : preview.combinedSource;
+  const previewTokens =
+    preview.ok && previewSnippet.trim().length > 0
+      ? (tools ? tools.tokenizeScript(previewSnippet) : tokenizeScript(previewSnippet))
+      : [];
 
-  return h.div.class("import-bar merge-panel").children(
+  return h.div.class("import-ledger merge-panel").children(
     model.autoImportNotice
       ? h.div.class("merge-auto-banner").children(
           h.div.class("import-bar-head").children(
@@ -1860,14 +2260,16 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
             ),
             h.span.class("import-bar-meta").children(model.autoImportNotice.summary),
           ),
-          h.div.class("import-report-list").children(
-            ...model.autoImportNotice.details.map((line, i) =>
-              h.div.key(`amd:${i}`).class("import-report-line").children(line),
-            ),
-            ...model.autoImportNotice.warnings.map((line, i) =>
-              h.div.key(`amw:${i}`).class("import-report-line is-warn").children(line),
-            ),
-          ),
+          model.autoImportNotice.details.length > 0 || model.autoImportNotice.warnings.length > 0
+            ? h.div.class("import-report-list").children(
+                ...model.autoImportNotice.details.map((line, i) =>
+                  h.div.key(`amd:${i}`).class("import-report-line").children(line),
+                ),
+                ...model.autoImportNotice.warnings.map((line, i) =>
+                  h.div.key(`amw:${i}`).class("import-report-line is-warn").children(line),
+                ),
+              )
+            : null,
         )
       : null,
 
@@ -1903,6 +2305,52 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
           ),
       ),
     ),
+
+    diffAuthor && srcAuthorLabel
+      ? h.div.class("merge-author-notice").children(
+          `Different author (${srcAuthorLabel}) — keeping ${srcFile.name} as a separate space avoids blending authors into ${dstFile.name}. If you merge, original attribution stays on imported items.`,
+        )
+      : null,
+
+    h.div.class("import-mode-tabs").attr("role", "tablist").attr("aria-label", "Merge scope").children(
+      h.button
+        .class("spaces-tab", isPickingSpecific && "is-active")
+        .attr("type", "button")
+        .attr("role", "tab")
+        .attr("aria-selected", isPickingSpecific ? "true" : "false")
+        .on("click", Msg.UpdateMergeConfig({ selectedLines: isPickingSpecific ? [...selectedLines] : [] }))
+        .children(
+          isPickingSpecific && selectedLines.length > 0
+            ? `Pick annotations (${selectedLines.length})`
+            : "Pick annotations",
+        ),
+      h.button
+        .class("spaces-tab", !isPickingSpecific && "is-active")
+        .attr("type", "button")
+        .attr("role", "tab")
+        .attr("aria-selected", !isPickingSpecific ? "true" : "false")
+        .on("click", Msg.UpdateMergeConfig({ selectedLines: null }))
+        .children(`Entire file (${srcSelectable.items.length})`),
+    ),
+
+    isPickingSpecific
+      ? renderAnnotationPicker(h, {
+          items: srcSelectable.items,
+          counts: srcSelectable.counts,
+          selectedLines,
+          activeKind: model.mergePickKind,
+          query: model.mergePickQuery,
+          onQuery: (query) => Msg.SetMergePickQuery({ query }),
+          onKind: (kind) => Msg.SetMergePickKind({ kind }),
+          onToggleLine: (line) => {
+            const next = selectedLines.includes(line)
+              ? selectedLines.filter((l) => l !== line)
+              : [...selectedLines, line];
+            return Msg.UpdateMergeConfig({ selectedLines: next });
+          },
+          onSetLines: (lines) => Msg.UpdateMergeConfig({ selectedLines: lines }),
+        })
+      : null,
 
     h.div.class("import-tag-section").children(
       h.div
@@ -1989,34 +2437,71 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
         : null,
     ),
 
-    preview
-      ? preview.ok
-        ? h.div.class("merge-preview-block").children(
-            h.div.class("merge-preview-meta").children(
-              `Preview -> ${preview.outputName} · ${preview.added} merged · ${preview.skippedDuplicates} duplicates skipped · ${preview.appliedTags.length > 0 ? preview.appliedTags.join(" ") : "no added tags"}`,
-            ),
-            h.pre.class("import-preview-pre").children(previewSnippet),
-          )
-        : h.div.class("import-report-line is-warn").children(preview.error ?? "Choose two different .leaf files.")
-      : h.div.class("import-report-line").children("Loading Rust WASM merge preview…"),
+    preview.ok
+      ? h.div.class("merge-preview-block").children(
+          h.div.class("merge-preview-meta").children(
+            `Preview -> ${preview.outputName} · ${preview.added} merged · ${preview.skippedDuplicates} duplicates skipped · ${preview.appliedTags.length > 0 ? preview.appliedTags.join(" ") : "no added tags"}`,
+          ),
+          h.div.class("import-code-preview is-compact").children(
+            renderCodeHighlightLayer(h, previewTokens, "", null, null),
+          ),
+        )
+      : h.div.class("import-report-line is-warn").children(preview.error ?? "Choose two different .leaf files."),
 
-    h.div.class("import-bar-controls").children(
-      h.button
-        .class("drop-pill is-active")
-        .attr("type", "button")
-        .prop("disabled", !preview?.ok)
-        .on("click", Msg.ExecuteLeafMerge())
-        .children(
-          cfg.writeAsNewFile
-            ? `Create ${preview?.outputName ?? "merged.leaf"}`
-            : `Merge into ${preview?.outputName ?? "target"}`,
+    !cfg.writeAsNewFile && model.mergeConfirmArmed && preview.ok
+      ? h.div
+          .class("confirm-gate")
+          .attr("role", "alertdialog")
+          .attr("aria-label", `Confirm modifying ${preview.outputName}`)
+          .children(
+            h.p.class("confirm-gate-msg").children(
+              `Modify ${preview.outputName} in place (+${preview.added} merged, ${preview.skippedDuplicates} duplicates skipped)?`,
+              cfg.removeSource ? ` ${srcFile.name} will also be removed.` : "",
+            ),
+            h.div.class("confirm-gate-actions").children(
+              h.button
+                .class("library-mount-btn")
+                .attr("type", "button")
+                .on("click", Msg.SetMergeConfirmArmed({ armed: false }))
+                .children("Cancel"),
+              h.button
+                .class("spaces-form-submit")
+                .attr("type", "button")
+                .on("click", Msg.ExecuteLeafMerge())
+                .children("Confirm merge"),
+            ),
+          )
+      : h.div.class("import-ledger-foot").children(
+          h.span.class("import-safe-hint").children(
+            cfg.writeAsNewFile
+              ? `Creates new separate ${preview.outputName}`
+              : preview.ok
+                ? `Modifies ${preview.outputName} in place`
+                : "",
+          ),
+          h.div.class("import-ledger-actions").children(
+            h.button
+              .class("library-mount-btn")
+              .attr("type", "button")
+              .on("click", Msg.CloseMergePanel())
+              .children(model.autoImportNotice ? "Keep separate" : "Cancel"),
+            h.button
+              .class("spaces-form-submit")
+              .attr("type", "button")
+              .attr("disabled", !preview.ok ? "true" : undefined)
+              .on(
+                "click",
+                cfg.writeAsNewFile
+                  ? Msg.ExecuteLeafMerge()
+                  : Msg.SetMergeConfirmArmed({ armed: true }),
+              )
+              .children(
+                cfg.writeAsNewFile
+                  ? `Create ${preview.outputName}`
+                  : `Merge into ${preview.outputName}…`,
+              ),
+          ),
         ),
-      h.button
-        .class("drop-pill")
-        .attr("type", "button")
-        .on("click", Msg.CloseMergePanel())
-        .children(model.autoImportNotice ? "Keep separate" : "Cancel"),
-    ),
   );
 }
 

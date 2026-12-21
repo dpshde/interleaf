@@ -76,6 +76,14 @@ struct StudyControlsSheet: View {
     @State private var cachedLocalDiffs: [String: LeafDiff] = [:]
     @State private var youVersionOAuthEnabled = false
     @State private var mergeSheetConfig: ReaderStore.LeafMergeConfig?
+    @State private var mergeConfirmPresented = false
+    @State private var importPickerPresented = false
+    @State private var importSelectedLines: Set<Int> = []
+    @State private var importPickKind: String = "all"
+    @State private var importPickQuery: String = ""
+    @State private var importTargetId: String = ReaderStore.primaryLeafID
+    @State private var importExtraTag: String = ""
+    @State private var importConfirmPresented = false
     @State private var exportSharePayload: ExportSharePayload?
     @State private var liveShareScope: String = "full"
     @State private var liveShareQueryDraft: String = ""
@@ -206,10 +214,15 @@ struct StudyControlsSheet: View {
         }
         .sheet(isPresented: Binding(
             get: { mergeSheetConfig != nil },
-            set: { if !$0 { mergeSheetConfig = nil } }
+            set: { if !$0 { mergeSheetConfig = nil; mergeConfirmPresented = false } }
         )) {
             if let cfg = mergeSheetConfig {
                 mergeLeafSheet(initial: cfg, palette: p)
+            }
+        }
+        .sheet(isPresented: $importPickerPresented) {
+            if let pending = store.pendingImport {
+                importPickSheet(pending: pending, palette: p)
             }
         }
         .sheet(item: $exportSharePayload, onDismiss: {
@@ -1472,7 +1485,7 @@ struct StudyControlsSheet: View {
             }
 
             HStack(spacing: 8) {
-                Button("Save as .leaf") { store.commitImportLayer() }
+                Button("Open as space") { store.commitImportLayer() }
                     .font(InterleafFonts.ui(12.5, weight: .semibold))
                     .foregroundStyle(p.bg)
                     .padding(.horizontal, 11)
@@ -1480,21 +1493,22 @@ struct StudyControlsSheet: View {
                     .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .buttonStyle(.plain)
 
-                Button("Merge primary") { store.commitImportMerge() }
-                    .font(InterleafFonts.ui(12.5, weight: .semibold))
-                    .foregroundStyle(p.ink)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.borderStrong, lineWidth: 1))
-                    .buttonStyle(.plain)
-
-                if !store.isRouteBibleConnected {
-                    Button("Replace") { store.commitImportReplace() }
-                        .font(InterleafFonts.ui(12.5, weight: .medium))
-                        .foregroundStyle(p.inkSoft)
-                        .buttonStyle(.plain)
+                Button("Pick annotations…") {
+                    importSelectedLines = []
+                    importPickKind = "all"
+                    importPickQuery = ""
+                    importTargetId = ReaderStore.primaryLeafID
+                    importExtraTag = pending.tag
+                    importConfirmPresented = false
+                    importPickerPresented = true
                 }
+                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                .foregroundStyle(p.ink)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.borderStrong, lineWidth: 1))
+                .buttonStyle(.plain)
 
                 Spacer()
 
@@ -1502,13 +1516,189 @@ struct StudyControlsSheet: View {
                     InterleafHaptics.soft()
                     store.pendingImport = nil
                 }
-                    .font(InterleafFonts.ui(12.5, weight: .medium))
-                    .foregroundStyle(p.inkFaint)
-                    .buttonStyle(.plain)
+                .font(InterleafFonts.ui(12.5, weight: .medium))
+                .foregroundStyle(p.inkFaint)
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
         .background(p.subtle)
+    }
+
+    @ViewBuilder
+    private func importPickSheet(pending: PendingImportState, palette p: ThemePalette) -> some View {
+        let parsed = store.selectableAnnotations(in: pending.leafSource)
+        let q = importPickQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let visible = parsed.items.filter { item in
+            if importPickKind != "all" && item.kind != importPickKind { return false }
+            if !q.isEmpty && !item.searchText.contains(q) { return false }
+            return true
+        }
+        let editableTargets: [(id: String, label: String, source: String)] =
+            [(ReaderStore.primaryLeafID, "\(ReaderStore.primaryFileName) (My notes)", store.source)]
+            + store.layers.filter(\.isEditable).map { ($0.id, $0.name, $0.source) }
+        let activeTarget = editableTargets.first(where: { $0.id == importTargetId }) ?? editableTargets[0]
+        let targetBy = InterleafFFI.parseDocument(activeTarget.source).header.by
+        let diffAuthor: Bool = {
+            let s = (parsed.by ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let t = (targetBy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !s.isEmpty && s != "human:reader" && s != t
+        }()
+        let selectedCount = importSelectedLines.count
+        let countWord = selectedCount == 1 ? "annotation" : "annotations"
+        let kinds: [(String, String)] = [
+            ("all", "All"),
+            ("note", "Notes"),
+            ("mark", "Marks"),
+            ("xref", "Cross-refs"),
+            ("read", "Reads"),
+            ("chain", "Chains"),
+            ("rule", "Rules"),
+        ].filter { id, _ in id == "all" || parsed.items.contains(where: { $0.kind == id }) }
+
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Into", selection: $importTargetId) {
+                        ForEach(editableTargets, id: \.id) { t in
+                            Text(t.label).tag(t.id)
+                        }
+                    }
+                    TextField("Optional #tag (leave blank for none)", text: $importExtraTag)
+                        .font(InterleafFonts.mono(13))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if diffAuthor, let srcBy = parsed.by {
+                        Text("Original attribution (\(srcBy)) is preserved on imported annotations.")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                }
+
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(kinds, id: \.0) { id, label in
+                                let cnt = id == "all" ? parsed.items.count : parsed.items.filter { $0.kind == id }.count
+                                Button {
+                                    importPickKind = id
+                                } label: {
+                                    Text("\(label) \(cnt)")
+                                        .font(InterleafFonts.ui(13, weight: importPickKind == id ? .semibold : .regular))
+                                        .foregroundStyle(importPickKind == id ? p.accent : p.inkSoft)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    HStack {
+                        Button("Select visible (\(visible.count))") {
+                            for item in visible { importSelectedLines.insert(item.line) }
+                        }
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                        .buttonStyle(.plain)
+                        .disabled(visible.isEmpty)
+                        Spacer()
+                        if !importSelectedLines.isEmpty {
+                            Button("Clear") { importSelectedLines.removeAll() }
+                                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Section("Annotations (\(selectedCount) selected)") {
+                    ForEach(visible.prefix(150)) { item in
+                        let checked = importSelectedLines.contains(item.line)
+                        Button {
+                            if checked {
+                                importSelectedLines.remove(item.line)
+                            } else {
+                                importSelectedLines.insert(item.line)
+                            }
+                            InterleafHaptics.select()
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(checked ? p.accent : p.inkFaint)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.refLabel)
+                                            .font(InterleafFonts.mono(12, weight: .semibold))
+                                            .foregroundStyle(p.ink)
+                                        Text(item.kind.uppercased())
+                                            .font(InterleafFonts.mono(10, weight: .semibold))
+                                            .foregroundStyle(p.inkFaint)
+                                        if let date = item.date, item.kind != "read" {
+                                            Spacer()
+                                            Text(date)
+                                                .font(InterleafFonts.mono(10.5))
+                                                .foregroundStyle(p.inkFaint)
+                                        }
+                                    }
+                                    if !item.summary.isEmpty {
+                                        Text(item.summary)
+                                            .font(InterleafFonts.ui(13.5))
+                                            .foregroundStyle(p.ink)
+                                            .lineLimit(3)
+                                    }
+                                    if !item.tags.isEmpty {
+                                        Text(item.tags.joined(separator: " "))
+                                            .font(InterleafFonts.mono(11))
+                                            .foregroundStyle(p.accentInk)
+                                    }
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .searchable(text: $importPickQuery, prompt: "Filter by passage, text, or #tag")
+            .navigationTitle("Pick Annotations")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { importPickerPresented = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Import (\(selectedCount))") {
+                        importConfirmPresented = true
+                    }
+                    .disabled(selectedCount == 0)
+                }
+            }
+            .confirmationDialog(
+                "Add \(selectedCount) \(countWord) into \(activeTarget.label)?",
+                isPresented: $importConfirmPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Confirm import") {
+                    let extra = importExtraTag
+                        .split(whereSeparator: { $0.isWhitespace || $0 == "," })
+                        .map(String.init)
+                    store.commitImportSelected(
+                        lines: Array(importSelectedLines).sorted(),
+                        targetId: activeTarget.id,
+                        extraTags: extra
+                    )
+                    importPickerPresented = false
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(diffAuthor && parsed.by != nil
+                    ? "Original author (\(parsed.by!)) will stay attached on imported items."
+                    : "Selected annotations will be merged cleanly with deduplication.")
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
     }
 
     @ViewBuilder
@@ -1531,6 +1721,14 @@ struct StudyControlsSheet: View {
         let current = cfg.wrappedValue
         let preview = store.previewLeafMerge(current)
         let srcFile = store.allLeafFiles.first(where: { $0.id == current.sourceId })
+        let dstFile = store.allLeafFiles.first(where: { $0.id == current.targetId })
+        let srcBy = srcFile.flatMap { InterleafFFI.parseDocument($0.source).header.by }
+        let dstBy = dstFile.flatMap { InterleafFFI.parseDocument($0.source).header.by }
+        let diffAuthor: Bool = {
+            let s = (srcBy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let t = (dstBy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !s.isEmpty && s != "human:reader" && s != t
+        }()
 
         NavigationStack {
             Form {
@@ -1544,6 +1742,11 @@ struct StudyControlsSheet: View {
                         ForEach(store.allLeafFiles) { f in
                             Text(f.isPrimary ? "\(f.name) (primary)" : f.name).tag(f.id)
                         }
+                    }
+                    if diffAuthor, let srcBy {
+                        Text("Different author (\(srcBy)) — keeping files as separate spaces avoids blending authors. Original attribution stays on merged items.")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkSoft)
                     }
                 }
 
@@ -1599,11 +1802,30 @@ struct StudyControlsSheet: View {
                     Button("Cancel") { mergeSheetConfig = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(current.writeAsNewFile ? "Create" : "Merge") {
-                        store.executeLeafMerge(current)
-                        mergeSheetConfig = nil
+                    Button(current.writeAsNewFile ? "Create" : "Merge…") {
+                        if current.writeAsNewFile {
+                            store.executeLeafMerge(current)
+                            mergeSheetConfig = nil
+                        } else {
+                            mergeConfirmPresented = true
+                        }
                     }
                     .disabled(preview == nil)
+                }
+            }
+            .confirmationDialog(
+                "Modify \(preview?.outputName ?? "target") in place?",
+                isPresented: $mergeConfirmPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Confirm merge") {
+                    store.executeLeafMerge(current)
+                    mergeSheetConfig = nil
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                if let preview {
+                    Text("\(preview.added) annotations merged, \(preview.skippedDuplicates) duplicates skipped.")
                 }
             }
         }

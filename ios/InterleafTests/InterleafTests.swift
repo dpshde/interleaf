@@ -3649,4 +3649,62 @@ by human:dylan
         XCTAssertEqual(groups.first?.works.first?.title, "Romans — Spring 2027")
         XCTAssertEqual(groups.first?.works.first?.entries.first?.feedUrl, liveLayer.feedUrl)
     }
+
+    @MainActor
+    func testSelectiveAnnotationSliceAndImport() throws {
+        let foreignLeaf = """
+        title "Harvous notes"
+        v11n eng
+        by human:"Derek Castelli"
+        date 2026-12-21
+
+        @GEN.1.1-2
+          mark gold
+          note: #creation [date 2026-06-20]
+            In the beginning God created the heavens and the earth.
+          read 2026-06-20
+
+        @ROM.8.1
+          note "Unselected foreign note."
+        """
+
+        let store = ReaderStore()
+        store.source = """
+        title "My Study"
+        v11n eng
+        by human:"Dylan Shade"
+
+        @PSA.23.1
+          note "My existing personal note."
+        """
+        store.pendingImport = PendingImportState(
+            filename: "harvous-notes-2026-12-21.leaf",
+            format: "leaf",
+            leafSource: foreignLeaf,
+            tag: "",
+            summary: "1 mark · 2 notes · 1 read",
+            warnings: []
+        )
+
+        let selectable = store.selectableAnnotations(in: foreignLeaf)
+        XCTAssertEqual(selectable.items.count, 4)
+        let genNote = try XCTUnwrap(selectable.items.first(where: { $0.kind == "note" && $0.refLabel.contains("Genesis") }))
+
+        // Slice strictly the chosen note via Rust C-FFI
+        let sliced = InterleafFFI.sliceSelectedArtifacts(source: foreignLeaf, lines: [genNote.line], extraTags: ["#picked"])
+        XCTAssertTrue(sliced.contains("In the beginning God created"))
+        XCTAssertTrue(sliced.contains("#picked"))
+        XCTAssertFalse(sliced.contains("Unselected foreign note."))
+        XCTAssertFalse(sliced.contains("mark gold"))
+
+        // Commit selected imports strictly that annotation into study.leaf while preserving author attribution
+        store.commitImportSelected(lines: [genNote.line], targetId: ReaderStore.primaryLeafID, extraTags: [])
+        XCTAssertNil(store.pendingImport)
+        XCTAssertTrue(store.source.contains("My existing personal note."))
+        XCTAssertTrue(store.source.contains("In the beginning God created"))
+        XCTAssertTrue(store.source.contains("Derek Castelli"))
+        XCTAssertFalse(store.source.contains("Unselected foreign note."))
+        XCTAssertFalse(store.source.contains("mark gold"))
+        XCTAssertFalse(store.source.contains("read 2026-06-20"))
+    }
 }

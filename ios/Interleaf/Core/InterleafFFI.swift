@@ -427,6 +427,20 @@ enum InterleafFFI {
         return str.withCString { takeString(interleaf_apply_mutation($0)) }
     }
 
+    static func sliceSelectedArtifacts(
+        source: String,
+        lines: [Int],
+        extraTags: [String] = []
+    ) -> String {
+        guard !lines.isEmpty else { return "" }
+        return applyMutation([
+            "op": "sliceSelectedArtifacts",
+            "source": source,
+            "lines": lines,
+            "extraTags": extraTags,
+        ])
+    }
+
     static func applyDocMutation(op: String, doc: ParsedDocument, ref: String) -> String {
         guard let docObj = docJSONObject(doc),
               let str = encodeJSON(["op": op, "doc": docObj, "ref": ref])

@@ -60,7 +60,7 @@ pub use mutations::{
     apply_structured_ops, batch_apply_lines, chain_hops_to_json, chains_containing_verse,
     delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, format_scoped_slice,
     insert_into_ref_block, passage_touch_history, resolve_natural_date, sanitize_author_slug,
-    set_gui_xref_direction, slice_leaf_for_share, splice_scoped_script,
+    set_gui_xref_direction, slice_leaf_for_share, slice_selected_artifacts, splice_scoped_script,
     splice_scoped_script_with_corpus, split_trailing_bracket, stamp_statement_line_date,
     touch_history_to_json, update_human_header_actor, update_note_lines, verify_line, ChainHop,
     LayerIndexStore, LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
@@ -2836,5 +2836,90 @@ Unfinished private draft scratchpad
         );
         let json_out = apply_mutation_json(&raw);
         assert!(json_out.contains("\"ok\":true") && json_out.contains("Romans Live") && !json_out.contains("Private prayer request"));
+    }
+
+    #[test]
+    fn slice_selected_artifacts_picks_lines_preserves_provenance_and_tags() {
+        let src = r#"title "Harvous notes"
+v11n eng
+by human:"Derek Castelli"
+date 2026-12-21
+
+@GEN.1.1-2
+  mark gold
+  note: #creation [date 2026-06-20]
+    In the beginning God created.
+  read 2026-06-20
+
+@ROM.8.1
+  note "No condemnation."
+  -> JHN.3.16 [rel see]
+
+chain "Creation to New Creation" [rel parallel]
+  GEN.1.1 -> REV.21.1
+"#;
+        let parsed = parse_document(src);
+        let gen_note_line = parsed
+            .artifacts
+            .iter()
+            .find_map(|a| match a {
+                Artifact::Note { line, ref_str, .. } if ref_str == "GEN.1.1-2" => Some(*line),
+                _ => None,
+            })
+            .expect("GEN note line");
+        let chain_line = parsed.chains.first().expect("chain").line;
+
+        // 1. Empty selection yields empty string
+        assert_eq!(slice_selected_artifacts(src, &[], &[]), "");
+
+        // 2. Picking only 1 note + 1 chain excludes unselected marks, reads, and other notes
+        let sliced = slice_selected_artifacts(
+            src,
+            &[gen_note_line, chain_line],
+            &["#harvous".to_string()],
+        );
+        assert!(sliced.contains("In the beginning God created."));
+        assert!(sliced.contains("#harvous"));
+        assert!(sliced.contains("Creation to New Creation"));
+        assert!(!sliced.contains("No condemnation."));
+        assert!(!sliced.contains("mark gold"));
+        assert!(!sliced.contains("read 2026-06-20"));
+        assert!(parse_document(&sliced).diagnostics.is_empty());
+
+        // 3. Merging sliced subset into another user's study preserves Derek's authorship
+        let target = "title \"My Study\"\nv11n eng\nby human:\"Dylan Shade\"\n\n@PSA.23.1\n  note \"The Lord is my shepherd.\"\n";
+        let merged = combine_documents_to_source(
+            &[
+                LeafSourceFile {
+                    name: "study.leaf".to_string(),
+                    source: target.to_string(),
+                },
+                LeafSourceFile {
+                    name: "harvous.leaf".to_string(),
+                    source: sliced,
+                },
+            ],
+            &CombineOptions {
+                extra_tags: Vec::new(),
+                dedupe: true,
+                order: OrderMode::Canonical,
+                ..CombineOptions::default()
+            },
+        );
+        assert!(merged.source.contains("The Lord is my shepherd."));
+        assert!(merged.source.contains("In the beginning God created."));
+        assert!(merged.source.contains("Derek Castelli"));
+        assert!(!merged.source.contains("No condemnation."));
+
+        // 4. JSON mutation dispatch works symmetrically for WASM & C-FFI
+        let mut escaped_src = String::new();
+        crate::json::push_json_escaped(&mut escaped_src, src);
+        let raw = format!(
+            "{{\"op\":\"sliceSelectedArtifacts\",\"source\":{escaped_src},\"lines\":[{gen_note_line}],\"extraTags\":[\"#picked\"]}}"
+        );
+        let dispatched = apply_mutation_json(&raw);
+        assert!(dispatched.contains("In the beginning God created."));
+        assert!(dispatched.contains("#picked"));
+        assert!(!dispatched.contains("No condemnation."));
     }
 }

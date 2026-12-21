@@ -2915,6 +2915,186 @@ final class ReaderStore {
         }
     }
 
+    struct SelectableAnnotationItem: Identifiable, Hashable, Sendable {
+        let line: Int
+        let kind: String
+        let refLabel: String
+        let summary: String
+        let detail: String
+        let tags: [String]
+        let by: String
+        let date: String?
+
+        var id: Int { line }
+
+        var searchText: String {
+            "\(refLabel) \(summary) \(detail) \(tags.joined(separator: " ")) \(by)".lowercased()
+        }
+    }
+
+    func selectableAnnotations(in leafSource: String) -> (title: String?, by: String?, items: [SelectableAnnotationItem]) {
+        let doc = InterleafFFI.parseDocument(leafSource)
+        var items: [SelectableAnnotationItem] = []
+        var seenLines: Set<Int> = []
+        var xrefByLine: [Int: (from: String, targets: [String], bidir: Bool, rel: String, by: String, date: String?)] = [:]
+
+        for artifact in doc.artifacts {
+            switch artifact {
+            case .xref(let x):
+                if x.id.hasPrefix("chain:") || x.id.contains(":chain:") { continue }
+                if var existing = xrefByLine[x.line] {
+                    existing.targets.append(x.to)
+                    xrefByLine[x.line] = existing
+                } else {
+                    xrefByLine[x.line] = (x.from, [x.to], x.bidirectional, x.rel, x.blame.by, x.blame.date)
+                }
+            case .note(let n):
+                guard seenLines.insert(n.line).inserted else { continue }
+                let oneLine = n.text.split(whereSeparator: \.isNewline).map(String.init).joined(separator: " ")
+                let snippet = oneLine.count > 160 ? String(oneLine.prefix(159)) + "…" : oneLine
+                items.append(SelectableAnnotationItem(
+                    line: n.line,
+                    kind: "note",
+                    refLabel: InterleafFFI.humanRefLabel(n.ref),
+                    summary: snippet,
+                    detail: "",
+                    tags: n.tags,
+                    by: n.blame.by,
+                    date: n.blame.date
+                ))
+            case .mark(let m):
+                guard seenLines.insert(m.line).inserted else { continue }
+                let quoteText: String
+                if let q = m.quote, !q.isEmpty {
+                    quoteText = "“\(q.count > 120 ? String(q.prefix(119)) + "…" : q)”"
+                } else {
+                    quoteText = "\(m.style.rawValue) highlight"
+                }
+                let detail = m.tr.map { "\(m.style.rawValue) · \($0)" } ?? m.style.rawValue
+                items.append(SelectableAnnotationItem(
+                    line: m.line,
+                    kind: "mark",
+                    refLabel: InterleafFFI.humanRefLabel(m.ref),
+                    summary: quoteText,
+                    detail: detail,
+                    tags: m.tags,
+                    by: m.blame.by,
+                    date: m.blame.date
+                ))
+            case .read(let r):
+                guard seenLines.insert(r.line).inserted else { continue }
+                let summary = r.plan.map { "Read · \($0)" } ?? "Read"
+                let detail = r.tr.map { "\(r.date) · \($0)" } ?? r.date
+                items.append(SelectableAnnotationItem(
+                    line: r.line,
+                    kind: "read",
+                    refLabel: InterleafFFI.humanRefLabel(r.ref),
+                    summary: summary,
+                    detail: detail,
+                    tags: [],
+                    by: r.blame.by,
+                    date: r.date
+                ))
+            }
+        }
+
+        for (line, x) in xrefByLine {
+            guard seenLines.insert(line).inserted else { continue }
+            let arrow = x.bidir ? "↔" : "→"
+            let targets = x.targets.map { InterleafFFI.humanRefLabel($0) }.joined(separator: ", ")
+            items.append(SelectableAnnotationItem(
+                line: line,
+                kind: "xref",
+                refLabel: InterleafFFI.humanRefLabel(x.from),
+                summary: "\(arrow) \(targets)",
+                detail: x.rel,
+                tags: [],
+                by: x.by,
+                date: x.date
+            ))
+        }
+
+        for chain in doc.chains {
+            guard seenLines.insert(chain.line).inserted else { continue }
+            let trail = chain.refs.map { InterleafFFI.humanRefLabel($0) }.joined(separator: " → ")
+            items.append(SelectableAnnotationItem(
+                line: chain.line,
+                kind: "chain",
+                refLabel: chain.name,
+                summary: trail,
+                detail: "\(chain.refs.count) passages · \(chain.rel)",
+                tags: [],
+                by: chain.blame.by,
+                date: chain.blame.date
+            ))
+        }
+
+        for rule in doc.rules {
+            guard seenLines.insert(rule.line).inserted else { continue }
+            let detail = ([rule.style?.rawValue].compactMap { $0 } + rule.applyTags).joined(separator: " ")
+            items.append(SelectableAnnotationItem(
+                line: rule.line,
+                kind: "rule",
+                refLabel: rule.name,
+                summary: rule.whereExpr,
+                detail: detail,
+                tags: rule.tags,
+                by: rule.blame.by,
+                date: rule.blame.date
+            ))
+        }
+
+        items.sort { $0.line < $1.line }
+        return (doc.header.title, doc.header.by, items)
+    }
+
+    func commitImportSelected(lines: [Int], targetId: String, extraTags: [String] = []) {
+        guard let pending = pendingImport, !lines.isEmpty else { return }
+        let sliced = InterleafFFI.sliceSelectedArtifacts(
+            source: pending.leafSource,
+            lines: lines,
+            extraTags: extraTags
+        )
+        guard !sliced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let countWord = lines.count == 1 ? "annotation" : "annotations"
+
+        if targetId == Self.primaryLeafID {
+            let combined = InterleafFFI.combineDocuments(
+                [(Self.primaryFileName, source), (pending.filename, sliced)],
+                extraTags: [],
+                dedupe: true
+            ).source
+            if isRouteBibleConnected && isAccountWorkspace {
+                isApplyingRemoteSync = true
+                presetId = "account"
+                source = combined
+                isApplyingRemoteSync = false
+                accountSync.sendEdit(combined, forceUnion: true)
+            } else {
+                presetId = "saved"
+                source = combined
+            }
+            pendingImport = nil
+            appendCommit(message: "Imported \(lines.count) \(countWord) from \(pending.filename)")
+            InterleafHaptics.success()
+            showToast("Imported \(lines.count) \(countWord)")
+            return
+        }
+
+        guard let idx = layers.firstIndex(where: { $0.id == targetId && $0.isEditable }) else { return }
+        let targetLayer = layers[idx]
+        let combined = InterleafFFI.combineDocuments(
+            [(targetLayer.name, targetLayer.source), (pending.filename, sliced)],
+            extraTags: [],
+            dedupe: true
+        ).source
+        layers[idx] = targetLayer.withSource(combined).withEnabled(true)
+        pendingImport = nil
+        appendCommit(message: "Imported \(lines.count) \(countWord) into \(targetLayer.name)")
+        InterleafHaptics.success()
+        showToast("Imported \(lines.count) \(countWord)")
+    }
+
     func commitImportMerge() {
         guard let pending = pendingImport else { return }
         let tags = parseImportTags(pending.tag)
@@ -3442,6 +3622,7 @@ final class ReaderStore {
         var removeSource: Bool = false
         var writeAsNewFile: Bool = false
         var newFileName: String = "merged-study.leaf"
+        var selectedLines: [Int]? = nil
     }
 
     struct LeafMergePreview: Equatable, Sendable {
@@ -3498,14 +3679,26 @@ final class ReaderStore {
             appliedTags = parseImportTags(config.customTag)
         }
 
-        let preparedSource = appliedTags.isEmpty
-            ? src.source
-            : InterleafFFI.combineDocuments(
+        let preparedSource: String
+        if let picked = config.selectedLines {
+            guard !picked.isEmpty else { return nil }
+            let sliced = InterleafFFI.sliceSelectedArtifacts(
+                source: src.source,
+                lines: picked,
+                extraTags: appliedTags
+            )
+            guard !sliced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            preparedSource = sliced
+        } else if appliedTags.isEmpty {
+            preparedSource = src.source
+        } else {
+            preparedSource = InterleafFFI.combineDocuments(
                 [(src.name, src.source)],
                 extraTags: appliedTags,
                 dedupe: config.dedupe,
                 order: config.order.rawValue
             ).source
+        }
 
         let res = InterleafFFI.combineDocuments(
             [(dst.name, dst.source), (src.name, preparedSource)],

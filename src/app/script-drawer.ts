@@ -2895,6 +2895,20 @@ export function renderRawWorkspace(
     );
 }
 
+export function isFullScreenScriptPanel(model: Model): boolean {
+  if (model.openPanel !== "script") return false;
+  return Boolean(
+    model.pasteImportOpen ||
+      model.importError !== null ||
+      model.pendingImport !== null ||
+      model.yvImporting ||
+      model.scriptTab === "history" ||
+      model.scriptTab === "ir" ||
+      model.scriptTab === "spec" ||
+      model.scriptTab === "merge",
+  );
+}
+
 export function renderScriptDrawer(
   h: Html.H<Msg>,
   model: Model,
@@ -2918,13 +2932,7 @@ export function renderScriptDrawer(
       window.location.hostname === "127.0.0.1" ||
       window.location.hostname === "[::1]");
   const showYouVersionImport = model.yvOAuthEnabled || isLocalHost || model.yvImporting;
-  const isDrilledIn = model.scriptTab !== "source" || hasImportOverlay;
-  const isWide =
-    model.scriptTab === "history" ||
-    model.scriptTab === "ir" ||
-    model.scriptTab === "spec" ||
-    model.scriptTab === "merge" ||
-    hasImportOverlay;
+  const fullScreen = isFullScreenScriptPanel(model);
 
   const drillTitle = hasImportOverlay
     ? "Import"
@@ -2957,17 +2965,91 @@ export function renderScriptDrawer(
       : `${historyCount}`;
   const isSyncLive = Boolean(model.accountUserId && model.accountStatus === "connected");
 
+  if (fullScreen) {
+    return h.div
+      .class("washi-sheet")
+      .attr("role", "dialog")
+      .attr("aria-modal", "true")
+      .attr("aria-label", drillTitle)
+      .children(
+        h.header.class("washi-header").children(
+          h.div.class("washi-col washi-topbar").children(
+            h.div.class("washi-topbar-left").children(
+              !model.pendingImport
+                ? h.button
+                    .class("washi-back-btn")
+                    .attr("type", "button")
+                    .on("click", backMsg)
+                    .children(icon(h, I.arrowLeft, 14), "Back")
+                : null,
+              h.span.class("washi-title").children(drillTitle),
+            ),
+            h.div.class("washi-topbar-right").children(
+              h.button
+                .class("spaces-esc-btn")
+                .attr("type", "button")
+                .attr("aria-label", `Close ${drillTitle}`)
+                .attr("title", "Close (Esc)")
+                .on("click", model.pendingImport || model.yvImporting ? Msg.CancelImport() : Msg.ClosePanels())
+                .children("ESC"),
+              h.button
+                .class("spaces-close-btn")
+                .attr("type", "button")
+                .attr("aria-label", `Close ${drillTitle}`)
+                .attr("title", "Close (Esc)")
+                .on("click", model.pendingImport || model.yvImporting ? Msg.CancelImport() : Msg.ClosePanels())
+                .children(icon(h, I.close, 16)),
+            ),
+          ),
+        ),
+        h.div.class("washi-scroll").children(
+          h.div.class("washi-col washi-content").children(
+            renderYouVersionImportingBar(h, model),
+            renderPasteImportBar(h, model),
+            renderImportErrorBar(h, model),
+            renderPendingImportBar(h, model, allTags, tools),
+            hasImportOverlay
+              ? null
+              : model.scriptTab === "merge"
+                ? renderMergeTab(h, model, tools)
+                : model.scriptTab === "history"
+                  ? renderHistoryTab()
+                  : model.scriptTab === "ir"
+                    ? (() => {
+                        const jsonStr = JSON.stringify(
+                          { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
+                          null,
+                          2,
+                        );
+                        const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
+                        return h.div.class("washi-panel-col").children(
+                          h.pre.class("script-pre json-pre").children(
+                            ...jToks.map((tok, i) =>
+                              tok.kind === "plain"
+                                ? h.text(tok.text)
+                                : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
+                            ),
+                          ),
+                        );
+                      })()
+                    : renderSkillTab(h, model),
+          ),
+        ),
+      );
+  }
+
+  const isExportSub = model.scriptTab === "export";
   return h.div
-    .class("popover-card slip-popover", isWide && "is-wide")
+    .class("popover-card slip-popover")
     .attr("role", "dialog")
-    .attr("aria-label", isDrilledIn ? drillTitle : "Study controls")
+    .attr("aria-label", isExportSub ? drillTitle : "Study controls")
     .children(
-      isDrilledIn
+      isExportSub
         ? h.div.class("slip-head").children(
             h.button
               .class("nav-back-btn")
               .attr("type", "button")
-              .on("click", backMsg)
+              .on("click", Msg.SetScriptTab({ tab: "source" }))
               .children(icon(h, I.arrowLeft, 13), "Back"),
             h.span.class("slip-head-title").children(drillTitle),
             h.button
@@ -2978,16 +3060,9 @@ export function renderScriptDrawer(
               .children(icon(h, I.close, 15)),
           )
         : null,
-
-      renderYouVersionImportingBar(h, model),
-      renderPasteImportBar(h, model),
-      renderImportErrorBar(h, model),
-      renderPendingImportBar(h, model, allTags, tools),
-
-      hasImportOverlay
-        ? null
-        : model.scriptTab === "source"
-          ? h.div.class("slip-list").children(
+      isExportSub
+        ? renderExportTab(h)
+        : h.div.class("slip-list").children(
               h.button
                 .class("slip-row slip-row-btn")
                 .attr("type", "button")
@@ -3100,34 +3175,6 @@ export function renderScriptDrawer(
                     .children("Graph"),
                 ),
               ),
-            )
-          : model.scriptTab === "merge"
-            ? renderMergeTab(h, model, tools)
-            : model.scriptTab === "export"
-              ? renderExportTab(h)
-            : model.scriptTab === "history"
-              ? renderHistoryTab()
-              : model.scriptTab === "ir"
-                ? (() => {
-                    const jsonStr = JSON.stringify(
-                      { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
-                      null,
-                      2,
-                    );
-                    const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
-                    return h.div.class("drawer-panel-col").children(
-                      h.div.class("drawer-caption").children(
-                        "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
-                      ),
-                      h.pre.class("script-pre json-pre").children(
-                        ...jToks.map((tok, i) =>
-                          tok.kind === "plain"
-                            ? h.text(tok.text)
-                            : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
-                        ),
-                      ),
-                    );
-                  })()
-                : renderSkillTab(h, model),
+            ),
     );
 }

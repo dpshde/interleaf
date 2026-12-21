@@ -8,12 +8,217 @@
  * chronological ordering, and optional non-destructive retention of the source file.
  */
 
+import { humanRefLabel } from "./bible";
 import { sanitizeLayerFilename } from "./github-sync";
+import { parseDocument, sliceSelectedArtifacts } from "./parser";
 import { normalizeTag, tagFromFilename, type CombineOptions, type CombineResult, type LeafSourceFile, type OrderMode } from "./workspace";
 
 export const PRIMARY_LEAF_ID = "__primary__";
 
 export type LeafMergeTagMode = "none" | "source-tag" | "custom";
+
+export type SelectableAnnotationKind = "note" | "mark" | "xref" | "read" | "chain" | "rule";
+
+export interface SelectableAnnotation {
+  readonly line: number;
+  readonly kind: SelectableAnnotationKind;
+  readonly refLabel: string;
+  readonly refRaw: string;
+  readonly summary: string;
+  readonly detail: string;
+  readonly tags: readonly string[];
+  readonly by: string;
+  readonly date: string | null;
+  readonly style?: string;
+  readonly searchText: string;
+}
+
+export interface SelectableDocumentSummary {
+  readonly title: string | null;
+  readonly by: string | null;
+  readonly items: readonly SelectableAnnotation[];
+  readonly counts: Readonly<Record<SelectableAnnotationKind, number>>;
+}
+
+function truncateLine(text: string, maxLen = 160): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen - 1)}…` : oneLine;
+}
+
+/**
+ * Extracts every individually selectable declaration line (`note`, `mark`, direct `xref`,
+ * `read`, `chain`, `rule`) from a `.leaf` source using the single-source Rust WASM parser.
+ */
+export function listSelectableAnnotations(source: string): SelectableDocumentSummary {
+  const doc = parseDocument(source);
+  const items: SelectableAnnotation[] = [];
+  const counts: Record<SelectableAnnotationKind, number> = {
+    note: 0,
+    mark: 0,
+    xref: 0,
+    read: 0,
+    chain: 0,
+    rule: 0,
+  };
+
+  // Multi-target comma xrefs (`-> A, B`) share one source declaration line; group them by line.
+  const xrefByLine = new Map<
+    number,
+    { from: string; targets: string[]; bidir: boolean; rel: string; by: string; date: string | null }
+  >();
+  const seenLines = new Set<number>();
+
+  for (const a of doc.artifacts) {
+    if (a.kind === "xref") {
+      if (a.id.startsWith("chain:") || a.id.includes(":chain:")) continue;
+      const existing = xrefByLine.get(a.line);
+      if (existing) {
+        existing.targets.push(a.to);
+      } else {
+        xrefByLine.set(a.line, {
+          from: a.from,
+          targets: [a.to],
+          bidir: a.bidirectional,
+          rel: a.rel,
+          by: a.blame.by,
+          date: a.blame.date,
+        });
+      }
+      continue;
+    }
+    if (seenLines.has(a.line)) continue;
+    seenLines.add(a.line);
+
+    if (a.kind === "note") {
+      const refLabel = humanRefLabel(a.ref);
+      const summary = truncateLine(a.text);
+      counts.note++;
+      items.push({
+        line: a.line,
+        kind: "note",
+        refLabel,
+        refRaw: a.ref,
+        summary,
+        detail: "",
+        tags: a.tags,
+        by: a.blame.by,
+        date: a.blame.date,
+        searchText: `${refLabel} ${a.ref} ${a.text} ${a.tags.join(" ")} ${a.blame.by}`.toLowerCase(),
+      });
+    } else if (a.kind === "mark") {
+      const refLabel = humanRefLabel(a.ref);
+      const summary = a.quote ? `“${truncateLine(a.quote, 120)}”` : `${a.style} highlight`;
+      const detail = a.tr ? `${a.style} · ${a.tr}` : a.style;
+      counts.mark++;
+      items.push({
+        line: a.line,
+        kind: "mark",
+        refLabel,
+        refRaw: a.ref,
+        summary,
+        detail,
+        tags: a.tags,
+        by: a.blame.by,
+        date: a.blame.date,
+        style: a.style,
+        searchText: `${refLabel} ${a.ref} ${a.quote ?? ""} ${a.style} ${a.tags.join(" ")} ${a.blame.by}`.toLowerCase(),
+      });
+    } else if (a.kind === "read") {
+      const refLabel = humanRefLabel(a.ref);
+      const summary = a.plan ? `Read · ${a.plan}` : "Read";
+      const detail = a.tr ? `${a.date} · ${a.tr}` : a.date;
+      counts.read++;
+      items.push({
+        line: a.line,
+        kind: "read",
+        refLabel,
+        refRaw: a.ref,
+        summary,
+        detail,
+        tags: [],
+        by: a.blame.by,
+        date: a.date,
+        searchText: `${refLabel} ${a.ref} read ${a.plan ?? ""} ${a.date} ${a.blame.by}`.toLowerCase(),
+      });
+    }
+  }
+
+  for (const [line, x] of xrefByLine) {
+    if (seenLines.has(line)) continue;
+    seenLines.add(line);
+    const refLabel = humanRefLabel(x.from);
+    const arrow = x.bidir ? "↔" : "→";
+    const targetLabels = x.targets.map(humanRefLabel).join(", ");
+    const summary = `${arrow} ${targetLabels}`;
+    counts.xref++;
+    items.push({
+      line,
+      kind: "xref",
+      refLabel,
+      refRaw: x.from,
+      summary,
+      detail: x.rel,
+      tags: [],
+      by: x.by,
+      date: x.date,
+      searchText: `${refLabel} ${x.from} ${targetLabels} ${x.targets.join(" ")} ${x.rel} ${x.by}`.toLowerCase(),
+    });
+  }
+
+  for (const c of doc.chains) {
+    if (seenLines.has(c.line)) continue;
+    seenLines.add(c.line);
+    const summary = c.refs.map(humanRefLabel).join(" → ");
+    counts.chain++;
+    items.push({
+      line: c.line,
+      kind: "chain",
+      refLabel: c.name,
+      refRaw: c.refs[0] ?? "",
+      summary: truncateLine(summary, 160),
+      detail: `${c.refs.length} passages · ${c.rel}`,
+      tags: [],
+      by: c.blame.by,
+      date: c.blame.date,
+      searchText: `${c.name} ${summary} ${c.refs.join(" ")} ${c.rel} ${c.blame.by}`.toLowerCase(),
+    });
+  }
+
+  for (const r of doc.rules) {
+    if (seenLines.has(r.line)) continue;
+    seenLines.add(r.line);
+    const detail = [r.style, ...r.applyTags].filter(Boolean).join(" ");
+    counts.rule++;
+    items.push({
+      line: r.line,
+      kind: "rule",
+      refLabel: r.name,
+      refRaw: "",
+      summary: truncateLine(r.whereExpr, 140),
+      detail,
+      tags: r.tags,
+      by: r.blame.by,
+      date: r.blame.date,
+      searchText: `${r.name} ${r.whereExpr} ${detail} ${r.tags.join(" ")} ${r.blame.by}`.toLowerCase(),
+    });
+  }
+
+  items.sort((a, b) => a.line - b.line);
+  return {
+    title: doc.header.title,
+    by: doc.header.by,
+    items,
+    counts,
+  };
+}
+
+export function actorsDiffer(sourceBy: string | null | undefined, targetBy: string | null | undefined): boolean {
+  const s = (sourceBy ?? "").trim().toLowerCase();
+  const t = (targetBy ?? "").trim().toLowerCase();
+  if (!s || s === "human:reader") return false;
+  if (!t) return true;
+  return s !== t;
+}
 
 export interface LeafLayerRecord {
   readonly id: string;
@@ -41,6 +246,7 @@ export interface LeafMergeConfig {
   readonly removeSource: boolean;
   readonly writeAsNewFile: boolean;
   readonly newFileName: string;
+  readonly selectedLines?: readonly number[] | null;
 }
 
 export interface LeafMergeEngine {
@@ -50,6 +256,11 @@ export interface LeafMergeEngine {
   ) => CombineResult;
   readonly normalizeTag?: (raw: string) => string | null;
   readonly tagFromFilename?: (filename: string) => string | null;
+  readonly sliceSelectedArtifacts?: (
+    source: string,
+    lines: readonly number[],
+    extraTags?: readonly string[],
+  ) => string;
 }
 
 export interface LeafMergePreview {
@@ -134,6 +345,7 @@ export function defaultLeafMergeConfig(
     removeSource: false,
     writeAsNewFile: false,
     newFileName: "merged-study.leaf",
+    selectedLines: null,
   };
 }
 
@@ -204,13 +416,46 @@ export function computeLeafMergePreview(
   }
 
   const appliedTags = resolveMergeTags(src.name, config.tagMode, config.customTag, engine);
-  const preparedSource =
-    appliedTags.length > 0
-      ? engine.combineDocumentsToSource([{ name: src.name, source: src.source }], {
-          extraTags: appliedTags,
-          dedupe: config.dedupe,
-        }).source
-      : src.source;
+  let preparedSource = src.source;
+  if (config.selectedLines !== undefined && config.selectedLines !== null) {
+    if (config.selectedLines.length === 0) {
+      return {
+        ok: false,
+        error: "Select at least one annotation to merge.",
+        sourceName: src.name,
+        targetName: dst.name,
+        outputName: config.writeAsNewFile
+          ? sanitizeLayerFilename(config.newFileName || "merged-study.leaf")
+          : dst.name,
+        appliedTags,
+        combinedSource: "",
+        added: 0,
+        skippedDuplicates: 0,
+      };
+    }
+    const sliceFn = engine.sliceSelectedArtifacts ?? sliceSelectedArtifacts;
+    preparedSource = sliceFn(src.source, config.selectedLines, appliedTags);
+    if (!preparedSource.trim()) {
+      return {
+        ok: false,
+        error: "None of the selected annotations were found in the source file.",
+        sourceName: src.name,
+        targetName: dst.name,
+        outputName: config.writeAsNewFile
+          ? sanitizeLayerFilename(config.newFileName || "merged-study.leaf")
+          : dst.name,
+        appliedTags,
+        combinedSource: "",
+        added: 0,
+        skippedDuplicates: 0,
+      };
+    }
+  } else if (appliedTags.length > 0) {
+    preparedSource = engine.combineDocumentsToSource([{ name: src.name, source: src.source }], {
+      extraTags: appliedTags,
+      dedupe: config.dedupe,
+    }).source;
+  }
 
   const combined = engine.combineDocumentsToSource(
     [

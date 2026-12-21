@@ -80,6 +80,7 @@ import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
 import { passageModalHandlers, renderPassageModal } from "./app/passage-modal";
 import {
   computeScriptDrawerState,
+  isFullScreenScriptPanel,
   renderConvertPreviewModal,
   renderRawTopPill,
   renderRawWorkspace,
@@ -229,6 +230,15 @@ export const App = AppDef.make({
       commits: startCommits,
       expandedCommitId: null,
       pendingImport: null,
+      importMode: "space",
+      importSelectedLines: [],
+      importPickKind: "all",
+      importPickQuery: "",
+      importTargetSpaceId: "__primary__",
+      importConfirmArmed: false,
+      mergePickQuery: "",
+      mergePickKind: "all",
+      mergeConfirmArmed: false,
       pendingConvert: null,
       importError: null,
       pasteImportOpen: false,
@@ -605,6 +615,7 @@ export const App = AppDef.make({
                     model.engraveOpen ||
                     model.pendingConvert !== null ||
                     model.openPanel === "spaces-sheet" ||
+                    isFullScreenScriptPanel(model) ||
                     (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
                   whileModal: true,
                   message:
@@ -628,11 +639,23 @@ export const App = AppDef.make({
                                       ? Msg.CloseNewSpace()
                                       : model.openPanel === "spaces-sheet" && model.followSpaceOpen
                                         ? Msg.CloseFollowSpace()
-                                        : model.openPanel !== "none"
-                                          ? Msg.ClosePanels()
-                                          : model.viewMode === "raw"
-                                            ? Msg.RawEscape({})
-                                            : Msg.ClearSelection(),
+                                        : model.importConfirmArmed
+                                          ? Msg.SetImportConfirmArmed({ armed: false })
+                                          : model.mergeConfirmArmed
+                                            ? Msg.SetMergeConfirmArmed({ armed: false })
+                                            : model.openPanel === "script" && (model.pendingImport !== null || model.yvImporting)
+                                              ? Msg.CancelImport()
+                                              : model.openPanel === "script" && model.pasteImportOpen
+                                                ? Msg.ClosePasteImport()
+                                                : model.openPanel === "script" && model.importError !== null
+                                                  ? Msg.DismissImportError()
+                                                  : model.openPanel === "script" && model.scriptTab === "merge"
+                                                    ? Msg.CloseMergePanel()
+                                                    : model.openPanel !== "none"
+                                                      ? Msg.ClosePanels()
+                                                      : model.viewMode === "raw"
+                                                        ? Msg.RawEscape({})
+                                                        : Msg.ClearSelection(),
                 },
                 ...(model.openPanel === "triage"
                   ? [
@@ -882,7 +905,8 @@ export const App = AppDef.make({
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts" &&
-      model.openPanel !== "spaces-sheet"
+      model.openPanel !== "spaces-sheet" &&
+      !isFullScreenScriptPanel(model)
         ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat, scriptState.hasConvertDrafts)
         : null,
 
@@ -893,13 +917,14 @@ export const App = AppDef.make({
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts" &&
-      model.openPanel !== "spaces-sheet"
+      model.openPanel !== "spaces-sheet" &&
+      !isFullScreenScriptPanel(model)
         ? h.nav
             .class(
               "float-dock",
               (model.openPanel === "chapter" ||
                 model.openPanel === "display" ||
-                model.openPanel === "script") &&
+                (model.openPanel === "script" && !isFullScreenScriptPanel(model))) &&
                 "has-popover",
               model.pillHidden &&
                 model.viewMode === "reader" &&
@@ -1140,8 +1165,10 @@ export const App = AppDef.make({
             })()
           : null,
 
-        // Compact floating Study Controls Popover (replaces legacy sidebar)
-        renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools)),
+        // Compact floating Study Controls Popover (root menu + Export list only; heavy views use full-screen Washi sheet)
+        !isFullScreenScriptPanel(model)
+          ? renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools))
+          : null,
 
         // Compact floating Display Popover (4 clean segmented rows, live preview!)
         model.openPanel === "display"
@@ -1303,7 +1330,7 @@ export const App = AppDef.make({
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
-      model.openPanel === "script" ||
+      (model.openPanel === "script" && !isFullScreenScriptPanel(model)) ||
       model.openPanel === "order"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,
@@ -1400,6 +1427,9 @@ export const App = AppDef.make({
       // =====================================================================
       renderOmniboxModal(h, model, ws, tools),
       renderSpacesSheet(h, model),
+      isFullScreenScriptPanel(model)
+        ? renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools))
+        : null,
 
       // =====================================================================
       // LAYER 0 — REAL BOOK FLOWING PARAGRAPHS + INFINITE SCROLL

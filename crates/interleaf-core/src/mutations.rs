@@ -5853,6 +5853,89 @@ pub fn slice_leaf_for_share(
     }
 }
 
+/// Extracts only the annotations (`mark`, `note`, `xref`, `read`, `chain`, `rule`) whose
+/// 1-indexed declaration line is in `selected_lines`, preserving canonical header metadata,
+/// per-artifact attribution (`by`, `via`, `date`, `verified`, `tr`, `tags`), and optionally
+/// stamping normalized `extra_tags` on the selected subset.
+pub fn slice_selected_artifacts(
+    source: &str,
+    selected_lines: &[usize],
+    extra_tags: &[String],
+) -> String {
+    if selected_lines.is_empty() {
+        return String::new();
+    }
+    let selected_set: HashSet<usize> = selected_lines.iter().copied().collect();
+    let doc = parse_document(source);
+
+    let artifacts: Vec<Artifact> = doc
+        .artifacts
+        .iter()
+        .filter(|a| {
+            let (_, ln, _, from_chain) = artifact_kind_and_line(a);
+            !from_chain && selected_set.contains(&ln)
+        })
+        .cloned()
+        .collect();
+    let chains = doc
+        .chains
+        .iter()
+        .filter(|c| selected_set.contains(&c.line))
+        .cloned()
+        .collect::<Vec<_>>();
+    let rules = doc
+        .rules
+        .iter()
+        .filter(|r| selected_set.contains(&r.line))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if artifacts.is_empty() && chains.is_empty() && rules.is_empty() {
+        return String::new();
+    }
+
+    let sliced_doc = ParsedDocument {
+        header: DocHeader {
+            title: doc.header.title.clone(),
+            v11n: if doc.header.v11n.trim().is_empty() {
+                "eng".to_string()
+            } else {
+                doc.header.v11n.clone()
+            },
+            by: doc.header.by.clone(),
+            date: doc.header.date.clone(),
+        },
+        artifacts,
+        chains,
+        rules,
+        diagnostics: Vec::new(),
+    };
+    let serialized = serialize_document(&sliced_doc);
+
+    let norm_tags: Vec<String> = extra_tags
+        .iter()
+        .filter_map(|t| normalize_tag(t))
+        .collect();
+    if norm_tags.is_empty() {
+        return serialized;
+    }
+
+    let files = [LeafSourceFile {
+        name: "selected.leaf".to_string(),
+        source: serialized,
+    }];
+    combine_documents_to_source(
+        &files,
+        &CombineOptions {
+            extra_tags: norm_tags,
+            dedupe: true,
+            order: OrderMode::Canonical,
+            ..CombineOptions::default()
+        },
+    )
+    .source
+}
+
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
 pub fn apply_mutation_json(raw: &str) -> String {
     apply_mutation_json_with_corpus(raw, None)
@@ -6226,6 +6309,27 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 corpus,
             )
             .to_json()
+        }
+        "sliceSelectedArtifacts" => {
+            let lines: Vec<usize> = val
+                .get("lines")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_i64().filter(|&n| n > 0).map(|n| n as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let extra_tags: Vec<String> = val
+                .get("extraTags")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            slice_selected_artifacts(source, &lines, &extra_tags)
         }
         _ => source.to_string(),
     }

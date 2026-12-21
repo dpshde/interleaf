@@ -565,6 +565,12 @@ export type MutationPayload =
       readonly scopeRef?: string;
       readonly titleOverride?: string | null;
       readonly allowEmpty?: boolean;
+    }
+  | {
+      readonly op: "sliceSelectedArtifacts";
+      readonly source: string;
+      readonly lines: readonly number[];
+      readonly extraTags?: readonly string[];
     };
 
 export interface StructuredLeafNoteLine {

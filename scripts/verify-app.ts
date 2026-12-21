@@ -23,6 +23,7 @@ import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
 import { getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
+import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
   findLibraryPackById,
@@ -1866,9 +1867,10 @@ const yvPendingHtml = JSON.stringify(App.view(yvPendingPreview, {}));
 assert(
   yvPendingHtml.includes("Notes API: 1 note fetched") &&
     yvPendingHtml.includes("@JHN.3.16") &&
-    yvPendingHtml.includes("Save as .leaf") &&
-    yvPendingHtml.includes("Merge into primary"),
-  "Study Controls Import Review must display YouVersion fetch details, parsed .leaf preview, Save as .leaf, and Merge into primary",
+    yvPendingHtml.includes("Open as space") &&
+    yvPendingHtml.includes("Pick annotations") &&
+    !yvPendingHtml.includes("Merge into primary"),
+  "Full-screen Import Review displays YouVersion fetch details, parsed .leaf preview, safe Open as space, and Pick annotations without 1-click Merge into primary",
 );
 
 // Auto-import separate .leaf file (YouVersion OAuth flow) + arbitrary .leaf <-> .leaf merge with custom config
@@ -1961,6 +1963,154 @@ assert(
   Boolean(combinedLayer && combinedLayer.source.includes("@JHN.3.16") && !combinedLayer.source.includes("#youversion")),
   "Merging with tagMode=none and writeAsNewFile=true must create a new separate .leaf with no added import tag",
 );
+
+// Full-screen Washi sheet graduation (no .slip-popover.is-wide) + intentional selective annotation import
+{
+  const rootControls = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
+  const rootControlsHtml = JSON.stringify(App.view(rootControls, {}));
+  assert(
+    rootControlsHtml.includes("slip-popover") &&
+      !rootControlsHtml.includes("is-wide") &&
+      !rootControlsHtml.includes("washi-sheet"),
+    "Root Study Controls menu renders as compact slip-popover without is-wide",
+  );
+  const historyWashi = step(rootControls, { _tag: "SetScriptTab", tab: "history" }).model;
+  const historyWashiHtml = JSON.stringify(App.view(historyWashi, {}));
+  assert(
+    historyWashiHtml.includes("washi-sheet") &&
+      !historyWashiHtml.includes("slip-popover") &&
+      !historyWashiHtml.includes("float-dock"),
+    "Sync & History graduates to full-screen Washi sheet and hides float-dock",
+  );
+
+  const foreignLeaf = [
+    'title "Harvous notes"',
+    "v11n eng",
+    'by human:"Derek Castelli"',
+    "date 2026-12-21",
+    "",
+    "@GEN.1.1-2",
+    "  mark gold",
+    "  note: #creation [date 2026-06-20]",
+    "    In the beginning God created the heavens and the earth.",
+    "  read 2026-06-20",
+    "",
+    "@ROM.8.1",
+    '  note "Foreign note that should stay unselected."',
+    "",
+  ].join("\n");
+
+  const importBase = {
+    ...booted.model,
+    source: 'title "My Study"\nv11n eng\nby human:"Dylan Shade"\n\n@PSA.23.1\n  note "My existing personal note."\n',
+    layers: [],
+    openPanel: "none" as const,
+  };
+  const pendingReview = step(importBase, {
+    _tag: "ImportReady",
+    pending: {
+      ok: true,
+      filename: "harvous-notes-2026-12-21.leaf",
+      format: "leaf",
+      leafSource: foreignLeaf,
+      tag: "",
+      summary: "1 mark · 2 notes · 1 read",
+      warningCount: 0,
+      warnings: [],
+      details: [],
+      autoMountLayer: false,
+      error: null,
+      hint: null,
+    },
+  }).model;
+  const reviewHtml = JSON.stringify(App.view(pendingReview, {}));
+  assert(
+    pendingReview.importMode === "space" &&
+      pendingReview.importSelectedLines.length === 0 &&
+      reviewHtml.includes("washi-sheet") &&
+      reviewHtml.includes("Open as space") &&
+      reviewHtml.includes("Pick annotations") &&
+      !reviewHtml.includes("Merge into primary") &&
+      !reviewHtml.includes("CommitImportReplace") &&
+      !reviewHtml.includes("is-wide"),
+    "Import review opens in full-screen Washi sheet defaulting to safe Open as space with zero 1-click Merge/Replace footguns",
+  );
+
+  // Switch to Pick annotations: zero pre-selected, select 1 specific note, arm 2-step confirmation, confirm import
+  const pickMode = step(pendingReview, { _tag: "SetImportMode", mode: "pick" }).model;
+  const selectable = listSelectableAnnotations(foreignLeaf);
+  const genNote = selectable.items.find((it) => it.kind === "note" && it.refRaw === "GEN.1.1-2");
+  assert(Boolean(genNote && selectable.items.length === 4), "listSelectableAnnotations extracts all 4 annotations cleanly");
+  const pickedOne = step(pickMode, { _tag: "ToggleImportLine", line: genNote!.line }).model;
+  const pickedHtml = JSON.stringify(App.view(pickedOne, {}));
+  assert(
+    pickedOne.importSelectedLines.length === 1 &&
+      pickedHtml.includes("Attribution preserved") &&
+      pickedHtml.includes("Import 1 annotation…") &&
+      !pickedHtml.includes("confirm-gate"),
+    "Selecting 1 annotation shows attribution notice and requires arming confirmation before mutating study.leaf",
+  );
+  const armed = step(pickedOne, { _tag: "SetImportConfirmArmed", armed: true }).model;
+  const armedHtml = JSON.stringify(App.view(armed, {}));
+  assert(
+    armedHtml.includes("confirm-gate") &&
+      armedHtml.includes("Add 1 annotation from harvous-notes-2026-12-21.leaf into primary.leaf?") &&
+      armedHtml.includes("Confirm import"),
+    "Arming confirmation renders explicit 2-step alertdialog naming count, source file, and target file",
+  );
+  const committedSelected = step(armed, { _tag: "CommitImportSelected" }).model;
+  assert(
+    committedSelected.pendingImport === null &&
+      committedSelected.openPanel === "none" &&
+      committedSelected.source.includes("My existing personal note.") &&
+      committedSelected.source.includes("In the beginning God created") &&
+      committedSelected.source.includes("Derek Castelli") &&
+      !committedSelected.source.includes("Foreign note that should stay unselected.") &&
+      !committedSelected.source.includes("mark gold") &&
+      !committedSelected.source.includes("read 2026-06-20"),
+    "CommitImportSelected imports strictly the selected annotation into study.leaf while preserving author provenance and leaving unselected annotations out",
+  );
+
+  // Safe default: Open as space leaves study.leaf untouched and closes sheet
+  const openedAsSpace = step(pendingReview, { _tag: "CommitImportLayer" }).model;
+  assert(
+    openedAsSpace.openPanel === "none" &&
+      openedAsSpace.source === importBase.source &&
+      openedAsSpace.layers.some((l) => l.name === "harvous-notes-2026-12-21.leaf" && l.enabled),
+    "CommitImportLayer opens the file as a separate space without touching study.leaf",
+  );
+
+  // Selective merge inside Merge tab slices strictly selectedLines and requires 2-step confirmation in UI
+  const mergeOpened = step(openedAsSpace, {
+    _tag: "OpenMergeLeafPanel",
+    sourceId: "layer:harvous-notes-2026-12-21.leaf",
+    targetId: "__primary__",
+  }).model;
+  const mergePicked = step(mergeOpened, {
+    _tag: "UpdateMergeConfig",
+    selectedLines: [genNote!.line],
+  }).model;
+  const mergePickedHtml = JSON.stringify(App.view(mergePicked, {}));
+  assert(
+    mergePickedHtml.includes("washi-sheet") &&
+      mergePickedHtml.includes("Different author") &&
+      mergePickedHtml.includes("Merge into primary.leaf…") &&
+      !mergePickedHtml.includes("Confirm merge"),
+    "Merge tab runs in full-screen Washi sheet with author-mismatch notice and gated in-place merge button",
+  );
+  const mergeArmed = step(mergePicked, { _tag: "SetMergeConfirmArmed", armed: true }).model;
+  assert(
+    JSON.stringify(App.view(mergeArmed, {})).includes("Confirm merge"),
+    "Arming in-place merge exposes Confirm merge gate",
+  );
+  const mergeDone = step(mergeArmed, { _tag: "ExecuteLeafMerge" }).model;
+  assert(
+    mergeDone.openPanel === "none" &&
+      mergeDone.source.includes("In the beginning God created") &&
+      !mergeDone.source.includes("Foreign note that should stay unselected."),
+    "Selective ExecuteLeafMerge merges strictly the chosen declaration lines",
+  );
+}
 
 // Open any chapter, verse, range, or book in route.bible (helper, Chapter header, Passage modal, Omnibox)
 assert(
