@@ -144,7 +144,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Documentation & Spec
 
 - [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
-- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering Remote Sync (\`/v1/leaf\`, OAuth 2.1 + PKCE, JSON \`ops\`, \`If-Match\` / \`412\` 3-way merge, \`interleaf-poke-v1\` WS), offline/local files (\`interleaf\` WASM/Rust/FFI/Go), and \`.leaf\` Git repos
+- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` WASM/Rust/FFI/Go), Remote Sync (\`/v1/leaf\`, OAuth 2.1 + PKCE, JSON \`ops\`, \`If-Match\` / \`412\` 3-way merge, \`interleaf-poke-v1\` WS), and \`.leaf\` Git repos
 - [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)

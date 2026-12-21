@@ -58,7 +58,7 @@ bun run check
 
 ## Implementing a New Client
 
-For the complete client implementation playbook across Remote Sync (`/v1/leaf`), offline/local `.leaf` files, and Git-backed repositories, see **[Build a Client](/docs/automate/build-a-client)**.
+For the complete client implementation playbook across offline/local `.leaf` files, Remote Sync (`/v1/leaf`), and Git-backed repositories, see **[Build a Client](/docs/automate/build-a-client)**.
 
 If you are building a custom parser or integrating directly at the spec layer (with [`route.bible`](https://route.bible) as Consumer #1):
 

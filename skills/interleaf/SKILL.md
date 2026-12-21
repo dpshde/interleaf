@@ -99,7 +99,7 @@ Interleaf provides an official Model Context Protocol (MCP) server in both hoste
 - **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp`
   - Supports automatic RFC 9728 OAuth 2.1 + PKCE discovery (`/.well-known/oauth-protected-resource` + stateless `POST /oauth/register`) or a scoped Bearer Personal Access Token (`leaf:read`, `leaf:propose`, `leaf:write`).
   - Full OpenAPI 3.1 schema for `/v1/leaf` and `/mcp`: `https://interleaf.bible/openapi.json`
-  - Building a `.leaf` client (Remote Sync API, offline/local files, or Git repo): `https://interleaf.bible/docs/automate/build-a-client.md`
+  - Building a `.leaf` client (offline/local files, Remote Sync API, or Git repo): `https://interleaf.bible/docs/automate/build-a-client.md`
 - **Local / Offline Stdio MCP:** `leaf -f /path/to/study.leaf mcp`
   - Zero-dependency local MCP server operating directly on any `.leaf` file with no account or network required (or against a remote `/v1/leaf` server with `--remote`).
 

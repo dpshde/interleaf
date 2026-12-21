@@ -19,7 +19,7 @@ Interleaf works 100% locally in the browser out of the box—no account, no logi
 
 External apps, editors, and sync bridges integrate over the single `/v1/leaf` HTTP + WebSocket resource (supporting stateless OAuth 2.1 + PKCE, Personal Access Tokens, line-preserving JSON `ops`, `PUT` + `If-Match` 3-way merge, and `/mcp`).
 
-See **[Build a Client](/docs/automate/build-a-client)** for the complete Remote Sync, Offline/Local, and Git client playbook, **[Agents & MCP](/docs/automate/agents)** for hosted `/mcp` and `leaf:propose` agent loops, and **[`/openapi.json`](/openapi.json)** for the live OpenAPI 3.1 schema.
+See **[Build a Client](/docs/automate/build-a-client)** for the complete Offline/Local, Remote Sync, and Git client playbook, **[Agents & MCP](/docs/automate/agents)** for hosted `/mcp` and `leaf:propose` agent loops, and **[`/openapi.json`](/openapi.json)** for the live OpenAPI 3.1 schema.
 
 ## Deploying on Cloudflare with `cf`
 
