@@ -183,7 +183,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber
+          gh release upload "${GITHUB_REF_NAME}" dist/*.whl -R "${GITHUB_REPOSITORY}" --clobber
 
       - name: Publish to PyPI via Trusted Publishing
         if: vars.PUBLISH_PYPI == 'true'
@@ -293,6 +293,7 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" \
             dist/InterleafCore.xcframework.zip \
             dist/InterleafCore.xcframework.zip.sha256 \
+            -R "${GITHUB_REPOSITORY}" \
             --clobber
 
   build-android:
@@ -352,6 +353,7 @@ jobs:
             staging/interleaf-android-*.pom \
             staging/interleaf-android-*-sources.jar \
             staging/interleaf-android-*-javadoc.jar \
+            -R "${GITHUB_REPOSITORY}" \
             --clobber
 
       - name: Sign, checksum, bundle & upload to Sonatype Central Portal
