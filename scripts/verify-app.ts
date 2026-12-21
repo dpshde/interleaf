@@ -28,8 +28,6 @@ import {
   fullWorkOptionLabel,
   groupLoadedSpaces,
   pickDefaultBookForPack,
-  quickPickerSpaces,
-  quickSpaceLabel,
   resolvePackSelection,
   type LibraryCatalog,
   type LibraryPack,
@@ -2723,36 +2721,39 @@ assert(
     "Reader renders zero top switcher chrome or personal chapter starter during solo external space view, marking the Interleaf pill icon subtly instead",
   );
 
-  // Tapping the Interleaf icon opens the minimal bounded quick picker, linking to the dedicated Spaces sheet
-  const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces" }).model;
-  const quickPickerJson = JSON.stringify(App.view(spacesOpenModel, {}));
+  // Tapping the Interleaf icon opens the full-screen Washi Spaces & Library ledger directly in 1 click (no 2-hop popover)
+  const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces-sheet" }).model;
+  const spacesSheetJson = JSON.stringify(App.view(spacesOpenModel, {}));
   assert(
-    spacesOpenModel.openPanel === "spaces" &&
-      quickPickerJson.includes("spaces-quick-picker") &&
-      quickPickerJson.includes("My notes") &&
-      quickPickerJson.includes("Geneva Rom") &&
-      quickPickerJson.includes("All Spaces…") &&
-      !quickPickerJson.includes("spaces-search-input"),
-    "Interleaf pill icon opens minimal bounded quick picker with My notes, recent spaces, and All Spaces… button",
-  );
-
-  // Opening the dedicated searchable Spaces sheet from the quick picker
-  const dedicatedSheetModel = step(spacesOpenModel, { _tag: "OpenSpacesSheet", tab: "spaces" }).model;
-  const spacesSheetJson = JSON.stringify(App.view(dedicatedSheetModel, {}));
-  assert(
-    dedicatedSheetModel.openPanel === "spaces-sheet" &&
-      dedicatedSheetModel.spacesTab === "spaces" &&
+    spacesOpenModel.openPanel === "spaces-sheet" &&
+      spacesOpenModel.spacesTab === "spaces" &&
       spacesSheetJson.includes("spaces-sheet") &&
+      spacesSheetJson.includes("spaces-topbar") &&
       spacesSheetJson.includes("spaces-search-input") &&
       spacesSheetJson.includes("My notes") &&
       spacesSheetJson.includes("Personal") &&
       spacesSheetJson.includes("Geneva Rom") &&
       spacesSheetJson.includes("Library") &&
-      spacesSheetJson.includes("Local & Imported"),
-    "OpenSpacesSheet opens the dedicated searchable, auto-grouped Spaces sheet with pinned My notes and Library tab",
+      spacesSheetJson.includes("Local & Imported") &&
+      !spacesSheetJson.includes("spaces-quick-picker") &&
+      !spacesSheetJson.includes("float-dock"),
+    "Interleaf pill icon opens the full-screen Washi Spaces ledger directly in 1 click with no 2-hop quick picker and hides float-dock",
+  );
+  const libraryTabModel = step(spacesOpenModel, { _tag: "SetSpacesTab", tab: "library" }).model;
+  const libraryTabJson = JSON.stringify(App.view(libraryTabModel, {}));
+  assert(
+    libraryTabModel.spacesTab === "library" &&
+      libraryTabJson.includes("spaces-cat-bar") &&
+      !libraryTabJson.includes("Brotli-11"),
+    "Library tab renders single-row text category bar without verbose Brotli-11 summary chrome",
+  );
+  const spacesClosedModel = step(spacesOpenModel, { _tag: "TogglePanel", panel: "spaces-sheet" }).model;
+  assert(
+    spacesClosedModel.openPanel === "none",
+    "Toggling spaces-sheet while open closes back to the Reader cleanly",
   );
 
-  // Quick picker stays hard-capped at 3 recent spaces even with 8 loaded spaces and always keeps active space visible
+  // Auto-grouping collapses sharded works cleanly and preserves bounded preview limits
   const sampleCatalog: LibraryCatalog = {
     version: 1,
     bucket: "interleaf-library",
@@ -2770,21 +2771,6 @@ assert(
     { id: "layer:delta.leaf", name: "delta.leaf", source: personalStudySrc, enabled: false },
     { id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalStudySrc, enabled: true },
   ];
-  const quickCapped = quickPickerSpaces(manyLayers);
-  assert(
-    quickCapped.length === 3 &&
-      quickCapped[0].id === "layer:epsilon.leaf" &&
-      quickSpaceLabel("geneva-rom.leaf", sampleCatalog) === "Geneva 1599 · Romans" &&
-      quickSpaceLabel("geneva.leaf", sampleCatalog) === "Geneva 1599",
-    "quickPickerSpaces caps the quick picker at 3 spaces while keeping the active space visible and formatting clean labels",
-  );
-  const cappedQuickJson = JSON.stringify(App.view({ ...spacesOpenModel, layers: manyLayers }, {}));
-  assert(
-    cappedQuickJson.includes("All Spaces (8)…") &&
-      cappedQuickJson.includes("Epsilon") &&
-      !cappedQuickJson.includes("Delta"),
-    "Quick picker renders capped count All Spaces (8)… and never dumps all 8 spaces as a flat list",
-  );
   const groupedPreview = groupLoadedSpaces(manyLayers, sampleCatalog, "", new Set());
   const localGrp = groupedPreview.find((g) => g.id === "local");
   const studyGrp = groupedPreview.find((g) => g.id === "study-notes");
@@ -3167,35 +3153,22 @@ assert(
     windingDown = step(windingDown, { _tag: "ToggleLayer", id: sermonId }).model;
     assert(windingDown.primaryEnabled && windingDown.layers.every((l) => !l.enabled), "Toggling the last active custom space OFF falls back cleanly to My notes");
 
-    // Quick picker & Spaces sheet keep the popover open when toggling any space row or switch
+    // Full-screen Spaces sheet keeps itself open when toggling any space row or switch
     const multiNoSel = step(multiActive, { _tag: "ClearSelection" }).model;
-    const quickOpenModel = step(multiNoSel, { _tag: "TogglePanel", panel: "spaces" }).model;
-    const quickCustomJson = JSON.stringify(App.view(quickOpenModel, {}));
-    assert(
-      quickCustomJson.includes("New .leaf space…") &&
-        quickCustomJson.includes('role":"switch"') &&
-        !quickCustomJson.includes("ViewLeafSolo"),
-      "Quick spaces picker exposes ON/OFF toggle switches and New .leaf space action without solo-closing clicks",
-    );
-    const afterQuickToggleLayer = step(quickOpenModel, { _tag: "ToggleLayer", id: paulsId }).model;
-    const afterQuickTogglePrimary = step(afterQuickToggleLayer, { _tag: "TogglePrimaryOverlay" }).model;
-    assert(
-      afterQuickToggleLayer.openPanel === "spaces" && afterQuickTogglePrimary.openPanel === "spaces",
-      "Toggling spaces in the Quick picker keeps the popover open",
-    );
-
-    const sheetOpenModel = step(quickOpenModel, { _tag: "OpenSpacesSheet", tab: "spaces" }).model;
+    const sheetOpenModel = step(multiNoSel, { _tag: "TogglePanel", panel: "spaces-sheet" }).model;
     const sheetSpacesJson = JSON.stringify(App.view(sheetOpenModel, {}));
     assert(
-      !sheetSpacesJson.includes("ViewLeafSolo"),
-      "Spaces sheet rows toggle spaces in place without ViewLeafSolo closePanel clicks",
+      sheetOpenModel.openPanel === "spaces-sheet" &&
+        sheetSpacesJson.includes('role":"switch"') &&
+        !sheetSpacesJson.includes("ViewLeafSolo"),
+      "Full-screen Spaces ledger exposes ON/OFF toggle switches in place without ViewLeafSolo closePanel clicks",
     );
     const afterSheetToggleLayer = step(sheetOpenModel, { _tag: "ToggleLayer", id: paulsId }).model;
     const afterSheetTogglePrimary = step(afterSheetToggleLayer, { _tag: "TogglePrimaryOverlay" }).model;
     assert(
       afterSheetToggleLayer.openPanel === "spaces-sheet" &&
         afterSheetTogglePrimary.openPanel === "spaces-sheet",
-      "Toggling spaces in the Spaces sheet keeps the sheet open",
+      "Toggling spaces in the Spaces ledger keeps the sheet open",
     );
 
     // Deleting a manually created editable space requires confirmation with exact artifact counts

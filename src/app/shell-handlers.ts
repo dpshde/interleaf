@@ -118,9 +118,7 @@ export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDock
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
-    const isClosingSpaces =
-      panel === "spaces" && ($.model.openPanel === "spaces" || $.model.openPanel === "spaces-sheet");
-    const next: Panel = isClosingSpaces || $.model.openPanel === panel ? "none" : panel;
+    const next: Panel = $.model.openPanel === panel ? "none" : panel;
     resetPillScrollState(false);
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const step = $.evolve({
@@ -129,19 +127,31 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       arrivalSpotlightVerses: next !== "none" ? [] : $.model.arrivalSpotlightVerses,
       chapterPickerBook: null,
       ...(next === "script" ? { scriptTab: "source" as const } : {}),
-      ...(next === "spaces" || next === "spaces-sheet"
+      ...(next === "spaces-sheet"
         ? {
             spacesTab: "spaces" as const,
             spacesExpandedGroups: [],
             newSpaceOpen: false,
             newSpaceDraft: "",
+            followSpaceOpen: false,
+            followSpaceDraft: "",
+            followSpaceBusy: false,
+            followSpaceError: null,
             pendingDeleteSpaceId: null,
             libraryQuery: "",
             libraryLoading: !hasCatalog,
             libraryReady: hasCatalog,
             libraryError: null,
           }
-        : { newSpaceOpen: false, newSpaceDraft: "", pendingDeleteSpaceId: null }),
+        : {
+            newSpaceOpen: false,
+            newSpaceDraft: "",
+            followSpaceOpen: false,
+            followSpaceDraft: "",
+            followSpaceBusy: false,
+            followSpaceError: null,
+            pendingDeleteSpaceId: null,
+          }),
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -151,7 +161,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterSearch: "",
     });
     const cmds: AppCmd[] = [];
-    if ((next === "spaces" || next === "spaces-sheet") && !hasCatalog) {
+    if (next === "spaces-sheet" && !hasCatalog) {
       cmds.push(
         LoadLibraryCatalog.make({}).pipe(
           Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
@@ -301,6 +311,12 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       openPanel: "none",
       chapterPickerBook: null,
       spacesExpandedGroups: [],
+      newSpaceOpen: false,
+      newSpaceDraft: "",
+      followSpaceOpen: false,
+      followSpaceDraft: "",
+      followSpaceBusy: false,
+      followSpaceError: null,
       pendingDeleteSpaceId: null,
       libraryDownloadingId: null,
       recordingShortcutId: null,

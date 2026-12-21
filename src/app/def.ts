@@ -63,7 +63,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "spaces", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
+export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);
@@ -935,7 +935,6 @@ export const Msg = UiSchema.TaggedEnum({
   SubmitPasteImport: {},
   OpenLibraryImport: {},
   CloseLibraryImport: {},
-  OpenSpacesSheet: { tab: Schema.optional(SpacesTab) },
   OpenNewSpace: {},
   CloseNewSpace: {},
   NewSpaceInput: { value: Schema.String },

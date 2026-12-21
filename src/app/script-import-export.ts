@@ -16,9 +16,6 @@ import {
   makeCustomSpaceLeafSource,
   orderedPackBookCodes,
   pickDefaultBookForPack,
-  QUICK_SPACES_LIMIT,
-  quickPickerSpaces,
-  quickSpaceLabel,
   resolveLibraryUrl,
   resolvePackSelection,
   SPACE_GROUP_PREVIEW_LIMIT,
@@ -105,7 +102,6 @@ export type ScriptImportExportMsgTag =
   | "SubmitPasteImport"
   | "OpenLibraryImport"
   | "CloseLibraryImport"
-  | "OpenSpacesSheet"
   | "OpenNewSpace"
   | "CloseNewSpace"
   | "NewSpaceInput"
@@ -301,31 +297,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   },
   CloseLibraryImport: ($) =>
     $.evolve({
-      openPanel: $.model.openPanel === "spaces" || $.model.openPanel === "spaces-sheet" ? "none" : $.model.openPanel,
+      openPanel: $.model.openPanel === "spaces-sheet" ? "none" : $.model.openPanel,
       libraryDownloadingId: null,
     }),
-  OpenSpacesSheet: ($, { tab }) => {
-    const hasCatalog = Boolean(getCachedLibraryCatalog());
-    const resolvedTab = tab ?? ($.model.layers.length === 0 ? "library" : "spaces");
-    const next = $.evolve({
-      openPanel: "spaces-sheet",
-      spacesTab: resolvedTab,
-      spacesExpandedGroups: [],
-      newSpaceOpen: false,
-      newSpaceDraft: "",
-      pendingDeleteSpaceId: null,
-      libraryQuery: "",
-      libraryLoading: !hasCatalog,
-      libraryReady: hasCatalog,
-      libraryError: null,
-    });
-    if (hasCatalog) return next;
-    return next.run(
-      LoadLibraryCatalog.make({}).pipe(
-        Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
-      ),
-    );
-  },
   OpenNewSpace: ($) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
@@ -559,7 +533,16 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const next = $.evolve({
       spacesTab: tab,
       pendingDeleteSpaceId: null,
-      ...(tab === "library" ? { newSpaceOpen: false, libraryLoading: !hasCatalog, libraryReady: hasCatalog, libraryError: null } : {}),
+      ...(tab === "library"
+        ? {
+            newSpaceOpen: false,
+            followSpaceOpen: false,
+            followSpaceError: null,
+            libraryLoading: !hasCatalog,
+            libraryReady: hasCatalog,
+            libraryError: null,
+          }
+        : {}),
     });
     if (tab === "library" && !hasCatalog) {
       return next.run(
@@ -1060,14 +1043,16 @@ function renderLibraryPackRow(
   );
   const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
   const wireSize = formatLibraryBytes(sel.brBytes);
+  const license = formatCompactLicense(pack.license);
   return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
-    h.div.class("library-pack-top").children(
-      h.span.class("library-pack-name").children(pack.shortTitle),
-      h.span.class("library-pack-license").children(formatCompactLicense(pack.license)),
+    h.div.class("library-pack-info").children(
+      h.div.class("library-pack-top").children(
+        h.span.class("library-pack-name").children(pack.shortTitle),
+        h.span.class("library-pack-meta").children(`${license} · ${counts}`),
+      ),
+      h.div.class("library-pack-desc").children(pack.description),
     ),
-    h.div.class("library-pack-desc").children(pack.description),
-    h.div.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
-    h.div.class("library-pack-foot").children(
+    h.div.class("library-pack-controls").children(
       pack.kind === "sharded" && bookCodes.length > 0
         ? h.select
             .class("library-book-select")
@@ -1085,10 +1070,10 @@ function renderLibraryPackRow(
                 h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
               ),
             )
-        : h.span.class("library-pack-scope").children("Full work"),
+        : null,
       h.div.class("library-pack-actions").children(
         h.a
-          .class("drop-pill library-dl-btn")
+          .class("library-dl-btn")
           .attr("href", resolveLibraryUrl(sel.path, true))
           .attr("download", sel.filename)
           .attr("aria-label", `Download ${sel.filename}`)
@@ -1096,9 +1081,9 @@ function renderLibraryPackRow(
             "title",
             `Download ${sel.filename} (${wireSize} br → ${formatLibraryBytes(sel.rawBytes)} plain .leaf)`,
           )
-          .children(icon(h, I.download, 13)),
+          .children(icon(h, I.download, 14)),
         h.button
-          .class("drop-pill library-mount-btn", !isViewingSolo && "is-active")
+          .class("library-mount-btn", isViewingSolo && "is-viewing")
           .attr("type", "button")
           .attr("disabled", isBusy ? "true" : undefined)
           .attr("title", `Open ${sel.label} as a space`)
@@ -1373,85 +1358,6 @@ function renderSpaceSwitch(
     .children(h.span.class("space-switch-thumb"));
 }
 
-export function renderSpacesQuickPicker(h: Html.H<Msg>, model: Model) {
-  if (model.openPanel !== "spaces") return null;
-  const catalog = getCachedLibraryCatalog();
-  const enabledLayers = model.layers.filter((l) => l.enabled);
-  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
-  const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
-  const recentSpaces = quickPickerSpaces(model.layers);
-  const allSpacesLabel =
-    model.layers.length === 0
-      ? "Spaces & Library…"
-      : model.layers.length > QUICK_SPACES_LIMIT
-        ? `All Spaces (${model.layers.length})…`
-        : "All Spaces…";
-
-  return h.div
-    .class("popover-card spaces-quick-picker")
-    .attr("role", "dialog")
-    .attr("aria-label", "Quick spaces picker")
-    .children(
-      h.div.class("spaces-quick-list").children(
-        h.button
-          .class("space-row space-row-toggle space-quick-row", effectivePrimary && "is-active")
-          .attr("type", "button")
-          .attr("role", "switch")
-          .attr("aria-checked", effectivePrimary ? "true" : "false")
-          .attr("disabled", isPrimarySolo ? "true" : undefined)
-          .attr(
-            "title",
-            isPrimarySolo
-              ? "Turn on another space to hide My notes"
-              : effectivePrimary
-                ? "Toggle My notes off (study.leaf)"
-                : "Toggle My notes on (study.leaf)",
-          )
-          .on("click", Msg.TogglePrimaryOverlay())
-          .children(
-            h.span.class("space-row-label").children("My notes"),
-            renderSpaceSwitchVisual(h, effectivePrimary),
-          ),
-        ...recentSpaces.map((layer) => {
-          const label = quickSpaceLabel(layer.name, catalog, layer.source, layer.editable);
-          return h.button
-            .key(layer.id)
-            .class("space-row space-row-toggle space-quick-row", layer.enabled && "is-active")
-            .attr("type", "button")
-            .attr("role", "switch")
-            .attr("aria-checked", layer.enabled ? "true" : "false")
-            .attr(
-              "title",
-              layer.enabled ? `Toggle ${label} off (${layer.name})` : `Toggle ${label} on (${layer.name})`,
-            )
-            .on("click", Msg.ToggleLayer({ id: layer.id }))
-            .children(
-              h.span.class("space-row-label").children(label),
-              renderSpaceSwitchVisual(h, layer.enabled),
-            );
-        }),
-      ),
-      h.div.class("spaces-quick-divider"),
-      h.button
-        .class("space-quick-all-btn")
-        .attr("type", "button")
-        .on("click", Msg.OpenNewSpace())
-        .children(
-          icon(h, I.plus, 12),
-          h.span.class("space-row-label").children("New .leaf space…"),
-        ),
-      h.button
-        .class("space-quick-all-btn")
-        .attr("type", "button")
-        .on("click", Msg.OpenSpacesSheet({ tab: model.layers.length === 0 ? "library" : "spaces" }))
-        .children(
-          icon(h, I.book, 12),
-          h.span.class("space-row-label").children(allSpacesLabel),
-          icon(h, I.chevRight, 11),
-        ),
-    );
-}
-
 export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
   if (model.openPanel !== "spaces-sheet") return null;
   const catalog = getCachedLibraryCatalog();
@@ -1485,417 +1391,440 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
   const crossSearchLibraryPacks = model.spacesTab === "spaces" && q ? filterCatalogPacks("all") : [];
 
   return h.div
-    .class("popover-card spaces-sheet")
+    .class("spaces-sheet")
     .attr("role", "dialog")
-    .attr("aria-label", "Spaces")
+    .attr("aria-modal", "true")
+    .attr("aria-label", "Spaces and Library")
     .children(
-      // Sheet header: Spaces | Library segmented toggle + New Space + Import + Close
-      h.div.class("spaces-sheet-head").children(
-        h.div.class("seg-control spaces-seg").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
-          h.button
-            .class("seg-opt", model.spacesTab === "spaces" && "is-active")
-            .attr("type", "button")
-            .attr("role", "tab")
-            .attr("aria-selected", model.spacesTab === "spaces" ? "true" : "false")
-            .on("click", Msg.SetSpacesTab({ tab: "spaces" }))
-            .children("Spaces"),
-          h.button
-            .class("seg-opt", model.spacesTab === "library" && "is-active")
-            .attr("type", "button")
-            .attr("role", "tab")
-            .attr("aria-selected", model.spacesTab === "library" ? "true" : "false")
-            .on("click", Msg.SetSpacesTab({ tab: "library" }))
-            .children("Library"),
+      h.header.class("spaces-header").children(
+        h.div.class("spaces-col spaces-topbar").children(
+          h.div.class("spaces-tabs").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
+            h.button
+              .class("spaces-tab", model.spacesTab === "spaces" && "is-active")
+              .attr("type", "button")
+              .attr("role", "tab")
+              .attr("aria-selected", model.spacesTab === "spaces" ? "true" : "false")
+              .on("click", Msg.SetSpacesTab({ tab: "spaces" }))
+              .children("Spaces"),
+            h.button
+              .class("spaces-tab", model.spacesTab === "library" && "is-active")
+              .attr("type", "button")
+              .attr("role", "tab")
+              .attr("aria-selected", model.spacesTab === "library" ? "true" : "false")
+              .on("click", Msg.SetSpacesTab({ tab: "library" }))
+              .children("Library"),
+          ),
+          h.div.class("spaces-topbar-actions").children(
+            h.button
+              .class("spaces-action-btn", model.newSpaceOpen && "is-active")
+              .attr("type", "button")
+              .attr("title", "Create a new .leaf space")
+              .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
+              .children(icon(h, I.plus, 13), h.span.class("spaces-action-lbl").children("New")),
+            h.button
+              .class("spaces-action-btn", model.followSpaceOpen && "is-active")
+              .attr("type", "button")
+              .attr("aria-label", "Follow live .leaf URL")
+              .attr("title", "Follow a Live Space or .leaf HTTPS URL")
+              .on("click", model.followSpaceOpen ? Msg.CloseFollowSpace() : Msg.OpenFollowSpace())
+              .children(icon(h, I.link, 13), h.span.class("spaces-action-lbl is-hide-xs").children("Follow")),
+            h.button
+              .class("spaces-action-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Import study file")
+              .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
+              .on("click", Msg.ImportLeaf())
+              .children(icon(h, I.upload, 13), h.span.class("spaces-action-lbl is-hide-xs").children("Import")),
+            h.button
+              .class("spaces-close-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Close spaces")
+              .attr("title", "Close (Esc)")
+              .on("click", Msg.ClosePanels())
+              .children(icon(h, I.close, 16)),
+          ),
         ),
-        h.div.class("spaces-head-actions").children(
+
+        h.div.class("spaces-col spaces-search-bar").children(
+          h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 14)),
+          h.input
+            .class("spaces-search-input")
+            .attr("type", "search")
+            .attr("aria-label", "Search spaces and open .leaf library")
+            .attr(
+              "placeholder",
+              model.spacesTab === "library"
+                ? "Filter commentaries, creeds, cross-references…"
+                : "Search spaces & open library…",
+            )
+            .value(model.libraryQuery)
+            .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
+          model.libraryQuery
+            ? h.button
+                .class("spaces-search-clear")
+                .attr("type", "button")
+                .attr("aria-label", "Clear search")
+                .on("click", Msg.SetLibraryQuery({ query: "" }))
+                .children(icon(h, I.close, 13))
+            : null,
           h.button
-            .class("spaces-new-btn", model.newSpaceOpen && "is-active")
-            .attr("type", "button")
-            .attr("title", "Create a new .leaf space")
-            .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
-            .children(icon(h, I.plus, 12), "New"),
-          h.button
-            .class("nav-ico-btn controls-close-btn", model.followSpaceOpen && "is-active")
-            .attr("type", "button")
-            .attr("aria-label", "Follow live .leaf URL")
-            .attr("title", "Follow a Live Space or .leaf HTTPS URL")
-            .on("click", model.followSpaceOpen ? Msg.CloseFollowSpace() : Msg.OpenFollowSpace())
-            .children(icon(h, I.link, 14)),
-          h.button
-            .class("nav-ico-btn controls-close-btn")
-            .attr("type", "button")
-            .attr("aria-label", "Import .leaf file")
-            .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
-            .on("click", Msg.ImportLeaf())
-            .children(icon(h, I.upload, 14)),
-          h.button
-            .class("nav-ico-btn controls-close-btn")
+            .class("spaces-esc-btn")
             .attr("type", "button")
             .attr("aria-label", "Close spaces")
+            .attr("title", "Close (Esc)")
             .on("click", Msg.ClosePanels())
-            .children(icon(h, I.close, 15)),
+            .children("ESC"),
         ),
-      ),
 
-      // Single unified search bar filtering both loaded spaces & open library
-      h.div.class("spaces-search-wrap").children(
-        h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 13)),
-        h.input
-          .class("library-search-input spaces-search-input")
-          .attr("type", "search")
-          .attr("aria-label", "Search spaces and open .leaf library")
-          .attr("placeholder", "Search spaces & open library…")
-          .value(model.libraryQuery)
-          .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
-        model.libraryQuery
-          ? h.button
-              .class("spaces-search-clear")
-              .attr("type", "button")
-              .attr("aria-label", "Clear search")
-              .on("click", Msg.SetLibraryQuery({ query: "" }))
-              .children(icon(h, I.close, 12))
+        model.libraryError || model.followSpaceError
+          ? h.div.class("spaces-col").children(
+              h.div.class("spaces-error-line").children(model.followSpaceError ?? model.libraryError),
+            )
           : null,
       ),
 
-      model.libraryError || model.followSpaceError
-        ? h.div.class("spaces-error-line").children(model.followSpaceError ?? model.libraryError)
-        : null,
-
-      model.spacesTab === "spaces"
-        ? h.div.class("spaces-body").children(
-            // Inline Follow Live Space URL form (zero nested modals)
-            model.followSpaceOpen
-              ? h.form
-                  .class("spaces-new-form")
-                  .on("submit", Msg.SubmitFollowSpace())
-                  .children(
-                    h.input
-                      .ref(FollowSpaceInputRef)
-                      .class("spaces-new-input")
-                      .attr("type", "url")
-                      .attr("spellcheck", "false")
-                      .attr("aria-label", "Live Space or .leaf URL")
-                      .attr("placeholder", "https://…/study.leaf")
-                      .value(model.followSpaceDraft)
-                      .on("input", ({ value }) => Msg.FollowSpaceInput({ value }))
-                      .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseFollowSpace() : undefined)),
-                    h.button
-                      .class("drop-pill is-active spaces-create-submit")
-                      .attr("type", "submit")
-                      .attr("disabled", model.followSpaceBusy ? "true" : undefined)
-                      .children(model.followSpaceBusy ? "…" : "Follow"),
-                    h.button
-                      .class("space-row-remove")
-                      .attr("type", "button")
-                      .attr("aria-label", "Cancel follow URL")
-                      .on("click", Msg.CloseFollowSpace())
-                      .children(icon(h, I.close, 12)),
-                  )
-              : null,
-
-            // Inline New .leaf Space creator (zero nested modals)
-            model.newSpaceOpen
-              ? h.form
-                  .class("spaces-new-form")
-                  .on("submit", Msg.CreateSpace({}))
-                  .children(
-                    h.input
-                      .ref(NewSpaceInputRef)
-                      .class("spaces-new-input")
-                      .attr("type", "text")
-                      .attr("aria-label", "New .leaf space name")
-                      .attr("placeholder", "Space name (e.g. Sermon Prep)…")
-                      .value(model.newSpaceDraft)
-                      .on("input", ({ value }) => Msg.NewSpaceInput({ value }))
-                      .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseNewSpace() : undefined)),
-                    h.button
-                      .class("drop-pill is-active spaces-create-submit")
-                      .attr("type", "submit")
-                      .children("Create"),
-                    h.button
-                      .class("space-row-remove")
-                      .attr("type", "button")
-                      .attr("aria-label", "Cancel new space")
-                      .on("click", Msg.CloseNewSpace())
-                      .children(icon(h, I.close, 12)),
-                  )
-              : null,
-
-            // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
-            showMyNotes
-              ? h.div.class("spaces-pinned-section").children(
-                  h.button
-                    .class("space-row space-row-primary space-row-toggle", effectivePrimary && "is-active")
-                    .attr("type", "button")
-                    .attr("role", "switch")
-                    .attr("aria-checked", effectivePrimary ? "true" : "false")
-                    .attr("disabled", isPrimarySolo ? "true" : undefined)
-                    .attr(
-                      "title",
-                      isPrimarySolo
-                        ? "Turn on another space to hide My notes"
-                        : effectivePrimary
-                          ? "Toggle My notes off (study.leaf)"
-                          : "Toggle My notes on (study.leaf)",
-                    )
-                    .on("click", Msg.TogglePrimaryOverlay())
-                    .children(
-                      h.span.class("space-row-label").children("My notes"),
-                      h.span.class("space-row-meta").children("Personal"),
-                      renderSpaceSwitchVisual(h, effectivePrimary),
-                    ),
-                )
-              : null,
-
-            // Auto-grouped loaded spaces (My Spaces + Local & Imported + Library categories)
-            ...groupedSpaces.map((group) =>
-              h.div.key(`sgrp:${group.id}`).class("spaces-group").children(
-                h.div.class("spaces-group-head").children(
-                  h.span.class("spaces-group-label").children(group.label),
-                  h.span.class("spaces-group-count").children(`${group.totalWorks}`),
-                ),
-                h.div.class("spaces-group-list").children(
-                  ...group.works.flatMap((work) => {
-                    if (work.entries.length === 1) {
-                      const entry = work.entries[0];
-                      const isConfirmingDelete = Boolean(
-                        entry.editable && model.pendingDeleteSpaceId === entry.id,
-                      );
-                      const deleteSource = isConfirmingDelete
-                        ? (model.layers.find((l) => l.id === entry.id)?.source ?? "")
-                        : null;
-                      const deleteSummary =
-                        deleteSource !== null ? summarizeSpaceDeletion(deleteSource) : null;
-                      return [
-                        h.div
-                          .key(entry.id)
-                          .class("space-row", entry.enabled && "is-active")
-                          .children(
-                            h.button
-                              .class("space-row-main")
-                              .attr("type", "button")
-                              .attr("aria-pressed", entry.enabled ? "true" : "false")
-                              .attr(
-                                "title",
-                                entry.enabled
-                                  ? `Toggle ${work.title} off (${entry.name})`
-                                  : `Toggle ${work.title} on (${entry.name})`,
-                              )
-                              .on("click", Msg.ToggleLayer({ id: entry.id }))
-                              .children(
-                                h.span.class("space-row-label").children(work.title),
-                                entry.scopeLabel
-                                  ? h.span.class("space-row-scope").children(entry.scopeLabel)
-                                  : entry.editable
-                                    ? h.span.class("space-row-scope").children(entry.name)
-                                    : null,
-                              ),
-                            entry.feedUrl
-                              ? h.button
-                                  .class("space-row-export", model.refreshingLayerId === entry.id && "is-spinning")
-                                  .attr("type", "button")
-                                  .attr("aria-label", `Refresh ${work.title}`)
-                                  .attr("title", `Refresh ${work.title}`)
-                                  .on("click", Msg.RefreshLiveSpace({ id: entry.id }))
-                                  .children(icon(h, I.refresh, 12))
-                              : null,
-                            entry.feedUrl
-                              ? h.button
-                                  .class("space-row-export")
-                                  .attr("type", "button")
-                                  .attr("aria-label", `Duplicate ${work.title} to My Spaces`)
-                                  .attr("title", "Duplicate editable copy to My Spaces")
-                                  .on("click", Msg.DuplicateLiveSpace({ id: entry.id }))
-                                  .children(icon(h, I.copy, 12))
-                              : null,
-                            entry.editable
-                              ? h.button
-                                  .class("space-row-export")
-                                  .attr("type", "button")
-                                  .attr("aria-label", `Download ${entry.name}`)
-                                  .attr("title", `Download ${entry.name}`)
-                                  .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
-                                  .children(icon(h, I.download, 12))
-                              : null,
-                            h.button
-                              .class("space-row-remove")
-                              .attr("type", "button")
-                              .attr("aria-label", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
-                              .attr("title", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
-                              .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
-                              .children(icon(h, I.close, 12)),
-                            renderSpaceSwitch(h, {
-                              on: entry.enabled,
-                              label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
-                              title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
-                              onToggle: Msg.ToggleLayer({ id: entry.id }),
-                            }),
-                          ),
-                        deleteSummary
-                          ? h.div
-                              .key(`del:${entry.id}`)
-                              .class("space-delete-confirm")
-                              .attr("role", "alertdialog")
-                              .attr("aria-label", `Confirm permanent deletion of ${work.title}`)
-                              .children(
-                                h.p
-                                  .class("space-delete-confirm-msg")
-                                  .children(formatSpaceDeletePrompt(work.title, deleteSummary)),
-                                h.div.class("space-delete-confirm-actions").children(
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .on("click", Msg.CancelDeleteSpace())
-                                    .children("Cancel"),
-                                  h.button
-                                    .class("drop-pill is-danger")
-                                    .attr("type", "button")
-                                    .on("click", Msg.RemoveLayer({ id: entry.id }))
-                                    .children("Delete"),
-                                ),
-                              )
-                          : null,
-                      ];
-                    }
-
-                    // Multi-shard work collapsed into ONE grouped work card with toggleable scope chips
-                    return [
-                      h.div
-                        .key(work.key)
-                        .class("space-work-card", work.hasActive && "is-active")
-                        .children(
-                          h.div.class("space-work-head").children(
-                            h.span.class("space-work-title").children(work.title),
-                            h.span.class("space-work-count").children(`${work.entries.length} scopes`),
-                          ),
-                          h.div.class("space-shard-rail").children(
-                            ...work.entries.map((entry) => {
-                              const chipLabel = entry.scopeLabel ?? spaceDisplayName(entry.name);
-                              return h.div
-                                .key(entry.id)
-                                .class("space-shard-chip", entry.enabled && "is-active")
-                                .children(
-                                  h.button
-                                    .class("space-shard-open")
-                                    .attr("type", "button")
-                                    .attr("aria-pressed", entry.enabled ? "true" : "false")
-                                    .attr("title", `Toggle ${work.title} — ${chipLabel} ${entry.enabled ? "off" : "on"}`)
-                                    .on("click", Msg.ToggleLayer({ id: entry.id }))
-                                    .children(
-                                      entry.enabled ? icon(h, I.check, 11) : null,
-                                      h.span.children(chipLabel),
-                                    ),
-                                  h.button
-                                    .class("space-shard-remove")
-                                    .attr("type", "button")
-                                    .attr("aria-label", `Remove ${work.title} ${chipLabel}`)
-                                    .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
-                                    .children(icon(h, I.close, 10)),
-                                );
-                            }),
-                          ),
-                        ),
-                    ];
-                  }),
-                  group.hiddenCount > 0
-                    ? h.button
-                        .class("spaces-more-btn")
-                        .attr("type", "button")
-                        .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
-                        .children(`Show ${group.hiddenCount} more`)
-                    : !q && group.totalWorks > SPACE_GROUP_PREVIEW_LIMIT && expandedSet.has(group.id)
-                      ? h.button
-                          .class("spaces-more-btn")
+      h.div.class("spaces-scroll").children(
+        h.div.class("spaces-col spaces-content").children(
+          model.spacesTab === "spaces"
+            ? h.div.class("spaces-body").children(
+                // Inline Follow Live Space URL form (zero nested modals)
+                model.followSpaceOpen
+                  ? h.form
+                      .class("spaces-new-form")
+                      .on("submit", Msg.SubmitFollowSpace())
+                      .children(
+                        h.input
+                          .ref(FollowSpaceInputRef)
+                          .class("spaces-new-input")
+                          .attr("type", "url")
+                          .attr("spellcheck", "false")
+                          .attr("aria-label", "Live Space or .leaf URL")
+                          .attr("placeholder", "https://…/study.leaf")
+                          .value(model.followSpaceDraft)
+                          .on("input", ({ value }) => Msg.FollowSpaceInput({ value }))
+                          .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseFollowSpace() : undefined)),
+                        h.button
+                          .class("spaces-form-submit")
+                          .attr("type", "submit")
+                          .attr("disabled", model.followSpaceBusy ? "true" : undefined)
+                          .children(model.followSpaceBusy ? "…" : "Follow"),
+                        h.button
+                          .class("space-row-remove")
                           .attr("type", "button")
-                          .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
-                          .children("Show less")
-                      : null,
-                ),
-              ),
-            ),
+                          .attr("aria-label", "Cancel follow URL")
+                          .on("click", Msg.CloseFollowSpace())
+                          .children(icon(h, I.close, 13)),
+                      )
+                  : null,
 
-            // Quiet gateway when no external spaces are loaded yet
-            model.layers.length === 0 && !q && !model.newSpaceOpen
-              ? h.div.class("spaces-empty-gateway").children(
-                  h.p.class("spaces-empty-copy").children(
-                    "Create your own .leaf spaces, or open commentaries and creeds.",
-                  ),
-                  h.div.class("spaces-empty-actions").children(
-                    h.button
-                      .class("drop-pill is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.OpenNewSpace())
-                      .children(icon(h, I.plus, 12), "New space"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.SetSpacesTab({ tab: "library" }))
-                      .children("Browse Library"),
-                  ),
-                )
-              : null,
+                // Inline New .leaf Space creator (zero nested modals)
+                model.newSpaceOpen
+                  ? h.form
+                      .class("spaces-new-form")
+                      .on("submit", Msg.CreateSpace({}))
+                      .children(
+                        h.input
+                          .ref(NewSpaceInputRef)
+                          .class("spaces-new-input")
+                          .attr("type", "text")
+                          .attr("aria-label", "New .leaf space name")
+                          .attr("placeholder", "Space name (e.g. Sermon Prep)…")
+                          .value(model.newSpaceDraft)
+                          .on("input", ({ value }) => Msg.NewSpaceInput({ value }))
+                          .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseNewSpace() : undefined)),
+                        h.button
+                          .class("spaces-form-submit")
+                          .attr("type", "submit")
+                          .children("Create"),
+                        h.button
+                          .class("space-row-remove")
+                          .attr("type", "button")
+                          .attr("aria-label", "Cancel new space")
+                          .on("click", Msg.CloseNewSpace())
+                          .children(icon(h, I.close, 13)),
+                      )
+                  : null,
 
-            // Cross-search inline Open Library matches while typing in Spaces
-            q && crossSearchLibraryPacks.length > 0
-              ? h.div.class("spaces-group spaces-library-inline").children(
-                  h.div.class("spaces-group-head").children(
-                    h.span.class("spaces-group-label").children("From Open Library"),
-                    h.span.class("spaces-group-count").children(`${crossSearchLibraryPacks.length}`),
-                  ),
-                  h.div.class("library-pack-list").children(
-                    ...crossSearchLibraryPacks
-                      .slice(0, 6)
-                      .map((pack) =>
-                        renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
-                      ),
-                  ),
-                  crossSearchLibraryPacks.length > 6
-                    ? h.button
-                        .class("spaces-more-btn")
+                // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
+                showMyNotes
+                  ? h.div.class("spaces-pinned-section").children(
+                      h.button
+                        .class("space-row space-row-primary space-row-toggle", effectivePrimary && "is-active")
                         .attr("type", "button")
-                        .on("click", Msg.SetSpacesTab({ tab: "library" }))
-                        .children(`View all ${crossSearchLibraryPacks.length} in Library`)
-                    : null,
-                )
-              : null,
+                        .attr("role", "switch")
+                        .attr("aria-checked", effectivePrimary ? "true" : "false")
+                        .attr("disabled", isPrimarySolo ? "true" : undefined)
+                        .attr(
+                          "title",
+                          isPrimarySolo
+                            ? "Turn on another space to hide My notes"
+                            : effectivePrimary
+                              ? "Toggle My notes off (study.leaf)"
+                              : "Toggle My notes on (study.leaf)",
+                        )
+                        .on("click", Msg.TogglePrimaryOverlay())
+                        .children(
+                          h.span.class("space-row-label").children("My notes"),
+                          h.span.class("space-row-meta").children("Personal"),
+                          renderSpaceSwitchVisual(h, effectivePrimary),
+                        ),
+                    )
+                  : null,
 
-            q && !showMyNotes && groupedSpaces.length === 0 && crossSearchLibraryPacks.length === 0
-              ? h.div.class("library-empty-state").children(`No spaces or library packs match “${model.libraryQuery.trim()}”.`)
-              : null,
-          )
-        : // Library tab (category filter rail + catalog packs)
-          h.div.class("spaces-library-panel").children(
-            h.div.class("library-controls-head spaces-lib-subhead").children(
-              h.div
-                .class("library-cat-row")
-                .attr("role", "group")
-                .attr("aria-label", "Library categories")
-                .children(
-                  ...LIBRARY_CATEGORIES.map((cat) =>
-                    h.button
-                      .key(`lcat:${cat.id}`)
-                      .class("drop-pill library-cat-pill", model.libraryCategory === cat.id && "is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.SetLibraryCategory({ category: cat.id }))
-                      .children(cat.label),
-                  ),
-                ),
-              h.div.class("library-summary-line").children(
-                catalog
-                  ? `${catalog.totals.packs} packs · ${catalog.totals.files} .leaf files · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
-                  : "Hosted compressed on R2",
-              ),
-            ),
-            model.libraryLoading
-              ? h.div.class("library-empty-state").children("Loading open .leaf library…")
-              : libraryTabPacks.length === 0
-                ? h.div.class("library-empty-state").children("No matching library packs.")
-                : h.div.class("library-pack-list").children(
-                    ...libraryTabPacks.map((pack) =>
-                      renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
+                // Auto-grouped loaded spaces (My Spaces + Following + Local & Imported + Library categories)
+                ...groupedSpaces.map((group) =>
+                  h.div.key(`sgrp:${group.id}`).class("spaces-group").children(
+                    h.div.class("spaces-group-head").children(
+                      h.span.class("spaces-group-label").children(group.label),
+                      h.span.class("spaces-group-count").children(`${group.totalWorks}`),
+                    ),
+                    h.div.class("spaces-group-list").children(
+                      ...group.works.flatMap((work) => {
+                        if (work.entries.length === 1) {
+                          const entry = work.entries[0];
+                          const isConfirmingDelete = Boolean(
+                            entry.editable && model.pendingDeleteSpaceId === entry.id,
+                          );
+                          const deleteSource = isConfirmingDelete
+                            ? (model.layers.find((l) => l.id === entry.id)?.source ?? "")
+                            : null;
+                          const deleteSummary =
+                            deleteSource !== null ? summarizeSpaceDeletion(deleteSource) : null;
+                          return [
+                            h.div
+                              .key(entry.id)
+                              .class("space-row", entry.enabled && "is-active")
+                              .children(
+                                h.button
+                                  .class("space-row-main")
+                                  .attr("type", "button")
+                                  .attr("aria-pressed", entry.enabled ? "true" : "false")
+                                  .attr(
+                                    "title",
+                                    entry.enabled
+                                      ? `Toggle ${work.title} off (${entry.name})`
+                                      : `Toggle ${work.title} on (${entry.name})`,
+                                  )
+                                  .on("click", Msg.ToggleLayer({ id: entry.id }))
+                                  .children(
+                                    h.span.class("space-row-label").children(work.title),
+                                    entry.scopeLabel
+                                      ? h.span.class("space-row-scope").children(entry.scopeLabel)
+                                      : entry.editable
+                                        ? h.span.class("space-row-scope").children(entry.name)
+                                        : null,
+                                  ),
+                                h.div.class("space-row-tools").children(
+                                  entry.feedUrl
+                                    ? h.button
+                                        .class("space-row-export", model.refreshingLayerId === entry.id && "is-spinning")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Refresh ${work.title}`)
+                                        .attr("title", `Refresh ${work.title}`)
+                                        .on("click", Msg.RefreshLiveSpace({ id: entry.id }))
+                                        .children(icon(h, I.refresh, 13))
+                                    : null,
+                                  entry.feedUrl
+                                    ? h.button
+                                        .class("space-row-export")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Duplicate ${work.title} to My Spaces`)
+                                        .attr("title", "Duplicate editable copy to My Spaces")
+                                        .on("click", Msg.DuplicateLiveSpace({ id: entry.id }))
+                                        .children(icon(h, I.copy, 13))
+                                    : null,
+                                  entry.editable
+                                    ? h.button
+                                        .class("space-row-export")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Download ${entry.name}`)
+                                        .attr("title", `Download ${entry.name}`)
+                                        .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                        .children(icon(h, I.download, 13))
+                                    : null,
+                                  h.button
+                                    .class("space-row-remove")
+                                    .attr("type", "button")
+                                    .attr("aria-label", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
+                                    .attr("title", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
+                                    .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
+                                    .children(icon(h, I.close, 13)),
+                                ),
+                                renderSpaceSwitch(h, {
+                                  on: entry.enabled,
+                                  label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
+                                  title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
+                                  onToggle: Msg.ToggleLayer({ id: entry.id }),
+                                }),
+                              ),
+                            deleteSummary
+                              ? h.div
+                                  .key(`del:${entry.id}`)
+                                  .class("space-delete-confirm")
+                                  .attr("role", "alertdialog")
+                                  .attr("aria-label", `Confirm permanent deletion of ${work.title}`)
+                                  .children(
+                                    h.p
+                                      .class("space-delete-confirm-msg")
+                                      .children(formatSpaceDeletePrompt(work.title, deleteSummary)),
+                                    h.div.class("space-delete-confirm-actions").children(
+                                      h.button
+                                        .class("drop-pill")
+                                        .attr("type", "button")
+                                        .on("click", Msg.CancelDeleteSpace())
+                                        .children("Cancel"),
+                                      h.button
+                                        .class("drop-pill is-danger")
+                                        .attr("type", "button")
+                                        .on("click", Msg.RemoveLayer({ id: entry.id }))
+                                        .children("Delete"),
+                                    ),
+                                  )
+                              : null,
+                          ];
+                        }
+
+                        // Multi-shard work collapsed into ONE clean hairline ledger row with scope chips
+                        return [
+                          h.div
+                            .key(work.key)
+                            .class("space-work-row", work.hasActive && "is-active")
+                            .children(
+                              h.div.class("space-work-head").children(
+                                h.span.class("space-work-title").children(work.title),
+                                h.span.class("space-work-count").children(`${work.entries.length} scopes`),
+                              ),
+                              h.div.class("space-shard-rail").children(
+                                ...work.entries.map((entry) => {
+                                  const chipLabel = entry.scopeLabel ?? spaceDisplayName(entry.name);
+                                  return h.div
+                                    .key(entry.id)
+                                    .class("space-shard-chip", entry.enabled && "is-active")
+                                    .children(
+                                      h.button
+                                        .class("space-shard-open")
+                                        .attr("type", "button")
+                                        .attr("aria-pressed", entry.enabled ? "true" : "false")
+                                        .attr("title", `Toggle ${work.title} — ${chipLabel} ${entry.enabled ? "off" : "on"}`)
+                                        .on("click", Msg.ToggleLayer({ id: entry.id }))
+                                        .children(
+                                          entry.enabled ? icon(h, I.check, 11) : null,
+                                          h.span.children(chipLabel),
+                                        ),
+                                      h.button
+                                        .class("space-shard-remove")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Remove ${work.title} ${chipLabel}`)
+                                        .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
+                                        .children(icon(h, I.close, 10)),
+                                    );
+                                }),
+                              ),
+                            ),
+                        ];
+                      }),
+                      group.hiddenCount > 0
+                        ? h.button
+                            .class("spaces-more-btn")
+                            .attr("type", "button")
+                            .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
+                            .children(`Show ${group.hiddenCount} more`)
+                        : !q && group.totalWorks > SPACE_GROUP_PREVIEW_LIMIT && expandedSet.has(group.id)
+                          ? h.button
+                              .class("spaces-more-btn")
+                              .attr("type", "button")
+                              .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
+                              .children("Show less")
+                          : null,
                     ),
                   ),
-          ),
+                ),
+
+                // Quiet gateway when no external spaces are loaded yet
+                model.layers.length === 0 && !q && !model.newSpaceOpen && !model.followSpaceOpen
+                  ? h.div.class("spaces-empty-gateway").children(
+                      h.p.class("spaces-empty-copy").children(
+                        "Create a .leaf space for a sermon or class, follow a live link, or browse commentaries and creeds.",
+                      ),
+                      h.div.class("spaces-empty-actions").children(
+                        h.button
+                          .class("library-mount-btn")
+                          .attr("type", "button")
+                          .on("click", Msg.OpenNewSpace())
+                          .children(icon(h, I.plus, 13), "New space"),
+                        h.button
+                          .class("library-mount-btn")
+                          .attr("type", "button")
+                          .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                          .children("Browse Library"),
+                      ),
+                    )
+                  : null,
+
+                // Cross-search inline Open Library matches while typing in Spaces
+                q && crossSearchLibraryPacks.length > 0
+                  ? h.div.class("spaces-group spaces-library-inline").children(
+                      h.div.class("spaces-group-head").children(
+                        h.span.class("spaces-group-label").children("From Open Library"),
+                        h.span.class("spaces-group-count").children(`${crossSearchLibraryPacks.length}`),
+                      ),
+                      h.div.class("library-pack-list").children(
+                        ...crossSearchLibraryPacks
+                          .slice(0, 6)
+                          .map((pack) =>
+                            renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
+                          ),
+                      ),
+                      crossSearchLibraryPacks.length > 6
+                        ? h.button
+                            .class("spaces-more-btn")
+                            .attr("type", "button")
+                            .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                            .children(`View all ${crossSearchLibraryPacks.length} in Library`)
+                        : null,
+                    )
+                  : null,
+
+                q && !showMyNotes && groupedSpaces.length === 0 && crossSearchLibraryPacks.length === 0
+                  ? h.div.class("library-empty-state").children(`No spaces or library works match “${model.libraryQuery.trim()}”.`)
+                  : null,
+              )
+            : // Library tab (single-row inline category links + hairline-separated catalog ledger)
+              h.div.class("spaces-library-panel").children(
+                h.div.class("spaces-cat-bar").children(
+                  h.div
+                    .class("spaces-cat-links")
+                    .attr("role", "group")
+                    .attr("aria-label", "Library categories")
+                    .children(
+                      ...LIBRARY_CATEGORIES.map((cat) =>
+                        h.button
+                          .key(`lcat:${cat.id}`)
+                          .class("spaces-cat-link", model.libraryCategory === cat.id && "is-active")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.libraryCategory === cat.id ? "true" : "false")
+                          .on("click", Msg.SetLibraryCategory({ category: cat.id }))
+                          .children(cat.label),
+                      ),
+                    ),
+                  !model.libraryLoading && catalog
+                    ? h.span.class("spaces-cat-count").children(
+                        `${libraryTabPacks.length} ${libraryTabPacks.length === 1 ? "work" : "works"}`,
+                      )
+                    : null,
+                ),
+                model.libraryLoading
+                  ? h.div.class("library-empty-state").children("Loading open .leaf library…")
+                  : libraryTabPacks.length === 0
+                    ? h.div.class("library-empty-state").children("No matching library works.")
+                    : h.div.class("library-pack-list").children(
+                        ...libraryTabPacks.map((pack) =>
+                          renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
+                        ),
+                      ),
+              ),
+        ),
+      ),
     );
 }
 

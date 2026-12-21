@@ -85,7 +85,7 @@ import {
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
-import { renderSpacesQuickPicker, renderSpacesSheet } from "./app/script-import-export";
+import { renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { renderTriageModal, triageHandlers } from "./app/triage-modal";
@@ -597,6 +597,7 @@ export const App = AppDef.make({
                     model.shareModalOpen ||
                     model.engraveOpen ||
                     model.pendingConvert !== null ||
+                    model.openPanel === "spaces-sheet" ||
                     (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
                   whileModal: true,
                   message:
@@ -616,11 +617,15 @@ export const App = AppDef.make({
                                   ? Msg.CloseTriage()
                                   : model.pendingDeleteSpaceId !== null
                                     ? Msg.CancelDeleteSpace()
-                                    : model.openPanel !== "none"
-                                      ? Msg.ClosePanels()
-                                    : model.viewMode === "raw"
-                                      ? Msg.RawEscape({})
-                                      : Msg.ClearSelection(),
+                                    : model.openPanel === "spaces-sheet" && model.newSpaceOpen
+                                      ? Msg.CloseNewSpace()
+                                      : model.openPanel === "spaces-sheet" && model.followSpaceOpen
+                                        ? Msg.CloseFollowSpace()
+                                        : model.openPanel !== "none"
+                                          ? Msg.ClosePanels()
+                                          : model.viewMode === "raw"
+                                            ? Msg.RawEscape({})
+                                            : Msg.ClearSelection(),
                 },
                 ...(model.openPanel === "triage"
                   ? [
@@ -869,7 +874,8 @@ export const App = AppDef.make({
       !model.shareModalOpen &&
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
-      model.openPanel !== "shortcuts"
+      model.openPanel !== "shortcuts" &&
+      model.openPanel !== "spaces-sheet"
         ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat, scriptState.hasConvertDrafts)
         : null,
 
@@ -879,13 +885,12 @@ export const App = AppDef.make({
       !model.shareModalOpen &&
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
-      model.openPanel !== "shortcuts"
+      model.openPanel !== "shortcuts" &&
+      model.openPanel !== "spaces-sheet"
         ? h.nav
             .class(
               "float-dock",
-              (model.openPanel === "spaces" ||
-                model.openPanel === "spaces-sheet" ||
-                model.openPanel === "chapter" ||
+              (model.openPanel === "chapter" ||
                 model.openPanel === "display" ||
                 model.openPanel === "script") &&
                 "has-popover",
@@ -916,22 +921,18 @@ export const App = AppDef.make({
                   return h.button
                     .class(
                       "pill-brand-link",
-                      (model.openPanel === "spaces" || model.openPanel === "spaces-sheet") && "is-open",
                       hasExternalSpace && "is-alt-space",
                     )
                     .attr("type", "button")
-                    .attr(
-                      "aria-expanded",
-                      model.openPanel === "spaces" || model.openPanel === "spaces-sheet" ? "true" : "false",
-                    )
+                    .attr("aria-expanded", "false")
                     .attr(
                       "aria-label",
                       hasExternalSpace
-                        ? "Interleaf spaces menu (external space active)"
-                        : "Interleaf spaces and study menu",
+                        ? "Open Spaces and Library (external space active)"
+                        : "Open Spaces and Library",
                     )
-                    .attr("title", hasExternalSpace ? "Spaces (external space active)" : "Spaces & Interleaf")
-                    .on("click", Msg.TogglePanel({ panel: "spaces" }))
+                    .attr("title", hasExternalSpace ? "Spaces & Library (external space active)" : "Spaces & Library")
+                    .on("click", Msg.TogglePanel({ panel: "spaces-sheet" }))
                     .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 20, "nav")));
                 })(),
                 h.button
@@ -1041,12 +1042,6 @@ export const App = AppDef.make({
                   .on("click", Msg.SetViewMode({ mode: isRaw ? "reader" : "raw" }))
                   .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
-
-        // Minimal bounded Spaces quick picker (My notes + up to 3 recent + All Spaces…)
-        renderSpacesQuickPicker(h, model),
-
-        // Dedicated Searchable Spaces Sheet (Spaces + Open .leaf Library)
-        renderSpacesSheet(h, model),
 
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
         model.openPanel === "chapter"
@@ -1299,8 +1294,6 @@ export const App = AppDef.make({
         : null,
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
-      model.openPanel === "spaces" ||
-      model.openPanel === "spaces-sheet" ||
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
       model.openPanel === "script" ||
@@ -1399,6 +1392,7 @@ export const App = AppDef.make({
       // LAYER 1 — FLOATING ⌘K OMNIBOX
       // =====================================================================
       renderOmniboxModal(h, model, ws, tools),
+      renderSpacesSheet(h, model),
 
       // =====================================================================
       // LAYER 0 — REAL BOOK FLOWING PARAGRAPHS + INFINITE SCROLL
