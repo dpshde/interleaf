@@ -112,7 +112,7 @@ readDist("examples/romans-8-study.leaf");
 
 // 2b. Verify Interleaf Docs static site, Markdown mirrors, llms-full.txt, and search.json
 const docsHome = readDist("docs/index.html");
-assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css"'), "docs/index.html missing heading or stylesheet");
+assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css'), "docs/index.html missing heading or stylesheet");
 assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.html missing markdown alternate link");
 const docsCss = readDist("docs/docs.css");
 assert(!/text-decoration:\s*underline/.test(docsCss), "docs/docs.css must not style text links with underline");
@@ -266,7 +266,8 @@ for (const slug of [
       !tourDocHtml.includes("live-query-dock") &&
       docsHome.includes("data-live-presets") &&
       docsHome.includes('<template shadowrootmode="open">') &&
-      docsHome.includes('rel="modulepreload" href="/docs/docs-embed.js"') &&
+      docsHome.includes('rel="modulepreload" href="/docs/docs-embed.js') &&
+      docsHome.includes("data-docs-ver=") &&
       docsHome.includes('class="nav-group nav-group-collapsible"'),
     "docs/index.html and docs/learn-in-y-minutes must pre-render Declarative Shadow DOM Scripture, pre-render standalone Query Runner rows, and separate Query Runner from <interleaf-passage>",
   );
@@ -358,6 +359,12 @@ for (const font of [
 // 5b. Verify pre-rendered /landing shell (instant first paint, inlined CSS, self-hosted fonts, zero WASM preload)
 const landingHtml = readDist("landing/index.html");
 assert(landingHtml.includes('data-il-ssr="1"'), "landing/index.html missing build-time SSR markup");
+assert(
+  landingHtml.includes("<interleaf-passage ") &&
+    landingHtml.includes('<template shadowrootmode="open">') &&
+    landingHtml.includes("Therefore, there is now"),
+  "landing/index.html #embed widget must pre-render Declarative Shadow DOM with BSB Scripture on byte 1",
+);
 assert(landingHtml.includes('<style id="il-landing-css">'), "landing/index.html missing inlined landing CSS");
 assert(landingHtml.includes('href="/fonts/Puritan-Bold.woff2"'), "landing/index.html missing Puritan-Bold font preload");
 assert(landingHtml.includes('href="/fonts/Literata-Variable.woff2"'), "landing/index.html missing Literata font preload");

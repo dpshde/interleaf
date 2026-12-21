@@ -1175,7 +1175,7 @@ export default {
       const headers = new Headers(res.headers);
       headers.set("Vary", "Accept");
       if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
-        headers.set("Cache-Control", "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400");
+        headers.set("Cache-Control", "public, max-age=0, must-revalidate");
       }
       if (url.pathname === "/" || url.pathname === "/index.html") {
         headers.append("Link", '</openapi.json>; rel="service-desc"; type="application/openapi+json"');

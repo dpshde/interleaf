@@ -344,3 +344,20 @@ export const EMBED_SAMPLE_LEAF = `by human:dylan
   note: #justification
     - Forensic acquittal into union with Christ.
     - Answers [[ROM.5.16]].`;
+
+export const EMBED_BSB_SEED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "ROM.8": {
+    "1": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
+    "2": "For in Christ Jesus the law of the Spirit of life set you free from the law of sin and death.",
+  },
+  "ROM.5": {
+    "1": "Therefore, since we have been justified through faith, we have peace with God through our Lord Jesus Christ,",
+    "16": "Again, the gift is not like the result of the one man’s sin: The judgment that followed one sin brought condemnation, but the gift that followed many trespasses brought justification.",
+  },
+  "JHN.3": {
+    "18": "Whoever believes in Him is not condemned, but whoever does not believe has already been condemned, because he has not believed in the name of God’s one and only Son.",
+  },
+  "ISA.53": {
+    "5": "But He was pierced for our transgressions, He was crushed for our iniquities; the punishment that brought us peace was upon Him, and by His stripes we are healed.",
+  },
+};

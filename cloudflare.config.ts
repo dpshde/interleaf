@@ -54,6 +54,7 @@ export default defineConfig(({ mode }) => ({
         "!/SPEC.md",
         "!/docs/docs.css",
         "!/docs/docs.js",
+        "!/docs/docs-embed.js",
         "!/docs/pages.json",
         "!/docs/llms-full.txt",
         "!/docs/*.md",

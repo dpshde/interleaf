@@ -64,6 +64,14 @@ assert(
   !/from\s+["']interleaf["']|import\(\s*["']interleaf["']\s*\)/.test(coreJs),
   "packages/interleaf-embed/core.js must never directly import 'interleaf' (prevents duplicate WASM bundles in hosts like /landing)",
 );
+const ctorSlice = /constructor\(\)\s*\{([\s\S]*?)\n  get editable\(\)/.exec(coreJs);
+assert(
+  ctorSlice !== null &&
+    coreJs.includes("_commitLiveSheet") &&
+    coreJs.includes("_hasSettled") &&
+    !ctorSlice[1].includes("_shadow.replaceChildren"),
+  "packages/interleaf-embed/core.js must preserve Declarative Shadow DOM in constructor() and commit initial Scripture + chrome atomically",
+);
 
 // 2b. Verify MARK_STYLES, brand palette tokens, and observedAttributes stay in sync with core & docs
 const { MARK_STYLES } = await import("../src/core/parser");

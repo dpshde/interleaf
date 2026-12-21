@@ -77,6 +77,7 @@ import {
 } from "./landing-markup";
 import {
   DECADE_FOLDS,
+  EMBED_BSB_SEED,
   EMBED_SAMPLE_LEAF,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
@@ -85,6 +86,7 @@ import {
   VERSE_SNIPPETS,
   type ImportSample,
 } from "./sample-data";
+import { lookupSeededBsbPassage } from "../../scripts/docs-bsb.mjs";
 
 function downloadTextFile(filename: string, content: string): void {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
@@ -3137,15 +3139,34 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         await initInterleafWasm();
       }
       const mod = await import("../../packages/interleaf-embed/core.js");
+      const embedEngine = {
+        parse: parseDocument,
+        parseRef,
+        humanRefLabel,
+        engMaxVerse,
+        findPhraseSpan,
+        tokenizeScript: (src: string) =>
+          tokenizeScript(src) as ReadonlyArray<readonly { readonly kind: string; readonly text: string }[]>,
+      };
+      const fallbackSource = mod.createBibleSdkSource(embedEngine);
       mod.defineInterleafPassage({
-        engine: {
-          parse: parseDocument,
-          parseRef,
-          humanRefLabel,
-          engMaxVerse,
-          findPhraseSpan,
-          tokenizeScript: (src) =>
-            tokenizeScript(src) as ReadonlyArray<readonly { readonly kind: string; readonly text: string }[]>,
+        engine: embedEngine,
+        source: {
+          id: fallbackSource.id,
+          defaultVersionId: "BSB",
+          bibleProvider: fallbackSource.bibleProvider,
+          peek(canonRef, versionId) {
+            return (
+              lookupSeededBsbPassage(embedEngine, EMBED_BSB_SEED, canonRef, versionId) ??
+              fallbackSource.peek?.(canonRef, versionId)
+            );
+          },
+          async getPassage(canonRef, versionId) {
+            return (
+              lookupSeededBsbPassage(embedEngine, EMBED_BSB_SEED, canonRef, versionId) ??
+              fallbackSource.getPassage(canonRef, versionId)
+            );
+          },
         },
       });
       embedHydrated = true;

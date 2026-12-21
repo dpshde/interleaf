@@ -882,9 +882,10 @@ export class InterleafPassageElement extends BaseHTMLElement {
     for (const dsdTpl of this.querySelectorAll("template[shadowrootmode]")) {
       dsdTpl.remove();
     }
+    this._hadPreRenderedShadow = Boolean(this.shadowRoot && this.shadowRoot.childElementCount > 0);
     this._shadow = this.shadowRoot || this.attachShadow({ mode: "open" });
-    const style = document.createElement("style");
-    style.textContent = WIDGET_STYLES;
+    this._styleEl = document.createElement("style");
+    this._styleEl.textContent = WIDGET_STYLES;
     this._sheet = el("section", "il-sheet");
     this._sheet.setAttribute("part", "sheet");
     this._sheet.setAttribute("aria-label", "Interleaf passage study");
@@ -893,7 +894,8 @@ export class InterleafPassageElement extends BaseHTMLElement {
     this._rawWrap.setAttribute("part", "panel panel-raw raw");
     this._rawWrap.hidden = true;
     this._sheet.append(this._blocksHost, this._rawWrap);
-    this._shadow.replaceChildren(style, this._sheet);
+    this._mountedLiveSheet = false;
+    this._hasSettled = false;
 
     this._engine = null;
     this._customProvider = null;
@@ -997,6 +999,10 @@ export class InterleafPassageElement extends BaseHTMLElement {
     const dark = attr === "dark" || (attr === "auto" && Boolean(this._systemMedia?.matches));
     const resolved = dark ? "dark" : "light";
     this._sheet.dataset.theme = resolved;
+    const preSheet = !this._mountedLiveSheet ? this._shadow.querySelector(".il-sheet") : null;
+    if (preSheet && preSheet !== this._sheet) {
+      preSheet.dataset.theme = resolved;
+    }
     for (const child of this._sheet.querySelectorAll("bible-sdk-passage")) {
       child.setAttribute("theme", resolved);
     }
@@ -1474,6 +1480,13 @@ export class InterleafPassageElement extends BaseHTMLElement {
     }
   }
 
+  _commitLiveSheet() {
+    if (!this._mountedLiveSheet) {
+      this._shadow.replaceChildren(this._styleEl, this._sheet);
+      this._mountedLiveSheet = true;
+    }
+  }
+
   async _render(gen, fromRawEdit) {
     let engine = this._engine ?? defaults.engine;
     if (!engine) {
@@ -1483,6 +1496,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
         if (gen !== this._renderGen) return;
         const msg = err instanceof Error ? err.message : "Unable to load Interleaf WASM engine.";
         this._blocksHost.replaceChildren(el("div", "il-error", msg));
+        this._commitLiveSheet();
         return;
       }
     }
@@ -1495,8 +1509,40 @@ export class InterleafPassageElement extends BaseHTMLElement {
     const versionId = this._getVersionId(source);
     const singleBlock = blocks.length === 1;
 
+    // Never render half-built chrome ("Loading…" + tabs + raw editor first, then Scripture
+    // popping in and shifting layout) on initial mount. Pre-resolve uncached passages off-DOM
+    // so the widget commits 100% settled in a single synchronous frame.
+    const prefetched = new Map();
+    if (!this._hasSettled && !fromRawEdit) {
+      const uncachedRefs = [];
+      const seenRefs = new Set();
+      for (const block of blocks) {
+        const parsed = engine.parseRef(block.ref);
+        if (!parsed || parsed.chapter === null || parsed.chapter === undefined) continue;
+        if (source.peek?.(block.ref, versionId)) continue;
+        if (seenRefs.has(block.ref)) continue;
+        seenRefs.add(block.ref);
+        uncachedRefs.push(block.ref);
+      }
+      if (uncachedRefs.length > 0) {
+        await Promise.all(
+          uncachedRefs.map((ref) =>
+            source
+              .getPassage(ref, versionId)
+              .then((fetched) => {
+                prefetched.set(ref, { ok: true, fetched });
+              })
+              .catch((err) => {
+                prefetched.set(ref, { ok: false, err });
+              }),
+          ),
+        );
+        if (gen !== this._renderGen) return;
+      }
+    }
+
     this._syncRawPanel(rawLeaf, fromRawEdit, engine);
-    this._blocksHost.replaceChildren();
+    const nextBlocksFrag = document.createDocumentFragment();
 
     const endSlot = el("div", "il-row-end");
     const sourceBtn = el("button", "il-source-btn", versionId);
@@ -1537,7 +1583,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
       if (doc.header?.by) metaBits.push(formatActorDisplay(doc.header.by));
       metaBits.push(versionId);
       docBar.append(el("div", "il-doc-meta", metaBits.join(" · ")));
-      this._blocksHost.append(docBar);
+      nextBlocksFrag.append(docBar);
     }
 
     const fetchJobs = [];
@@ -1609,8 +1655,14 @@ export class InterleafPassageElement extends BaseHTMLElement {
         };
 
         const cached = source.peek?.(block.ref, versionId);
+        const pre = prefetched.get(block.ref);
         if (cached) {
           paintFetched(cached);
+        } else if (pre?.ok) {
+          paintFetched(pre.fetched);
+        } else if (pre && !pre.ok) {
+          const msg = pre.err instanceof Error ? pre.err.message : "Unable to load passage.";
+          scripContent.replaceChildren(el("div", "il-error", msg));
         } else {
           scripContent.append(el("div", "il-loading", "Loading…"));
           fetchJobs.push(
@@ -1680,7 +1732,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
         this._mountTabRow(article, tabs, null, false);
       }
 
-      this._blocksHost.append(article);
+      nextBlocksFrag.append(article);
     }
 
     if (!singleBlock) {
@@ -1701,7 +1753,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
         panel: this._rawWrap,
         externalPanel: true,
       });
-      this._mountTabRow(this._blocksHost, docTabs, this._activeTab, true, endSlot);
+      this._mountTabRow(nextBlocksFrag, docTabs, this._activeTab, true, endSlot);
     }
 
     const errors = (doc.diagnostics ?? []).filter((d) => d.severity === "error");
@@ -1710,8 +1762,12 @@ export class InterleafPassageElement extends BaseHTMLElement {
       for (const e of errors.slice(0, 4)) {
         diagBar.append(el("div", undefined, `Line ${e.line} [${e.code}]: ${e.message}`));
       }
-      this._blocksHost.append(diagBar);
+      nextBlocksFrag.append(diagBar);
     }
+
+    this._blocksHost.replaceChildren(nextBlocksFrag);
+    this._commitLiveSheet();
+    this._hasSettled = true;
 
     await Promise.allSettled(fetchJobs);
     if (gen === this._renderGen) {

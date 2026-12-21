@@ -496,6 +496,7 @@ export interface LandingSsrSlots {
   readonly portStatsHtml?: string;
   readonly embedSnippetHtml?: string;
   readonly embedSnippetText?: string;
+  readonly embedDeclarativeShadowHtml?: string;
   readonly embedInitialLeaf?: string;
   readonly provSpecimenHtml?: string;
 }
@@ -891,9 +892,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             </div>
 
             <div class="il-embed-live">
-              <interleaf-passage version="BSB" theme="light" editable data-embed-widget>
-                <pre>${escapeHtml(slots.embedInitialLeaf ?? "")}</pre>
-              </interleaf-passage>
+              <interleaf-passage version="BSB" theme="light" editable data-embed-widget>${slots.embedDeclarativeShadowHtml ?? ""}<pre>${escapeHtml(slots.embedInitialLeaf ?? "")}</pre></interleaf-passage>
             </div>
           </div>
         </div>

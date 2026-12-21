@@ -178,6 +178,7 @@ function groupPassageBlocks(doc) {
     return b;
   };
   for (const art of doc.artifacts ?? []) {
+    if (art.kind === "xref" && typeof art.id === "string" && art.id.startsWith("chain:")) continue;
     const ref = art.kind === "xref" ? art.from : art.ref;
     if (!ref) continue;
     const b = ensure(ref);
@@ -192,13 +193,15 @@ function groupPassageBlocks(doc) {
 function routeBibleUrl(engine, ref) {
   const p = engine.parseRef(ref);
   if (!p || p.chapter === null || p.chapter === undefined) return null;
-  const bookSlug = p.book.toLowerCase();
+  const book = p.book.toLowerCase();
+  const endCh = p.endChapter ?? p.chapter;
   if (p.verseStart === null || p.verseStart === undefined) {
-    return `https://route.bible/${bookSlug}/${p.chapter}`;
+    return `https://route.bible/${book}.${p.chapter}${endCh !== p.chapter ? `-${endCh}` : ""}`;
   }
-  const vEnd = p.endChapter && p.endChapter !== p.chapter ? null : p.verseEnd;
-  const vPart = vEnd && vEnd !== p.verseStart ? `${p.verseStart}-${vEnd}` : `${p.verseStart}`;
-  return `https://route.bible/${bookSlug}/${p.chapter}#v${vPart}`;
+  const endV = p.verseEnd ?? p.verseStart;
+  if (endCh !== p.chapter) return `https://route.bible/${book}.${p.chapter}.${p.verseStart}-${book}.${endCh}.${endV}`;
+  if (endV !== p.verseStart) return `https://route.bible/${book}.${p.chapter}.${p.verseStart}-${endV}`;
+  return `https://route.bible/${book}.${p.chapter}.${p.verseStart}`;
 }
 
 function renderEmbedTokensHtml(engine, rawLeaf) {
@@ -402,10 +405,11 @@ export function renderInterleafPassageDeclarativeShadowHtml(
 
   const rawOpen = expand === "raw";
   const highlightedRaw = renderEmbedTokensHtml(engine, rawLeaf);
+  const trailingSpacer = rawLeaf.endsWith("\n") || rawLeaf.length === 0 ? "\u200b" : "";
   const rawInnerHtml = editable
     ? `<div class="il-raw-actions"><button type="button" class="il-raw-btn" hidden>Reset</button><button type="button" class="il-raw-btn">Copy</button></div>` +
       `<div class="il-raw-scroll"><div class="il-raw-stage">` +
-      `<pre class="il-raw-backdrop" part="raw-code" aria-hidden="true">${highlightedRaw}\n </pre>` +
+      `<pre class="il-raw-backdrop" part="raw-code" aria-hidden="true">${highlightedRaw}${trailingSpacer}</pre>` +
       `<textarea class="il-raw-editor" part="raw-editor" spellcheck="false" autocomplete="off" aria-label="Edit .leaf source">${escapeHtml(rawLeaf)}</textarea>` +
       `</div></div>`
     : `<div class="il-raw-actions"><button type="button" class="il-raw-btn">Copy</button></div>` +

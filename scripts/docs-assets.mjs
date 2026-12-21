@@ -1988,6 +1988,8 @@ export const DOCS_JS = `(() => {
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   const siteOrigin = (document.body.dataset.siteOrigin || window.location.origin).replace(/\\/+$/, "");
+  const docsVer = document.body.dataset.docsVer || "";
+  const docsVerQuery = docsVer ? "?v=" + encodeURIComponent(docsVer) : "";
   let currentSlug = document.body.dataset.docSlug || "learn-in-y-minutes";
   let defaultSlug = "learn-in-y-minutes";
   let activeView = "docs";
@@ -2026,7 +2028,7 @@ export const DOCS_JS = `(() => {
   function loadPages() {
     if (pagesData) return Promise.resolve(pagesData);
     if (!pagesPromise) {
-      pagesPromise = fetch("/docs/pages.json", { credentials: "same-origin" })
+      pagesPromise = fetch("/docs/pages.json" + docsVerQuery, { credentials: "same-origin" })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data && data.pages) {
@@ -2053,7 +2055,7 @@ export const DOCS_JS = `(() => {
   function loadIndex() {
     if (searchEntries) return Promise.resolve(searchEntries);
     if (!searchPromise) {
-      searchPromise = fetch("/docs/search.json", { credentials: "same-origin" })
+      searchPromise = fetch("/docs/search.json" + docsVerQuery, { credentials: "same-origin" })
         .then((r) => (r.ok ? r.json() : []))
         .then((raw) => {
           searchEntries = normalizeSearch(raw);
@@ -2066,7 +2068,7 @@ export const DOCS_JS = `(() => {
 
   function hydrateEmbeds() {
     if (!document.querySelector("interleaf-passage, [data-live-query]")) return;
-    import("/docs/docs-embed.js")
+    import("/docs/docs-embed.js" + docsVerQuery)
       .then((mod) => mod && typeof mod.hydrateDocsEmbeds === "function" && mod.hydrateDocsEmbeds())
       .catch(() => {});
   }

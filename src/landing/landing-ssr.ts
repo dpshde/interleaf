@@ -4,7 +4,8 @@ import { tokenizeScript } from "../core/highlight";
 import { importToLeaf } from "../core/importers";
 import { parseDocument, type Artifact } from "../core/parser";
 import { evaluateQuery } from "../core/query";
-import { initInterleafWasm } from "../core/wasm-bridge";
+import { engMaxVerse, findPhraseSpan, initInterleafWasm } from "../core/wasm-bridge";
+import { renderInterleafPassageDeclarativeShadowHtml } from "../../scripts/docs-bsb.mjs";
 import {
   buildAnatomyListHtml,
   buildDecadeRailHtml,
@@ -25,6 +26,7 @@ import {
 } from "./landing-markup";
 import {
   DECADE_FOLDS,
+  EMBED_BSB_SEED,
   EMBED_SAMPLE_LEAF,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
@@ -292,8 +294,22 @@ export async function renderLandingSsrHtml(): Promise<string> {
         <button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in to import</button>
       `;
 
-  // 8b. Embed widget section (#embed)
+  // 8b. Embed widget section (#embed) — pre-rendered Declarative Shadow DOM on byte 1 (zero incremental render)
   const embedSnippetHtml = renderHighlightedEmbedHtmlSnippet(EMBED_SAMPLE_LEAF);
+  const embedDeclarativeShadowHtml = renderInterleafPassageDeclarativeShadowHtml(
+    {
+      parse: parseDocument,
+      parseRef,
+      humanRefLabel,
+      engMaxVerse,
+      findPhraseSpan,
+      tokenizeScript: (src) =>
+        tokenizeScript(src) as ReadonlyArray<readonly { readonly kind: string; readonly text: string }[]>,
+    },
+    EMBED_BSB_SEED,
+    EMBED_SAMPLE_LEAF,
+    { editable: true, expand: null, version: "BSB" },
+  );
 
   // 9. Provenance specimen (.il-close-snap)
   const provLine = `xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]`;
@@ -351,6 +367,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
     portOutputHtml,
     portStatsHtml,
     embedSnippetHtml,
+    embedDeclarativeShadowHtml,
     embedInitialLeaf: EMBED_SAMPLE_LEAF,
     provSpecimenHtml,
   });

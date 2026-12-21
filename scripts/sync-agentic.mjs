@@ -47,6 +47,12 @@ fs.writeFileSync(
 );
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
 copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
+// Ensure packages/interleaf/interleaf_wasm.wasm exists in environments (e.g. Cloudflare Workers Builds)
+// that hydrate src/core/interleaf_wasm.wasm from cli/leaf/interleaf_wasm.wasm.gz without running build:wasm.
+const pkgWasmDest = path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm");
+if (!fs.existsSync(pkgWasmDest) && fs.existsSync(path.join(ROOT, "src/core/interleaf_wasm.wasm"))) {
+  fs.copyFileSync(path.join(ROOT, "src/core/interleaf_wasm.wasm"), pkgWasmDest);
+}
 copyFile("packages/interleaf/index.js", "interleaf-core.mjs");
 copyFile("packages/interleaf/index.d.ts", "interleaf-core.d.ts");
 

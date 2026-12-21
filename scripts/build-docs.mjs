@@ -14,6 +14,7 @@ import {
   highlightInterleafLine,
   highlightQueryLine,
 } from "./docs-highlight.mjs";
+import { getVersionInfo } from "./version.mjs";
 
 const ROOT = process.cwd();
 const DOCS_SRC = path.join(ROOT, "docs");
@@ -509,7 +510,8 @@ function renderSidebarNav(groups, activePage, includeBranches = true) {
     .join("");
 }
 
-function renderDocPageHtml(page, pages, groups, isIndex = false) {
+function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") {
+  const verQuery = assetVer ? `?v=${encodeURIComponent(assetVer)}` : "";
   const idx = pages.findIndex((p) => p.slug === page.slug);
   const prev = idx > 0 ? pages[idx - 1] : null;
   const next = idx < pages.length - 1 ? pages[idx + 1] : null;
@@ -567,14 +569,14 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="preload" href="/fonts/SourceSans3-Variable.woff2" as="font" type="font/woff2" crossorigin />
     ${
       page.html.includes("<interleaf-passage") || page.html.includes("data-live-query")
-        ? '<link rel="modulepreload" href="/docs/docs-embed.js" />\n    <link rel="preload" href="/interleaf_wasm.wasm" as="fetch" crossorigin />'
+        ? `<link rel="modulepreload" href="/docs/docs-embed.js${verQuery}" />\n    <link rel="preload" href="/interleaf_wasm.wasm" as="fetch" crossorigin />`
         : ""
     }
     <style id="docs-inline-css">${MINIFIED_DOCS_CSS}</style>
-    <link rel="prefetch" href="/docs/docs.css" as="style" />
+    <link rel="prefetch" href="/docs/docs.css${verQuery}" as="style" />
     <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"eager"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
   </head>
-  <body data-doc-slug="${escapeHtml(page.slug)}" data-site-origin="${escapeHtml(SITE_ORIGIN)}">
+  <body data-doc-slug="${escapeHtml(page.slug)}" data-site-origin="${escapeHtml(SITE_ORIGIN)}" data-docs-ver="${escapeHtml(assetVer)}">
     <div id="docs-progress" class="docs-progress" aria-hidden="true"></div>
     <header class="docs-nav">
       <a href="/docs" class="brand-link">
@@ -660,7 +662,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
       </div>
     </dialog>
 
-    <script src="/docs/docs.js" defer></script>
+    <script src="/docs/docs.js${verQuery}" defer></script>
   </body>
 </html>
 `;
@@ -675,9 +677,15 @@ export async function buildDocs() {
   fs.rmSync(DOCS_OUT, { recursive: true, force: true });
   ensureDir(DOCS_OUT);
 
-  const engine = await loadInterleaf();
+  const srcWasmPath = path.join(ROOT, "src", "core", "interleaf_wasm.wasm");
+  const pkgWasmPath = path.join(ROOT, "packages", "interleaf", "interleaf_wasm.wasm");
+  if (!fs.existsSync(pkgWasmPath) && fs.existsSync(srcWasmPath)) {
+    fs.copyFileSync(srcWasmPath, pkgWasmPath);
+  }
+  const engine = await loadInterleaf(fs.existsSync(srcWasmPath) ? srcWasmPath : undefined);
   const bsbChapterMap = buildBsbChapterSeed();
   const ssrCtx = { engine, bsbChapterMap };
+  const assetVer = getVersionInfo().sha;
 
   // Load and parse every markdown file in docs/
   const rawFiles = walkMarkdown(DOCS_SRC);
@@ -739,7 +747,7 @@ export async function buildDocs() {
   for (const page of pages) {
     const htmlDir = path.join(DOCS_OUT, page.slug);
     ensureDir(htmlDir);
-    fs.writeFileSync(path.join(htmlDir, "index.html"), renderDocPageHtml(page, pages, groups, false));
+    fs.writeFileSync(path.join(htmlDir, "index.html"), renderDocPageHtml(page, pages, groups, false, assetVer));
 
     const mdMirror = renderMarkdownMirror(page);
     const mdPath = path.join(DOCS_OUT, `${page.slug}.md`);
@@ -765,7 +773,7 @@ export async function buildDocs() {
   // Emit /docs/index.html & /docs/index.md from the interactive landing page ("learn-in-y-minutes")
   const landing = pages.find((p) => p.slug === "learn-in-y-minutes") || pages[0];
   if (landing) {
-    fs.writeFileSync(path.join(DOCS_OUT, "index.html"), renderDocPageHtml(landing, pages, groups, true));
+    fs.writeFileSync(path.join(DOCS_OUT, "index.html"), renderDocPageHtml(landing, pages, groups, true, assetVer));
     fs.writeFileSync(path.join(DOCS_OUT, "index.md"), renderMarkdownMirror(landing));
   }
 
