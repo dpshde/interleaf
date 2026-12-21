@@ -2,6 +2,7 @@ import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { tokenizeScript } from "../core/highlight";
 import { importToLeaf } from "../core/importers";
+import { DEFAULT_LIBRARY_ORIGIN, type LibraryCatalog } from "../core/leaf-library";
 import { parseDocument, type Artifact } from "../core/parser";
 import { evaluateQuery } from "../core/query";
 import { engMaxVerse, findPhraseSpan, initInterleafWasm } from "../core/wasm-bridge";
@@ -11,6 +12,9 @@ import {
   buildDecadeRailHtml,
   buildGuestAccountBarHtml,
   buildImportTabsHtml,
+  buildLibraryFootHtml,
+  buildLibraryListHtml,
+  buildLibraryTabsHtml,
   buildQueryTabsHtml,
   buildTimelineDetailHtml,
   buildTimelineStepsHtml,
@@ -34,6 +38,167 @@ import {
   SYNTAX_ANATOMY,
   VERSE_SNIPPETS,
 } from "./sample-data";
+
+/**
+ * Minimal offline-safe fallback seed used ONLY if build-time fetch of
+ * `https://interleaf.bible/library/catalog.json` cannot reach the network.
+ * Live production & normal builds always pre-render the full live R2 catalog.
+ */
+const OFFLINE_LIBRARY_FALLBACK: LibraryCatalog = {
+  version: 1,
+  bucket: "interleaf-library",
+  updatedAt: "2026-12-21T00:00:00.000Z",
+  totals: {
+    packs: 6,
+    files: 6,
+    notes: 65067,
+    xrefs: 342756,
+    chains: 442,
+    rawBytes: 85100000,
+    brBytes: 18500000,
+    gzBytes: 27000000,
+  },
+  packs: [
+    {
+      id: "tsk",
+      category: "xrefs",
+      title: "Treasury of Scripture Knowledge (OpenBible.info)",
+      shortTitle: "Treasury of Scripture Knowledge",
+      author: "OpenBible.info (CC-BY 4.0)",
+      by: "source:tsk",
+      description: "341,488 positive-voted cross-references across all 66 books derived from TSK.",
+      license: "CC BY 4.0",
+      licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+      upstreamUrl: "https://a.openbible.info/data/cross-references.zip",
+      kind: "single",
+      notes: 0,
+      xrefs: 341488,
+      chains: 0,
+      rawBytes: 4330000,
+      brBytes: 890000,
+      gzBytes: 1200000,
+      path: "tsk/openbible.leaf",
+    },
+    {
+      id: "matthew-henry",
+      category: "commentaries",
+      title: "Matthew Henry's Complete Commentary",
+      shortTitle: "Matthew Henry's Commentary",
+      author: "Matthew Henry",
+      by: "source:matthew-henry",
+      description: "Complete devotional and expository commentary across all 66 books from native CCEL ThML XML.",
+      license: "Public Domain",
+      licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+      upstreamUrl: "https://ccel.org/ccel/henry/mhc1",
+      kind: "single",
+      notes: 4257,
+      xrefs: 0,
+      chains: 0,
+      rawBytes: 34700000,
+      brBytes: 7980000,
+      gzBytes: 11200000,
+      path: "ccel/matthew-henry.leaf",
+    },
+    {
+      id: "john-calvin",
+      category: "commentaries",
+      title: "John Calvin's Commentaries",
+      shortTitle: "Calvin's Commentaries",
+      author: "John Calvin",
+      by: "source:john-calvin",
+      description: "Verse-anchored Reformation exegesis with Unicode Hebrew & Greek across 48 books.",
+      license: "Public Domain",
+      licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+      upstreamUrl: "https://ccel.org/ccel/calvin/commentaries",
+      kind: "single",
+      notes: 13460,
+      xrefs: 0,
+      chains: 0,
+      rawBytes: 35900000,
+      brBytes: 8010000,
+      gzBytes: 11500000,
+      path: "helloao/john-calvin.leaf",
+    },
+    {
+      id: "treasury-of-david",
+      category: "commentaries",
+      title: "Charles Spurgeon: The Treasury of David",
+      shortTitle: "Spurgeon: Treasury of David",
+      author: "Charles H. Spurgeon",
+      by: "source:charles-spurgeon",
+      description: "Classic 7-volume devotional and expository commentary on all 150 Psalms.",
+      license: "Public Domain",
+      licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+      upstreamUrl: "https://github.com/dpshde/interleaf-library",
+      kind: "single",
+      notes: 33430,
+      xrefs: 0,
+      chains: 0,
+      rawBytes: 3100000,
+      brBytes: 680000,
+      gzBytes: 980000,
+      path: "andcross/treasury-of-david.leaf",
+    },
+    {
+      id: "catena",
+      category: "church-fathers",
+      title: "Catena Aurea (Thomas Aquinas)",
+      shortTitle: "Aquinas: Catena Aurea",
+      author: "Thomas Aquinas (comp.)",
+      by: "source:catena",
+      description: "Gospel commentary woven from Augustine, Chrysostom, Jerome, Ambrose & more.",
+      license: "Public Domain",
+      licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+      upstreamUrl: "https://ccel.org/ccel/aquinas/catena1.xml",
+      kind: "single",
+      notes: 12070,
+      xrefs: 0,
+      chains: 0,
+      rawBytes: 6130000,
+      brBytes: 1380000,
+      gzBytes: 1900000,
+      path: "helloao/catena.leaf",
+    },
+    {
+      id: "westminster_confession_of_faith",
+      category: "creeds",
+      title: "Westminster Confession of Faith (1647)",
+      shortTitle: "Westminster Confession",
+      author: "Westminster Assembly (1647)",
+      by: "source:westminster-confession-of-faith",
+      description: "Confession proof-texts anchored to Scripture with 442 doctrinal chains.",
+      license: "Public Domain",
+      licenseUrl: "https://archive.org/details/humbleadviceofas00west/mode/2up",
+      upstreamUrl: "https://raw.githubusercontent.com/NonlinearFruit/Creeds.json/master/creeds/westminster_confession_of_faith.json",
+      kind: "single",
+      notes: 1850,
+      xrefs: 1268,
+      chains: 442,
+      rawBytes: 1040000,
+      brBytes: 170000,
+      gzBytes: 240000,
+      path: "creeds/westminster_confession_of_faith.leaf",
+    },
+  ],
+};
+
+async function loadBuildTimeLibraryCatalog(): Promise<LibraryCatalog> {
+  try {
+    const res = await fetch(`${DEFAULT_LIBRARY_ORIGIN}/library/catalog.json`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as LibraryCatalog;
+      if (data && Array.isArray(data.packs) && data.packs.length > 0) {
+        return data;
+      }
+    }
+  } catch {
+    // Offline build fallback
+  }
+  return OFFLINE_LIBRARY_FALLBACK;
+}
 
 /**
  * Renders the complete initial guest landing page HTML at build time using the
@@ -311,6 +476,12 @@ export async function renderLandingSsrHtml(): Promise<string> {
     { editable: true, expand: null, version: "BSB" },
   );
 
+  // 8b. Open .leaf Library shelf (pre-rendered from live R2 catalog with offline fallback)
+  const ssrLibraryCatalog = await loadBuildTimeLibraryCatalog();
+  const libraryTabsHtml = buildLibraryTabsHtml("all");
+  const libraryListHtml = buildLibraryListHtml(ssrLibraryCatalog, "all");
+  const libraryFootHtml = buildLibraryFootHtml(ssrLibraryCatalog);
+
   // 9. Provenance specimen (.il-close-snap)
   const provLine = `xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]`;
   const provLineHtml = provLine
@@ -366,6 +537,9 @@ export async function renderLandingSsrHtml(): Promise<string> {
     exportFilename: "converted-study.leaf",
     portOutputHtml,
     portStatsHtml,
+    libraryTabsHtml,
+    libraryListHtml,
+    libraryFootHtml,
     embedSnippetHtml,
     embedDeclarativeShadowHtml,
     embedInitialLeaf: EMBED_SAMPLE_LEAF,

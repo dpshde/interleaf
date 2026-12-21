@@ -143,7 +143,18 @@ struct RootReaderView: View {
             }
         }
         .onOpenURL { url in
-            if let feedUrl = LiveSpaceFeedClient.extractIncomingFollowURL(from: url) {
+            if let libReq = LeafLibraryClient.extractIncomingLibraryRequest(from: url) {
+                Task {
+                    if let err = await store.openLibraryPackById(
+                        packId: libReq.packId,
+                        bookCode: libReq.bookCode,
+                        ref: libReq.ref,
+                        overlay: libReq.overlay
+                    ) {
+                        store.showToast(err)
+                    }
+                }
+            } else if let feedUrl = LiveSpaceFeedClient.extractIncomingFollowURL(from: url) {
                 Task {
                     if let err = await store.followLiveSpace(rawURL: feedUrl) {
                         store.showToast(err)

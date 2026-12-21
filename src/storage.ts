@@ -5,7 +5,12 @@ import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument, todayIsoDate } from "./core/parser";
 import { convertDraftBlocksWasm } from "./core/wasm-bridge";
-import { fetchLibraryCatalog, fetchLibraryLeafSource } from "./core/leaf-library";
+import {
+  fetchLibraryCatalog,
+  fetchLibraryLeafSource,
+  findLibraryPackById,
+  resolvePackSelection,
+} from "./core/leaf-library";
 import { fetchLiveSpaceFeed } from "./core/live-spaces";
 import {
   buildGitHubConnectUrl,
@@ -2285,6 +2290,75 @@ export const FetchLibraryLeaf = Command.make(
           source: "",
           mode: openMode,
           error: err instanceof Error ? err.message : `Could not download ${label}.`,
+        };
+      }
+    }),
+);
+
+export const ResolveAndFetchLibraryPack = Command.make(
+  "ResolveAndFetchLibraryPack",
+  {
+    args: {
+      packId: Schema.String,
+      book: Schema.NullOr(Schema.String),
+      mode: Schema.Literals(["solo", "overlay"]),
+    },
+  },
+  ({ packId, book, mode }) =>
+    Effect.promise<{
+      ok: boolean;
+      packId: string;
+      filename: string;
+      label: string;
+      source: string;
+      mode: "solo" | "overlay";
+      error: string | null;
+    }>(async () => {
+      try {
+        const catalog = await fetchLibraryCatalog();
+        const pack = findLibraryPackById(catalog, packId);
+        if (!pack) {
+          return {
+            ok: false,
+            packId,
+            filename: `${packId}.leaf`,
+            label: packId,
+            source: "",
+            mode,
+            error: `Library pack '${packId}' not found.`,
+          };
+        }
+        const sel = resolvePackSelection(pack, book);
+        if (!sel) {
+          return {
+            ok: false,
+            packId: pack.id,
+            filename: `${pack.id}.leaf`,
+            label: pack.shortTitle,
+            source: "",
+            mode,
+            error: `Could not resolve file for '${pack.shortTitle}'.`,
+          };
+        }
+        const source = await fetchLibraryLeafSource(sel.path);
+        return {
+          ok: true,
+          packId: pack.id,
+          filename: sel.filename,
+          label: sel.label,
+          source,
+          mode,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          packId,
+          filename: `${packId}.leaf`,
+          label: packId,
+          source: "",
+          mode,
+          error: err instanceof Error ? err.message : `Could not load library pack '${packId}'.`,
         };
       }
     }),

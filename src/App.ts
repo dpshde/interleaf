@@ -10,6 +10,7 @@ import {
   normalizeSavedOrderMode,
 } from "./storage";
 import { detectIncomingLiveSpaceUrl } from "./core/live-spaces";
+import { parseIncomingLibraryLink } from "./core/leaf-library";
 import {
   eventToShortcutCombo,
   formatShortcutCombo,
@@ -160,10 +161,15 @@ export const App = AppDef.make({
     const urlRefParam = urlParams?.get("ref") ?? null;
     const urlOpenLayerRaw = urlParams?.get("openLayer")?.trim() || null;
     const urlOpenLayer = urlOpenLayerRaw ? sanitizeLayerFilename(urlOpenLayerRaw) : null;
-    if (urlOpenLayer && typeof window !== "undefined") {
+    const incomingLibrary = urlOpenLayer ? null : parseIncomingLibraryLink(urlParams);
+    if ((urlOpenLayer || incomingLibrary) && typeof window !== "undefined") {
       try {
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete("openLayer");
+        cleanUrl.searchParams.delete("library");
+        cleanUrl.searchParams.delete("book");
+        cleanUrl.searchParams.delete("mode");
+        cleanUrl.searchParams.delete("overlay");
         window.history.replaceState(null, "", `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
       } catch {
         // Ignore restricted history APIs
@@ -218,6 +224,7 @@ export const App = AppDef.make({
       source: startSource,
       primaryEnabled: startPrimaryEnabled,
       pendingOpenLayer: startPendingOpenLayer,
+      pendingLibraryPack: incomingLibrary,
       layers: startLayers,
       commits: startCommits,
       expandedCommitId: null,
@@ -1687,13 +1694,24 @@ export const App = AppDef.make({
                         .children(
                           h.div.class("chapter-starter-head").children(
                             h.span.class("chapter-starter-lead").children("No chapter notes yet"),
-                            h.button
-                              .class("chapter-starter-dismiss")
-                              .attr("type", "button")
-                              .attr("aria-label", `Hide note suggestions for ${humanRefLabel(chapKey)}`)
-                              .attr("title", "Dismiss")
-                              .on("click", Msg.DismissChapterStarter({ chapter: chapKey }))
-                              .children(icon(h, I.close, 12)),
+                            h.div.class("chapter-starter-head-actions").children(
+                              model.layers.length === 0
+                                ? h.button
+                                    .class("chapter-starter-lib-btn")
+                                    .attr("type", "button")
+                                    .attr("aria-label", "Browse Open .leaf Library")
+                                    .attr("title", "Browse Open .leaf Library")
+                                    .on("click", Msg.OpenLibraryImport())
+                                    .children(icon(h, I.book, 12), "Library")
+                                : null,
+                              h.button
+                                .class("chapter-starter-dismiss")
+                                .attr("type", "button")
+                                .attr("aria-label", `Hide note suggestions for ${humanRefLabel(chapKey)}`)
+                                .attr("title", "Dismiss")
+                                .on("click", Msg.DismissChapterStarter({ chapter: chapKey }))
+                                .children(icon(h, I.close, 12)),
+                            ),
                           ),
                           h.div.class("chapter-starter-band").children(
                             h.div.class("chapter-starter-chips").children(

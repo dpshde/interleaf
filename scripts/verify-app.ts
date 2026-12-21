@@ -24,9 +24,12 @@ import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
 import { getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
 import {
+  buildLibraryReaderHref,
+  findLibraryPackById,
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
   groupLoadedSpaces,
+  parseIncomingLibraryLink,
   pickDefaultBookForPack,
   resolvePackSelection,
   type LibraryCatalog,
@@ -3797,6 +3800,69 @@ date 2026-12-18
   const allWs = getDerivedWorkspace(allModel.source, [], allModel.translation, true, ["HAG.1"]);
   const allState = computeScriptDrawerState(allModel, allWs, "2026-12-21", null);
   assert(allState.hasConvertDrafts, "All scope must detect remaining GEN.1.1 draft");
+}
+
+// ---------------------------------------------------------------------------
+// Open .leaf Library deep-link parsing & URL builder
+// ---------------------------------------------------------------------------
+{
+  const reqRef = parseIncomingLibraryLink(new URLSearchParams("library=john-calvin&ref=ROM.8.1"));
+  assert(
+    reqRef !== null && reqRef.packId === "john-calvin" && reqRef.book === "ROM" && reqRef.mode === "solo",
+    "parseIncomingLibraryLink infers canonical book shard from ref",
+  );
+  const reqOverlay = parseIncomingLibraryLink(new URLSearchParams("library=TSK&book=all&mode=overlay"));
+  assert(
+    reqOverlay !== null &&
+      reqOverlay.packId === "tsk" &&
+      reqOverlay.book === FULL_PACK_BOOK_CODE &&
+      reqOverlay.mode === "overlay",
+    "parseIncomingLibraryLink supports explicit book=ALL and overlay mode",
+  );
+  assert(
+    parseIncomingLibraryLink(new URLSearchParams("library=../bad")) === null,
+    "parseIncomingLibraryLink rejects malformed pack slugs",
+  );
+  assert(
+    buildLibraryReaderHref("john-calvin", "ROM", "ROM.8") === "/?library=john-calvin&book=ROM&ref=ROM.8",
+    "buildLibraryReaderHref emits clean shareable deep-link",
+  );
+  assert(
+    buildLibraryReaderHref("john-calvin", FULL_PACK_BOOK_CODE) === "/?library=john-calvin",
+    "buildLibraryReaderHref omits redundant book=ALL",
+  );
+  const mockCat: LibraryCatalog = {
+    version: 1,
+    bucket: "interleaf-library",
+    updatedAt: "2026-12-21T00:00:00Z",
+    totals: { packs: 1, files: 1, notes: 10, xrefs: 0, chains: 0, rawBytes: 100, brBytes: 50, gzBytes: 60 },
+    packs: [
+      {
+        id: "westminster_confession_of_faith",
+        category: "creeds",
+        title: "Westminster Confession",
+        shortTitle: "Westminster Confession",
+        author: "Westminster Assembly",
+        by: "source:wcf",
+        description: "Confession",
+        license: "Public Domain",
+        licenseUrl: null,
+        upstreamUrl: "https://example.com",
+        kind: "single",
+        notes: 10,
+        xrefs: 0,
+        chains: 0,
+        rawBytes: 100,
+        brBytes: 50,
+        gzBytes: 60,
+        path: "creeds/westminster_confession_of_faith.leaf",
+      },
+    ],
+  };
+  assert(
+    findLibraryPackById(mockCat, "westminster-confession-of-faith")?.id === "westminster_confession_of_faith",
+    "findLibraryPackById matches underscore/hyphen normalized slugs",
+  );
 }
 
 console.log(`PASS verify-app (${assertions} assertions)`);

@@ -85,6 +85,15 @@ fs.renameSync("study.leaf.tmp", "study.leaf");
 
 Mount read-only overlays in memory with `leaf.combine([{ name: "study.leaf", source: base }, { name: "tsk.leaf", source: tsk }])`.
 
+### Ready-Made Commentaries & Cross-References
+
+Start with 24 validated `.leaf` packs (`301,454` notes, `346,406` xrefs, `1,550` doctrinal chains — Matthew Henry, Calvin, Spurgeon's *Treasury of David*, Wesley, Aquinas *Catena Aurea*, Geneva 1599, Tyndale, unfoldingWord, historic creeds, and 66-book TSK) instead of cleaning legacy SWORD dumps:
+
+- **Live Brotli-11 catalog:** `https://interleaf.bible/library/catalog.json` (CORS `*`, per-book shards + full works)
+- **GitHub & Release tarballs (includes 14+ Public Domain subset):** [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library)
+- **Hugging Face Parquet (`notes` / `xrefs` / `chains`):** [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries)
+- **Minimal web template (~200 LOC, zero API keys):** [`dpshde/bible-app-starter`](https://github.com/dpshde/bible-app-starter)
+
 For scoped chapter/book editors, use `leaf.formatScoped(fullSource, sliceText, "canonical")` + `spliceScopedScript` so formatting never disturbs blocks outside the active view. For offline `::: ... :::` draft grounding with full `v6-Det` paraphrase matching, load a verse corpus plus [`/pack/search-pack.json`](/pack/search-pack.json) once:
 
 ```js

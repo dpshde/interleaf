@@ -7,6 +7,7 @@
  */
 
 import type { LeafAtlas } from "./parser";
+import { parseRef } from "./bible";
 import { getBooksCatalog } from "./wasm-bridge";
 
 export type LibraryCategory =
@@ -720,4 +721,77 @@ export function groupLoadedSpaces(
   }
 
   return groups;
+}
+
+export interface IncomingLibraryRequest {
+  readonly packId: string;
+  readonly book: string | null;
+  readonly mode: "solo" | "overlay";
+}
+
+/**
+ * Parses shareable Open `.leaf` Library deep-links (`/?library=john-calvin&ref=ROM.8`,
+ * `/?library=tsk&book=ROM&mode=overlay`, or `/?library=westminster_confession_of_faith`).
+ * When `book` is omitted and `ref` is present, extracts the canonical book code via `parseRef`
+ * so sharded commentaries fetch only the fast single-book shard instead of a 30+ MB full work.
+ */
+export function parseIncomingLibraryLink(
+  params: URLSearchParams | null | undefined,
+): IncomingLibraryRequest | null {
+  if (!params) return null;
+  const rawPack = (params.get("library") ?? "").trim().toLowerCase();
+  if (!rawPack || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(rawPack)) return null;
+
+  const rawBook = (params.get("book") ?? "").trim();
+  let book: string | null = null;
+  if (rawBook) {
+    if (rawBook.toUpperCase() === FULL_PACK_BOOK_CODE) {
+      book = FULL_PACK_BOOK_CODE;
+    } else {
+      book = parseRef(rawBook)?.book ?? rawBook.toUpperCase();
+    }
+  } else {
+    const rawRef = (params.get("ref") ?? "").trim();
+    if (rawRef) {
+      book = parseRef(rawRef)?.book ?? null;
+    }
+  }
+
+  const rawMode = (params.get("mode") ?? "").trim().toLowerCase();
+  const overlayFlag = (params.get("overlay") ?? "").trim().toLowerCase();
+  const mode: "solo" | "overlay" =
+    rawMode === "overlay" || overlayFlag === "1" || overlayFlag === "true" ? "overlay" : "solo";
+
+  return { packId: rawPack, book, mode };
+}
+
+/** Matches a catalog pack by exact id or underscore/hyphen-normalized slug. */
+export function findLibraryPackById(
+  catalog: LibraryCatalog,
+  packId: string,
+): LibraryPack | null {
+  const norm = packId.trim().toLowerCase().replace(/_/g, "-");
+  if (!norm) return null;
+  return (
+    catalog.packs.find((p) => p.id.toLowerCase() === packId.trim().toLowerCase()) ??
+    catalog.packs.find((p) => p.id.toLowerCase().replace(/_/g, "-") === norm) ??
+    null
+  );
+}
+
+/** Builds a clean shareable Reader URL (`/?library=...`) for a pack + optional book shard. */
+export function buildLibraryReaderHref(
+  packId: string,
+  bookCode?: string | null,
+  ref?: string | null,
+): string {
+  const params = new URLSearchParams();
+  params.set("library", packId);
+  if (bookCode && bookCode !== FULL_PACK_BOOK_CODE) {
+    params.set("book", bookCode);
+  }
+  if (ref) {
+    params.set("ref", ref);
+  }
+  return `/?${params.toString()}`;
 }

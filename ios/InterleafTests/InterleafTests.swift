@@ -2543,6 +2543,21 @@ by human:dylan
         XCTAssertEqual(qpSel.path, "helloao/quotingpassages.leaf")
         XCTAssertTrue(qpSel.isFull)
 
+        // Shareable Open .leaf Library deep-link parsing (Universal Links + interleaf:// custom scheme)
+        let webLink = try XCTUnwrap(URL(string: "https://interleaf.bible/?library=geneva&ref=ROM.8.1"))
+        let parsedWeb = try XCTUnwrap(LeafLibraryClient.extractIncomingLibraryRequest(from: webLink))
+        XCTAssertEqual(parsedWeb.packId, "geneva")
+        XCTAssertEqual(parsedWeb.bookCode, "ROM")
+        XCTAssertEqual(parsedWeb.ref, "ROM.8.1")
+        XCTAssertFalse(parsedWeb.overlay)
+        XCTAssertEqual(LeafLibraryClient.findPack(id: "geneva", in: catalog)?.id, "geneva")
+
+        let customLink = try XCTUnwrap(URL(string: "interleaf://library?id=quotingpassages&mode=overlay"))
+        let parsedCustom = try XCTUnwrap(LeafLibraryClient.extractIncomingLibraryRequest(from: customLink))
+        XCTAssertEqual(parsedCustom.packId, "quotingpassages")
+        XCTAssertTrue(parsedCustom.overlay)
+        XCTAssertNil(LeafLibraryClient.extractIncomingLibraryRequest(from: URL(string: "https://interleaf.bible/?library=../bad")!))
+
         let geneva = catalog.packs[1]
         XCTAssertEqual(geneva.orderedBookCodes, ["GEN", "ROM"], "Books must follow canonical Rust BibleCanon order")
         XCTAssertEqual(geneva.defaultBookCode(preferring: "ROM"), LeafLibraryPack.fullPackCode, "Sharded packs with a full .leaf must default to the complete full work")

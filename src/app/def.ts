@@ -299,6 +299,14 @@ export const Model = Schema.Struct({
   primaryEnabled: Schema.Boolean,
   // Optional separate .leaf filename requested via URL (?openLayer=...) awaiting IndexedDB vault hydration
   pendingOpenLayer: Schema.NullOr(Schema.String),
+  // Optional Open .leaf Library deep-link (?library=<pack>[&book=...][&mode=overlay]) awaiting vault hydration
+  pendingLibraryPack: Schema.NullOr(
+    Schema.Struct({
+      packId: Schema.String,
+      book: Schema.NullOr(Schema.String),
+      mode: Schema.Literals(["solo", "overlay"]),
+    }),
+  ),
   // Separate .leaf files (viewable solo or ephemerally overlaid without mutating study.leaf)
   layers: Schema.Array(OverlayLayer),
   commits: Schema.Array(StudyCommit),

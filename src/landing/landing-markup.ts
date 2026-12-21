@@ -1,6 +1,22 @@
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { tokenizeScript, tokenizeScriptLine, type HighlightToken } from "../core/highlight";
+import {
+  bookDisplayName,
+  buildLibraryReaderHref,
+  formatCompactLicense,
+  formatLibraryBytes,
+  formatLibraryCounts,
+  FULL_PACK_BOOK_CODE,
+  fullWorkOptionLabel,
+  LIBRARY_CATEGORIES,
+  orderedPackBookCodes,
+  pickDefaultBookForPack,
+  resolveLibraryUrl,
+  resolvePackSelection,
+  type LibraryCatalog,
+  type LibraryCategory,
+} from "../core/leaf-library";
 import type { Artifact, ChainDef } from "../core/parser";
 import type { QueryResultItem } from "../core/query";
 import {
@@ -467,6 +483,119 @@ export function renderHighlightedEmbedHtmlSnippet(source: string): string {
   ].join("\n");
 }
 
+export function buildLibraryTabsHtml(activeCategory: "all" | LibraryCategory = "all"): string {
+  return LIBRARY_CATEGORIES.map(
+    (cat) => `
+        <button
+          type="button"
+          class="il-preset-btn"
+          data-lib-cat="${cat.id}"
+          aria-pressed="${activeCategory === cat.id ? "true" : "false"}"
+        >${escapeHtml(cat.label)}</button>
+      `,
+  ).join("");
+}
+
+export function buildLibraryListHtml(
+  catalog: LibraryCatalog,
+  activeCategory: "all" | LibraryCategory = "all",
+  selectedBooks?: ReadonlyMap<string, string>,
+  busyPackId: string | null = null,
+): string {
+  const packs = catalog.packs.filter(
+    (p) => activeCategory === "all" || p.category === activeCategory,
+  );
+  if (packs.length === 0) {
+    return `<div class="il-lib-empty">No packs in this category yet.</div>`;
+  }
+  return packs
+    .map((pack) => {
+      const chosenBook =
+        pack.kind === "sharded"
+          ? (selectedBooks?.get(pack.id) ?? pickDefaultBookForPack(pack, "ROM"))
+          : null;
+      const sel = resolvePackSelection(pack, chosenBook);
+      if (!sel) return "";
+      const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+      const fullOptionHtml = pack.path
+        ? `<option value="${FULL_PACK_BOOK_CODE}"${chosenBook === FULL_PACK_BOOK_CODE ? " selected" : ""}>${escapeHtml(fullWorkOptionLabel(pack))}</option>`
+        : "";
+      const selectHtml =
+        pack.kind === "sharded" && bookCodes.length > 0
+          ? `<select class="il-lib-select" aria-label="Choose full work or Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
+                ${fullOptionHtml}
+                ${bookCodes
+                  .map(
+                    (code) =>
+                      `<option value="${escapeHtml(code)}"${code === chosenBook ? " selected" : ""}>${escapeHtml(bookDisplayName(code))}</option>`,
+                  )
+                  .join("")}
+              </select>`
+          : `<span class="il-lib-scope">Full work</span>`;
+      const isBusy = busyPackId === pack.id;
+      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+      const wireLbl = formatLibraryBytes(sel.brBytes);
+      const rawLbl = formatLibraryBytes(sel.rawBytes);
+      const downloadHref = resolveLibraryUrl(sel.path, true);
+      const openHref = buildLibraryReaderHref(pack.id, sel.isFull ? null : chosenBook);
+      return `
+          <div class="il-lib-row">
+            <div class="il-lib-main">
+              <div class="il-lib-name-line">
+                <span class="il-lib-name">${escapeHtml(pack.shortTitle)}</span>
+                <span class="il-lib-license">${escapeHtml(formatCompactLicense(pack.license))}</span>
+              </div>
+              <p class="il-lib-desc">${escapeHtml(pack.description)}</p>
+              <div class="il-lib-meta">
+                <span>${escapeHtml(counts)}</span>
+                <span aria-hidden="true">·</span>
+                <span title="Compressed wire transfer (${escapeHtml(rawLbl)} plain .leaf)">${escapeHtml(wireLbl)} br</span>
+                <span aria-hidden="true">·</span>
+                <span>${escapeHtml(pack.by)}</span>
+              </div>
+            </div>
+            <div class="il-lib-controls">
+              ${selectHtml}
+              <div class="il-lib-actions">
+                <button
+                  type="button"
+                  class="il-link-btn"
+                  data-lib-preview="${escapeHtml(pack.id)}"
+                  ${isBusy ? "disabled" : ""}
+                >${isBusy ? "Loading…" : "Preview"}</button>
+                <a
+                  class="il-mini-action"
+                  href="${escapeHtml(openHref)}"
+                  data-lib-open="${escapeHtml(pack.id)}"
+                >Open in Reader</a>
+                <a
+                  class="il-mini-action"
+                  href="${escapeHtml(downloadHref)}"
+                  download="${escapeHtml(sel.filename)}"
+                >${renderDownloadIconSvg()}.leaf</a>
+              </div>
+            </div>
+          </div>
+        `;
+    })
+    .join("");
+}
+
+export function buildLibraryFootHtml(catalog: LibraryCatalog): string {
+  const t = catalog.totals;
+  const savedPct = Math.round((1 - t.brBytes / Math.max(1, t.rawBytes)) * 100);
+  return `
+      <span>${t.packs} open packs · ${t.files} canonical .leaf files · ${formatLibraryBytes(t.rawBytes)} plain → ${formatLibraryBytes(t.brBytes)} Brotli-11 (-${savedPct}%)</span>
+      <span class="il-lib-mirrors">
+        <a href="https://github.com/dpshde/interleaf-library" rel="noreferrer">GitHub</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://huggingface.co/datasets/dpshade22/open-bible-commentaries" rel="noreferrer">Hugging Face Parquet</a>
+        <span aria-hidden="true">·</span>
+        <a href="/library/catalog.json">catalog.json</a>
+      </span>
+    `;
+}
+
 export interface LandingSsrSlots {
   readonly decadeRailHtml?: string;
   readonly scriptCodeHtml?: string;
@@ -494,6 +623,9 @@ export interface LandingSsrSlots {
   readonly exportFilename?: string;
   readonly portOutputHtml?: string;
   readonly portStatsHtml?: string;
+  readonly libraryTabsHtml?: string;
+  readonly libraryListHtml?: string;
+  readonly libraryFootHtml?: string;
   readonly embedSnippetHtml?: string;
   readonly embedSnippetText?: string;
   readonly embedDeclarativeShadowHtml?: string;
@@ -542,6 +674,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             <a class="il-nav-link" href="#one-file">One File</a>
             <a class="il-nav-link" href="#syntax">Syntax</a>
             <a class="il-nav-link" href="#queries">Queries</a>
+            <a class="il-nav-link" href="#library">Library</a>
             <a class="il-nav-link" href="#embed">Embed</a>
             <a class="il-nav-link" href="/docs">Docs</a>
           </nav>
@@ -854,18 +987,14 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             <div>
               <h2 class="il-h2">Open .leaf library</h2>
               <p class="il-sub">
-                Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—open as its own space, download, or merge into your study file with full attribution.
+                Open-licensed commentaries, Church Fathers, historic creeds, and 341k TSK cross-references in clean <code>.leaf</code> format—open beside any chapter, download, or mount in your own app.
               </p>
             </div>
-            <div class="il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs></div>
+            <div class="il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs>${slots.libraryTabsHtml ?? buildLibraryTabsHtml("all")}</div>
           </div>
           <div class="il-lib-frame">
-            <div class="il-lib-list" data-library-list>
-              <div class="il-lib-empty">Loading open .leaf library…</div>
-            </div>
-            <div class="il-lib-foot" data-library-foot>
-              <span>Brotli-11 text compression · verified 0-error canonical .leaf</span>
-            </div>
+            <div class="il-lib-list" data-library-list>${slots.libraryListHtml ?? `<div class="il-lib-empty">Loading open .leaf library…</div>`}</div>
+            <div class="il-lib-foot" data-library-foot>${slots.libraryFootHtml ?? `<span>Open .leaf datasets · verified 0-error canonical .leaf</span>`}</div>
           </div>
         </div>
       </section>

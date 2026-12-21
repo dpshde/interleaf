@@ -2998,6 +2998,41 @@ final class ReaderStore {
         showToast(overlay ? "Overlaid \(name)" : "Viewing \(name)")
     }
 
+    /// Resolves and opens an Open `.leaf` Library pack by deep-link (`/?library=<id>&ref=<REF>`).
+    func openLibraryPackById(
+        packId: String,
+        bookCode: String? = nil,
+        ref: String? = nil,
+        overlay: Bool = false
+    ) async -> String? {
+        if let ref, !ref.isEmpty {
+            jumpToRef(ref)
+        }
+        do {
+            let catalog = try await LeafLibraryClient.shared.loadCatalog()
+            guard let pack = LeafLibraryClient.findPack(id: packId, in: catalog) else {
+                return "Library pack '\(packId)' not found."
+            }
+            let effectiveBook = bookCode ?? (ref.flatMap { InterleafFFI.parseRef($0)?.book })
+            guard let selection = pack.resolveSelection(bookCode: effectiveBook) else {
+                return "Could not resolve file for \(pack.shortTitle)."
+            }
+            let source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
+            openLibraryLeaf(
+                filename: selection.filename,
+                label: selection.label,
+                source: source,
+                overlay: overlay
+            )
+            if let ref, !ref.isEmpty {
+                jumpToRef(ref)
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// Creates a new editable user `.leaf` space (unlimited, collision-free) and opens it solo.
     @discardableResult
     func createSpace(name rawName: String) -> OverlayLayer {

@@ -398,6 +398,13 @@ assert(
     landingHtml.includes("Therefore, there is now"),
   "landing/index.html #embed widget must pre-render Declarative Shadow DOM with BSB Scripture on byte 1",
 );
+assert(
+  landingHtml.includes('href="#library"') &&
+    landingHtml.includes("il-lib-row") &&
+    landingHtml.includes("dpshde/interleaf-library") &&
+    !landingHtml.includes("Loading open .leaf library…"),
+  "landing/index.html must include #library nav link and pre-rendered Open .leaf Library rows in SSR",
+);
 assert(landingHtml.includes('<style id="il-landing-css">'), "landing/index.html missing inlined landing CSS");
 assert(landingHtml.includes('href="/fonts/Puritan-Bold.woff2"'), "landing/index.html missing Puritan-Bold font preload");
 assert(landingHtml.includes('href="/fonts/Literata-Variable.woff2"'), "landing/index.html missing Literata font preload");

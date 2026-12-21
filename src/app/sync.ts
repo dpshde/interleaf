@@ -13,6 +13,7 @@ import {
   LoadStudyTools,
   PrefetchColdBackupDiffs,
   RefreshFollowedSpaces,
+  ResolveAndFetchLibraryPack,
   SendAccountEdit,
   SignOutRouteBible,
   StartGitHubOAuth,
@@ -708,6 +709,16 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         ),
       );
     }
+    const pendingLibrary = $.model.pendingLibraryPack;
+    if (pendingLibrary) {
+      cmds.push(
+        ResolveAndFetchLibraryPack.make({
+          packId: pendingLibrary.packId,
+          book: pendingLibrary.book,
+          mode: pendingLibrary.mode,
+        }).pipe(Command.map((res) => Msg.LibraryPackDownloaded(res))),
+      );
+    }
     const nextAccountStatus = account
       ? $.model.accountStatus === "connected"
         ? ("connected" as const)
@@ -808,6 +819,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       source: nextSource,
       primaryEnabled: nextPrimaryEnabled,
       pendingOpenLayer: null,
+      pendingLibraryPack: null,
+      ...(pendingLibrary ? { libraryDownloadingId: pendingLibrary.packId } : {}),
       layers: nextLayers,
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextVisibleChapters } : {}),
       commits: nextCommits,

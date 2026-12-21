@@ -265,6 +265,64 @@ final class LeafLibraryClient {
     var cachedCatalogSnapshot: LeafLibraryCatalog? {
         cachedCatalog
     }
+
+    struct IncomingLibraryRequest: Equatable, Sendable {
+        let packId: String
+        let bookCode: String?
+        let ref: String?
+        let overlay: Bool
+    }
+
+    /// Parses shareable Open `.leaf` Library deep-links:
+    /// - `https://interleaf.bible/?library=john-calvin&ref=ROM.8`
+    /// - `https://interleaf.bible/?library=tsk&book=ROM&mode=overlay`
+    /// - `interleaf://library?id=catena&ref=MRK.1`
+    nonisolated static func extractIncomingLibraryRequest(from url: URL) -> IncomingLibraryRequest? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let items = comps.queryItems ?? []
+        let queryVal: (String) -> String? = { name in
+            items.first(where: { $0.name.lowercased() == name })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let isCustomScheme = url.scheme?.lowercased() == "interleaf" && url.host?.lowercased() == "library"
+        let rawPack = (queryVal("library") ?? (isCustomScheme ? queryVal("id") : nil) ?? "").lowercased()
+        guard !rawPack.isEmpty,
+              rawPack.range(of: #"^[a-z0-9][a-z0-9._-]{0,63}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+
+        let ref = queryVal("ref").flatMap { $0.isEmpty ? nil : $0 }
+        let rawBook = queryVal("book").flatMap { $0.isEmpty ? nil : $0 }
+        let bookCode: String? = {
+            if let rawBook {
+                let upper = rawBook.uppercased()
+                if upper == LeafLibraryPack.fullPackCode {
+                    return LeafLibraryPack.fullPackCode
+                }
+                return InterleafFFI.parseRef(rawBook)?.book ?? upper
+            }
+            if let ref {
+                return InterleafFFI.parseRef(ref)?.book
+            }
+            return nil
+        }()
+
+        let mode = (queryVal("mode") ?? "").lowercased()
+        let overlayFlag = (queryVal("overlay") ?? "").lowercased()
+        let overlay = mode == "overlay" || overlayFlag == "1" || overlayFlag == "true"
+
+        return IncomingLibraryRequest(packId: rawPack, bookCode: bookCode, ref: ref, overlay: overlay)
+    }
+
+    nonisolated static func findPack(id rawId: String, in catalog: LeafLibraryCatalog) -> LeafLibraryPack? {
+        let lower = rawId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let norm = lower.replacingOccurrences(of: "_", with: "-")
+        guard !norm.isEmpty else { return nil }
+        return catalog.packs.first(where: { $0.id.lowercased() == lower })
+            ?? catalog.packs.first(where: { $0.id.lowercased().replacingOccurrences(of: "_", with: "-") == norm })
+    }
 }
 
 // MARK: - Auto-Grouped Spaces Model (Zero Manual Folders, Scales to 100+ Spaces)

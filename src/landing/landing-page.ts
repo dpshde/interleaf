@@ -25,18 +25,9 @@ import { mergeLeafForSync } from "../core/sync-merge";
 import { engMaxVerse, findPhraseSpan, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
 import {
-  bookDisplayName,
   fetchLibraryCatalog,
   fetchLibraryLeafSource,
-  formatCompactLicense,
   formatLibraryBytes,
-  formatLibraryCounts,
-  FULL_PACK_BOOK_CODE,
-  fullWorkOptionLabel,
-  LIBRARY_CATEGORIES,
-  orderedPackBookCodes,
-  pickDefaultBookForPack,
-  resolveLibraryUrl,
   resolvePackSelection,
   type LibraryCatalog,
   type LibraryCategory,
@@ -57,6 +48,9 @@ import {
   buildDecadeRailHtml,
   buildGuestAccountBarHtml,
   buildImportTabsHtml,
+  buildLibraryFootHtml,
+  buildLibraryListHtml,
+  buildLibraryTabsHtml,
   buildQueryTabsHtml,
   buildTimelineDetailHtml,
   buildTimelineStepsHtml,
@@ -1752,111 +1746,23 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   function renderLibraryShelf(): void {
     if (!libraryTabsEl || !libraryListEl || !libraryFootEl) return;
 
-    libraryTabsEl.innerHTML = LIBRARY_CATEGORIES.map(
-      (cat) => `
-        <button
-          type="button"
-          class="il-preset-btn"
-          data-lib-cat="${cat.id}"
-          aria-pressed="${libraryCategory === cat.id ? "true" : "false"}"
-        >${escapeHtml(cat.label)}</button>
-      `,
-    ).join("");
+    libraryTabsEl.innerHTML = buildLibraryTabsHtml(libraryCategory);
 
     if (libraryError) {
       libraryListEl.innerHTML = `<div class="il-lib-empty">${escapeHtml(libraryError)}</div>`;
       return;
     }
     if (!libraryCatalog) {
-      libraryListEl.innerHTML = `<div class="il-lib-empty">Loading open .leaf library…</div>`;
       return;
     }
 
-    const packs = libraryCatalog.packs.filter(
-      (p) => libraryCategory === "all" || p.category === libraryCategory,
+    libraryListEl.innerHTML = buildLibraryListHtml(
+      libraryCatalog,
+      libraryCategory,
+      librarySelectedBook,
+      libraryBusyKey,
     );
-    if (packs.length === 0) {
-      libraryListEl.innerHTML = `<div class="il-lib-empty">No packs in this category yet.</div>`;
-      return;
-    }
-
-    libraryListEl.innerHTML = packs
-      .map((pack) => {
-        const chosenBook =
-          pack.kind === "sharded"
-            ? (librarySelectedBook.get(pack.id) ?? pickDefaultBookForPack(pack, "ROM"))
-            : null;
-        const sel = resolvePackSelection(pack, chosenBook);
-        if (!sel) return "";
-        const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
-        const fullOptionHtml = pack.path
-          ? `<option value="${FULL_PACK_BOOK_CODE}"${chosenBook === FULL_PACK_BOOK_CODE ? " selected" : ""}>${escapeHtml(fullWorkOptionLabel(pack))}</option>`
-          : "";
-        const selectHtml =
-          pack.kind === "sharded" && bookCodes.length > 0
-            ? `<select class="il-lib-select" aria-label="Choose full work or Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
-                ${fullOptionHtml}
-                ${bookCodes
-                  .map(
-                    (code) =>
-                      `<option value="${escapeHtml(code)}"${code === chosenBook ? " selected" : ""}>${escapeHtml(bookDisplayName(code))}</option>`,
-                  )
-                  .join("")}
-              </select>`
-            : `<span class="il-lib-scope">Full work</span>`;
-        const isBusy = libraryBusyKey === pack.id;
-        const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
-        const wireLbl = formatLibraryBytes(sel.brBytes);
-        const rawLbl = formatLibraryBytes(sel.rawBytes);
-        const downloadHref = resolveLibraryUrl(sel.path, true);
-        return `
-          <div class="il-lib-row">
-            <div class="il-lib-main">
-              <div class="il-lib-name-line">
-                <span class="il-lib-name">${escapeHtml(pack.shortTitle)}</span>
-                <span class="il-lib-license">${escapeHtml(formatCompactLicense(pack.license))}</span>
-              </div>
-              <p class="il-lib-desc">${escapeHtml(pack.description)}</p>
-              <div class="il-lib-meta">
-                <span>${escapeHtml(counts)}</span>
-                <span aria-hidden="true">·</span>
-                <span title="Compressed wire transfer (${escapeHtml(rawLbl)} plain .leaf)">${escapeHtml(wireLbl)} br</span>
-                <span aria-hidden="true">·</span>
-                <span>${escapeHtml(pack.by)}</span>
-              </div>
-            </div>
-            <div class="il-lib-controls">
-              ${selectHtml}
-              <div class="il-lib-actions">
-                <button
-                  type="button"
-                  class="il-link-btn"
-                  data-lib-preview="${escapeHtml(pack.id)}"
-                  ${isBusy ? "disabled" : ""}
-                >${isBusy ? "Loading…" : "Preview"}</button>
-                <button
-                  type="button"
-                  class="il-mini-action"
-                  data-lib-open="${escapeHtml(pack.id)}"
-                  ${isBusy ? "disabled" : ""}
-                >Open in Reader</button>
-                <a
-                  class="il-mini-action"
-                  href="${escapeHtml(downloadHref)}"
-                  download="${escapeHtml(sel.filename)}"
-                >${renderDownloadIconSvg()}.leaf</a>
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    const t = libraryCatalog.totals;
-    const savedPct = Math.round((1 - t.brBytes / Math.max(1, t.rawBytes)) * 100);
-    libraryFootEl.innerHTML = `
-      <span>${t.packs} open packs · ${t.files} canonical .leaf files · ${formatLibraryBytes(t.rawBytes)} plain → ${formatLibraryBytes(t.brBytes)} Brotli-11 (-${savedPct}%)</span>
-    `;
+    libraryFootEl.innerHTML = buildLibraryFootHtml(libraryCatalog);
   }
 
   async function initLibraryShelf(): Promise<void> {
@@ -2401,37 +2307,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           .catch((err) => {
             libraryBusyKey = null;
             importFeedback = err instanceof Error ? err.message : "Could not load library .leaf file.";
-            importFeedbackKind = "error";
-            importFeedbackShowWorkbench = false;
-            renderPortability();
-            renderLibraryShelf();
-          });
-      }
-      return;
-    }
-
-    const libOpenBtn = target.closest<HTMLElement>("[data-lib-open]");
-    if (libOpenBtn?.dataset.libOpen && libraryCatalog) {
-      const packId = libOpenBtn.dataset.libOpen;
-      const pack = libraryCatalog.packs.find((p) => p.id === packId);
-      const sel = pack ? resolvePackSelection(pack, librarySelectedBook.get(packId)) : null;
-      if (pack && sel) {
-        libraryBusyKey = packId;
-        renderLibraryShelf();
-        void fetchLibraryLeafSource(sel.path)
-          .then(async (src) => {
-            const savedName = await saveSeparateLeafLayerToIdb(sel.filename, src);
-            libraryBusyKey = null;
-            importFeedback = `Opened ${savedName} (${sel.label}) as a separate .leaf view.`;
-            importFeedbackKind = "info";
-            importFeedbackShowWorkbench = true;
-            renderPortability();
-            renderLibraryShelf();
-            window.location.href = `/?openLayer=${encodeURIComponent(savedName)}`;
-          })
-          .catch((err) => {
-            libraryBusyKey = null;
-            importFeedback = err instanceof Error ? err.message : "Could not mount library .leaf file.";
             importFeedbackKind = "error";
             importFeedbackShowWorkbench = false;
             renderPortability();

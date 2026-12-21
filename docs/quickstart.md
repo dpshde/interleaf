@@ -51,4 +51,5 @@ leaf study.leaf                                               # launch interacti
 ## 4. Open Anywhere
 
 - **Web Reader:** Drop `study.leaf` (or exports from YouVersion, Logos, Obsidian, or `route.bible`) onto [interleaf.bible](/).
+- **Open `.leaf` Library:** Mount 24 open commentaries & 341k TSK cross-references directly in the Reader (e.g. [Romans 8 + TSK](/?library=tsk&ref=ROM.8) or [Romans 8 + Calvin](/?library=john-calvin&ref=ROM.8)), or clone [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) locally.
 - **Local AI / MCP:** Run `leaf -f study.leaf mcp` (offline) or connect `https://account.route.bible/mcp` ([Agents & MCP](/docs/automate/agents)).

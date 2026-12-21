@@ -725,6 +725,11 @@ struct ReaderStreamView: View {
                     InterleafHaptics.tap()
                     store.jumpToRef(targetRef)
                 },
+                onOpenLibrary: store.layers.isEmpty ? {
+                    InterleafHaptics.tap()
+                    store.spacesTab = .library
+                    store.openPanel = .spaces
+                } : nil,
                 onDismiss: {
                     InterleafHaptics.soft()
                     withAnimation(InterleafMotion.snap) {
@@ -1082,6 +1087,7 @@ private struct ChapterNoteStarterCardView: View {
     let onStartNote: (ChapterNoteStarter) -> Void
     let onCompare: (_ noteRef: String, _ anchorRef: String, _ targetRef: String, _ targetRole: String, _ prefill: String) -> Void
     let onJumpToRef: (String) -> Void
+    let onOpenLibrary: (() -> Void)?
     let onDismiss: () -> Void
 
     private var activeStarter: ChapterNoteStarter? {
@@ -1110,6 +1116,23 @@ private struct ChapterNoteStarterCardView: View {
                     .foregroundStyle(palette.inkFaint)
 
                 Spacer(minLength: 4)
+
+                if let onOpenLibrary {
+                    Button(action: onOpenLibrary) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "books.vertical")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Library")
+                                .font(InterleafFonts.ui(10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.inkSoft)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Browse Open .leaf Library")
+                }
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
