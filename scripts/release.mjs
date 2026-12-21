@@ -69,10 +69,11 @@ const BUMP_RANK = { none: 0, patch: 1, minor: 2, major: 3 };
 function usage(exitCode = 1) {
   console.error(
     [
-      "Usage: mise run release -- <plan|auto|patch|minor|major|X.Y.Z> [--dry-run] [--no-watch] [--allow-breaking] [--allow-underbump] [--base <ref>]",
+      "Usage: mise run release -- <plan|notes|auto|patch|minor|major|X.Y.Z> [--dry-run] [--no-watch] [--allow-breaking] [--allow-underbump] [--base <ref>] [--tag <vX.Y.Z>]",
       "",
       "Examples:",
       "  mise run release -- plan              # inspect diff since last tag and print exact recommended SemVer bump",
+      "  mise run release -- notes             # render deterministic Old Growth GitHub Release notes to stdout",
       "  mise run release -- auto --dry-run    # preview automatic deterministic release without changing git",
       "  mise run release -- auto              # compute bump (none/patch/minor), verify, push main + tag, watch CI",
       "  mise run release -- patch             # explicit patch (refuses if public APIs were added or removed)",
@@ -88,6 +89,7 @@ function parseArgs(argv) {
   let allowBreaking = false;
   let allowUnderbump = false;
   let baseRef = null;
+  let tagRef = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run" || a === "-n") dryRun = true;
@@ -96,6 +98,8 @@ function parseArgs(argv) {
     else if (a === "--allow-underbump") allowUnderbump = true;
     else if (a === "--base") baseRef = argv[++i] ?? "";
     else if (a.startsWith("--base=")) baseRef = a.slice("--base=".length);
+    else if (a === "--tag") tagRef = argv[++i] ?? "";
+    else if (a.startsWith("--tag=")) tagRef = a.slice("--tag=".length);
     else if (a === "--help" || a === "-h") usage(0);
     else if (!a.startsWith("-") && spec === null) spec = a;
     else {
@@ -104,7 +108,7 @@ function parseArgs(argv) {
     }
   }
   if (!spec) usage(1);
-  return { spec, dryRun, watch, allowBreaking, allowUnderbump, baseRef };
+  return { spec, dryRun, watch, allowBreaking, allowUnderbump, baseRef, tagRef };
 }
 
 function parseSemverTuple(ver) {
@@ -384,9 +388,29 @@ function fail(msg) {
   process.exit(1);
 }
 
-function buildReleaseNotes(baseTag, nextVersion) {
-  const tag = `v${nextVersion}`;
-  const range = baseTag ? `${baseTag}..HEAD` : "HEAD";
+function gitRefExists(ref) {
+  try {
+    capture("git", ["rev-parse", "-q", "--verify", ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePreviousTag(ref) {
+  try {
+    return capture("git", ["describe", "--tags", "--abbrev=0", "--match", "v*", `${ref}^`]);
+  } catch {
+    return null;
+  }
+}
+
+function buildReleaseNotes(explicitBaseTag, versionOrTag) {
+  const tag = versionOrTag.startsWith("v") ? versionOrTag : `v${versionOrTag}`;
+  const ver = tag.slice(1);
+  const headRef = gitRefExists(`refs/tags/${tag}`) ? tag : "HEAD";
+  const baseTag = explicitBaseTag || resolvePreviousTag(headRef);
+  const range = baseTag && gitRefExists(baseTag) ? `${baseTag}..${headRef}` : headRef;
   let raw = "";
   try {
     raw = capture("git", ["log", range, "--no-merges", "--pretty=format:%h\t%s"]);
@@ -399,7 +423,7 @@ function buildReleaseNotes(baseTag, nextVersion) {
     const [sha, ...rest] = line.split("\t");
     const subject = rest.join("\t").trim();
     if (!subject || /^chore:\s*release v/i.test(subject)) continue;
-    const entry = `- ${subject} (${sha})`;
+    const entry = `- ${subject} (\`${sha}\`)`;
     if (/^feat(?:\(|:)/i.test(subject)) buckets.feat.push(entry);
     else if (/^fix(?:\(|:)/i.test(subject)) buckets.fix.push(entry);
     else if (/^perf(?:\(|:)/i.test(subject)) buckets.perf.push(entry);
@@ -410,9 +434,34 @@ function buildReleaseNotes(baseTag, nextVersion) {
   if (buckets.fix.length) sections.push(`### Fixes\n${buckets.fix.join("\n")}`);
   if (buckets.perf.length) sections.push(`### Performance\n${buckets.perf.join("\n")}`);
   if (buckets.other.length) sections.push(`### Maintenance\n${buckets.other.join("\n")}`);
-  if (baseTag) {
-    sections.push(`**Full Changelog**: https://github.com/dpshde/interleaf/compare/${baseTag}...${tag}`);
+  if (sections.length === 0) {
+    sections.push("### Changes\n- Lockstep release synchronization across all distribution surfaces.");
   }
+  if (baseTag) {
+    sections.push(`Full diff: [\`${baseTag}...${tag}\`](https://github.com/dpshde/interleaf/compare/${baseTag}...${tag})`);
+  }
+  sections.push(
+    [
+      `### Install \`${tag}\``,
+      "",
+      "| Platform | Install | Registry / Notes |",
+      "|---|---|---|",
+      `| **Rust** | \`interleaf-core = "${ver}"\` | [crates.io](https://crates.io/crates/interleaf-core/${ver}) · Part I core by default; \`features = ["full"]\` for queries/mutators/search ([\`interleaf-import\`](https://crates.io/crates/interleaf-import/${ver})) |`,
+      `| **JS / TS (WASM)** | \`npm i interleaf@${ver}\` | [npm](https://www.npmjs.com/package/interleaf/v/${ver}) · zero-dep ESM + TypeScript |`,
+      `| **Web Component** | \`npm i interleaf-embed@${ver}\` | [npm](https://www.npmjs.com/package/interleaf-embed/v/${ver}) · \`<interleaf-passage>\` |`,
+      `| **Python** | \`pip install interleaf-core==${ver}\` | [PyPI](https://pypi.org/project/interleaf-core/${ver}/) · zero-dep universal \`ctypes\` wheels attached below |`,
+      `| **Swift / Apple** | \`.package(url: "https://github.com/dpshde/interleaf", from: "${ver}")\` | SwiftPM · universal \`InterleafCore.xcframework.zip\` attached below |`,
+      `| **Android / Kotlin** | \`implementation("bible.interleaf:interleaf-android:${ver}")\` | [Maven Central](https://central.sonatype.com/artifact/bible.interleaf/interleaf-android/${ver}) · 16 KB-aligned AAR attached below |`,
+      `| **CLI / TUI (\`leaf\`)** | \`mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@${tag}\` | Static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below |`,
+      `| **Go Library** | \`go get github.com/dpshde/interleaf/cli/leaf@${tag}\` | Pure Go (\`CGO_ENABLED=0\`) via \`wazero\` |`,
+    ].join("\n"),
+  );
+  sections.push(
+    [
+      "### Docs & Contracts",
+      `[Build a Client](https://interleaf.bible/docs/automate/build-a-client) · [Specification (\`SPEC.md\`)](https://github.com/dpshde/interleaf/blob/${tag}/SPEC.md) · [Stability Policy](https://github.com/dpshde/interleaf/blob/${tag}/STABILITY.md) · [Conformance Vectors](https://github.com/dpshde/interleaf/blob/${tag}/vectors/v0.1.json) · [OpenAPI](https://interleaf.bible/openapi.json)`,
+    ].join("\n"),
+  );
   return sections.join("\n\n") + "\n";
 }
 
@@ -420,9 +469,15 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-const { spec: rawSpec, dryRun, watch, allowBreaking, allowUnderbump, baseRef } = parseArgs(process.argv.slice(2));
+const { spec: rawSpec, dryRun, watch, allowBreaking, allowUnderbump, baseRef, tagRef } = parseArgs(process.argv.slice(2));
 const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const currentVersion = rootPkg.version;
+
+if (rawSpec === "notes") {
+  process.stdout.write(buildReleaseNotes(baseRef, tagRef || `v${currentVersion}`));
+  process.exit(0);
+}
+
 const plan = classifyRelease(baseRef, currentVersion);
 
 if (rawSpec === "plan") {

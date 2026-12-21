@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup toolchain
         id: setup
@@ -102,12 +104,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt --clobber
+          if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt -R "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt \
+            node scripts/release.mjs notes --tag "$TAG" | gh release create "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt \
+              -R "${GITHUB_REPOSITORY}" \
               --title "Interleaf ${TAG}" \
-              --generate-notes
+              --notes-file -
           fi
 
   build-python:

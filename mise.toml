@@ -44,7 +44,7 @@ description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, Python, An
 run = "node scripts/sync-packages.mjs --version"
 
 [tasks.release]
-description = "Deterministic lockstep release: classify SemVer bump (`plan` / `auto`), enforce under-bump guard, bump all manifests, verify packages, push main + v* tag, and watch GitHub Actions (e.g. `mise run release -- plan`, `mise run release -- auto [--dry-run]`)"
+description = "Deterministic lockstep release: classify SemVer bump (`plan` / `auto`), render release notes (`notes`), enforce under-bump guard, bump all manifests, verify packages, push main + v* tag, and watch GitHub Actions (e.g. `mise run release -- plan`, `mise run release -- auto [--dry-run]`)"
 run = "node scripts/release.mjs"
 
 [tasks.build]
