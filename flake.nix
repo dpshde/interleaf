@@ -8,7 +8,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      releaseVersion = "0.6.0";
+      releaseVersion = "0.6.1";
 
       # Prebuilt static (CGO_ENABLED=0) leaf binaries from GitHub Releases, kept in
       # sync with release checksums.txt via `mise run sync:flake` and verified by
@@ -16,19 +16,19 @@
       sources = {
         aarch64-darwin = {
           asset = "leaf_darwin_arm64.tar.gz";
-          hash = "sha256-WoXTCY7ueFUzipg8YIXmjCV92mOi7JQqfe5rWth0IHE=";
+          hash = "sha256-BMXwxMzwZC0hjBBElrvOqHWEaP0sSV+M1lXQWw47keM=";
         };
         x86_64-darwin = {
           asset = "leaf_darwin_amd64.tar.gz";
-          hash = "sha256-PlXT/VjFtj3V8ynopS2mqx6yrnCNFjptAoqcK7DxqpA=";
+          hash = "sha256-gl6Eh6UnYMHxQiNDYRval87mrwXVYGMes0vSpEkwhdE=";
         };
         aarch64-linux = {
           asset = "leaf_linux_arm64.tar.gz";
-          hash = "sha256-62aMogHMo6RdxHihN1MDACrsg8f89eaX5PwROtlo0EU=";
+          hash = "sha256-qJcxmkblkuPn5segkN7OozHYaOgtGVL9YB6FOKnQECg=";
         };
         x86_64-linux = {
           asset = "leaf_linux_amd64.tar.gz";
-          hash = "sha256-UBPzfczOYGPPWK9mqyF/dC24G6Y1A/K7tH3OY7p1QsE=";
+          hash = "sha256-bfGxg4D/m/ziCJMLelfFGmXHjrsO5bC2O3wWwmAj4gI=";
         };
       };
 

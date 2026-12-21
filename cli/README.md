@@ -6,18 +6,31 @@ Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`
 
 ## Install & Build
 
+Prebuilt binary via **mise** (macOS / Linux, Sigstore-signed via `packslip`, or `github:dpshde/interleaf@latest`):
+
 ```bash
-# Prebuilt release binary via mise (macOS / Linux, SHA-256 verified)
-mise use -g github:dpshde/interleaf@latest
+mise use -g packslip:dpshde/interleaf@latest
+```
 
-# Or Nix / jdix (flake)
+Via **Nix** or **jdix** (flake):
+
+```bash
 nix run github:dpshde/interleaf -- study.leaf
-# jdix run github:dpshde/interleaf -- study.leaf
+```
 
-# Or shell installer (SHA-256 verified)
+```bash
+jdix run github:dpshde/interleaf -- study.leaf
+```
+
+Via **shell installer** (SHA-256 verified):
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+```
 
-# Or build from source (CGO_ENABLED=0)
+Or build from source (`CGO_ENABLED=0`):
+
+```bash
 cd cli && CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 ```
 

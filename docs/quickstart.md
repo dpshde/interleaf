@@ -11,11 +11,25 @@ Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`leaf
 
 ## 1. Install `leaf`
 
+Prebuilt binary via **mise** (macOS / Linux, Sigstore-signed via `packslip`, or `github:dpshde/interleaf@latest`):
+
 ```bash
-mise use -g github:dpshde/interleaf@latest                                          # prebuilt via mise (macOS/Linux)
-# or Nix / jdix:
-nix run github:dpshde/interleaf -- --version                                        # or: jdix run github:dpshde/interleaf
-# or shell installer (SHA-256 verified):
+mise use -g packslip:dpshde/interleaf@latest
+```
+
+Via **Nix** or **jdix** (flake):
+
+```bash
+nix run github:dpshde/interleaf -- --version
+```
+
+```bash
+jdix run github:dpshde/interleaf -- --version
+```
+
+Via **shell installer** (SHA-256 verified):
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
 ```
 

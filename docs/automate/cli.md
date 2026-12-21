@@ -11,11 +11,25 @@ order: 13
 
 ## Install
 
+Prebuilt binary via **mise** (macOS / Linux, Sigstore-signed via `packslip`, or `github:dpshde/interleaf@latest`):
+
 ```bash
-mise use -g github:dpshde/interleaf@latest                                          # prebuilt via mise (macOS/Linux, SHA-256 verified)
-# or Nix / jdix (flake):
-nix profile install github:dpshde/interleaf                                         # or: jdix run github:dpshde/interleaf
-# or shell installer (SHA-256 verified):
+mise use -g packslip:dpshde/interleaf@latest
+```
+
+Via **Nix** or **jdix** (flake):
+
+```bash
+nix profile install github:dpshde/interleaf
+```
+
+```bash
+jdix run github:dpshde/interleaf -- study.leaf
+```
+
+Via **shell installer** (SHA-256 verified):
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
 ```
 
