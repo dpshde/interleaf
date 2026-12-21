@@ -1074,6 +1074,110 @@ export function highlightHtml(code) {
   return out;
 }
 
+const PYTHON_KEYWORDS = new Set([
+  "import", "from", "as", "def", "class", "return", "if", "elif", "else", "for", "in",
+  "while", "try", "except", "finally", "with", "yield", "lambda", "pass", "break",
+  "continue", "raise", "assert", "and", "or", "not", "is", "async", "await", "del",
+]);
+const PYTHON_CONSTANTS = new Set(["True", "False", "None"]);
+
+const SWIFT_KOTLIN_KEYWORDS = new Set([
+  "import", "let", "var", "val", "func", "fun", "return", "if", "else", "for", "in",
+  "while", "switch", "when", "case", "guard", "try", "catch", "throw", "throws",
+  "async", "await", "struct", "class", "enum", "object", "data", "protocol", "interface",
+  "public", "private", "internal", "static", "override", "extension", "as", "is", "do",
+]);
+const SWIFT_KOTLIN_CONSTANTS = new Set(["true", "false", "nil", "null"]);
+
+export function highlightCLike(code, { keywords, constants, hashComments = false }) {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  let prevSig = "";
+
+  while (i < n) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      const start = i;
+      while (i < n && /\s/.test(code[i])) i++;
+      out += code.slice(start, i);
+      continue;
+    }
+    if ((hashComments && ch === "#") || (!hashComments && ch === "/" && code[i + 1] === "/")) {
+      const start = i;
+      while (i < n && code[i] !== "\n") i++;
+      out += span("tok-comment", code.slice(start, i));
+      continue;
+    }
+    if (!hashComments && ch === "/" && code[i + 1] === "*") {
+      const start = i;
+      i += 2;
+      while (i < n && !(code[i] === "*" && code[i + 1] === "/")) i++;
+      if (i < n) i += 2;
+      out += span("tok-comment", code.slice(start, i));
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < n && code[i] !== "\n") {
+        if (code[i] === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += span("tok-str", code.slice(start, i));
+      prevSig = "str";
+      continue;
+    }
+    if (/\d/.test(ch)) {
+      const m = /^(?:0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?)/.exec(code.slice(i));
+      if (m) {
+        out += span("tok-strongs", m[0]);
+        i += m[0].length;
+        prevSig = "num";
+        continue;
+      }
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_]/.test(code[i])) i++;
+      const word = code.slice(start, i);
+      const nextCh = peekNonSpace(code, i);
+      let cls = "";
+      if (keywords.has(word) && prevSig !== ".") cls = "tok-kw";
+      else if (constants.has(word) && prevSig !== ".") cls = "tok-ai";
+      else if (nextCh === "(") cls = "tok-fn";
+      else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) cls = "tok-ref";
+      out += span(cls, word);
+      prevSig = "id";
+      continue;
+    }
+    if (/[=+\-*/%!<>?:&|^~]/.test(ch)) {
+      out += span("tok-op", ch);
+      i++;
+      prevSig = ch;
+      continue;
+    }
+    if (/[{}()[\];,.]/.test(ch)) {
+      out += span("tok-punct", ch);
+      i++;
+      prevSig = ch;
+      continue;
+    }
+    out += escapeHtml(ch);
+    i++;
+    prevSig = ch;
+  }
+  return out;
+}
+
 // ============================================================================
 // Unified dispatcher for fenced docs code blocks
 // ============================================================================
@@ -1100,6 +1204,13 @@ export function highlightCode(lang, code) {
     case "jsx":
     case "tsx":
       return highlightJs(code);
+    case "python":
+    case "py":
+      return highlightCLike(code, { keywords: PYTHON_KEYWORDS, constants: PYTHON_CONSTANTS, hashComments: true });
+    case "swift":
+    case "kotlin":
+    case "kt":
+      return highlightCLike(code, { keywords: SWIFT_KOTLIN_KEYWORDS, constants: SWIFT_KOTLIN_CONSTANTS, hashComments: false });
     case "html":
     case "htm":
     case "xml":

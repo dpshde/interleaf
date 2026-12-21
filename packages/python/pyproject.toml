@@ -1,0 +1,34 @@
+[project]
+name = "interleaf-core"
+version = "0.2.1"
+description = "Zero-dependency native Python bindings for the single-source Rust Interleaf (.leaf) Scripture study engine."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{ name = "Dylan Shade" }]
+keywords = ["bible", "scripture", "interleaf", "leaf", "annotations", "v11n", "rust", "ffi"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: Python :: Implementation :: PyPy",
+  "Programming Language :: Rust",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://interleaf.bible"
+Documentation = "https://interleaf.bible/docs/automate/build-a-client"
+Repository = "https://github.com/dpshde/interleaf"
+Issues = "https://github.com/dpshde/interleaf/issues"

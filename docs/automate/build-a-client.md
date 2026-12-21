@@ -22,10 +22,42 @@ Never hand-roll 85-book `v11n: eng` tables, reference parsers, or line mutatorsâ
 
 | Runtime | Binding |
 | --- | --- |
-| **JS / TS** | `interleaf` npm (`loadInterleaf()`, or sync `createInterleafSync(wasm)` with `interleaf/wasm`) |
-| **Rust** | `interleaf-core` (`std`-only) + `interleaf-import` |
-| **Swift / C** | `crates/interleaf-ffi` (`include/interleaf_ffi.h`, `InterleafCore.xcframework`) |
+| **JS / TS** | `npm i interleaf` (`loadInterleaf()`, or sync `createInterleafSync(wasm)` with `interleaf/wasm`) |
+| **Python** | `pip install interleaf-core` (zero-dep universal `ctypes` wheels for macOS / Linux / Windows; or `.whl` on GitHub Releases) |
+| **Swift / Apple** | SwiftPM `.package(url: "https://github.com/dpshde/interleaf", from: "...")` (`InterleafCore` XCFramework â€” iOS + macOS, no Cargo needed) |
+| **Android / Kotlin** | `interleaf-android-<ver>.aar` from GitHub Releases (`bible.interleaf.InterleafCore`, 16 KB-aligned `arm64-v8a`/`armeabi-v7a`/`x86_64`) |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` (`wazero`, `CGO_ENABLED=0`) |
+| **Rust / C** | `interleaf-core` (`std`-only) + `interleaf-import`, or `crates/interleaf-ffi` (`include/interleaf_ffi.h`) |
+
+All native packages (Python, SwiftPM, Android AAR) call the exact same C-ABI (`crates/interleaf-ffi`) with zero runtime dependencies and identical 85-book `v11n: eng`, formatting, 3-way merge, and offline draft conversion semantics:
+
+```python
+import interleaf_core as interleaf
+
+next_src = interleaf.format(interleaf.apply_mutation({
+    "op": "applyGuiMark", "source": base, "ref": "ROM.8.1", "style": "gold", "actor": "human:dylan",
+}))
+merged = interleaf.merge_for_sync(next_src, disk, base)["merged"]
+```
+
+```swift
+import InterleafCore
+
+let next = InterleafCore.formatDocument(InterleafCore.applyMutation([
+    "op": "applyGuiMark", "source": base, "ref": "ROM.8.1", "style": "gold", "actor": "human:dylan",
+]))
+let merged = InterleafCore.mergeForSync(local: next, remote: disk, base: base).merged
+```
+
+```kotlin
+import bible.interleaf.InterleafCore
+import org.json.JSONObject
+
+val next = InterleafCore.formatDocument(InterleafCore.applyMutation(
+    JSONObject().put("op", "applyGuiMark").put("source", base).put("ref", "ROM.8.1").put("style", "gold").put("actor", "human:dylan")
+))
+val merged = InterleafCore.mergeForSync(local = next, remote = disk, base = base).merged
+```
 
 ```js
 import fs from "node:fs";

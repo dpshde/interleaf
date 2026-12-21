@@ -21,10 +21,15 @@ const ROOT = process.cwd();
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const ALLOWED_RELEASE_PATHS = [
   "package.json",
+  "Package.swift",
   "packages/interleaf/package.json",
   "packages/interleaf-embed/package.json",
   "packages/interleaf/LICENSE",
   "packages/interleaf-embed/LICENSE",
+  "packages/python/pyproject.toml",
+  "packages/python/LICENSE",
+  "packages/android/pom.xml",
+  "packages/android/LICENSE",
   "crates/Cargo.toml",
   "crates/Cargo.lock",
   "crates/interleaf-import/Cargo.toml",
@@ -145,18 +150,54 @@ if (dryRun) {
       console.log(`    - ${rel}`);
     }
   }
-  console.log("  Will verify: mise run sync:packages ::: check:v11n ::: check:pkg ::: check:embed");
-  console.log(`  Will push:   origin/main, then annotated tag ${tag} (triggers .github/workflows/release.yml -> CLI + npm OIDC)`);
+  console.log("  Will verify: mise run sync:packages ::: check:v11n ::: check:pkg ::: check:embed ::: check:python ::: check:android-jni (+ check:swift on macOS)");
+  console.log(`  Will push:   origin/main, then annotated tag ${tag} (triggers .github/workflows/release.yml -> CLI + npm + Python wheels + SwiftPM XCFramework + Android AAR)`);
   console.log("");
   process.exit(0);
 }
 
-// 4. Bump versions in lockstep & verify WASM + single-source + npm packages
+// 4. Bump versions in lockstep & verify WASM + single-source + native packages
 console.log(`[release] 3/6 Bumping all packages ${currentVersion} -> ${nextVersion}...`);
 run("node", ["scripts/sync-packages.mjs", "--version", nextVersion]);
 
-console.log("[release] 4/6 Rebuilding WASM and verifying lockstep & npm packages...");
-run("mise", ["run", "sync:packages", ":::", "check:v11n", ":::", "check:pkg", ":::", "check:embed"]);
+let builtSwiftZip = null;
+if (process.platform === "darwin") {
+  let hasXcodebuild = false;
+  try {
+    capture("xcodebuild", ["-version"]);
+    hasXcodebuild = true;
+  } catch {
+    hasXcodebuild = false;
+  }
+  if (hasXcodebuild) {
+    console.log("[release] Building universal Apple InterleafCore.xcframework.zip & stamping exact SHA-256 into Package.swift...");
+    run("bash", ["scripts/build-swift-xcframework.sh", "--release"]);
+    const shaFile = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip.sha256");
+    const checksum = fs.readFileSync(shaFile, "utf8").trim().split(/\s+/)[0];
+    run("node", ["scripts/sync-packages.mjs", "--swift-checksum", checksum]);
+    builtSwiftZip = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip");
+  }
+}
+
+console.log("[release] 4/6 Rebuilding WASM and verifying lockstep, npm, Python, SwiftPM & Android JNI...");
+const verifyTasks = [
+  "run",
+  "sync:packages",
+  ":::",
+  "check:v11n",
+  ":::",
+  "check:pkg",
+  ":::",
+  "check:embed",
+  ":::",
+  "check:python",
+  ":::",
+  "check:android-jni",
+];
+if (builtSwiftZip) {
+  verifyTasks.push(":::", "check:swift");
+}
+run("mise", verifyTasks);
 
 // 5. Stage only allowlisted release paths and assert no stray edits
 const dirtyLines = execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
@@ -204,12 +245,6 @@ try {
 run("git", ["tag", "-a", tag, "-m", `Release ${tag}`]);
 run("git", ["push", "origin", tag]);
 
-console.log(`[release] 6/6 Pushed main + ${tag}. GitHub Actions (.github/workflows/release.yml) will build CLI binaries and publish interleaf + interleaf-embed to npm via OIDC.`);
-
-if (!watch) {
-  process.exit(0);
-}
-
 let hasGh = false;
 try {
   capture("gh", ["--version"]);
@@ -217,6 +252,41 @@ try {
 } catch {
   hasGh = false;
 }
+
+if (builtSwiftZip && hasGh) {
+  const shaPath = `${builtSwiftZip}.sha256`;
+  console.log(`[release] Publishing checksum-matched InterleafCore.xcframework.zip to GitHub Release ${tag}...`);
+  let releaseExists = false;
+  try {
+    capture("gh", ["release", "view", tag, "-R", "dpshde/interleaf"]);
+    releaseExists = true;
+  } catch {
+    releaseExists = false;
+  }
+  if (releaseExists) {
+    run("gh", ["release", "upload", tag, builtSwiftZip, shaPath, "-R", "dpshde/interleaf", "--clobber"]);
+  } else {
+    run("gh", [
+      "release",
+      "create",
+      tag,
+      builtSwiftZip,
+      shaPath,
+      "-R",
+      "dpshde/interleaf",
+      "--title",
+      `Interleaf ${tag}`,
+      "--generate-notes",
+    ]);
+  }
+}
+
+console.log(`[release] 6/6 Pushed main + ${tag}. GitHub Actions (.github/workflows/release.yml) will build CLI, Python wheels, Android AAR, SwiftPM verification, and publish npm/PyPI via OIDC.`);
+
+if (!watch) {
+  process.exit(0);
+}
+
 if (!hasGh) {
   console.log("[release] `gh` CLI not found; check https://github.com/dpshde/interleaf/actions for release progress.");
   process.exit(0);

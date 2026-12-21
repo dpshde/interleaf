@@ -194,6 +194,51 @@ description = "Verify crates.io workspace dry-run packaging for interleaf-core a
 depends = ["check:rust"]
 run = "cargo publish --dry-run --allow-dirty --manifest-path crates/Cargo.toml --workspace"
 
+# --- Native C-FFI Packages (Python/PyPI wheel, SwiftPM XCFramework, Android AAR) ---
+
+[tasks."ffi:host"]
+description = "Build native host interleaf-ffi cdylib (with stripped host paths) and stamp crates/target/release/.ffi-host.stamp"
+sources = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/Cargo.toml",
+  "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/Cargo.toml",
+  "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-ffi/Cargo.toml",
+  "crates/interleaf-ffi/build.rs",
+  "crates/interleaf-ffi/src/**/*.rs",
+  "crates/interleaf-ffi/include/*",
+]
+outputs = ["crates/target/release/.ffi-host.stamp"]
+shell = "bash -c"
+run = 'RUSTFLAGS="--remap-path-prefix=$(rustc --print sysroot)=/rustc --remap-path-prefix=$HOME=/home/build --remap-path-prefix=$PWD=/interleaf ${RUSTFLAGS:-}" cargo build --release --manifest-path crates/Cargo.toml -p interleaf-ffi && mkdir -p crates/target/release && date -u +"%Y-%m-%dT%H:%M:%SZ" > crates/target/release/.ffi-host.stamp'
+
+[tasks."python:wheel"]
+description = "Build universal PEP 427 Python wheel (interleaf-core) into packages/python/dist/"
+depends = ["ffi:host"]
+run = "python3 scripts/build-python-wheel.py"
+
+[tasks."check:python"]
+description = "Build and verify zero-dependency Python wheel end-to-end against vectors/v0.1.json and SearchPackV3"
+depends = ["ffi:host"]
+run = "python3 scripts/verify-python-pkg.py"
+
+[tasks."swift:xcframework"]
+description = "Build universal Apple release InterleafCore.xcframework.zip (iOS device + Simulator + macOS) and SHA-256 checksum for SwiftPM"
+run = "./scripts/build-swift-xcframework.sh --release"
+
+[tasks."check:swift"]
+description = "Build local macOS XCFramework and run standalone SwiftPM InterleafCoreTests against vectors/v0.1.json"
+run = "./scripts/build-swift-xcframework.sh --local && INTERLEAF_LOCAL_XCFRAMEWORK=1 swift test"
+
+[tasks."check:android-jni"]
+description = "Verify Android JNI C99 shim syntax/prototypes (and Kotlin compile when kotlinc + android.jar are installed)"
+run = "./scripts/build-android-aar.sh --check-c && ./scripts/build-android-aar.sh --check-kotlin"
+
+[tasks."android:aar"]
+description = "Cross-compile 16 KB-aligned Android AAR (arm64-v8a, armeabi-v7a, x86_64) + POM into packages/android/dist/ (requires Android NDK + kotlinc)"
+run = "./scripts/build-android-aar.sh"
+
 [tasks."publish:crates"]
 description = "Publish interleaf-core and interleaf-import to crates.io in workspace order (enforces clean trunk + full verification)"
 depends = ["check:deploy", "check:all", "check:crates"]
@@ -225,11 +270,11 @@ description = "Verify TypeScript, conformance vectors, versification, search par
 depends = ["check:web", "check:rust"]
 
 [tasks."check:hosts"]
-description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP) without re-running Rust unit tests"
-depends = ["check:web", "check:capture", "check:api", "tui:test"]
+description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, and Android JNI) without re-running Rust unit tests"
+depends = ["check:web", "check:capture", "check:api", "tui:test", "check:python", "check:android-jni"]
 
 [tasks."check:all"]
-description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
+description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, and Android JNI"
 depends = ["check:hosts", "check:rust"]
 
 # --- Single Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---

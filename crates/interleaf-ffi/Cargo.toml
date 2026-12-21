@@ -6,11 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Zero-dependency C ABI static library exposing interleaf-core and interleaf-import for native Swift/C clients."
+description = "Zero-dependency C ABI static and dynamic library exposing interleaf-core and interleaf-import for SwiftPM, Python, Android JNI, and C/C++ clients."
 
 [lib]
 name = "interleaf_ffi"
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "cdylib"]
 path = "src/lib.rs"
 
 [dependencies]

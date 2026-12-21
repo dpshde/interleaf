@@ -82,6 +82,17 @@ assert(
   cliWasmGzBytes.length <= MAX_WASM_GZ_BYTES,
   `cli/leaf/interleaf_wasm.wasm.gz (${cliWasmGzBytes.length} B) exceeds ADR 0003 ceiling (${MAX_WASM_GZ_BYTES} B)`,
 );
+assert(
+  !srcWasmBytes.includes(Buffer.from("/Users/")),
+  "src/core/interleaf_wasm.wasm must not leak local macOS /Users/ host paths (compile with --remap-path-prefix)",
+);
+const hostHome = process.env.HOME ?? "";
+if (hostHome.length > 4) {
+  assert(
+    !srcWasmBytes.includes(Buffer.from(hostHome)),
+    "src/core/interleaf_wasm.wasm must not leak $HOME path (compile with --remap-path-prefix)",
+  );
+}
 
 // 3. No duplicated 85-book canon tables or reference regex parsers in TS or Swift.
 const tsBible = readRepoFile("src/core/bible.ts");
@@ -467,6 +478,13 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const releaseMjs = readRepoFile("scripts/release.mjs");
   const releaseYml = readRepoFile(".github/workflows/release.yml");
   const cliMainGo = readRepoFile("cli/cmd/leaf/main.go");
+  const pyInit = readRepoFile("packages/python/interleaf_core/__init__.py");
+  const pyProject = readRepoFile("packages/python/pyproject.toml");
+  const swiftPkgManifest = readRepoFile("Package.swift");
+  const swiftPkgCore = readRepoFile("packages/swift/Sources/InterleafCore/InterleafCore.swift");
+  const androidJniC = readRepoFile("packages/android/jni/interleaf_jni.c");
+  const androidKt = readRepoFile("packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt");
+  const androidPom = readRepoFile("packages/android/pom.xml");
 
   // 5e-1. Exhaustive Rust WASM <-> C-FFI <-> C header <-> Web bridge <-> npm SDK export symmetry.
   // Any new `wasm_<name>` export in crates/interleaf-wasm MUST be wired symmetrically everywhere
@@ -522,6 +540,47 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       hdrExportNames.has(ffiName),
       `crates/interleaf-ffi/include/interleaf_ffi.h missing header declaration for 'interleaf_${ffiName}'`,
     );
+    const fullSym = `interleaf_${ffiName}`;
+    assert(
+      pyInit.includes(`"${fullSym}"`),
+      `packages/python/interleaf_core/__init__.py missing C-FFI binding for '${fullSym}'`,
+    );
+    assert(
+      swiftPkgCore.includes(`${fullSym}(`),
+      `packages/swift/Sources/InterleafCore/InterleafCore.swift missing C-FFI call for '${fullSym}'`,
+    );
+    assert(
+      androidJniC.includes(fullSym),
+      `packages/android/jni/interleaf_jni.c missing C-FFI binding for '${fullSym}'`,
+    );
+  }
+
+  // 5e-1b. Exhaustive Android JNI C <-> Kotlin `external fun` parity + zero duplicated canon tables in native packages.
+  const jniJavaNames = Array.from(
+    androidJniC.matchAll(/^LEAF_JNI_FN[01]\(([A-Za-z0-9_]+),/gm),
+    (m) => m[1]!,
+  );
+  assert(
+    jniJavaNames.length === ffiExportNames.size - 1,
+    `packages/android/jni/interleaf_jni.c JNI count (${jniJavaNames.length}) must match interleaf-ffi export count (${ffiExportNames.size - 1})`,
+  );
+  for (const javaName of jniJavaNames) {
+    assert(
+      androidKt.includes(`@JvmStatic external fun ${javaName}(`),
+      `packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt missing '@JvmStatic external fun ${javaName}('`,
+    );
+  }
+  for (const [rel, txt] of [
+    ["packages/python/interleaf_core/__init__.py", pyInit],
+    ["packages/swift/Sources/InterleafCore/InterleafCore.swift", swiftPkgCore],
+    ["packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt", androidKt],
+  ] as const) {
+    for (const forbidden of ["Wisdom of Solomon", "Song of the Three Young Men"]) {
+      assert(
+        !txt.includes(forbidden),
+        `${rel} must not duplicate Rust 85-book canon tables (found '${forbidden}')`,
+      );
+    }
   }
 
   // 5e-2. Exhaustive Rust `apply_mutation_json_with_corpus` ops <-> npm `MutationPayload` union parity.
@@ -570,21 +629,30 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     assert(webWasmBridge.includes(key), `src/core/wasm-bridge.ts convertDraftBlocksWasm missing input field '${key}'`);
     assert(swiftFfi.includes(`"${key}"`), `ios/Interleaf/Core/InterleafFFI.swift convertDraftBlocks missing input field '${key}'`);
     assert(cliDocGo.includes(`json:"${key}`), `cli/leaf/doc.go ConvertDraftBlocksWithOptions missing input field '${key}'`);
+    assert(pyInit.includes(`"${key}"`), `packages/python/interleaf_core/__init__.py convert_draft_blocks missing input field '${key}'`);
+    assert(swiftPkgCore.includes(`"${key}"`), `packages/swift/Sources/InterleafCore/InterleafCore.swift convertDraftBlocks missing input field '${key}'`);
+    assert(androidKt.includes(`"${key}"`), `packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt convertDraftBlocks missing input field '${key}'`);
   }
   for (const key of convOutputKeys) {
     assert(pkgDts.includes(key), `packages/interleaf/index.d.ts ConvertDraftResult missing output field '${key}'`);
     assert(webWasmBridge.includes(key), `src/core/wasm-bridge.ts ConvertDraftResult missing output field '${key}'`);
     assert(swiftFfi.includes(`let ${key}:`), `ios/Interleaf/Core/InterleafFFI.swift CoreConvertDraftResult missing output field '${key}'`);
     assert(cliDocGo.includes(`json:"${key}"`), `cli/leaf/doc.go ConvertDraftResult missing output field '${key}'`);
+    assert(pyInit.includes(`${key}:`), `packages/python/interleaf_core/__init__.py ConvertDraftResult missing output field '${key}'`);
+    assert(swiftPkgCore.includes(`public let ${key}:`), `packages/swift/Sources/InterleafCore/InterleafCore.swift ConvertDraftResult missing output field '${key}'`);
+    assert(androidKt.includes(`val ${key}:`), `packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt ConvertDraftResult missing output field '${key}'`);
   }
 
-  // 5e-4. Scoped format symmetry across all 4 host clients (npm, Web, iOS, Go).
+  // 5e-4. Scoped format symmetry across all 7 host clients (npm, Web, iOS, Go, Python, SwiftPM, Android).
   for (const [rel, txt] of [
     ["packages/interleaf/index.js", pkgIndexJs],
     ["packages/interleaf/index.d.ts", pkgDts],
     ["src/core/parser.ts", tsParser],
     ["ios/Interleaf/Core/LeafMutations.swift", swiftMutations],
     ["cli/leaf/doc.go", cliDocGo],
+    ["packages/python/interleaf_core/__init__.py", pyInit],
+    ["packages/swift/Sources/InterleafCore/InterleafCore.swift", swiftPkgCore],
+    ["packages/android/src/main/kotlin/bible/interleaf/InterleafCore.kt", androidKt],
   ] as const) {
     assert(
       txt.includes(`"formatScopedScript"`),
@@ -620,17 +688,48 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "Go CLI must lazily embed SearchPackV3 via SetDefaultSearchPackLoader and wire wasm_load_search_pack/wasm_search_scripture",
   );
 
-  // 5e-6. Lockstep version & release manifest parity (package.json, Go CLI fallback version, release.mjs allowlist, release.yml).
+  // 5e-6. Lockstep version & release manifest parity across JS, Rust, Go, Python, SwiftPM, Android & iOS.
   const rootPkgVer = (JSON.parse(pkgJson) as { version: string }).version;
   const cliVerMatch = /^var\s+version\s*=\s*"([^"]+)"/m.exec(cliMainGo);
   assert(
     cliVerMatch?.[1] === rootPkgVer,
     `cli/cmd/leaf/main.go var version (${cliVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
   );
+  const pyVerMatch = /^version\s*=\s*"([^"]+)"/m.exec(pyProject);
+  assert(
+    pyVerMatch?.[1] === rootPkgVer,
+    `packages/python/pyproject.toml version (${pyVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
+  );
+  const swiftVerMatch = /^let\s+releaseVersion\s*=\s*"([^"]+)"/m.exec(swiftPkgManifest);
+  assert(
+    swiftVerMatch?.[1] === rootPkgVer,
+    `Package.swift releaseVersion (${swiftVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
+  );
+  assert(
+    /^let\s+releaseChecksum\s*=\s*"[0-9a-f]{64}"/m.test(swiftPkgManifest),
+    "Package.swift releaseChecksum must be a 64-char lowercase hex SHA-256 string",
+  );
+  const androidVerMatch = /<artifactId>interleaf-android<\/artifactId>\s*<version>([^<]+)<\/version>/.exec(androidPom);
+  assert(
+    androidVerMatch?.[1] === rootPkgVer,
+    `packages/android/pom.xml version (${androidVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
+  );
+  const rootLicenseBytes = fs.readFileSync(path.join(ROOT, "LICENSE"));
+  for (const licRel of ["packages/python/LICENSE", "packages/android/LICENSE"]) {
+    assert(
+      fs.readFileSync(path.join(ROOT, licRel)).equals(rootLicenseBytes),
+      `${licRel} must match root LICENSE (run mise run sync:packages)`,
+    );
+  }
   for (const requiredReleasePath of [
     "package.json",
+    "Package.swift",
     "packages/interleaf/package.json",
     "packages/interleaf-embed/package.json",
+    "packages/python/pyproject.toml",
+    "packages/python/LICENSE",
+    "packages/android/pom.xml",
+    "packages/android/LICENSE",
     "crates/Cargo.toml",
     "crates/Cargo.lock",
     "crates/interleaf-import/Cargo.toml",
@@ -644,10 +743,17 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       `scripts/release.mjs ALLOWED_RELEASE_PATHS missing '${requiredReleasePath}'`,
     );
   }
-  assert(
-    releaseYml.includes("cli/cmd/leaf/main.go"),
-    ".github/workflows/release.yml must verify cli/cmd/leaf/main.go version against release tag",
-  );
+  for (const requiredYmlCheck of [
+    "cli/cmd/leaf/main.go",
+    "packages/python/pyproject.toml",
+    "packages/android/pom.xml",
+    "Package.swift",
+  ]) {
+    assert(
+      releaseYml.includes(requiredYmlCheck),
+      `.github/workflows/release.yml must verify ${requiredYmlCheck} version against release tag`,
+    );
+  }
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.

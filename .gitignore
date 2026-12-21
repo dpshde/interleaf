@@ -24,6 +24,13 @@ mise.local.toml
 .impeccable/
 
 # iOS build artifacts, Xcode user state, and signing credentials
+.build/
+.swiftpm/
+packages/swift/InterleafCore.xcframework/
+packages/swift/dist/
+packages/python/dist/
+packages/python/interleaf_core/__pycache__/
+packages/android/dist/
 ios/Frameworks/InterleafCore.xcframework/
 ios/build/
 ios/**/xcuserdata/

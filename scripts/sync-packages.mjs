@@ -14,6 +14,11 @@ const ROOT_PKG_PATH = path.join(ROOT, "package.json");
 const ROOT_LICENSE_PATH = path.join(ROOT, "LICENSE");
 const NPM_LICENSE_PATH = path.join(ROOT, "packages/interleaf/LICENSE");
 const EMBED_LICENSE_PATH = path.join(ROOT, "packages/interleaf-embed/LICENSE");
+const PYTHON_PYPROJECT_PATH = path.join(ROOT, "packages/python/pyproject.toml");
+const PYTHON_LICENSE_PATH = path.join(ROOT, "packages/python/LICENSE");
+const ANDROID_POM_PATH = path.join(ROOT, "packages/android/pom.xml");
+const ANDROID_LICENSE_PATH = path.join(ROOT, "packages/android/LICENSE");
+const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
 const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
 const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
 const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
@@ -39,19 +44,24 @@ function readIosMarketingVersion(pbxproj) {
 
 function parseArgs(argv) {
   let nextVersion = null;
+  let swiftChecksum = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--version" || a === "-v") {
       nextVersion = argv[++i] ?? "";
     } else if (a.startsWith("--version=")) {
       nextVersion = a.slice("--version=".length);
+    } else if (a === "--swift-checksum") {
+      swiftChecksum = argv[++i] ?? "";
+    } else if (a.startsWith("--swift-checksum=")) {
+      swiftChecksum = a.slice("--swift-checksum=".length);
     } else if (!a.startsWith("-")) {
       nextVersion = a;
     } else {
       throw new Error(`Unknown flag: ${a}`);
     }
   }
-  return { nextVersion };
+  return { nextVersion, swiftChecksum };
 }
 
 function readWorkspaceVersion(toml) {
@@ -99,11 +109,64 @@ function replaceCliGoVersion(goSrc, version) {
   return next;
 }
 
+function readPythonVersion(toml) {
+  const m = /^version\s*=\s*"([^"]+)"/m.exec(toml);
+  return m ? m[1] : null;
+}
+
+function replacePythonVersion(toml, version) {
+  const next = toml.replace(/^(version\s*=\s*")([^"]+)(")/m, `$1${version}$3`);
+  if (next === toml && readPythonVersion(toml) !== version) {
+    throw new Error("Could not update version in packages/python/pyproject.toml");
+  }
+  return next;
+}
+
+function readAndroidPomVersion(xml) {
+  const m = /<artifactId>interleaf-android<\/artifactId>\s*<version>([^<]+)<\/version>/.exec(xml);
+  return m ? m[1] : null;
+}
+
+function replaceAndroidPomVersion(xml, version) {
+  const next = xml.replace(
+    /(<artifactId>interleaf-android<\/artifactId>\s*<version>)([^<]+)(<\/version>)/,
+    `$1${version}$3`,
+  );
+  if (next === xml && readAndroidPomVersion(xml) !== version) {
+    throw new Error("Could not update version in packages/android/pom.xml");
+  }
+  return next;
+}
+
+function readSwiftPackageVersion(swiftSrc) {
+  const m = /^let\s+releaseVersion\s*=\s*"([^"]+)"/m.exec(swiftSrc);
+  return m ? m[1] : null;
+}
+
+function replaceSwiftPackageVersion(swiftSrc, version) {
+  const next = swiftSrc.replace(/^(let\s+releaseVersion\s*=\s*")([^"]+)(")/m, `$1${version}$3`);
+  if (next === swiftSrc && readSwiftPackageVersion(swiftSrc) !== version) {
+    throw new Error("Could not update releaseVersion in Package.swift");
+  }
+  return next;
+}
+
+function replaceSwiftPackageChecksum(swiftSrc, checksum) {
+  if (!/^[0-9a-f]{64}$/.test(checksum)) {
+    throw new Error(`Invalid SwiftPM SHA-256 checksum: "${checksum}" (expected 64 lowercase hex chars)`);
+  }
+  const next = swiftSrc.replace(/^(let\s+releaseChecksum\s*=\s*")([^"]+)(")/m, `$1${checksum}$3`);
+  if (next === swiftSrc && !swiftSrc.includes(`let releaseChecksum = "${checksum}"`)) {
+    throw new Error("Could not update releaseChecksum in Package.swift");
+  }
+  return next;
+}
+
 function syncLicense() {
   const src = fs.readFileSync(ROOT_LICENSE_PATH);
   let updated = false;
-  for (const dest of [NPM_LICENSE_PATH, EMBED_LICENSE_PATH]) {
-    if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(src)) {
+  for (const dest of [NPM_LICENSE_PATH, EMBED_LICENSE_PATH, PYTHON_LICENSE_PATH, ANDROID_LICENSE_PATH]) {
+    if (fs.existsSync(path.dirname(dest)) && (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(src))) {
       fs.writeFileSync(dest, src);
       updated = true;
     }
@@ -128,7 +191,16 @@ function syncCliSearchPack() {
   return false;
 }
 
-const { nextVersion: rawNextVersion } = parseArgs(process.argv.slice(2));
+const { nextVersion: rawNextVersion, swiftChecksum } = parseArgs(process.argv.slice(2));
+
+if (swiftChecksum !== null) {
+  const swiftSrc = fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8");
+  fs.writeFileSync(SWIFT_PACKAGE_PATH, replaceSwiftPackageChecksum(swiftSrc, swiftChecksum.trim().toLowerCase()));
+  console.log(`Updated Package.swift releaseChecksum to ${swiftChecksum.trim().toLowerCase()}.`);
+  if (rawNextVersion === null) {
+    process.exit(0);
+  }
+}
 
 if (rawNextVersion !== null) {
   const currentVersion = readWorkspaceVersion(fs.readFileSync(CARGO_WORKSPACE_PATH, "utf8"));
@@ -158,6 +230,21 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(CLI_MAIN_GO_PATH, replaceCliGoVersion(cliGo, nextVersion));
   }
 
+  if (fs.existsSync(PYTHON_PYPROJECT_PATH)) {
+    const pyToml = fs.readFileSync(PYTHON_PYPROJECT_PATH, "utf8");
+    fs.writeFileSync(PYTHON_PYPROJECT_PATH, replacePythonVersion(pyToml, nextVersion));
+  }
+
+  if (fs.existsSync(ANDROID_POM_PATH)) {
+    const pomXml = fs.readFileSync(ANDROID_POM_PATH, "utf8");
+    fs.writeFileSync(ANDROID_POM_PATH, replaceAndroidPomVersion(pomXml, nextVersion));
+  }
+
+  if (fs.existsSync(SWIFT_PACKAGE_PATH)) {
+    const swiftSrc = fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8");
+    fs.writeFileSync(SWIFT_PACKAGE_PATH, replaceSwiftPackageVersion(swiftSrc, nextVersion));
+  }
+
   syncLicense();
   syncCliSearchPack();
 
@@ -172,7 +259,7 @@ if (rawNextVersion !== null) {
   });
 
   console.log(
-    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, packages/interleaf-embed/package.json, package.json, cli/cmd/leaf/main.go, and ios/Interleaf.xcodeproj.`,
+    `Updated Interleaf version to ${nextVersion} across Cargo crates, npm, Python, Android POM, Package.swift, root package.json, Go CLI, and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
@@ -196,6 +283,15 @@ const versions = {
   ...(fs.existsSync(CLI_MAIN_GO_PATH)
     ? { "cli/cmd/leaf/main.go (var version)": readCliGoVersion(fs.readFileSync(CLI_MAIN_GO_PATH, "utf8")) }
     : {}),
+  ...(fs.existsSync(PYTHON_PYPROJECT_PATH)
+    ? { "packages/python/pyproject.toml": readPythonVersion(fs.readFileSync(PYTHON_PYPROJECT_PATH, "utf8")) }
+    : {}),
+  ...(fs.existsSync(ANDROID_POM_PATH)
+    ? { "packages/android/pom.xml": readAndroidPomVersion(fs.readFileSync(ANDROID_POM_PATH, "utf8")) }
+    : {}),
+  ...(fs.existsSync(SWIFT_PACKAGE_PATH)
+    ? { "Package.swift (releaseVersion)": readSwiftPackageVersion(fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8")) }
+    : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
     : {}),
@@ -213,5 +309,5 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, packages/interleaf, packages/interleaf-embed, root workspace, Go CLI, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, npm, Python, Android POM, Package.swift, root workspace, Go CLI, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
 );

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: Verify (Rust, WASM, Web, npm, API, Go)
+    name: Verify (Rust, WASM, Web, npm, API, Go, Python, Android JNI)
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -30,7 +30,7 @@ jobs:
       - name: Verify committed Go CLI embedded WASM before rebuild
         run: cd cli && CGO_ENABLED=0 go test -count=1 ./leaf/...
 
-      - name: Cache CI WASM artifacts & verified Rust stamp
+      - name: Cache CI WASM, host FFI & verified Rust stamp
         id: rust-cache
         uses: actions/cache@v4
         with:
@@ -38,20 +38,25 @@ jobs:
             src/core/interleaf_wasm.wasm
             packages/interleaf/interleaf_wasm.wasm
             cli/leaf/interleaf_wasm.wasm.gz
+            crates/target/release/libinterleaf_ffi.so
+            crates/target/release/.ffi-host.stamp
             crates/target/.ci-rust-verified
-          key: ci-rust-wasm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE') }}
+          key: ci-rust-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE') }}
 
       - name: Verify suite
         env:
           # Separate CI verification from shipping releases: thin LTO + 16 CGUs compiles
-          # WASM ~3.5x faster while passing every ABI, accuracy, latency, and size invariant.
+          # WASM & host FFI ~3.5x faster while passing every ABI, accuracy, latency, and size invariant.
           # Shipping builds (release.yml & local build:wasm) keep crates/Cargo.toml fat LTO.
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
-          if [ "${{ steps.rust-cache.outputs.cache-hit }}" = "true" ] && [ -f crates/target/.ci-rust-verified ]; then
-            echo "Rust inputs & rustc unchanged since last green CI run — reusing verified WASM and skipping Rust/crates rebuild."
-            touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
+          if [ "${{ steps.rust-cache.outputs.cache-hit }}" = "true" ] \
+            && [ -f crates/target/.ci-rust-verified ] \
+            && [ -f crates/target/release/.ffi-host.stamp ] \
+            && [ -f crates/target/release/libinterleaf_ffi.so ]; then
+            echo "Rust inputs & rustc unchanged since last green CI run — reusing verified WASM + host FFI and skipping Rust/crates rebuild."
+            touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz crates/target/release/libinterleaf_ffi.so crates/target/release/.ffi-host.stamp
             mise run check:hosts
           else
             mise run check:all ::: check:crates
@@ -60,4 +65,4 @@ jobs:
           fi
 
       - name: Assert zero manifest, seed pack, or license drift
-        run: git diff --exit-code packages/interleaf/LICENSE packages/interleaf-embed/LICENSE crates/Cargo.lock src/data/corpus-seed.json ios/Interleaf/Resources/seed.ilpack
+        run: git diff --exit-code packages/interleaf/LICENSE packages/interleaf-embed/LICENSE packages/python/LICENSE packages/android/LICENSE crates/Cargo.lock src/data/corpus-seed.json ios/Interleaf/Resources/seed.ilpack

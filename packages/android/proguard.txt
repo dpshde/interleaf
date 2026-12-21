@@ -1,0 +1,4 @@
+# Keep JNI entrypoints and native methods for InterleafCore
+-keep class bible.interleaf.InterleafNative {
+    native <methods>;
+}

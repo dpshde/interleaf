@@ -23,7 +23,7 @@ jobs:
         id: setup
         uses: ./.github/actions/setup
 
-      - name: Verify tag matches package versions
+      - name: Verify tag matches all package manifests
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
@@ -36,7 +36,22 @@ jobs:
           done
           CLI_VER="$(node -p "const m = /^var\\s+version\\s*=\\s*\"([^\"]+)\"/m.exec(require('fs').readFileSync('cli/cmd/leaf/main.go','utf8')); m ? m[1] : ''")"
           if [ "$TAG_VER" != "$CLI_VER" ]; then
-            echo "Tag v${TAG_VER} does not match cli/cmd/leaf/main.go version ${CLI_VER} (run 'mise run pkg:version -- ${TAG_VER}')" >&2
+            echo "Tag v${TAG_VER} does not match cli/cmd/leaf/main.go version ${CLI_VER}" >&2
+            exit 1
+          fi
+          PY_VER="$(node -p "const m = /^version\\s*=\\s*\"([^\"]+)\"/m.exec(require('fs').readFileSync('packages/python/pyproject.toml','utf8')); m ? m[1] : ''")"
+          if [ "$TAG_VER" != "$PY_VER" ]; then
+            echo "Tag v${TAG_VER} does not match packages/python/pyproject.toml version ${PY_VER}" >&2
+            exit 1
+          fi
+          ANDROID_VER="$(node -p "const m = /<artifactId>interleaf-android<\\/artifactId>\\s*<version>([^<]+)<\\/version>/.exec(require('fs').readFileSync('packages/android/pom.xml','utf8')); m ? m[1] : ''")"
+          if [ "$TAG_VER" != "$ANDROID_VER" ]; then
+            echo "Tag v${TAG_VER} does not match packages/android/pom.xml version ${ANDROID_VER}" >&2
+            exit 1
+          fi
+          SWIFT_VER="$(node -p "const m = /^let\\s+releaseVersion\\s*=\\s*\"([^\"]+)\"/m.exec(require('fs').readFileSync('Package.swift','utf8')); m ? m[1] : ''")"
+          if [ "$TAG_VER" != "$SWIFT_VER" ]; then
+            echo "Tag v${TAG_VER} does not match Package.swift releaseVersion ${SWIFT_VER}" >&2
             exit 1
           fi
 
@@ -93,6 +108,166 @@ jobs:
               --title "Interleaf ${TAG}" \
               --generate-notes
           fi
+
+  build-python:
+    name: Build & verify Python wheel (${{ matrix.label }})
+    needs: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-22.04
+          - label: linux-aarch64
+            os: ubuntu-24.04-arm
+          - label: macos-arm64
+            os: macos-15
+          - label: windows-x64
+            os: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build interleaf-ffi cdylib & verify universal wheel
+        shell: bash
+        run: |
+          SYSROOT="$(rustc --print sysroot)"
+          HOST_HOME="${USERPROFILE:-$HOME}"
+          WORK_DIR="$PWD"
+          if command -v cygpath >/dev/null 2>&1; then
+            HOST_HOME="$(cygpath -w "$HOST_HOME")"
+            WORK_DIR="$(cygpath -w "$WORK_DIR")"
+          fi
+          RUSTFLAGS="--remap-path-prefix=${SYSROOT}=/rustc --remap-path-prefix=${HOST_HOME}=/home/build --remap-path-prefix=${WORK_DIR}=/interleaf" \
+            cargo build --release --manifest-path crates/Cargo.toml -p interleaf-ffi
+          python scripts/verify-python-pkg.py
+          python scripts/build-python-wheel.py --out-dir packages/python/dist
+          ls -lh packages/python/dist/*.whl
+
+      - name: Upload wheel artifact for PyPI publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel-${{ matrix.label }}
+          path: packages/python/dist/*.whl
+          retention-days: 1
+
+      - name: Attach Python wheel to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" packages/python/dist/*.whl --clobber
+
+  publish-pypi:
+    name: Publish Python wheels to PyPI (OIDC)
+    needs: build-python
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download built wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: python-wheel-*
+          merge-multiple: true
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
+  build-swift:
+    name: Build & verify SwiftPM XCFramework (iOS + macOS)
+    needs: release
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build universal InterleafCore.xcframework & run SwiftPM tests
+        run: |
+          ./scripts/build-swift-xcframework.sh --release
+          INTERLEAF_LOCAL_XCFRAMEWORK=1 swift test
+
+      - name: Verify or attach InterleafCore.xcframework.zip on GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED_SHA="$(sed -n 's/^let releaseChecksum = "\([0-9a-f]\{64\}\)"/\1/p' Package.swift)"
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx 'InterleafCore.xcframework.zip'; then
+            tmp_dir="$(mktemp -d)"
+            gh release download "$TAG" -p 'InterleafCore.xcframework.zip' -D "$tmp_dir"
+            ACTUAL_SHA="$(swift package compute-checksum "$tmp_dir/InterleafCore.xcframework.zip")"
+            rm -rf "$tmp_dir"
+            echo "Existing release InterleafCore.xcframework.zip checksum: ${ACTUAL_SHA}"
+            if [ -n "$EXPECTED_SHA" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+              echo "ERROR: Uploaded InterleafCore.xcframework.zip checksum (${ACTUAL_SHA}) != Package.swift releaseChecksum (${EXPECTED_SHA})" >&2
+              exit 1
+            fi
+          else
+            gh release upload "$TAG" \
+              packages/swift/dist/InterleafCore.xcframework.zip \
+              packages/swift/dist/InterleafCore.xcframework.zip.sha256 \
+              --clobber
+          fi
+
+  build-android:
+    name: Build & publish Android AAR (arm64-v8a, armeabi-v7a, x86_64)
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Build & verify 16 KB-aligned Android AAR
+        run: |
+          ./scripts/build-android-aar.sh
+          ls -lh packages/android/dist/
+
+      - name: Attach Android AAR & POM to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            packages/android/dist/interleaf-android-*.aar \
+            packages/android/dist/interleaf-android-*.aar.sha256 \
+            packages/android/dist/interleaf-android-*.pom \
+            --clobber
 
   publish-npm:
     name: Publish interleaf & interleaf-embed to npm

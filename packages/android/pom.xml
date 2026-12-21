@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>bible.interleaf</groupId>
+  <artifactId>interleaf-android</artifactId>
+  <version>0.2.1</version>
+  <packaging>aar</packaging>
+  <name>Interleaf Android Core</name>
+  <description>Zero-dependency native Android AAR (Kotlin + JNI) wrapping the single-source Rust Interleaf (.leaf) Scripture study engine.</description>
+  <url>https://interleaf.bible</url>
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/licenses/MIT</url>
+    </license>
+  </licenses>
+  <scm>
+    <url>https://github.com/dpshde/interleaf</url>
+    <connection>scm:git:git://github.com/dpshde/interleaf.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/dpshde/interleaf.git</developerConnection>
+  </scm>
+  <dependencies>
+    <dependency>
+      <groupId>org.jetbrains.kotlin</groupId>
+      <artifactId>kotlin-stdlib</artifactId>
+      <version>2.0.21</version>
+      <scope>compile</scope>
+    </dependency>
+  </dependencies>
+</project>
