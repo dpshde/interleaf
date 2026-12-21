@@ -116,6 +116,8 @@ interface CliFlags {
   format?: ImportFormat;
   by?: string;
   title?: string;
+  input?: string;
+  minVotes: number;
   strict: boolean;
   json: boolean;
 }
@@ -136,7 +138,7 @@ interface ExportedFileRecord {
 
 interface ExportedPackRecord {
   readonly id: string;
-  readonly pipe: "helloao" | "ccel" | "creeds" | "unfoldingword" | "patristic" | "file";
+  readonly pipe: "helloao" | "ccel" | "creeds" | "unfoldingword" | "patristic" | "tsk" | "file";
   readonly title: string;
   readonly by: string;
   readonly license: string;
@@ -206,6 +208,7 @@ Commands:
   creeds <slug...|all>          Export Creeds.json confessions/catechisms with Scripture proof-texts
   unfoldingword <BOOK...|all>   Export unfoldingWord Translation Notes (USFM book codes, e.g. ROM PHM)
   patristic <BOOK...>           Export Patristic commentaries (neuu-org/bible-commentaries-dataset)
+  tsk                           Export OpenBible.info / TSK voted cross-references (CC-BY 4.0)
   file <path>                   Convert a local raw commentary/creed/TSV/TOML file into clean .leaf
 
 Flags:
@@ -216,6 +219,8 @@ Flags:
   --book=ROM,JHN                Filter to specific canonical USFM book codes (comma-separated)
   --tag=#tag1,#tag2             Attach extra #tags to every emitted artifact
   --format=<fmt>                Explicit interleaf-import format for 'file' command
+  --input=<path>                Local TSV input path for 'tsk' (skips download)
+  --min-votes=<n>               Minimum vote threshold for 'tsk' (default: 10)
   --by=<actor>                  Override header actor (e.g. source:my-pack)
   --title=<string>              Override document title
   --strict                      Fail on any parser warning (in addition to errors & idempotence)
@@ -232,6 +237,7 @@ function parseCli(argv: string[]): { command: string; targets: string[]; flags: 
     shard: "auto",
     books: new Set<string>(),
     extraTags: [],
+    minVotes: 10,
     strict: false,
     json: false,
   };
@@ -272,6 +278,14 @@ function parseCli(argv: string[]): { command: string; targets: string[]; flags: 
       }
     } else if (arg.startsWith("--format=")) {
       flags.format = arg.slice("--format=".length) as ImportFormat;
+    } else if (arg.startsWith("--input=")) {
+      flags.input = path.resolve(process.cwd(), arg.slice("--input=".length));
+    } else if (arg.startsWith("--min-votes=")) {
+      const n = Number(arg.slice("--min-votes=".length));
+      if (!Number.isInteger(n) || n < 0) {
+        throw new Error(`Invalid --min-votes value '${arg.slice("--min-votes=".length)}' (expected integer >= 0).`);
+      }
+      flags.minVotes = n;
     } else if (arg.startsWith("--by=")) {
       flags.by = arg.slice("--by=".length);
     } else if (arg.startsWith("--title=")) {
@@ -1327,7 +1341,115 @@ async function runCcelPipe(targets: string[], flags: CliFlags): Promise<Exported
   return records;
 }
 
-// ---------- Pipe 5: Local File ----------
+// ---------- Pipe 5: OpenBible.info / TSK Cross-References ----------
+
+const OPENBIBLE_TSK_ZIP_URL = "https://a.openbible.info/data/cross-references.zip";
+
+async function fetchTskTsv(flags: CliFlags): Promise<{ tsv: string; upstreamUrl: string }> {
+  if (flags.input) {
+    if (!fs.existsSync(flags.input)) {
+      throw new Error(`TSK input file not found: ${flags.input}`);
+    }
+    return { tsv: fs.readFileSync(flags.input, "utf8"), upstreamUrl: `https://www.openbible.info/labs/cross-references/` };
+  }
+  const zipCache = path.join(flags.cacheDir, "openbible-cross-references.zip");
+  fs.mkdirSync(flags.cacheDir, { recursive: true });
+  if (flags.noCache || !fs.existsSync(zipCache)) {
+    const res = await fetch(OPENBIBLE_TSK_ZIP_URL, {
+      headers: { "User-Agent": "interleaf-pipe/0.1 (+https://interleaf.bible)" },
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch OpenBible TSK zip (HTTP ${res.status}): ${OPENBIBLE_TSK_ZIP_URL}`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    fs.writeFileSync(zipCache, buf);
+  }
+  const proc = Bun.spawnSync(["unzip", "-p", zipCache, "cross_references.txt"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(`Failed to extract cross_references.txt from ${zipCache}: ${proc.stderr.toString("utf8").trim()}`);
+  }
+  return { tsv: proc.stdout.toString("utf8"), upstreamUrl: OPENBIBLE_TSK_ZIP_URL };
+}
+
+async function runTskPipe(flags: CliFlags): Promise<ExportedPackRecord[]> {
+  const { tsv, upstreamUrl } = await fetchTskTsv(flags);
+  const resolvedBy = flags.by ?? "source:tsk";
+  const title = flags.title ?? "Treasury of Scripture Knowledge (OpenBible.info)";
+  const license = "CC BY 4.0 (OpenBible.info cross-references derived from TSK)";
+  const licenseUrl = "https://creativecommons.org/licenses/by/4.0/";
+
+  const res = importToLeaf(tsv, {
+    format: "tsk",
+    filename: "cross_references.txt",
+    by: resolvedBy,
+    title,
+    minVotes: flags.minVotes,
+    extraTags: flags.extraTags,
+  });
+
+  const files: ExportedFileRecord[] = [];
+  const useSingle = flags.shard === "single";
+
+  if (useSingle) {
+    files.push(
+      validateAndWriteLeaf(
+        flags.outDir,
+        "tsk/tsk.leaf",
+        res.source,
+        { sourceName: title, upstreamUrl, license, licenseUrl },
+        flags.strict,
+      ),
+    );
+  } else {
+    const catalog = getBooksCatalog();
+    const doc = parseDocument(res.source);
+    const presentBooks = new Set<string>();
+    for (const a of doc.artifacts) {
+      const r = a.kind === "xref" ? a.from : a.ref;
+      const bk = parseRef(r)?.book;
+      if (bk) presentBooks.add(bk);
+    }
+    for (const book of catalog) {
+      if (!presentBooks.has(book.code)) continue;
+      if (flags.books.size > 0 && !flags.books.has(book.code)) continue;
+      let bookSlice = extractBookScript(res.source, book.code).text;
+      if (!bookSlice.trim()) continue;
+      if (!bookSlice.startsWith("title ") && !bookSlice.startsWith("v11n ") && !bookSlice.startsWith("by ")) {
+        bookSlice = `title "${title} — ${book.name}"\nv11n eng\nby ${resolvedBy}\n\n${bookSlice}`;
+      }
+      files.push(
+        validateAndWriteLeaf(
+          flags.outDir,
+          `tsk/${book.code}.leaf`,
+          bookSlice,
+          { sourceName: `${title} — ${book.name}`, upstreamUrl, license, licenseUrl },
+          flags.strict,
+        ),
+      );
+    }
+  }
+
+  return [
+    {
+      id: "tsk/openbible",
+      pipe: "tsk",
+      title,
+      by: resolvedBy,
+      license,
+      licenseUrl,
+      upstreamUrl,
+      exportedAt: new Date().toISOString(),
+      skipped: res.skipped,
+      importerWarnings: res.warnings.length,
+      files,
+    },
+  ];
+}
+
+// ---------- Pipe 6: Local File ----------
 
 async function runFilePipe(targets: string[], flags: CliFlags): Promise<ExportedPackRecord[]> {
   if (targets.length === 0) {
@@ -1449,6 +1571,9 @@ async function main(): Promise<void> {
       break;
     case "patristic":
       records = await runPatristicPipe(targets, flags);
+      break;
+    case "tsk":
+      records = await runTskPipe(flags);
       break;
     case "file":
       records = await runFilePipe(targets, flags);

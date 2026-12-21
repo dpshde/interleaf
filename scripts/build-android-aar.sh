@@ -210,11 +210,28 @@ cp "$ANDROID_DIR/LICENSE" "$TMP_STAGE/aar/META-INF/LICENSE"
 
 AAR_PATH="$DIST_DIR/interleaf-android-${VERSION}.aar"
 POM_PATH="$DIST_DIR/interleaf-android-${VERSION}.pom"
-rm -f "$AAR_PATH" "$AAR_PATH.sha256" "$POM_PATH"
+SOURCES_JAR="$DIST_DIR/interleaf-android-${VERSION}-sources.jar"
+JAVADOC_JAR="$DIST_DIR/interleaf-android-${VERSION}-javadoc.jar"
+rm -f "$AAR_PATH" "$AAR_PATH.sha256" "$POM_PATH" "$SOURCES_JAR" "$JAVADOC_JAR"
 cp "$ANDROID_DIR/pom.xml" "$POM_PATH"
 
 find "$TMP_STAGE/aar" -exec touch -t 202601010000 {} +
 (cd "$TMP_STAGE/aar" && zip -X -q -r "$AAR_PATH" .)
+
+# Companion -sources.jar and -javadoc.jar required by Maven Central Portal
+mkdir -p "$TMP_STAGE/sources/bible/interleaf" "$TMP_STAGE/javadoc"
+cp "$KOTLIN_SRC" "$TMP_STAGE/sources/bible/interleaf/InterleafCore.kt"
+cp "$ANDROID_DIR/LICENSE" "$TMP_STAGE/sources/LICENSE"
+cat > "$TMP_STAGE/javadoc/README.txt" <<EOF
+Interleaf Android Core (${VERSION})
+Zero-dependency Kotlin + JNI wrapper over the single-source Rust Interleaf (.leaf) engine.
+API reference: https://interleaf.bible/docs/automate/build-a-client
+Source: https://github.com/dpshde/interleaf/tree/v${VERSION}/packages/android
+EOF
+cp "$ANDROID_DIR/LICENSE" "$TMP_STAGE/javadoc/LICENSE"
+find "$TMP_STAGE/sources" "$TMP_STAGE/javadoc" -exec touch -t 202601010000 {} +
+(cd "$TMP_STAGE/sources" && zip -X -q -r "$SOURCES_JAR" .)
+(cd "$TMP_STAGE/javadoc" && zip -X -q -r "$JAVADOC_JAR" .)
 
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$DIST_DIR" && sha256sum "$(basename "$AAR_PATH")" > "$(basename "$AAR_PATH").sha256")
@@ -223,4 +240,6 @@ else
 fi
 
 echo "Built $AAR_PATH ($(du -h "$AAR_PATH" | awk '{print $1}'))"
+echo "Built $SOURCES_JAR ($(du -h "$SOURCES_JAR" | awk '{print $1}'))"
+echo "Built $JAVADOC_JAR ($(du -h "$JAVADOC_JAR" | awk '{print $1}'))"
 cat "$AAR_PATH.sha256"

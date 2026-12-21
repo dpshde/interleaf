@@ -1,0 +1,21 @@
+title "Inductive Strong's Study — Chesed & Spirit"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+rule "Hebrew Chesed (H2617)"
+  where ref in OT and strongs = H2617
+  mark pink #chesed
+
+rule "Auto-tag covenant notes"
+  where kind = note and text ~ /covenant/i
+  tag #covenant
+
+@EXO.34.6
+  mark gold "abounding in loving devotion" #chesed [tr BSB]
+  note: #covenant
+    Pairs steadfast love (H2617) with faithfulness (H571); echoed in [[PSA.86.15]].
+
+::: Rom 8:9 #draft
+Double check whether Paul echoes Ezek 36:27 here.
+:::

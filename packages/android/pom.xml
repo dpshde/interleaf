@@ -16,6 +16,15 @@
       <url>https://opensource.org/licenses/MIT</url>
     </license>
   </licenses>
+  <developers>
+    <developer>
+      <id>dpshde</id>
+      <name>Dylan Shade</name>
+      <url>https://interleaf.bible</url>
+      <organization>DPS Labs</organization>
+      <organizationUrl>https://interleaf.bible</organizationUrl>
+    </developer>
+  </developers>
   <scm>
     <url>https://github.com/dpshde/interleaf</url>
     <connection>scm:git:git://github.com/dpshde/interleaf.git</connection>

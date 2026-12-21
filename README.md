@@ -42,7 +42,7 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
 
-* **`SPEC.md`** — Formal specification split into **Part I (Core Data Format — `v1.0-rc1` freeze candidate)** and **Part II (Optional Rules, Query & Authoring Extensions)**, plus all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`) and conformance rules.
+* **`SPEC.md`** — Formal specification split into **Part I (Core Data Format — `v1.0-rc1` freeze candidate)** and **Part II (Optional Rules, Query & Authoring Extensions)**, plus all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`) and conformance rules. See [`STABILITY.md`](./STABILITY.md) for the `v1.0.0` freeze gate and 30-year archival guarantee.
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (`refs`, `documents`, `phraseMatches`, `queries`, and `queryFixture` covering every diagnostic code), verified across Rust (`cargo test`), TypeScript (`bun run test:vectors`), npm (`bun run test:pkg`), Go (`bun run test:go`), Python (`mise run check:python`), and SwiftPM (`mise run check:swift`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 85-book table, canonical refs, parser, strict blame, formatter, canonicalizer, 3-way sync merge, 2-way mutators, and query engine). Zero external crates.
@@ -53,7 +53,7 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`packages/interleaf-embed/`** — **Thin consumer Web Component (`interleaf-embed`)** shipping `<interleaf-passage>` backed by `interleaf` (Rust/WASM) and `@faith-tools/bible-sdk` as peer dependencies—drop plain `.leaf` syntax into any web page with light-DOM fallback, inline marks, lazy cross-reference previews, and opt-in `editable` mode.
 * **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
 * **`cli/`** — **The single zero-CGo Interleaf CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go library (`github.com/dpshde/interleaf/cli/leaf`)**, embedding `interleaf_wasm.wasm` via `wazero`. Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp`) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
-* **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
+* **`editors/`** — Shared TextMate grammar (`interleaf.tmLanguage.json`), thin VS Code extension (`vscode/`), thin Obsidian plugin (`obsidian/`), and GitHub Linguist readiness kit (`linguist/`).
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
   * Traditional inline paper-book highlights & wide-margin Tufte sidenotes

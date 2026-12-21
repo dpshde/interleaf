@@ -93,7 +93,6 @@ def build_metadata(version: str, readme: str) -> bytes:
         "Project-URL: Issues, https://github.com/dpshde/interleaf/issues",
         "Classifier: Development Status :: 4 - Beta",
         "Classifier: Intended Audience :: Developers",
-        "Classifier: License :: OSI Approved :: MIT License",
         "Classifier: Operating System :: MacOS",
         "Classifier: Operating System :: Microsoft :: Windows",
         "Classifier: Operating System :: POSIX :: Linux",

@@ -1,0 +1,11 @@
+{
+  "name": "interleaf-obsidian",
+  "version": "0.2.2",
+  "private": true,
+  "license": "MIT",
+  "type": "commonjs",
+  "scripts": {
+    "build": "node ./build.mjs",
+    "typecheck": "tsc --noEmit"
+  }
+}

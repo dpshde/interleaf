@@ -22,7 +22,7 @@ It is designed around four durability rules:
 | Chain | `chain "Title" [meta]` + indented `REF -> REF -> REF` | Ordered multi-passage thread (default `rel see`) |
 | Metadata | `[by ..., via ..., verified ..., rel ..., plan "...", date ..., tr ...]` | Trailing strict metadata; unknown keys warn `W004` and preserve losslessly |
 
-**v1.0 Compatibility & Legacy Policy:** Part I canonical syntax is **`v1.0-rc1`** (additive-only going forward while gathering external client feedback before stamping `v1.0.0`). Pre-0.1 shorthands (`note "..."`, `status`, top-level `translation`, `has =`) and typo normalization remain accepted by `interleaf-core` for forgiving editing and normalize cleanly on `fmt`; independent Part I writers only need to emit canonical syntax above.
+**v1.0 Compatibility & Legacy Policy:** Part I canonical syntax is **`v1.0-rc1`** (additive-only going forward while gathering external client feedback before stamping `v1.0.0`; see [`STABILITY.md`](./STABILITY.md) for the v1.0.0 freeze gate and 30-year compatibility guarantee). Pre-0.1 shorthands (`note "..."`, `status`, top-level `translation`, `has =`) and typo normalization remain accepted by `interleaf-core` for forgiving editing and normalize cleanly on `fmt`; independent Part I writers only need to emit canonical syntax above.
 
 ---
 

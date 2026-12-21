@@ -258,6 +258,17 @@ jobs:
           ./scripts/build-android-aar.sh
           ls -lh packages/android/dist/
 
+      - name: Upload Android Maven artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-maven-artifacts
+          path: |
+            packages/android/dist/interleaf-android-*.aar
+            packages/android/dist/interleaf-android-*.pom
+            packages/android/dist/interleaf-android-*-sources.jar
+            packages/android/dist/interleaf-android-*-javadoc.jar
+          retention-days: 1
+
       - name: Attach Android AAR & POM to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -267,7 +278,87 @@ jobs:
             packages/android/dist/interleaf-android-*.aar \
             packages/android/dist/interleaf-android-*.aar.sha256 \
             packages/android/dist/interleaf-android-*.pom \
+            packages/android/dist/interleaf-android-*-sources.jar \
+            packages/android/dist/interleaf-android-*-javadoc.jar \
             --clobber
+
+  publish-maven:
+    name: Publish bible.interleaf:interleaf-android to Maven Central
+    needs: build-android
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_MAVEN == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download built Android Maven artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-maven-artifacts
+          path: staging/
+
+      - name: Sign, checksum, bundle & upload to Sonatype Central Portal
+        env:
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAVEN_CENTRAL_TOKEN:-}" ] || [ -z "${MAVEN_GPG_PRIVATE_KEY:-}" ]; then
+            echo "ERROR: PUBLISH_MAVEN=true requires secrets MAVEN_CENTRAL_TOKEN (base64 user:token) and MAVEN_GPG_PRIVATE_KEY." >&2
+            exit 1
+          fi
+          VER="${GITHUB_REF_NAME#v}"
+          if curl -sSfI "https://repo1.maven.org/maven2/bible/interleaf/interleaf-android/${VER}/interleaf-android-${VER}.pom" >/dev/null 2>&1; then
+            echo "bible.interleaf:interleaf-android:${VER} already published on Maven Central; skipping."
+            exit 0
+          fi
+
+          COORD_DIR="bundle/bible/interleaf/interleaf-android/${VER}"
+          mkdir -p "$COORD_DIR"
+          cp "staging/interleaf-android-${VER}.aar" \
+             "staging/interleaf-android-${VER}.pom" \
+             "staging/interleaf-android-${VER}-sources.jar" \
+             "staging/interleaf-android-${VER}-javadoc.jar" \
+             "$COORD_DIR/"
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$MAVEN_GPG_PRIVATE_KEY" | gpg --batch --import
+
+          for f in "$COORD_DIR"/*; do
+            if [ -n "${MAVEN_GPG_PASSPHRASE:-}" ]; then
+              printf '%s' "$MAVEN_GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+                --passphrase-fd 0 --armor --detach-sign -o "${f}.asc" "$f"
+            else
+              gpg --batch --yes --armor --detach-sign -o "${f}.asc" "$f"
+            fi
+            printf '%s' "$(md5sum "$f" | awk '{print $1}')" > "${f}.md5"
+            printf '%s' "$(sha1sum "$f" | awk '{print $1}')" > "${f}.sha1"
+            printf '%s' "$(sha256sum "$f" | awk '{print $1}')" > "${f}.sha256"
+            printf '%s' "$(sha512sum "$f" | awk '{print $1}')" > "${f}.sha512"
+          done
+
+          case "$MAVEN_CENTRAL_TOKEN" in
+            *:*) AUTH_BEARER="$(printf '%s' "$MAVEN_CENTRAL_TOKEN" | base64 -w0)" ;;
+            *) AUTH_BEARER="$(printf '%s' "$MAVEN_CENTRAL_TOKEN" | tr -d '\r\n')" ;;
+          esac
+
+          (cd bundle && zip -q -r "../interleaf-android-${VER}-bundle.zip" bible/)
+          HTTP_BODY="$(mktemp)"
+          HTTP_CODE="$(curl -sS -o "$HTTP_BODY" -w '%{http_code}' \
+            --request POST \
+            --url "https://central.sonatype.com/api/v1/publisher/upload?name=bible.interleaf:interleaf-android:${VER}&publishingType=AUTOMATIC" \
+            --header "Authorization: Bearer ${AUTH_BEARER}" \
+            --form "bundle=@interleaf-android-${VER}-bundle.zip")"
+          echo "Central Portal upload HTTP ${HTTP_CODE}: $(cat "$HTTP_BODY")"
+          rm -f "$HTTP_BODY"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
 
   publish-npm:
     name: Publish interleaf & interleaf-embed to npm

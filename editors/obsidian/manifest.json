@@ -1,0 +1,10 @@
+{
+  "id": "interleaf",
+  "name": "Interleaf",
+  "version": "0.2.2",
+  "minAppVersion": "1.4.0",
+  "description": "Open .leaf Bible study files directly and embed <interleaf-passage> blocks inside Markdown notes, powered by the single-source Rust/WASM engine.",
+  "author": "Dylan Shade",
+  "authorUrl": "https://interleaf.bible",
+  "isDesktopOnly": false
+}

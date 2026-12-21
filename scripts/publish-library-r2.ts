@@ -98,7 +98,17 @@ interface PackSpec {
 const DEFAULT_PATRISTIC_BOOKS = ["PHM", "JUD", "2JN", "3JN", "TIT", "COL", "PHP", "GAL", "EPH", "ROM"];
 
 const LIBRARY_SPECS: readonly PackSpec[] = [
-  // Cross-references & Textual Criticism (ultra-compact whole-Bible single files)
+  // Cross-references & Textual Criticism
+  {
+    id: "tsk",
+    manifestKey: "tsk/openbible",
+    category: "xrefs",
+    shortTitle: "Treasury of Scripture Knowledge",
+    author: "OpenBible.info (CC-BY 4.0)",
+    description: "Top-voted cross-references (min 10 votes) across all 66 books derived from TSK.",
+    pipeArgs: ["tsk", "--min-votes=10", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
   {
     id: "quotingpassages",
     manifestKey: "helloao/quotingpassages",

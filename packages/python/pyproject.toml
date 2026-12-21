@@ -4,13 +4,13 @@ version = "0.2.2"
 description = "Zero-dependency native Python bindings for the single-source Rust Interleaf (.leaf) Scripture study engine."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Dylan Shade" }]
 keywords = ["bible", "scripture", "interleaf", "leaf", "annotations", "v11n", "rust", "ffi"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: MacOS",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",

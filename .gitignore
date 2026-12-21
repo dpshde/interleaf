@@ -12,6 +12,9 @@ cli/bin/
 cli/dist/
 src/core/interleaf_wasm.wasm
 packages/interleaf/interleaf_wasm.wasm
+editors/vscode/syntaxes/
+editors/vscode/LICENSE
+editors/vscode/*.vsix
 
 # Local environment, secrets, and tool overrides
 .env
