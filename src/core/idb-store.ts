@@ -40,6 +40,9 @@ interface StoredLayerRef {
   readonly name: string;
   readonly enabled: boolean;
   readonly editable?: boolean;
+  readonly feedUrl?: string;
+  readonly feedEtag?: string;
+  readonly feedSyncedAt?: number;
   readonly sourceHash?: string;
   readonly source?: string;
 }
@@ -208,6 +211,9 @@ function resolveLayers(
     name: l.name,
     enabled: l.enabled,
     ...(l.editable ? { editable: true } : {}),
+    ...(l.feedUrl ? { feedUrl: l.feedUrl } : {}),
+    ...(l.feedEtag ? { feedEtag: l.feedEtag } : {}),
+    ...(typeof l.feedSyncedAt === "number" ? { feedSyncedAt: l.feedSyncedAt } : {}),
     source: l.sourceHash ? (blobs.get(l.sourceHash) ?? l.source ?? "") : (l.source ?? ""),
   }));
 }
@@ -308,6 +314,9 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
         name: l.name,
         enabled: l.enabled,
         ...(l.editable ? { editable: true } : {}),
+        ...(l.feedUrl ? { feedUrl: l.feedUrl } : {}),
+        ...(l.feedEtag ? { feedEtag: l.feedEtag } : {}),
+        ...(typeof l.feedSyncedAt === "number" ? { feedSyncedAt: l.feedSyncedAt } : {}),
         sourceHash: await addBlob(l.source),
       });
     }
@@ -323,6 +332,9 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
             name: l.name,
             enabled: l.enabled,
             ...(l.editable ? { editable: true } : {}),
+            ...(l.feedUrl ? { feedUrl: l.feedUrl } : {}),
+            ...(l.feedEtag ? { feedEtag: l.feedEtag } : {}),
+            ...(typeof l.feedSyncedAt === "number" ? { feedSyncedAt: l.feedSyncedAt } : {}),
             sourceHash: await addBlob(l.source),
           });
         }

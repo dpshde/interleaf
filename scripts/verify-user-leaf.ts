@@ -3074,6 +3074,210 @@ async function run() {
     );
   }
 
+  // Live Spaces: zero-hop `lf1.<userId>.<secret>` capability links, privacy slicing, ETag/304, HTML vs .leaf negotiation, and revoke
+  {
+    const liveNs = createUserLeafNamespace();
+    const liveDb = createBunD1();
+    const liveUserId = "u_0123456789abcdefghij01";
+    const liveTokSecret = "0123456789abcdef0123456789abcdef0123456789a";
+    const liveBearer = `sv2.${liveUserId}.${liveTokSecret}`;
+    const secretDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(liveTokSecret));
+    const liveSecretHash = Array.from(new Uint8Array(secretDigest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+
+    const liveStub = liveNs.ns.get(liveNs.ns.idFromName(liveUserId));
+    const seedRes = await liveStub.fetch(
+      new Request("https://example.test/_internal/tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          userId: liveUserId,
+          secretHash: liveSecretHash,
+          scopes: ["*"],
+          clientId: "interleaf",
+          ttlSec: 3600,
+          name: "Pastor Mark",
+        }),
+      }),
+    );
+    assert(seedRes.status === 200, `seed-token failed: ${seedRes.status}`);
+
+    const liveWorkerEnv = {
+      ASSETS: {
+        async fetch(req: Request | string) {
+          const u = new URL(typeof req === "string" ? req : req.url);
+          if (u.pathname === "/") {
+            return new Response("<!doctype html><div id=\"app\"></div>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      },
+      DB: liveDb,
+      USER_LEAFS: liveNs.ns,
+    };
+
+    const studyV1 = [
+      'title "Pastor Mark Personal"',
+      "v11n eng",
+      'by human:"Pastor Mark"',
+      "date 2026-12-21",
+      "",
+      "@ROM.8.28",
+      "  mark gold #romans-2027",
+      "  note: #romans-2027",
+      "    Week 1: All things work together for good.",
+      "  note: #prayer",
+      "    Private prayer note on the exact same verse that must never leak.",
+      "",
+      "@JHN.3.16",
+      "  note: #private",
+      "    Private journal entry in another book.",
+      "",
+      ":::",
+      "Unfinished draft thoughts that must never leak.",
+      ":::",
+      "",
+    ].join("\n");
+
+    const syncRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ opId: "op-live-1", source: studyV1, baseSource: null }),
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(syncRes.status === 200, `sync studyV1 failed: ${syncRes.status}`);
+
+    // Corpus-backed query is rejected cleanly at create time
+    const badCorpusRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/live-shares", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ scopeKind: "query", scopeRef: "G4151", title: "Greek" }),
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(badCorpusRes.status === 400, `corpus query should return 400, got ${badCorpusRes.status}`);
+
+    // Create a tag-scoped Live Space
+    const createRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/live-shares", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          scopeKind: "query",
+          scopeRef: "#romans-2027",
+          title: "Romans — Spring 2027",
+        }),
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(createRes.status === 201, `create live share failed: ${createRes.status}`);
+    const created = (await createRes.json()) as {
+      share: { id: string; token: string; title: string; scopeKind: string; scopeRef: string };
+      stats: { artifactCount: number };
+    };
+    assert(created.share.token.startsWith(`lf1.${liveUserId}.`), `unexpected token: ${created.share.token}`);
+    assert(created.stats.artifactCount === 2, `expected 2 matching artifacts, got ${created.stats.artifactCount}`);
+
+    // List live shares
+    const listRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/live-shares", {
+        headers: { authorization: `Bearer ${liveBearer}` },
+      }),
+      liveWorkerEnv as never,
+    );
+    const listed = (await listRes.json()) as { shares: Array<{ id: string; token: string }> };
+    assert(listed.shares.length === 1 && listed.shares[0].id === created.share.id, "list live shares mismatch");
+
+    // Fetch public `.leaf` feed (unauthenticated, zero cookies)
+    const feedUrl = `https://example.test/live/${created.share.token}.leaf`;
+    const feedRes1 = await workerDefault.fetch(new Request(feedUrl), liveWorkerEnv as never);
+    assert(feedRes1.status === 200, `public live feed failed: ${feedRes1.status}`);
+    assert(feedRes1.headers.get("access-control-allow-origin") === "*", "live feed missing CORS *");
+    assert(feedRes1.headers.get("x-robots-tag") === "noindex, nofollow", "live feed missing noindex");
+    const etag1 = feedRes1.headers.get("etag") ?? "";
+    assert(etag1.startsWith('"lf-'), `unexpected live ETag: ${etag1}`);
+    const feedBody1 = await feedRes1.text();
+    assert(feedBody1.includes('title "Romans — Spring 2027"'), "live feed missing custom title");
+    assert(feedBody1.includes("Week 1: All things work together"), "live feed missing shared note");
+    assert(!feedBody1.includes("Private prayer note"), "CRITICAL: private #prayer note on same verse leaked!");
+    assert(!feedBody1.includes("Private journal entry"), "CRITICAL: other book note leaked!");
+    assert(!feedBody1.includes("Unfinished draft thoughts"), "CRITICAL: ::: draft leaked!");
+
+    // Conditional GET returns 304 Not Modified
+    const feed304 = await workerDefault.fetch(
+      new Request(feedUrl, { headers: { "if-none-match": etag1 } }),
+      liveWorkerEnv as never,
+    );
+    assert(feed304.status === 304, `expected 304 on matching ETag, got ${feed304.status}`);
+
+    // Browser navigation to `/live/<token>` with Accept: text/html serves Reader SPA shell with noindex
+    const htmlRes = await workerDefault.fetch(
+      new Request(`https://example.test/live/${created.share.token}`, {
+        headers: { accept: "text/html,application/xhtml+xml" },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(htmlRes.status === 200, `HTML live route failed: ${htmlRes.status}`);
+    assert((htmlRes.headers.get("content-type") ?? "").includes("text/html"), "expected text/html for browser navigation");
+    assert(htmlRes.headers.get("x-robots-tag") === "noindex, nofollow", "HTML live route missing noindex");
+
+    // Unrelated private edit MUST NOT change live ETag
+    const studyV2PrivateOnly = studyV1 + "\n@PSA.23.1\n  note: #prayer\n    Another private prayer.\n";
+    await workerDefault.fetch(
+      new Request("https://example.test/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ opId: "op-live-2", source: studyV2PrivateOnly, baseSource: studyV1 }),
+      }),
+      liveWorkerEnv as never,
+    );
+    const feedStill304 = await workerDefault.fetch(
+      new Request(feedUrl, { headers: { "if-none-match": etag1 } }),
+      liveWorkerEnv as never,
+    );
+    assert(feedStill304.status === 304, `private-only edit must preserve live ETag (got ${feedStill304.status})`);
+
+    // Matching edit updates live `.leaf` and rotates ETag
+    const studyV3Shared = studyV2PrivateOnly + "\n@ROM.9.1\n  note: #romans-2027\n    Week 2: Paul's anguish for Israel.\n";
+    await workerDefault.fetch(
+      new Request("https://example.test/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ opId: "op-live-3", source: studyV3Shared, baseSource: studyV2PrivateOnly }),
+      }),
+      liveWorkerEnv as never,
+    );
+    const feedRes2 = await workerDefault.fetch(
+      new Request(feedUrl, { headers: { "if-none-match": etag1 } }),
+      liveWorkerEnv as never,
+    );
+    assert(feedRes2.status === 200, `expected 200 after matching edit, got ${feedRes2.status}`);
+    const etag2 = feedRes2.headers.get("etag") ?? "";
+    assert(etag2 !== etag1, "ETag must rotate after matching live update");
+    const feedBody2 = await feedRes2.text();
+    assert(feedBody2.includes("Week 2: Paul's anguish"), "live feed missing Week 2 update");
+    assert(!feedBody2.includes("Another private prayer"), "new private prayer leaked!");
+
+    // Revoke immediately returns 404
+    const revokeRes = await workerDefault.fetch(
+      new Request(`https://example.test/api/me/live-shares/${created.share.id}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${liveBearer}` },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(revokeRes.status === 200, `revoke failed: ${revokeRes.status}`);
+    const feedAfterRevoke = await workerDefault.fetch(new Request(feedUrl), liveWorkerEnv as never);
+    assert(feedAfterRevoke.status === 404, `revoked live share must return 404, got ${feedAfterRevoke.status}`);
+  }
+
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }
 

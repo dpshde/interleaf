@@ -6,6 +6,7 @@ import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument, todayIsoDate } from "./core/parser";
 import { convertDraftBlocksWasm } from "./core/wasm-bridge";
 import { fetchLibraryCatalog, fetchLibraryLeafSource } from "./core/leaf-library";
+import { fetchLiveSpaceFeed } from "./core/live-spaces";
 import {
   buildGitHubConnectUrl,
   consumeOAuthState,
@@ -33,6 +34,7 @@ import {
   type AccountSyncStatus,
   type ColdBackupCommit,
   type ColdBackupStatus,
+  type LiveShareRecord,
 } from "./core/account-sync";
 import {
   completeYouVersionImport,
@@ -86,6 +88,9 @@ export interface SavedOverlayLayer {
   readonly source: string;
   readonly enabled: boolean;
   readonly editable?: boolean;
+  readonly feedUrl?: string;
+  readonly feedEtag?: string;
+  readonly feedSyncedAt?: number;
 }
 
 export interface SavedCommit {
@@ -160,6 +165,7 @@ export {
   type AccountSyncStatus,
   type ColdBackupCommit,
   type ColdBackupStatus,
+  type LiveShareRecord,
   type ObsidianSyncOutcome,
 };
 
@@ -452,6 +458,9 @@ const OverlayLayerSchema = Schema.Struct({
   source: Schema.String,
   enabled: Schema.Boolean,
   editable: Schema.optional(Schema.Boolean),
+  feedUrl: Schema.optional(Schema.String),
+  feedEtag: Schema.optional(Schema.String),
+  feedSyncedAt: Schema.optional(Schema.Number),
 });
 
 const CommitSchema = Schema.Struct({
@@ -2279,4 +2288,192 @@ export const FetchLibraryLeaf = Command.make(
         };
       }
     }),
+);
+
+export const ListLiveShares = Command.make("ListLiveShares", {}, () =>
+  Effect.promise<{
+    ok: boolean;
+    shares: readonly LiveShareRecord[];
+    error: string | null;
+  }>(async () => {
+    const res = await liveAccountClient.listLiveShares();
+    return { ok: res.ok, shares: res.shares, error: res.error ?? null };
+  }),
+);
+
+export const CreateLiveShare = Command.make(
+  "CreateLiveShare",
+  {
+    args: {
+      scopeKind: Schema.Literals(["full", "chapter", "book", "query"]),
+      scopeRef: Schema.String,
+      title: Schema.String,
+    },
+  },
+  ({ scopeKind, scopeRef, title }) =>
+    Effect.promise<{
+      ok: boolean;
+      share: LiveShareRecord | null;
+      error: string | null;
+    }>(async () => {
+      const res = await liveAccountClient.createLiveShare({ scopeKind, scopeRef, title });
+      return { ok: res.ok, share: res.share ?? null, error: res.error ?? null };
+    }),
+);
+
+export const RevokeLiveShare = Command.make(
+  "RevokeLiveShare",
+  { args: { id: Schema.String } },
+  ({ id }) =>
+    Effect.promise<{
+      ok: boolean;
+      id: string;
+      error: string | null;
+    }>(async () => {
+      const res = await liveAccountClient.revokeLiveShare(id);
+      return { ok: res.ok, id, error: res.error ?? null };
+    }),
+);
+
+export const FetchLiveSpace = Command.make(
+  "FetchLiveSpace",
+  {
+    args: {
+      url: Schema.String,
+      prevEtag: Schema.NullOr(Schema.String),
+      intent: Schema.Literals(["preview", "follow", "refresh"]),
+      layerId: Schema.NullOr(Schema.String),
+    },
+  },
+  ({ url, prevEtag, intent, layerId }) =>
+    Effect.promise<{
+      ok: boolean;
+      status: "updated" | "not_modified" | "error";
+      intent: "preview" | "follow" | "refresh";
+      layerId: string | null;
+      feedUrl: string;
+      host: string;
+      etag: string | null;
+      source: string;
+      title: string;
+      author: string;
+      artifactCount: number;
+      bookCount: number;
+      firstChapter: string | null;
+      error: string | null;
+    }>(async () => {
+      await ensureWasmReady();
+      const res = await fetchLiveSpaceFeed(url, prevEtag);
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: "error",
+          intent,
+          layerId,
+          feedUrl: res.feedUrl,
+          host: res.host,
+          etag: prevEtag,
+          source: "",
+          title: "",
+          author: "",
+          artifactCount: 0,
+          bookCount: 0,
+          firstChapter: null,
+          error: res.error,
+        };
+      }
+      if (res.status === "not_modified") {
+        return {
+          ok: true,
+          status: "not_modified",
+          intent,
+          layerId,
+          feedUrl: res.feedUrl,
+          host: res.host,
+          etag: res.etag,
+          source: "",
+          title: "",
+          author: "",
+          artifactCount: 0,
+          bookCount: 0,
+          firstChapter: null,
+          error: null,
+        };
+      }
+      return {
+        ok: true,
+        status: "updated",
+        intent,
+        layerId,
+        feedUrl: res.feedUrl,
+        host: res.host,
+        etag: res.etag,
+        source: res.source,
+        title: res.title,
+        author: res.author,
+        artifactCount: res.artifactCount,
+        bookCount: res.bookCount,
+        firstChapter: res.firstChapter,
+        error: null,
+      };
+    }),
+);
+
+export const RefreshFollowedSpaces = Command.make(
+  "RefreshFollowedSpaces",
+  {
+    args: {
+      targets: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          feedUrl: Schema.String,
+          feedEtag: Schema.NullOr(Schema.String),
+        }),
+      ),
+    },
+  },
+  ({ targets }) =>
+    Effect.promise<{
+      updates: readonly {
+        readonly id: string;
+        readonly source: string;
+        readonly etag: string | null;
+        readonly syncedAt: number;
+      }[];
+    }>(async () => {
+      if (targets.length === 0) return { updates: [] };
+      await ensureWasmReady();
+      const now = Math.floor(Date.now() / 1000);
+      const settled = await Promise.all(
+        targets.map(async (t) => {
+          const res = await fetchLiveSpaceFeed(t.feedUrl, t.feedEtag);
+          if (res.ok && res.status === "updated") {
+            return { id: t.id, source: res.source, etag: res.etag, syncedAt: now };
+          }
+          return null;
+        }),
+      );
+      return {
+        updates: settled.filter((x): x is NonNullable<typeof x> => x !== null),
+      };
+    }),
+);
+
+export const ClearLiveLocationUrl = Command.make("ClearLiveLocationUrl", {}, () =>
+  Effect.sync(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const u = new URL(window.location.href);
+        const changed = /^\/live\//i.test(u.pathname) || u.searchParams.has("follow");
+        if (changed) {
+          u.searchParams.delete("follow");
+          const nextPath = /^\/live\//i.test(u.pathname) ? "/" : u.pathname;
+          window.history.replaceState(null, "", `${nextPath}${u.search}${u.hash}`);
+        }
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
+    return Component.noop;
+  }),
 );

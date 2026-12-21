@@ -30,6 +30,13 @@ leaf merge studies/ --tag-from-file --order canonical --out master.leaf
 
 In the Web Reader, importing a file lets you **Merge into file** (deduplicated) or **Mount as layer** (toggleable overlay).
 
+## Live Spaces (Followable `.leaf` URLs)
+
+A **Live Space** is a read-only overlay Space backed by any HTTPS `.leaf` URL—an unlisted Interleaf `/live/lf1.<userId>.<secret>` link (from **Share → Live** on full study, book, chapter, or `#tag`/query slice) or any static `.leaf` file on GitHub Raw, Cloudflare R2, or a church website.
+
+- **Share:** Pick a scope (e.g. `#romans-2027` or `Romans`) in **Share → Live** to mint a revocable capability link. Rust slices only matching artifacts and strips `:::` drafts; private notes on the same verse never leave your study.
+- **Follow:** Open `/live/<token>` or `/?follow=<https-url>` (or paste a URL in **Spaces → Follow URL**) across Web and iOS. Followed spaces cache offline under **Following**, refresh via `ETag` (`304 Not Modified`), toggle cleanly beside **My notes**, and can be duplicated into **My Spaces** anytime.
+
 ## Git Backup & Offline `.bundle`
 
 - **Automatic 1-way GitHub backup:** Connect a private repo in **Sync & History** to commit canonical `.leaf` changes incrementally in the background (`UserLeafDO` remains the live sync primary; files > 1 MB stream via Git Blobs API).

@@ -271,6 +271,7 @@ final class LeafLibraryClient {
 
 enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
     case custom = "custom"
+    case following = "following"
     case local = "local"
     case studyNotes = "study-notes"
     case commentaries = "commentaries"
@@ -283,6 +284,7 @@ enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
     var label: String {
         switch self {
         case .custom: return "My Spaces"
+        case .following: return "Following"
         case .local: return "Local & Imported"
         case .studyNotes: return "Study Notes"
         case .commentaries: return "Commentaries"
@@ -301,6 +303,8 @@ struct LoadedSpaceEntry: Identifiable, Equatable, Sendable {
     let isFull: Bool
     let enabled: Bool
     let editable: Bool
+    let feedUrl: String?
+    let feedSyncedAt: Int?
     let sourceBytes: Int
 }
 
@@ -437,7 +441,7 @@ enum SpaceGrouping {
         var unmatchedBaseCounts: [String: Int] = [:]
 
         for layer in layers {
-            if layer.isEditable { continue }
+            if layer.isEditable || layer.isFollowing { continue }
             let stem = stripLeaf(layer.name).lowercased()
             if matchPack(stem) != nil { continue }
             if let dash = stem.lastIndex(of: "-"), dash > stem.startIndex, dash < stem.index(before: stem.endIndex) {
@@ -483,6 +487,16 @@ enum SpaceGrouping {
                 isFull = true
                 scopeLabel = nil
                 searchBlob = "\(workTitle) \(layer.name) my spaces custom".lowercased()
+            } else if let feedUrl = layer.feedUrl, !feedUrl.isEmpty {
+                category = .following
+                workKey = "live:\(layer.id)"
+                workTitle = extractSpaceTitle(from: layer.source) ?? formatTitle(layer.name)
+                packId = nil
+                bookCode = nil
+                isFull = true
+                let host = URL(string: feedUrl)?.host?.replacingOccurrences(of: "www.", with: "") ?? "Live"
+                scopeLabel = host
+                searchBlob = "\(workTitle) \(host) \(feedUrl) following live".lowercased()
             } else if let hit = matchPack(stem) {
                 category = SpaceCategoryId(rawValue: hit.pack.category) ?? .local
                 workKey = "pack:\(hit.pack.id)"
@@ -528,6 +542,8 @@ enum SpaceGrouping {
                 isFull: isFull,
                 enabled: layer.enabled,
                 editable: layer.isEditable,
+                feedUrl: layer.feedUrl,
+                feedSyncedAt: layer.feedSyncedAt,
                 sourceBytes: layer.source.utf8.count
             )
 
@@ -664,5 +680,178 @@ enum SpaceGrouping {
             }
         let joined = words.joined(separator: " ")
         return joined.isEmpty ? filename : joined
+    }
+}
+
+// MARK: - Live Spaces URL Follower (Open HTTPS `.leaf` Protocol)
+
+enum LiveSpaceFeedResult: Sendable {
+    case notModified(feedUrl: String, etag: String?)
+    case updated(
+        feedUrl: String,
+        host: String,
+        etag: String?,
+        source: String,
+        title: String,
+        author: String,
+        artifactCount: Int
+    )
+    case failure(String)
+}
+
+enum LiveSpaceFeedClient {
+    static let maxBytes = 2 * 1024 * 1024
+
+    static func normalizeFeedURL(_ raw: String) -> (feedUrl: String, host: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme: String
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+            withScheme = trimmed
+        } else if trimmed.lowercased().hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") {
+            withScheme = "http://\(trimmed)"
+        } else {
+            withScheme = "https://\(trimmed)"
+        }
+        guard var comps = URLComponents(string: withScheme),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
+        }
+        let isLocal = host == "localhost" || host == "127.0.0.1"
+        guard scheme == "https" || (scheme == "http" && isLocal) else { return nil }
+        comps.fragment = nil
+
+        let path = comps.path
+        if let range = path.range(of: #"^/live/(lf1\.u_[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32,48})(?:\.leaf)?/?$"#, options: .regularExpression) {
+            let matched = String(path[range])
+            let stripped = matched.replacingOccurrences(of: "/live/", with: "")
+                .replacingOccurrences(of: "/", with: "")
+                .replacingOccurrences(of: ".leaf", with: "")
+            comps.path = "/live/\(stripped).leaf"
+            comps.query = nil
+            guard let finalUrl = comps.string else { return nil }
+            return (finalUrl, host)
+        }
+
+        if host == "github.com" || host == "www.github.com" {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            if parts.count >= 5, parts[2] == "blob" {
+                let rawPath = parts[4...].joined(separator: "/")
+                return ("https://raw.githubusercontent.com/\(parts[0])/\(parts[1])/\(parts[3])/\(rawPath)", "raw.githubusercontent.com")
+            }
+        }
+
+        guard let finalUrl = comps.string else { return nil }
+        return (finalUrl, host)
+    }
+
+    static func extractIncomingFollowURL(from url: URL) -> String? {
+        if url.scheme?.lowercased() == "interleaf",
+           url.host?.lowercased() == "follow",
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let raw = comps.queryItems?.first(where: { $0.name == "url" })?.value {
+            return normalizeFeedURL(raw)?.feedUrl
+        }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let raw = comps.queryItems?.first(where: { $0.name == "follow" })?.value {
+            return normalizeFeedURL(raw)?.feedUrl
+        }
+        if url.path.hasPrefix("/live/") {
+            return normalizeFeedURL(url.absoluteString)?.feedUrl
+        }
+        return nil
+    }
+
+    static func deriveLayerIdentity(title: String, feedUrl: String) -> (id: String, filename: String) {
+        var h: UInt32 = 2166136261
+        for byte in feedUrl.utf8 {
+            h ^= UInt32(byte)
+            h = h &* 16777619
+        }
+        let hash = String(h, radix: 36).padding(toLength: 7, withPad: "0", startingAt: 0)
+        let stem = title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let safeStem = stem.isEmpty ? "live-space" : String(stem.prefix(42))
+        return ("live:\(hash)", "\(safeStem)-\(hash).leaf")
+    }
+
+    static func fetchFeed(rawURL: String, prevEtag: String? = nil) async -> LiveSpaceFeedResult {
+        guard let norm = normalizeFeedURL(rawURL) else {
+            return .failure("Enter a valid HTTPS URL to a .leaf file or Live Space.")
+        }
+        guard let url = URL(string: norm.feedUrl) else {
+            return .failure("Invalid Live Space URL.")
+        }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 20
+        req.setValue("text/plain, text/interleaf, */*;q=0.5", forHTTPHeaderField: "Accept")
+        if let prevEtag, !prevEtag.isEmpty {
+            req.setValue(prevEtag, forHTTPHeaderField: "If-None-Match")
+        }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return .failure("Could not reach \(norm.host).")
+            }
+            if http.statusCode == 304 {
+                let etag = http.value(forHTTPHeaderField: "ETag") ?? prevEtag
+                return .notModified(feedUrl: norm.feedUrl, etag: etag)
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                if http.statusCode == 404 {
+                    return .failure("Live Space not found or revoked.")
+                }
+                return .failure("Could not load Live Space (HTTP \(http.statusCode)).")
+            }
+            guard !data.isEmpty else {
+                return .failure("Live Space URL returned an empty file.")
+            }
+            guard data.count <= maxBytes else {
+                return .failure("Live Space exceeds the 2 MB size limit.")
+            }
+            guard let text = String(data: data, encoding: .utf8) else {
+                return .failure("Live Space is not valid UTF-8 text.")
+            }
+            let head = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
+            if head.hasPrefix("<!doctype") || head.hasPrefix("<html") {
+                return .failure("That URL returned HTML instead of a .leaf file.")
+            }
+            let parsed = InterleafFFI.parseDocument(text)
+            if let firstErr = parsed.diagnostics.first(where: { $0.severity == "error" }) {
+                return .failure("Invalid .leaf file (\(firstErr.code): \(firstErr.message)).")
+            }
+            let headerTitle = parsed.header.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let respTitle = (http.value(forHTTPHeaderField: "X-Interleaf-Title")?.removingPercentEncoding ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackTitle = !headerTitle.isEmpty ? headerTitle : (!respTitle.isEmpty ? respTitle : "Live Space")
+            let rawAuthor = parsed.header.by?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let author = rawAuthor.hasPrefix("human:")
+                ? String(rawAuthor.dropFirst(6)).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                : (rawAuthor.isEmpty ? norm.host : rawAuthor)
+            let normalized = text.hasSuffix("\n") ? text : "\(text)\n"
+            let directCount = parsed.artifacts.filter { art in
+                if case .xref(let x) = art, x.id.hasPrefix("chain:") { return false }
+                return true
+            }.count + parsed.chains.count
+            return .updated(
+                feedUrl: norm.feedUrl,
+                host: norm.host,
+                etag: http.value(forHTTPHeaderField: "ETag"),
+                source: normalized,
+                title: fallbackTitle,
+                author: author,
+                artifactCount: directCount
+            )
+        } catch {
+            return .failure("Could not reach \(norm.host).")
+        }
     }
 }

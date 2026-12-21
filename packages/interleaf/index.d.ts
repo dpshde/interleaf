@@ -557,6 +557,14 @@ export type MutationPayload =
       readonly actor?: string;
       readonly todayIso?: string;
       readonly ops: readonly StructuredLeafOp[];
+    }
+  | {
+      readonly op: "sliceForShare";
+      readonly source: string;
+      readonly scopeKind?: "full" | "chapter" | "book" | "query";
+      readonly scopeRef?: string;
+      readonly titleOverride?: string | null;
+      readonly allowEmpty?: boolean;
     };
 
 export interface StructuredLeafNoteLine {

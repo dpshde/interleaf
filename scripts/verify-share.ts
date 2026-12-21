@@ -1,6 +1,14 @@
 import fs from "fs";
 import path from "path";
 import { parseDocument } from "../src/core/parser";
+import { groupLoadedSpaces } from "../src/core/leaf-library";
+import {
+  buildLiveShareUrl,
+  deriveLiveLayerIdentity,
+  detectIncomingLiveSpaceUrl,
+  fetchLiveSpaceFeed,
+  normalizeLiveFeedUrl,
+} from "../src/core/live-spaces";
 import {
   buildShareUrl,
   decodeShareHash,
@@ -148,5 +156,107 @@ assert(
   hugeEncoded.tooLarge === (hugeEncoded.hashChars > MAX_SHARE_HASH_CHARS),
   "tooLarge flag must match MAX_SHARE_HASH_CHARS threshold",
 );
+
+// 8. Live Spaces open-protocol URL normalization, detection, conditional fetch, and Spaces grouping
+{
+  const tok = "lf1.u_0123456789abcdefghij01.0123456789abcdef0123456789abcdef";
+  const liveNorm = normalizeLiveFeedUrl(`https://example.test/live/${tok}`);
+  assert(liveNorm.ok && liveNorm.feedUrl === `https://example.test/live/${tok}.leaf`, "live token URL must normalize to .leaf");
+  assert(buildLiveShareUrl(tok, "https://example.test/") === `https://example.test/live/${tok}`, "buildLiveShareUrl format mismatch");
+
+  const ghNorm = normalizeLiveFeedUrl("https://github.com/dpshde/interleaf-library/blob/main/romans.leaf");
+  assert(
+    ghNorm.ok && ghNorm.feedUrl === "https://raw.githubusercontent.com/dpshde/interleaf-library/main/romans.leaf",
+    "GitHub blob link must rewrite to raw.githubusercontent.com",
+  );
+
+  const badHttp = normalizeLiveFeedUrl("http://example.com/study.leaf");
+  assert(!badHttp.ok, "non-HTTPS non-localhost URL must be rejected");
+  const okLocal = normalizeLiveFeedUrl("http://localhost:4179/live/test.leaf");
+  assert(okLocal.ok, "localhost HTTP dev URL should be allowed");
+
+  const detPath = detectIncomingLiveSpaceUrl({
+    pathname: `/live/${tok}`,
+    search: "",
+    origin: "https://example.test",
+  });
+  assert(detPath?.feedUrl === `https://example.test/live/${tok}.leaf` && detPath.isHostedLive, "detectIncomingLiveSpaceUrl /live/ failed");
+
+  const detQuery = detectIncomingLiveSpaceUrl({
+    pathname: "/",
+    search: "?follow=https%3A%2F%2Fraw.githubusercontent.com%2Fa%2Fb%2Fmain%2Fs.leaf",
+    origin: "https://example.test",
+  });
+  assert(detQuery?.feedUrl === "https://raw.githubusercontent.com/a/b/main/s.leaf", "detectIncomingLiveSpaceUrl ?follow= failed");
+
+  const liveLeafBody = 'title "Romans — Spring 2027"\nv11n eng\nby human:"Pastor Mark"\n\n@ROM.8.28\n  mark gold #romans\n  note: #romans\n    God works all things for good.\n';
+  const fetched200 = await fetchLiveSpaceFeed(
+    `https://example.test/live/${tok}`,
+    null,
+    (async () =>
+      new Response(liveLeafBody, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", etag: '"lf-abc123"' },
+      })) as unknown as typeof fetch,
+  );
+  assert(
+    fetched200.ok &&
+      fetched200.status === "updated" &&
+      fetched200.title === "Romans — Spring 2027" &&
+      fetched200.author === "Pastor Mark" &&
+      fetched200.artifactCount === 2 &&
+      fetched200.firstChapter === "ROM.8" &&
+      fetched200.etag === '"lf-abc123"',
+    `fetchLiveSpaceFeed 200 mismatch: ${JSON.stringify(fetched200)}`,
+  );
+
+  const fetched304 = await fetchLiveSpaceFeed(
+    `https://example.test/live/${tok}`,
+    '"lf-abc123"',
+    (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = init?.headers as Record<string, string> | undefined;
+      assert(hdrs?.["If-None-Match"] === '"lf-abc123"', "If-None-Match header missing");
+      return new Response(null, { status: 304, headers: { etag: '"lf-abc123"' } });
+    }) as unknown as typeof fetch,
+  );
+  assert(fetched304.ok && fetched304.status === "not_modified", "fetchLiveSpaceFeed 304 failed");
+
+  const fetchedHtml = await fetchLiveSpaceFeed(
+    "https://example.test/not-a-leaf",
+    null,
+    (async () => new Response("<!doctype html><html><body>Hello</body></html>", { status: 200 })) as unknown as typeof fetch,
+  );
+  assert(!fetchedHtml.ok, "HTML payload must be rejected by fetchLiveSpaceFeed");
+
+  const fetchedRevoked = await fetchLiveSpaceFeed(
+    `https://example.test/live/${tok}`,
+    null,
+    (async () => new Response("Not found", { status: 404 })) as unknown as typeof fetch,
+  );
+  assert(!fetchedRevoked.ok && fetchedRevoked.error.includes("revoked"), "404 live feed must surface revoked/not found error");
+
+  const identity = deriveLiveLayerIdentity("Romans — Spring 2027", `https://example.test/live/${tok}.leaf`);
+  const groups = groupLoadedSpaces(
+    [
+      {
+        id: identity.id,
+        name: identity.filename,
+        source: liveLeafBody,
+        enabled: true,
+        feedUrl: `https://example.test/live/${tok}.leaf`,
+        feedEtag: '"lf-abc123"',
+        feedSyncedAt: 1700000000,
+      },
+    ],
+    null,
+  );
+  assert(
+    groups.length === 1 &&
+      groups[0].id === "following" &&
+      groups[0].works[0].title === "Romans — Spring 2027" &&
+      groups[0].works[0].entries[0].feedUrl === `https://example.test/live/${tok}.leaf`,
+    `groupLoadedSpaces following classification mismatch: ${JSON.stringify(groups)}`,
+  );
+}
 
 console.log(`ALL SHARE LINK CHECKS PASSED (${assertions} assertions).`);

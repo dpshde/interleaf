@@ -518,6 +518,11 @@ final class ReaderStore {
     // route.bible Account & Live Sync (DO primary source) + read-only GitHub backup status/log
     var accountGrant: RouteBibleGrant?
     var accountSyncStatus: RouteBibleSyncStatus = .disconnected
+    var liveShares: [RouteBibleLiveShare] = []
+    var liveSharesLoading = false
+    var liveShareBusy = false
+    var liveShareError: String? = nil
+    var refreshingLiveLayerId: String? = nil
     var accountAuthInFlight: Bool = false
     var accountError: String?
     var accountRev: Int = 0
@@ -1772,7 +1777,7 @@ final class ReaderStore {
             return false
         }
         let prev = layers[idx]
-        layers[idx] = OverlayLayer(id: prev.id, name: prev.name, source: res.source, enabled: prev.enabled, editable: prev.editable)
+        layers[idx] = prev.withSource(res.source)
         persistState()
         recomputeWorkspace()
         InterleafHaptics.success()
@@ -2978,9 +2983,7 @@ final class ReaderStore {
         isBatchingLayerUpdate = true
         var nextLayers = layers.filter { $0.name != name }
         if !overlay {
-            nextLayers = nextLayers.map {
-                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
-            }
+            nextLayers = nextLayers.map { $0.withEnabled(false) }
             primaryEnabled = false
         }
         nextLayers.insert(OverlayLayer(id: "layer:\(name)", name: name, source: normalized, enabled: true), at: 0)
@@ -3030,9 +3033,7 @@ final class ReaderStore {
             editable: true
         )
         isBatchingLayerUpdate = true
-        var nextLayers = layers.map {
-            OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
-        }
+        var nextLayers = layers.map { $0.withEnabled(false) }
         nextLayers.insert(newLayer, at: 0)
         primaryEnabled = false
         activeWriteSpaceId = newLayer.id
@@ -3052,9 +3053,7 @@ final class ReaderStore {
         if id == Self.primaryLeafID {
             primaryEnabled = true
             activeWriteSpaceId = Self.primaryLeafID
-            layers = layers.map {
-                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
-            }
+            layers = layers.map { $0.withEnabled(false) }
             isBatchingLayerUpdate = false
             recomputeWorkspace()
             persistState()
@@ -3069,11 +3068,9 @@ final class ReaderStore {
         if target.isEditable {
             activeWriteSpaceId = target.id
         }
-        var reordered: [OverlayLayer] = [
-            OverlayLayer(id: target.id, name: target.name, source: target.source, enabled: true, editable: target.editable)
-        ]
+        var reordered: [OverlayLayer] = [target.withEnabled(true)]
         for layer in layers where layer.id != id {
-            reordered.append(OverlayLayer(id: layer.id, name: layer.name, source: layer.source, enabled: false, editable: layer.editable))
+            reordered.append(layer.withEnabled(false))
         }
         layers = reordered
         if !target.isEditable {
@@ -3094,6 +3091,180 @@ final class ReaderStore {
             primaryEnabled = true
         }
         InterleafHaptics.select()
+    }
+
+    // MARK: - Live Spaces (Follow HTTPS `.leaf` URLs + Manage Hosted Live Links)
+
+    func followLiveSpace(rawURL: String) async -> String? {
+        let result = await LiveSpaceFeedClient.fetchFeed(rawURL: rawURL, prevEtag: nil)
+        switch result {
+        case .failure(let message):
+            InterleafHaptics.warning()
+            return message
+        case .notModified:
+            return nil
+        case .updated(let feedUrl, _, let etag, let nextSource, let title, _, _):
+            let identity = LiveSpaceFeedClient.deriveLayerIdentity(title: title, feedUrl: feedUrl)
+            let nowSec = Int(Date().timeIntervalSince1970)
+            let nextLayer = OverlayLayer(
+                id: identity.id,
+                name: identity.filename,
+                source: nextSource,
+                enabled: true,
+                editable: nil,
+                feedUrl: feedUrl,
+                feedEtag: etag,
+                feedSyncedAt: nowSec
+            )
+            isBatchingLayerUpdate = true
+            var nextLayers = layers.filter { $0.id != identity.id && $0.feedUrl != feedUrl }
+            nextLayers.insert(nextLayer, at: 0)
+            layers = nextLayers
+            jumpToDocumentChapterIfNeeded(nextSource)
+            isBatchingLayerUpdate = false
+            recomputeWorkspace()
+            persistState()
+            InterleafHaptics.success()
+            showToast("Following \(title)")
+            return nil
+        }
+    }
+
+    func refreshLiveSpace(id: String) async {
+        guard let idx = layers.firstIndex(where: { $0.id == id }),
+              let feedUrl = layers[idx].feedUrl, !feedUrl.isEmpty else {
+            return
+        }
+        refreshingLiveLayerId = id
+        defer { refreshingLiveLayerId = nil }
+        let prevEtag = layers[idx].feedEtag
+        let result = await LiveSpaceFeedClient.fetchFeed(rawURL: feedUrl, prevEtag: prevEtag)
+        let nowSec = Int(Date().timeIntervalSince1970)
+        switch result {
+        case .failure(let message):
+            InterleafHaptics.warning()
+            showToast(message)
+        case .notModified(_, let etag):
+            if let cur = layers.firstIndex(where: { $0.id == id }) {
+                layers[cur] = layers[cur].withSource(layers[cur].source, etag: etag, syncedAt: nowSec)
+                persistState()
+            }
+            InterleafHaptics.soft()
+            showToast("Up to date")
+        case .updated(_, _, let etag, let nextSource, let title, _, _):
+            if let cur = layers.firstIndex(where: { $0.id == id }) {
+                layers[cur] = layers[cur].withSource(nextSource, etag: etag, syncedAt: nowSec)
+                recomputeWorkspace()
+                persistState()
+            }
+            InterleafHaptics.success()
+            showToast("Updated \(title)")
+        }
+    }
+
+    func refreshFollowedLiveSpacesIfNeeded() {
+        let targets = layers.compactMap { l -> (id: String, feedUrl: String, etag: String?)? in
+            guard let url = l.feedUrl, !url.isEmpty else { return nil }
+            return (l.id, url, l.feedEtag)
+        }
+        guard !targets.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let nowSec = Int(Date().timeIntervalSince1970)
+            var changed = false
+            for target in targets {
+                let res = await LiveSpaceFeedClient.fetchFeed(rawURL: target.feedUrl, prevEtag: target.etag)
+                if case .updated(_, _, let etag, let nextSource, _, _, _) = res,
+                   let idx = self.layers.firstIndex(where: { $0.id == target.id }),
+                   self.layers[idx].source != nextSource {
+                    self.layers[idx] = self.layers[idx].withSource(nextSource, etag: etag, syncedAt: nowSec)
+                    changed = true
+                }
+            }
+            if changed {
+                self.recomputeWorkspace()
+                self.persistState()
+            }
+        }
+    }
+
+    func duplicateLiveSpaceToCustom(id: String) {
+        guard let target = layers.first(where: { $0.id == id }) else { return }
+        let title = SpaceGrouping.extractSpaceTitle(from: target.source) ?? Self.spaceDisplayName(target.name)
+        let filename = SpaceGrouping.uniqueSpaceFilename(rawName: "\(title) copy", existingNames: layers.map(\.name))
+        let copyLayer = OverlayLayer(
+            id: "layer:\(filename)",
+            name: filename,
+            source: target.source,
+            enabled: true,
+            editable: true
+        )
+        isBatchingLayerUpdate = true
+        var nextLayers = layers.map { $0.id == id ? $0.withEnabled(false) : $0 }
+        nextLayers.insert(copyLayer, at: 0)
+        activeWriteSpaceId = copyLayer.id
+        layers = nextLayers
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        InterleafHaptics.success()
+        showToast("Duplicated to My Spaces")
+    }
+
+    func loadLiveShares() {
+        guard isRouteBibleConnected else { return }
+        liveSharesLoading = true
+        liveShareError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.listLiveShares()
+            self.liveSharesLoading = false
+            if res.ok {
+                self.liveShares = res.shares
+            } else {
+                self.liveShareError = res.error
+            }
+        }
+    }
+
+    func createLiveShare(scopeKind: String, scopeRef: String, title: String) {
+        guard isRouteBibleConnected, !liveShareBusy else { return }
+        liveShareBusy = true
+        liveShareError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.createLiveShare(scopeKind: scopeKind, scopeRef: scopeRef, title: title)
+            self.liveShareBusy = false
+            if res.ok, let share = res.share {
+                self.liveShares.removeAll { $0.id == share.id }
+                self.liveShares.insert(share, at: 0)
+                UIPasteboard.general.string = share.shareURLString
+                InterleafHaptics.success()
+                self.showToast("Live link copied")
+            } else {
+                InterleafHaptics.warning()
+                self.liveShareError = res.error ?? "Could not create Live link."
+            }
+        }
+    }
+
+    func revokeLiveShare(id: String) {
+        guard isRouteBibleConnected, !liveShareBusy else { return }
+        liveShareBusy = true
+        liveShareError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.revokeLiveShare(id: id)
+            self.liveShareBusy = false
+            if res.ok {
+                self.liveShares.removeAll { $0.id == id }
+                InterleafHaptics.soft()
+                self.showToast("Revoked Live link")
+            } else {
+                InterleafHaptics.warning()
+                self.liveShareError = res.error ?? "Could not revoke Live link."
+            }
+        }
     }
 
     func commitImportReplace() {
@@ -3344,13 +3515,7 @@ final class ReaderStore {
                 source = preview.combinedSource
             }
         } else if let idx = layers.firstIndex(where: { $0.id == config.targetId }) {
-            layers[idx] = OverlayLayer(
-                id: layers[idx].id,
-                name: layers[idx].name,
-                source: preview.combinedSource,
-                enabled: true,
-                editable: layers[idx].editable
-            )
+            layers[idx] = layers[idx].withSource(preview.combinedSource).withEnabled(true)
         }
 
         if config.removeSource && config.sourceId != Self.primaryLeafID {

@@ -13,6 +13,7 @@ import {
   extractTokenFromRequest,
   isLegacyVaultHost,
   isRouteBibleAccountHost,
+  parseLiveShareToken,
   withRequestCors,
 } from "./auth/clients";
 import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
@@ -611,6 +612,21 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
   }
 
   const stub = authEnv.USER_LEAFS.get(authEnv.USER_LEAFS.idFromName(parsed.userId));
+  if (url.pathname.startsWith("/api/me/live-shares/") && request.method === "DELETE") {
+    const doRes = await stub.fetch(request);
+    if (doRes.ok) {
+      const cloned = doRes.clone();
+      try {
+        const data = (await cloned.json()) as { token?: string | null };
+        if (data?.token) {
+          await purgeLiveShareEdgeCache(data.token, url.origin, request.headers.get("origin"));
+        }
+      } catch {
+        // Best-effort edge cache purge
+      }
+    }
+    return withRequestCors(doRes, request);
+  }
   if (
     env.ROUTE_BIBLE &&
     request.method === "POST" &&
@@ -669,6 +685,145 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
   }
   const doRes = await stub.fetch(request);
   return withRequestCors(doRes, request);
+}
+
+function getEdgeDefaultCache(): Cache | null {
+  try {
+    const c = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+    return c && typeof c.match === "function" && typeof c.put === "function" ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+async function purgeLiveShareEdgeCache(
+  token: string,
+  workerOrigin: string,
+  requestOrigin: string | null,
+): Promise<void> {
+  const cache = getEdgeDefaultCache();
+  if (!cache) return;
+  const origins = new Set<string>([workerOrigin]);
+  if (requestOrigin && /^https?:\/\//.test(requestOrigin)) {
+    origins.add(requestOrigin.replace(/\/+$/, ""));
+  }
+  for (const origin of origins) {
+    try {
+      await cache.delete(new Request(`${origin}/live/${token}.leaf`));
+    } catch {
+      // Ignore cache delete errors
+    }
+  }
+}
+
+async function handlePublicLiveShareRoute(
+  request: Request,
+  url: URL,
+  env: Env,
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "If-None-Match, Accept",
+        "Access-Control-Max-Age": "86400",
+      },
+    });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { Allow: "GET, HEAD, OPTIONS", "X-Robots-Tag": "noindex, nofollow" },
+    });
+  }
+
+  const rawSeg = url.pathname.slice("/live/".length);
+  const hasLeafSuffix = /\.leaf$/i.test(rawSeg);
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  const wantsHtml = !hasLeafSuffix && accept.includes("text/html") && !accept.startsWith("text/plain");
+
+  // Browser click on `/live/lf1...` serves the Reader SPA shell cleanly so the user gets
+  // a 1-tap Follow banner without leaving the origin or creating a server-rendered DB view.
+  if (wantsHtml) {
+    const indexRes = await env.ASSETS.fetch(new Request(new URL("/", url.origin), request));
+    const headers = new Headers(indexRes.headers);
+    headers.set("Vary", "Accept");
+    headers.set("X-Robots-Tag", "noindex, nofollow");
+    return withPageSecurityHeaders(
+      request,
+      new Response(request.method === "HEAD" ? null : indexRes.body, {
+        status: indexRes.status,
+        headers,
+      }),
+    );
+  }
+
+  const parsed = parseLiveShareToken(decodeURIComponent(rawSeg));
+  if (!parsed || !env.USER_LEAFS) {
+    return new Response("Live Space not found.", {
+      status: 404,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+      },
+    });
+  }
+
+  const canonicalUrl = `${url.origin}/live/${parsed.raw}.leaf`;
+  const cache = getEdgeDefaultCache();
+  const cacheKey = new Request(canonicalUrl, { method: "GET" });
+  const clientInm = request.headers.get("if-none-match");
+
+  const matchInm = (etag: string | null): boolean => {
+    if (!etag || !clientInm) return false;
+    return clientInm.split(",").some((part) => {
+      const clean = part.trim();
+      return clean === "*" || clean === etag || clean === `W/${etag}`;
+    });
+  };
+
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        if (matchInm(cached.headers.get("etag"))) {
+          return new Response(null, { status: 304, headers: cached.headers });
+        }
+        return new Response(request.method === "HEAD" ? null : cached.body, {
+          status: cached.status,
+          headers: cached.headers,
+        });
+      }
+    } catch {
+      // Proceed to origin DO if Cache API is unavailable
+    }
+  }
+
+  const stub = env.USER_LEAFS.get(env.USER_LEAFS.idFromName(parsed.userId));
+  // Fill edge cache with a full 200 GET from the DO (never pass client If-None-Match on cache fill)
+  const doReq = new Request(canonicalUrl, {
+    method: cache ? "GET" : request.method,
+    headers: cache ? { accept: "text/plain" } : request.headers,
+  });
+  const doRes = await stub.fetch(doReq);
+  if (cache && doRes.status === 200) {
+    try {
+      await cache.put(cacheKey, doRes.clone());
+    } catch {
+      // Ignore edge cache put errors
+    }
+  }
+  if (doRes.status === 200 && matchInm(doRes.headers.get("etag"))) {
+    return new Response(null, { status: 304, headers: doRes.headers });
+  }
+  if (request.method === "HEAD" && doRes.status === 200) {
+    return new Response(null, { status: 200, headers: doRes.headers });
+  }
+  return doRes;
 }
 
 export default {
@@ -791,6 +946,11 @@ export default {
         return new Response(request.method === "HEAD" ? null : assetRes.body, init);
       }
       return new Response("Search pack unavailable", { status: 404 });
+    }
+
+    // Public capability-token Live Spaces (`/live/lf1.<userId>.<secret>` and `.leaf`)
+    if (url.pathname.startsWith("/live/")) {
+      return withApiSecurityHeaders(request, await handlePublicLiveShareRoute(request, url, env));
     }
 
     // Pre-compressed Open `.leaf` Library hosted in R2 (`/library/catalog.json` & `/library/<path>.leaf`)

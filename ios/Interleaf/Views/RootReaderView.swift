@@ -134,11 +134,21 @@ struct RootReaderView: View {
                 store.flushAccountSync()
             case .active:
                 store.refreshAccountConnectionIfNeeded()
+                store.refreshFollowedLiveSpacesIfNeeded()
                 if !store.corpus.isFullCorpusLoaded {
                     store.corpus.loadFullCorpusIfNeeded()
                 }
             default:
                 break
+            }
+        }
+        .onOpenURL { url in
+            if let feedUrl = LiveSpaceFeedClient.extractIncomingFollowURL(from: url) {
+                Task {
+                    if let err = await store.followLiveSpace(rawURL: feedUrl) {
+                        store.showToast(err)
+                    }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in

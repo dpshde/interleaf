@@ -455,16 +455,58 @@ struct OverlayLayer: Codable, Sendable, Hashable, Identifiable {
     var source: String
     var enabled: Bool
     var editable: Bool?
+    var feedUrl: String?
+    var feedEtag: String?
+    var feedSyncedAt: Int?
 
-    init(id: String, name: String, source: String, enabled: Bool, editable: Bool? = nil) {
+    init(
+        id: String,
+        name: String,
+        source: String,
+        enabled: Bool,
+        editable: Bool? = nil,
+        feedUrl: String? = nil,
+        feedEtag: String? = nil,
+        feedSyncedAt: Int? = nil
+    ) {
         self.id = id
         self.name = name
         self.source = source
         self.enabled = enabled
         self.editable = editable
+        self.feedUrl = feedUrl
+        self.feedEtag = feedEtag
+        self.feedSyncedAt = feedSyncedAt
     }
 
     var isEditable: Bool { editable == true }
+    var isFollowing: Bool { !(feedUrl?.isEmpty ?? true) }
+
+    func withEnabled(_ nextEnabled: Bool) -> OverlayLayer {
+        OverlayLayer(
+            id: id,
+            name: name,
+            source: source,
+            enabled: nextEnabled,
+            editable: editable,
+            feedUrl: feedUrl,
+            feedEtag: feedEtag,
+            feedSyncedAt: feedSyncedAt
+        )
+    }
+
+    func withSource(_ nextSource: String, etag: String? = nil, syncedAt: Int? = nil) -> OverlayLayer {
+        OverlayLayer(
+            id: id,
+            name: name,
+            source: nextSource,
+            enabled: enabled,
+            editable: editable,
+            feedUrl: feedUrl,
+            feedEtag: etag ?? feedEtag,
+            feedSyncedAt: syncedAt ?? feedSyncedAt
+        )
+    }
 }
 
 struct StudyCommit: Codable, Sendable, Hashable, Identifiable {

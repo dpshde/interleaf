@@ -12,6 +12,7 @@ import {
   LinkObsidianFolder,
   LoadStudyTools,
   PrefetchColdBackupDiffs,
+  RefreshFollowedSpaces,
   SendAccountEdit,
   SignOutRouteBible,
   StartGitHubOAuth,
@@ -285,7 +286,8 @@ export type SyncMsgTag =
   | "GitHubOAuthFailed"
   | "GitHubOAuthCompleted"
   | "GitHubSelectBackupRepo"
-  | "GitHubCancelPicker";
+  | "GitHubCancelPicker"
+  | "FollowedSpacesRefreshed";
 
 export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ObsidianLinkFolder: ($) =>
@@ -696,6 +698,16 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (account) {
       cmds.push(ConnectRouteBibleAccount.make());
     }
+    const followedTargets = nextLayers
+      .filter((l): l is typeof l & { readonly feedUrl: string } => Boolean(l.feedUrl))
+      .map((l) => ({ id: l.id, feedUrl: l.feedUrl, feedEtag: l.feedEtag ?? null }));
+    if (followedTargets.length > 0) {
+      cmds.push(
+        RefreshFollowedSpaces.make({ targets: followedTargets }).pipe(
+          Command.map((res) => Msg.FollowedSpacesRefreshed({ updates: [...res.updates] })),
+        ),
+      );
+    }
     const nextAccountStatus = account
       ? $.model.accountStatus === "connected"
         ? ("connected" as const)
@@ -895,6 +907,26 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       ghRepos: [],
       ghError: null,
     }),
+  FollowedSpacesRefreshed: ($, { updates }) => {
+    if (updates.length === 0) return $.model;
+    const byId = new Map(updates.map((u) => [u.id, u]));
+    let anyChanged = false;
+    const nextLayers = $.model.layers.map((l) => {
+      const upd = byId.get(l.id);
+      if (!upd) return l;
+      if (upd.source === l.source && (upd.etag ?? undefined) === l.feedEtag) return l;
+      anyChanged = true;
+      return {
+        ...l,
+        source: upd.source,
+        ...(upd.etag ? { feedEtag: upd.etag } : {}),
+        feedSyncedAt: upd.syncedAt,
+      };
+    });
+    if (!anyChanged) return $.model;
+    const patch = { layers: nextLayers, dataRev: $.model.dataRev + 1 };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
+  },
 };
 
 export function renderSyncHistoryTab(

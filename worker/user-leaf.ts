@@ -19,7 +19,9 @@ import {
   hasLeafProposeScope,
   hasLeafWriteScope,
   hasReadScope,
+  makeLiveShareToken,
   makeToken,
+  parseLiveShareToken,
   parseScopes,
   scopeAllowsKind,
   sha256Hex,
@@ -43,6 +45,7 @@ import {
   importToLeafWasm,
   mergeLeafForSyncWasm,
   parseDocumentWasm,
+  sliceLeafForShareWasm,
   validateProposalWasm,
   type WorkerParsedDoc,
 } from "./wasm";
@@ -72,6 +75,7 @@ import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 export const MAX_LEAF_BYTES = 8 * 1024 * 1024;
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_LIVE_SHARES_PER_USER = 50;
 const MAX_COMPAT_EVENTS = 5_000;
 const MAX_LEAF_REV_HISTORY = 64;
 const MIN_LEAF_REV_HISTORY = 4;
@@ -359,6 +363,17 @@ export class UserLeafEngine {
       CREATE TABLE IF NOT EXISTS cold_backup_diffs (
         sha TEXT PRIMARY KEY,
         diff_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS live_shares (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT UNIQUE NOT NULL,
+        token TEXT NOT NULL,
+        title TEXT NOT NULL,
+        scope_kind TEXT NOT NULL,
+        scope_ref TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
     `);
@@ -1651,6 +1666,11 @@ export class UserLeafEngine {
       return this.handleInternal(request, url);
     }
 
+    // Public capability-token Live Space `.leaf` feed (`GET/HEAD /live/lf1.<userId>.<secret>[.leaf]`)
+    if (url.pathname.startsWith("/live/")) {
+      return this.handlePublicLiveShare(request, url);
+    }
+
     const isWs =
       url.pathname === "/api/me/ws" ||
       url.pathname === "/v2/ws" ||
@@ -1660,6 +1680,105 @@ export class UserLeafEngine {
 
     const res = await this.dispatchAuthenticated(request, url, auth.userId, auth.token);
     return withRequestCors(res, request);
+  }
+
+  private async handlePublicLiveShare(request: Request, url: URL): Promise<Response> {
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response("Method Not Allowed", {
+        status: 405,
+        headers: { ...CORS_HEADERS, allow: "GET, HEAD, OPTIONS", "x-robots-tag": "noindex, nofollow" },
+      });
+    }
+    const rawSeg = decodeURIComponent(url.pathname.slice("/live/".length));
+    const parsed = parseLiveShareToken(rawSeg);
+    if (!parsed) {
+      return new Response("Live Space not found.", {
+        status: 404,
+        headers: { ...CORS_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" },
+      });
+    }
+    const secretHash = await sha256Hex(parsed.secret);
+    const row = this.sql
+      .exec(
+        "SELECT id, title, scope_kind, scope_ref, created_at FROM live_shares WHERE secret_hash = ?1",
+        secretHash,
+      )
+      .toArray()[0] as
+      | { id: string; title: string; scope_kind: string; scope_ref: string; created_at: number }
+      | undefined;
+    if (!row) {
+      return new Response("Live Space not found or revoked.", {
+        status: 404,
+        headers: { ...CORS_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" },
+      });
+    }
+
+    const { source } = this.ensureCurrentRevCached(parsed.userId);
+    const scopeKind =
+      row.scope_kind === "chapter" || row.scope_kind === "book" || row.scope_kind === "query"
+        ? row.scope_kind
+        : "full";
+    const sliced = sliceLeafForShareWasm(source, {
+      scopeKind,
+      scopeRef: row.scope_ref,
+      titleOverride: row.title,
+      allowEmpty: true,
+    });
+    if (!sliced.ok) {
+      return new Response(sliced.error ?? "Unable to render Live Space.", {
+        status: 500,
+        headers: { ...CORS_HEADERS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" },
+      });
+    }
+
+    // Hash the sliced `.leaf` payload rather than owner's private `leafRev` so unrelated private
+    // edits never alter the public ETag and followers receive 304 Not Modified cleanly.
+    const contentHash = (await sha256Hex(sliced.leafSource)).slice(0, 16);
+    const etag = `"lf-${contentHash}"`;
+    const safeStem =
+      sliced.title
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64) || "live-space";
+    const baseHeaders: Record<string, string> = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, HEAD, OPTIONS",
+      "access-control-allow-headers": "if-none-match, accept",
+      "access-control-expose-headers": "etag, x-interleaf-title, x-interleaf-author, x-interleaf-artifacts",
+      etag,
+      "cache-control": "public, max-age=60, stale-while-revalidate=300",
+      "x-robots-tag": "noindex, nofollow",
+      "x-interleaf-title": encodeURIComponent(sliced.title),
+      "x-interleaf-author": encodeURIComponent(sliced.author),
+      "x-interleaf-artifacts": String(sliced.artifactCount),
+      vary: "Accept",
+    };
+
+    const inm = request.headers.get("if-none-match");
+    if (
+      inm &&
+      inm
+        .split(",")
+        .some((t) => {
+          const clean = t.trim();
+          return clean === "*" || clean === etag || clean === `W/${etag}`;
+        })
+    ) {
+      return new Response(null, { status: 304, headers: baseHeaders });
+    }
+
+    const bytes = new TextEncoder().encode(sliced.leafSource);
+    return new Response(method === "HEAD" ? null : sliced.leafSource, {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        "content-type": "text/plain; charset=utf-8",
+        "content-length": String(bytes.byteLength),
+        "content-disposition": `inline; filename="${safeStem}.leaf"`,
+      },
+    });
   }
 
   private async handleV1Leaf(
@@ -2681,12 +2800,135 @@ export class UserLeafEngine {
       return jsonResp({ ok: true, status: snapshot.coldBackup, snapshot });
     }
 
+    // 12c. Live Space read-only links (`GET/POST/DELETE /api/me/live-shares`)
+    if (path === "/api/me/live-shares" && method === "GET") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const rows = this.sql
+        .exec(
+          "SELECT id, token, title, scope_kind, scope_ref, created_at FROM live_shares ORDER BY created_at DESC",
+        )
+        .toArray();
+      return jsonResp({
+        shares: rows.map((r) => ({
+          id: String(r.id),
+          token: String(r.token),
+          title: String(r.title),
+          scopeKind: String(r.scope_kind),
+          scopeRef: String(r.scope_ref),
+          createdAt: Number(r.created_at),
+        })),
+      });
+    }
+
+    if (path === "/api/me/live-shares" && method === "POST") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const body = (await request.json().catch(() => null)) as {
+        scopeKind?: unknown;
+        scopeRef?: unknown;
+        title?: unknown;
+      } | null;
+      if (!body) return jsonResp({ error: "body must be JSON" }, 400);
+
+      const rawKind = typeof body.scopeKind === "string" ? body.scopeKind.trim().toLowerCase() : "full";
+      if (rawKind !== "full" && rawKind !== "chapter" && rawKind !== "book" && rawKind !== "query") {
+        return jsonResp({ error: "scopeKind must be one of: full, chapter, book, query." }, 400);
+      }
+      const scopeRef = typeof body.scopeRef === "string" ? body.scopeRef.trim().slice(0, 240) : "";
+      const rawTitle =
+        typeof body.title === "string"
+          ? body.title
+              .replace(/[\r\n\t]+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 120)
+          : "";
+
+      const existingCount = Number(
+        (this.sql.exec("SELECT COUNT(*) AS c FROM live_shares").toArray()[0]?.c as number | undefined) ?? 0,
+      );
+      if (existingCount >= MAX_LIVE_SHARES_PER_USER) {
+        return jsonResp(
+          { error: `Maximum ${MAX_LIVE_SHARES_PER_USER} active live links reached. Revoke an unused link first.` },
+          400,
+        );
+      }
+
+      const { source } = this.ensureCurrentRevCached(userId);
+      const sliced = sliceLeafForShareWasm(source, {
+        scopeKind: rawKind,
+        scopeRef,
+        titleOverride: rawTitle || null,
+        allowEmpty: true,
+      });
+      if (!sliced.ok) {
+        return jsonResp({ error: sliced.error ?? "Invalid scope for live link." }, 400);
+      }
+
+      const id = `ls_${b64uEncode(crypto.getRandomValues(new Uint8Array(9)))}`;
+      const liveTok = makeLiveShareToken(userId);
+      const secretHash = await sha256Hex(liveTok.secret);
+      const createdAt = Math.floor(this.now() / 1000);
+      const finalTitle = rawTitle || sliced.title;
+
+      this.sql.exec(
+        `INSERT INTO live_shares (id, secret_hash, token, title, scope_kind, scope_ref, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+        id,
+        secretHash,
+        liveTok.raw,
+        finalTitle,
+        rawKind,
+        scopeRef,
+        createdAt,
+      );
+
+      return jsonResp(
+        {
+          share: {
+            id,
+            token: liveTok.raw,
+            title: finalTitle,
+            scopeKind: rawKind,
+            scopeRef,
+            createdAt,
+          },
+          stats: {
+            artifactCount: sliced.artifactCount,
+            chainCount: sliced.chainCount,
+            ruleCount: sliced.ruleCount,
+            passageCount: sliced.passageCount,
+            bookCount: sliced.bookCount,
+          },
+        },
+        201,
+      );
+    }
+
+    if (path.startsWith("/api/me/live-shares/") && method === "DELETE") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const id = decodeURIComponent(path.slice("/api/me/live-shares/".length)).trim();
+      const row = this.sql
+        .exec("SELECT token FROM live_shares WHERE id = ?1", id)
+        .toArray()[0] as { token?: string } | undefined;
+      this.sql.exec("DELETE FROM live_shares WHERE id = ?1", id);
+      return jsonResp({ revoked: true, token: row?.token ?? null });
+    }
+
     // 13. Owner account/library erasure (`DELETE /api/me/account` or `DELETE /v2/library`)
     if ((path === "/api/me/account" || path === "/v2/library") && method === "DELETE") {
       if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
       this.closeWsFn();
       if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
-      for (const tbl of ["tokens", "leaf_revs", "leaf_ops", "sidecar_events", "compat_v2_events", "cold_backup_diffs", "leaf_meta"]) {
+      for (const tbl of [
+        "tokens",
+        "live_shares",
+        "leaf_revs",
+        "leaf_ops",
+        "sidecar_events",
+        "compat_v2_events",
+        "cold_backup_diffs",
+        "leaf_meta",
+      ]) {
         this.sql.exec(`DELETE FROM ${tbl}`);
       }
       if (this.deleteAllFn) await this.deleteAllFn();

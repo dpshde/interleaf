@@ -382,6 +382,43 @@ export function applyStructuredOpsWasm(
   ) as WorkerStructuredOpsResult;
 }
 
+export interface WorkerShareSliceResult {
+  readonly ok: boolean;
+  readonly leafSource: string;
+  readonly title: string;
+  readonly author: string;
+  readonly artifactCount: number;
+  readonly chainCount: number;
+  readonly ruleCount: number;
+  readonly passageCount: number;
+  readonly bookCount: number;
+  readonly error: string | null;
+}
+
+export function sliceLeafForShareWasm(
+  source: string,
+  options: {
+    scopeKind: "full" | "chapter" | "book" | "query";
+    scopeRef?: string;
+    titleOverride?: string | null;
+    allowEmpty?: boolean;
+  },
+): WorkerShareSliceResult {
+  return JSON.parse(
+    callWorkerWasm(
+      "wasm_apply_mutation",
+      JSON.stringify({
+        op: "sliceForShare",
+        source,
+        scopeKind: options.scopeKind,
+        scopeRef: options.scopeRef ?? "",
+        titleOverride: options.titleOverride ?? null,
+        allowEmpty: options.allowEmpty ?? false,
+      }),
+    ),
+  ) as WorkerShareSliceResult;
+}
+
 export interface WorkerProposalValidation {
   readonly ok: boolean;
   readonly kind: "ok" | "validation_error" | "strict_meta" | "forbidden_actor";

@@ -93,6 +93,19 @@ struct RouteBibleCompactDiff: Codable, Equatable, Sendable {
     let truncated: Int?
 }
 
+struct RouteBibleLiveShare: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let token: String
+    let title: String
+    let scopeKind: String
+    let scopeRef: String
+    let createdAt: Int
+
+    var shareURLString: String {
+        "https://interleaf.bible/live/\(token)"
+    }
+}
+
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let sha: String
     let shortSha: String
@@ -1178,6 +1191,87 @@ final class RouteBibleLiveSyncClient {
         Task { @MainActor [weak self] in
             await self?.sendViaHTTP(active: active, opId: opId, source: source, baseSource: baseToSend, forceUnion: forceUnion)
         }
+    }
+
+    func listLiveShares() async -> (ok: Bool, shares: [RouteBibleLiveShare], error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let url = URL(string: "\(active.origin)/api/me/live-shares") else {
+            return (false, [], "Sign in to manage Live links.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, [], "Network error loading Live links.")
+        }
+        struct ListResp: Decodable {
+            let shares: [RouteBibleLiveShare]?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(ListResp.self, from: data)
+        guard (200..<300).contains(http.statusCode) else {
+            return (false, [], decoded?.error ?? "Could not load Live links (\(http.statusCode)).")
+        }
+        return (true, decoded?.shares ?? [], nil)
+    }
+
+    func createLiveShare(
+        scopeKind: String,
+        scopeRef: String,
+        title: String
+    ) async -> (ok: Bool, share: RouteBibleLiveShare?, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let url = URL(string: "\(active.origin)/api/me/live-shares") else {
+            return (false, nil, "Sign in to create a Live link.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        let payload: [String: String] = [
+            "scopeKind": scopeKind,
+            "scopeRef": scopeRef,
+            "title": title,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, nil, "Network error creating Live link.")
+        }
+        struct CreateResp: Decodable {
+            let share: RouteBibleLiveShare?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(CreateResp.self, from: data)
+        guard (200..<300).contains(http.statusCode), let share = decoded?.share else {
+            return (false, nil, decoded?.error ?? "Could not create Live link (\(http.statusCode)).")
+        }
+        return (true, share, nil)
+    }
+
+    func revokeLiveShare(id: String) async -> (ok: Bool, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(active.origin)/api/me/live-shares/\(encoded)") else {
+            return (false, "Sign in to revoke Live links.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, "Network error revoking Live link.")
+        }
+        if (200..<300).contains(http.statusCode) {
+            return (true, nil)
+        }
+        struct ErrResp: Decodable { let error: String? }
+        let decoded = try? JSONDecoder().decode(ErrResp.self, from: data)
+        return (false, decoded?.error ?? "Could not revoke Live link (\(http.statusCode)).")
     }
 
     private func sendViaHTTP(

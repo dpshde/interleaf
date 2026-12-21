@@ -43,6 +43,15 @@ export interface ColdBackupStatus {
   readonly lastError: string | null;
 }
 
+export interface LiveShareRecord {
+  readonly id: string;
+  readonly token: string;
+  readonly title: string;
+  readonly scopeKind: "full" | "chapter" | "book" | "query";
+  readonly scopeRef: string;
+  readonly createdAt: number;
+}
+
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
@@ -991,6 +1000,99 @@ export class LiveAccountClient {
         ok: false,
         sha,
         error: err instanceof Error ? err.message : "Network error loading commit diff.",
+      };
+    }
+  }
+
+  public async listLiveShares(): Promise<{
+    readonly ok: boolean;
+    readonly shares: readonly LiveShareRecord[];
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, shares: [], error: "Sign in to manage Live links." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/live-shares`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        shares?: LiveShareRecord[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, shares: [], error: data.error || `Could not load Live links (${res.status}).` };
+      }
+      return { ok: true, shares: Array.isArray(data.shares) ? data.shares : [] };
+    } catch (err) {
+      return {
+        ok: false,
+        shares: [],
+        error: err instanceof Error ? err.message : "Network error loading Live links.",
+      };
+    }
+  }
+
+  public async createLiveShare(input: {
+    readonly scopeKind: "full" | "chapter" | "book" | "query";
+    readonly scopeRef: string;
+    readonly title: string;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly share?: LiveShareRecord;
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to create a Live link." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/live-shares`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        share?: LiveShareRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.share) {
+        return { ok: false, error: data.error || `Could not create Live link (${res.status}).` };
+      }
+      return { ok: true, share: data.share };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error creating Live link.",
+      };
+    }
+  }
+
+  public async revokeLiveShare(id: string): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to revoke Live links." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/live-shares/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as { revoked?: boolean; error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || `Could not revoke Live link (${res.status}).` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error revoking Live link.",
       };
     }
   }

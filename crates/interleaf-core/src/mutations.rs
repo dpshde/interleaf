@@ -7,13 +7,16 @@
 use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
 use crate::parser::{
     decode_actor_wire_full, format_actor, format_document, parse_actor_wire_prefix, parse_document,
-    parsed_document_from_json, ActorKind, Artifact, Blame, ParsedDocument,
+    parsed_document_from_json, ActorKind, Artifact, Blame, DocHeader, ParsedDocument,
 };
-use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
-use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps, BOOKS};
+use crate::query::{
+    evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CorpusIndex,
+    WhereAst,
+};
+use crate::refs::{expand_ref_to_verses, human_ref_label, parse_ref, ref_overlaps, BOOKS};
 use crate::workspace::{
-    combine_documents_to_source, normalize_tag, order_document, tag_from_filename, CombineOptions,
-    LeafSourceFile, OrderMode,
+    combine_documents_to_source, normalize_tag, order_document, serialize_document,
+    tag_from_filename, CombineOptions, LeafSourceFile, OrderMode,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -5420,6 +5423,436 @@ pub fn apply_structured_ops(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ShareSliceResult {
+    pub ok: bool,
+    pub leaf_source: String,
+    pub title: String,
+    pub author: String,
+    pub artifact_count: usize,
+    pub chain_count: usize,
+    pub rule_count: usize,
+    pub passage_count: usize,
+    pub book_count: usize,
+    pub error: Option<String>,
+}
+
+impl ShareSliceResult {
+    fn err(message: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            leaf_source: String::new(),
+            title: title.into(),
+            author: String::new(),
+            artifact_count: 0,
+            chain_count: 0,
+            rule_count: 0,
+            passage_count: 0,
+            book_count: 0,
+            error: Some(message.into()),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.leaf_source.len() + 256);
+        out.push_str("{\"ok\":");
+        out.push_str(if self.ok { "true" } else { "false" });
+        out.push_str(",\"leafSource\":");
+        push_json_escaped(&mut out, &self.leaf_source);
+        out.push_str(",\"title\":");
+        push_json_escaped(&mut out, &self.title);
+        out.push_str(",\"author\":");
+        push_json_escaped(&mut out, &self.author);
+        out.push_str(",\"artifactCount\":");
+        push_json_usize(&mut out, self.artifact_count);
+        out.push_str(",\"chainCount\":");
+        push_json_usize(&mut out, self.chain_count);
+        out.push_str(",\"ruleCount\":");
+        push_json_usize(&mut out, self.rule_count);
+        out.push_str(",\"passageCount\":");
+        push_json_usize(&mut out, self.passage_count);
+        out.push_str(",\"bookCount\":");
+        push_json_usize(&mut out, self.book_count);
+        out.push_str(",\"error\":");
+        push_json_opt_str(&mut out, self.error.as_deref());
+        out.push('}');
+        out
+    }
+}
+
+fn where_ast_requires_corpus(ast: &WhereAst, target: &str) -> bool {
+    match ast {
+        WhereAst::True => false,
+        WhereAst::Or(a, b) | WhereAst::And(a, b) => {
+            where_ast_requires_corpus(a, target) || where_ast_requires_corpus(b, target)
+        }
+        WhereAst::Not(inner) => where_ast_requires_corpus(inner, target),
+        WhereAst::Cmp { field, .. } => {
+            let base = field
+                .split('[')
+                .next()
+                .unwrap_or(field)
+                .to_ascii_lowercase();
+            matches!(base.as_str(), "word" | "strongs" | "entity")
+                || (matches!(target, "verses" | "chapters") && base == "text")
+        }
+    }
+}
+
+fn is_simple_tag_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() > 1
+        && bytes[0] == b'#'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
+fn is_strongs_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    (2..=6).contains(&bytes.len())
+        && matches!(bytes[0], b'G' | b'g' | b'H' | b'h')
+        && bytes[1..].iter().all(u8::is_ascii_digit)
+}
+
+fn starts_with_query_target(raw: &str) -> bool {
+    let first = raw.split_whitespace().next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "verses" | "chapters" | "marks" | "xrefs" | "notes" | "reads" | "artifacts" | "chains"
+    )
+}
+
+fn resolve_share_query(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a query, tag (e.g. #romans), or passage.".to_string());
+    }
+    if starts_with_query_target(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    if is_simple_tag_token(trimmed) {
+        return Ok(format!("artifacts where tag = {trimmed}"));
+    }
+    if is_strongs_token(trimmed) {
+        return Ok(format!(
+            "verses where strongs = {}",
+            trimmed.to_ascii_uppercase()
+        ));
+    }
+    if let Some(lifted) = lift_query(trimmed) {
+        return Ok(lifted);
+    }
+    let wrapped = format!("artifacts where {trimmed}");
+    if parse_top_level_query(&wrapped).is_ok() {
+        return Ok(wrapped);
+    }
+    Err(
+        "Invalid share query. Try a tag like #romans, a passage like ROM.8, or notes where tag = #sermon."
+            .to_string(),
+    )
+}
+
+fn artifact_kind_and_line(a: &Artifact) -> (&'static str, usize, &str, bool) {
+    match a {
+        Artifact::Mark { line, ref_str, .. } => ("mark", *line, ref_str.as_str(), false),
+        Artifact::Xref {
+            line,
+            from,
+            from_chain,
+            ..
+        } => ("xref", *line, from.as_str(), *from_chain),
+        Artifact::Note { line, ref_str, .. } => ("note", *line, ref_str.as_str(), false),
+        Artifact::Read { line, ref_str, .. } => ("read", *line, ref_str.as_str(), false),
+    }
+}
+
+/// Produces a clean, privacy-safe, standalone canonical `.leaf` document for a share link or
+/// Live Space. Always evaluates at the individual artifact level (so private notes on the same
+/// verse as a shared `#tag` never leak), strips `:::` draft scratchpads, and never emits the
+/// filter expression inside the resulting `.leaf` file.
+pub fn slice_leaf_for_share(
+    source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+    title_override: Option<&str>,
+    allow_empty: bool,
+    corpus: Option<&CorpusIndex>,
+) -> ShareSliceResult {
+    let doc = parse_document(source);
+    let clean_override: Option<String> = title_override
+        .map(|t| {
+            t.replace(['\r', '\n'], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|t| !t.is_empty());
+    let doc_title = doc
+        .header
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let header_v11n = if doc.header.v11n.trim().is_empty() {
+        "eng".to_string()
+    } else {
+        doc.header.v11n.clone()
+    };
+    let header_by = doc
+        .header
+        .by
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human:reader")
+        .to_string();
+    let header_date = doc
+        .header
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let kind_norm = scope_kind.trim().to_ascii_lowercase();
+    let trimmed_ref = scope_ref.trim();
+
+    let (artifacts, chains, rules, default_title) = match kind_norm.as_str() {
+        "" | "full" => {
+            let direct: Vec<Artifact> = doc
+                .artifacts
+                .iter()
+                .filter(|a| !artifact_kind_and_line(a).3)
+                .cloned()
+                .collect();
+            let title = doc_title.clone().unwrap_or_else(|| "Shared Bible Study".to_string());
+            (direct, doc.chains.clone(), doc.rules.clone(), title)
+        }
+        "chapter" | "book" => {
+            let Some(parsed) = parse_ref(trimmed_ref) else {
+                return ShareSliceResult::err(
+                    "Invalid passage scope for share.",
+                    clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                );
+            };
+            let scope = if kind_norm == "book" {
+                parsed.book.clone()
+            } else if let Some(ch) = parsed.chapter {
+                format!("{}.{ch}", parsed.book)
+            } else {
+                parsed.canonical.clone()
+            };
+            let direct: Vec<Artifact> = doc
+                .artifacts
+                .iter()
+                .filter(|a| {
+                    let (_, _, r, from_chain) = artifact_kind_and_line(a);
+                    !from_chain && ref_overlaps(r, &scope)
+                })
+                .cloned()
+                .collect();
+            let matched_chains = doc
+                .chains
+                .iter()
+                .filter(|c| c.refs.iter().any(|r| ref_overlaps(r, &scope)))
+                .cloned()
+                .collect();
+            let label = human_ref_label(&scope);
+            let title = match &doc_title {
+                Some(dt) => format!("{label} — {dt}"),
+                None => label,
+            };
+            (direct, matched_chains, Vec::new(), title)
+        }
+        "query" => {
+            if trimmed_ref.is_empty() {
+                return ShareSliceResult::err(
+                    "Enter a query, tag (e.g. #romans), or passage.",
+                    clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                );
+            }
+            if let Some(parsed) = parse_ref(trimmed_ref) {
+                let scope = parsed.canonical.clone();
+                let direct: Vec<Artifact> = doc
+                    .artifacts
+                    .iter()
+                    .filter(|a| {
+                        let (_, _, r, from_chain) = artifact_kind_and_line(a);
+                        !from_chain && ref_overlaps(r, &scope)
+                    })
+                    .cloned()
+                    .collect();
+                let matched_chains = doc
+                    .chains
+                    .iter()
+                    .filter(|c| c.refs.iter().any(|r| ref_overlaps(r, &scope)))
+                    .cloned()
+                    .collect();
+                let label = human_ref_label(&scope);
+                let title = match &doc_title {
+                    Some(dt) => format!("{label} — {dt}"),
+                    None => label,
+                };
+                (direct, matched_chains, Vec::new(), title)
+            } else {
+                let resolved = match resolve_share_query(trimmed_ref) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        return ShareSliceResult::err(
+                            e,
+                            clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                        );
+                    }
+                };
+                let parsed_q = match parse_top_level_query(&resolved) {
+                    Ok(pq) => pq,
+                    Err(e) => {
+                        return ShareSliceResult::err(
+                            e,
+                            clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                        );
+                    }
+                };
+                if corpus.is_none() {
+                    let corpus_msg = "Live links support full study, chapter, book, tag, author, kind, style, date, and verified filters (not verse-text or Strong's corpus queries).";
+                    if matches!(parsed_q.target.as_str(), "verses" | "chapters") {
+                        return ShareSliceResult::err(
+                            corpus_msg,
+                            clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                        );
+                    }
+                    if !parsed_q.where_expr.trim().is_empty() {
+                        match parse_where_ast(&parsed_q.where_expr) {
+                            Ok(ast) => {
+                                if where_ast_requires_corpus(&ast, &parsed_q.target) {
+                                    return ShareSliceResult::err(
+                                        corpus_msg,
+                                        clean_override
+                                            .unwrap_or_else(|| "Shared Bible Study".to_string()),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                return ShareSliceResult::err(
+                                    e,
+                                    clean_override
+                                        .unwrap_or_else(|| "Shared Bible Study".to_string()),
+                                );
+                            }
+                        }
+                    }
+                }
+                let eval = evaluate_query_with_index(&resolved, &doc, "BSB", corpus, false);
+                if !eval.ok {
+                    return ShareSliceResult::err(
+                        eval.error.unwrap_or_else(|| "Invalid query.".to_string()),
+                        clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+                    );
+                }
+                let mut matched_art_lines: HashSet<(&str, usize)> = HashSet::new();
+                let mut matched_chain_lines: HashSet<usize> = HashSet::new();
+                for item in &eval.items {
+                    if let Some(ln) = item.source_line {
+                        match item.kind.as_str() {
+                            "chain" => {
+                                matched_chain_lines.insert(ln);
+                            }
+                            "mark" => {
+                                matched_art_lines.insert(("mark", ln));
+                            }
+                            "note" => {
+                                matched_art_lines.insert(("note", ln));
+                            }
+                            "xref" => {
+                                matched_art_lines.insert(("xref", ln));
+                            }
+                            "read" => {
+                                matched_art_lines.insert(("read", ln));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let direct: Vec<Artifact> = doc
+                    .artifacts
+                    .iter()
+                    .filter(|a| {
+                        let (k, ln, _, from_chain) = artifact_kind_and_line(a);
+                        !from_chain && matched_art_lines.contains(&(k, ln))
+                    })
+                    .cloned()
+                    .collect();
+                let matched_chains = doc
+                    .chains
+                    .iter()
+                    .filter(|c| matched_chain_lines.contains(&c.line))
+                    .cloned()
+                    .collect();
+                let title = doc_title.clone().unwrap_or_else(|| "Shared Bible Study".to_string());
+                (direct, matched_chains, Vec::new(), title)
+            }
+        }
+        _ => {
+            return ShareSliceResult::err(
+                "Unsupported share scope. Use full, chapter, book, or query.",
+                clean_override.unwrap_or_else(|| "Shared Bible Study".to_string()),
+            );
+        }
+    };
+
+    let final_title = clean_override.unwrap_or(default_title);
+    if !allow_empty && artifacts.is_empty() && chains.is_empty() && rules.is_empty() {
+        return ShareSliceResult::err("No annotations in your study match this scope.", final_title);
+    }
+
+    let mut passages: BTreeSet<String> = BTreeSet::new();
+    let mut books: BTreeSet<String> = BTreeSet::new();
+    for a in &artifacts {
+        let (_, _, r, _) = artifact_kind_and_line(a);
+        passages.insert(r.to_string());
+        if let Some(p) = parse_ref(r) {
+            books.insert(p.book);
+        }
+    }
+    for c in &chains {
+        for r in &c.refs {
+            if let Some(p) = parse_ref(r) {
+                books.insert(p.book);
+            }
+        }
+    }
+
+    let sliced_doc = ParsedDocument {
+        header: DocHeader {
+            title: Some(final_title.clone()),
+            v11n: header_v11n,
+            by: Some(header_by.clone()),
+            date: header_date,
+        },
+        artifacts: artifacts.clone(),
+        chains: chains.clone(),
+        rules: rules.clone(),
+        diagnostics: Vec::new(),
+    };
+    let leaf_source = serialize_document(&sliced_doc);
+
+    ShareSliceResult {
+        ok: true,
+        leaf_source,
+        title: final_title,
+        author: header_by,
+        artifact_count: artifacts.len(),
+        chain_count: chains.len(),
+        rule_count: rules.len(),
+        passage_count: passages.len(),
+        book_count: books.len(),
+        error: None,
+    }
+}
+
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
 pub fn apply_mutation_json(raw: &str) -> String {
     apply_mutation_json_with_corpus(raw, None)
@@ -5769,6 +6202,30 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 .and_then(JsonVal::as_arr)
                 .unwrap_or(&[]);
             apply_structured_ops(source, ops, actor, today_iso).to_json()
+        }
+        "sliceForShare" => {
+            let scope_kind = val
+                .get("scopeKind")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("full");
+            let scope_ref = val
+                .get("scopeRef")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("");
+            let title_override = val.get("titleOverride").and_then(JsonVal::as_str);
+            let allow_empty = val
+                .get("allowEmpty")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+            slice_leaf_for_share(
+                source,
+                scope_kind,
+                scope_ref,
+                title_override,
+                allow_empty,
+                corpus,
+            )
+            .to_json()
         }
         _ => source.to_string(),
     }

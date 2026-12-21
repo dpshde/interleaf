@@ -60,11 +60,11 @@ pub use mutations::{
     apply_structured_ops, batch_apply_lines, chain_hops_to_json, chains_containing_verse,
     delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, format_scoped_slice,
     insert_into_ref_block, passage_touch_history, resolve_natural_date, sanitize_author_slug,
-    set_gui_xref_direction, splice_scoped_script, splice_scoped_script_with_corpus,
-    split_trailing_bracket, stamp_statement_line_date, touch_history_to_json,
-    update_human_header_actor, update_note_lines, verify_line, ChainHop, LayerIndexStore,
-    LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest, SendArtifactResult,
-    StructuredOpsResult, TouchEvent,
+    set_gui_xref_direction, slice_leaf_for_share, splice_scoped_script,
+    splice_scoped_script_with_corpus, split_trailing_bracket, stamp_statement_line_date,
+    touch_history_to_json, update_human_header_actor, update_note_lines, verify_line, ChainHop,
+    LayerIndexStore, LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
+    SendArtifactResult, ShareSliceResult, StructuredOpsResult, TouchEvent,
 };
 pub use parser::{
     blame_from_json, decode_actor_wire_full, format_actor, format_document, is_bare_actor_id,
@@ -2769,5 +2769,72 @@ rule "Highlight verses with study questions" [by human:dylan]
         // 7. Atlas recognizes quoted human actor & verification provenance
         let atlas_json = build_leaf_atlas_json(src, 60);
         assert!(atlas_json.contains("Dylan Shade") && atlas_json.contains("\"p\":\"h\""), "atlas missed spaced actor: {atlas_json}");
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn slice_leaf_for_share_isolates_tags_strips_drafts_and_guards_corpus() {
+        let src = r#"title "Personal Study"
+v11n eng
+by human:"Pastor Mark"
+date 2026-12-21
+
+@ROM.8.28
+  mark gold #romans-2027
+  note: #romans-2027
+    God works all things together for the good of those who love him.
+  note: #prayer
+    Private prayer request that must never leak to church live link.
+
+@JHN.3.16
+  note: #devotional
+    Private devotional note in another book.
+
+:::
+Unfinished private draft scratchpad
+:::
+"#;
+
+        // 1. Tag slice on shared verse emits ONLY #romans-2027, zero #prayer leak, zero drafts
+        let tag_slice = slice_leaf_for_share(src, "query", "#romans-2027", Some("Romans — Spring 2027"), true, None);
+        assert!(tag_slice.ok, "tag slice failed: {:?}", tag_slice.error);
+        assert_eq!(tag_slice.title, "Romans — Spring 2027");
+        assert_eq!(tag_slice.artifact_count, 2);
+        assert_eq!(tag_slice.book_count, 1);
+        assert!(tag_slice.leaf_source.contains("title \"Romans — Spring 2027\""));
+        assert!(tag_slice.leaf_source.contains("God works all things together"));
+        assert!(!tag_slice.leaf_source.contains("Private prayer request"), "private #prayer leaked:\n{}", tag_slice.leaf_source);
+        assert!(!tag_slice.leaf_source.contains("Private devotional"), "other book leaked:\n{}", tag_slice.leaf_source);
+        assert!(!tag_slice.leaf_source.contains("Unfinished private draft"), "draft block leaked:\n{}", tag_slice.leaf_source);
+        assert!(parse_document(&tag_slice.leaf_source).diagnostics.is_empty());
+
+        // 2. Book slice includes ROM only, strips drafts
+        let book_slice = slice_leaf_for_share(src, "book", "ROM", None, false, None);
+        assert!(book_slice.ok, "book slice failed: {:?}", book_slice.error);
+        assert_eq!(book_slice.artifact_count, 3);
+        assert!(!book_slice.leaf_source.contains("JHN.3.16"));
+        assert!(!book_slice.leaf_source.contains("Unfinished private draft"));
+
+        // 3. Empty live slice (allow_empty=true) emits valid header-only .leaf
+        let empty_live = slice_leaf_for_share(src, "query", "#week-1", Some("Week 1 Preview"), true, None);
+        assert!(empty_live.ok, "empty live slice should succeed when allow_empty=true: {:?}", empty_live.error);
+        assert_eq!(empty_live.artifact_count, 0);
+        assert!(empty_live.leaf_source.contains("title \"Week 1 Preview\""));
+        assert!(parse_document(&empty_live.leaf_source).diagnostics.is_empty());
+
+        // 4. Corpus-backed queries rejected cleanly without corpus
+        let strongs_slice = slice_leaf_for_share(src, "query", "G4151", None, true, None);
+        assert!(!strongs_slice.ok);
+        let text_slice = slice_leaf_for_share(src, "query", "verses where text ~ \"grace\"", None, true, None);
+        assert!(!text_slice.ok);
+
+        // 5. JSON mutation dispatch works identically
+        let mut escaped_src = String::new();
+        crate::json::push_json_escaped(&mut escaped_src, src);
+        let raw = format!(
+            "{{\"op\":\"sliceForShare\",\"source\":{escaped_src},\"scopeKind\":\"query\",\"scopeRef\":\"#romans-2027\",\"titleOverride\":\"Romans Live\",\"allowEmpty\":true}}"
+        );
+        let json_out = apply_mutation_json(&raw);
+        assert!(json_out.contains("\"ok\":true") && json_out.contains("Romans Live") && !json_out.contains("Private prayer request"));
     }
 }

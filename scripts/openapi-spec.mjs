@@ -326,6 +326,64 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           },
         },
       },
+      "/api/me/live-shares": {
+        get: {
+          tags: ["Sync"],
+          operationId: "listLiveShares",
+          summary: "List active Live Space read-only links for the signed-in study",
+          security: [{ bearerAuth: [] }, { oauth2: ["leaf:read"] }],
+          responses: {
+            "200": { description: "Active Live Space links.", content: { "application/json": { schema: { type: "object" } } } },
+            "401": { description: "Unauthorized." },
+          },
+        },
+        post: {
+          tags: ["Sync"],
+          operationId: "createLiveShare",
+          summary: "Create a revocable zero-hop Live Space link (`lf1.<userId>.<secret>`) over full, book, chapter, or query scope",
+          security: [{ bearerAuth: [] }, { oauth2: ["leaf:write"] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    scopeKind: { type: "string", enum: ["full", "chapter", "book", "query"] },
+                    scopeRef: { type: "string", example: "#romans-2027" },
+                    title: { type: "string", example: "Romans — Spring 2027" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "Created Live Space link.", content: { "application/json": { schema: { type: "object" } } } },
+            "400": { description: "Invalid scope or query." },
+            "401": { description: "Unauthorized." },
+          },
+        },
+      },
+      "/live/{token}.leaf": {
+        get: {
+          tags: ["Sync"],
+          operationId: "getPublicLiveSpace",
+          summary: "Fetch a public unlisted Live Space as canonical plain-text `.leaf` with `ETag` caching",
+          parameters: [
+            { name: "token", in: "path", required: true, schema: { type: "string", example: "lf1.u_xxx.yyy" } },
+            { name: "If-None-Match", in: "header", required: false, schema: { type: "string" } },
+          ],
+          responses: {
+            "200": {
+              description: "Canonical sliced `.leaf` text (`Access-Control-Allow-Origin: *`, `X-Robots-Tag: noindex, nofollow`).",
+              headers: { ETag: { schema: { type: "string" } } },
+              content: { "text/plain": { schema: { type: "string" } } },
+            },
+            "304": { description: "Not Modified." },
+            "404": { description: "Live Space not found or revoked." },
+          },
+        },
+      },
       "/api/me/grants": {
         get: {
           tags: ["Auth"],

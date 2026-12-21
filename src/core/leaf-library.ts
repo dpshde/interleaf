@@ -315,10 +315,11 @@ export async function fetchLibraryAtlas(graphPath: string): Promise<LeafAtlas> {
   throw lastErr;
 }
 
-export type SpaceCategoryId = "custom" | "local" | LibraryCategory;
+export type SpaceCategoryId = "custom" | "following" | "local" | LibraryCategory;
 
 export const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
   { id: "custom", label: "My Spaces" },
+  { id: "following", label: "Following" },
   { id: "local", label: "Local & Imported" },
   { id: "study-notes", label: "Study Notes" },
   { id: "commentaries", label: "Commentaries" },
@@ -335,6 +336,9 @@ export interface SpaceLayerLike {
   readonly source: string;
   readonly enabled: boolean;
   readonly editable?: boolean;
+  readonly feedUrl?: string;
+  readonly feedEtag?: string;
+  readonly feedSyncedAt?: number;
 }
 
 export interface LoadedSpaceEntry {
@@ -345,6 +349,8 @@ export interface LoadedSpaceEntry {
   readonly isFull: boolean;
   readonly enabled: boolean;
   readonly editable: boolean;
+  readonly feedUrl: string | null;
+  readonly feedSyncedAt: number | null;
   readonly sourceBytes: number;
 }
 
@@ -508,7 +514,7 @@ export function groupLoadedSpaces(
   };
 
   for (const layer of layers) {
-    if (layer.editable) continue;
+    if (layer.editable || layer.feedUrl) continue;
     const stem = layer.name.trim().replace(/\.leaf$/i, "").toLowerCase();
     if (matchPack(stem)) continue;
     const dashIdx = stem.lastIndexOf("-");
@@ -535,6 +541,27 @@ export function groupLoadedSpaces(
         bookCode: null,
         isFull: true,
         searchBlob: `${workTitle} ${layer.name} my spaces custom`.toLowerCase(),
+      };
+    }
+
+    if (layer.feedUrl) {
+      const workTitle = extractSpaceTitleFromSource(layer.source) ?? formatSpaceTitle(layer.name);
+      let feedHost = "Live";
+      try {
+        feedHost = new URL(layer.feedUrl).hostname.replace(/^www\./, "");
+      } catch {
+        feedHost = "Live";
+      }
+      return {
+        layer,
+        category: "following",
+        workKey: `live:${layer.id}`,
+        workTitle,
+        packId: null,
+        scopeLabel: feedHost,
+        bookCode: null,
+        isFull: true,
+        searchBlob: `${workTitle} ${feedHost} ${layer.feedUrl} following live`.toLowerCase(),
       };
     }
 
@@ -619,6 +646,8 @@ export function groupLoadedSpaces(
       isFull: item.isFull,
       enabled: item.layer.enabled,
       editable: Boolean(item.layer.editable),
+      feedUrl: item.layer.feedUrl ?? null,
+      feedSyncedAt: item.layer.feedSyncedAt ?? null,
       sourceBytes: item.layer.source.length,
     };
     const existing = worksByKey.get(item.workKey);

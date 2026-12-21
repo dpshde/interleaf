@@ -3587,4 +3587,51 @@ by human:dylan
         XCTAssertEqual(anchorComp.items.first?.insertText, "ROM.8.1\n  ")
         XCTAssertEqual(anchorComp.items.first?.chain, true)
     }
+
+    func testLiveSpaceFeedURLNormalizationAndFollowingGrouping() {
+        // 1. Interleaf `/live/lf1...` normalizes to `.leaf` feed URL
+        let tok = "lf1.u_0123456789abcdefghij01.0123456789abcdef0123456789abcdef"
+        let hosted = LiveSpaceFeedClient.normalizeFeedURL("https://interleaf.bible/live/\(tok)")
+        XCTAssertEqual(hosted?.feedUrl, "https://interleaf.bible/live/\(tok).leaf")
+        XCTAssertEqual(hosted?.host, "interleaf.bible")
+
+        // 2. GitHub blob links rewrite to raw.githubusercontent.com
+        let gh = LiveSpaceFeedClient.normalizeFeedURL("https://github.com/dpshde/interleaf-library/blob/main/romans.leaf")
+        XCTAssertEqual(gh?.feedUrl, "https://raw.githubusercontent.com/dpshde/interleaf-library/main/romans.leaf")
+
+        // 3. Non-HTTPS non-localhost rejected
+        XCTAssertNil(LiveSpaceFeedClient.normalizeFeedURL("http://example.com/study.leaf"))
+        XCTAssertNil(LiveSpaceFeedClient.normalizeFeedURL("javascript:alert(1)"))
+
+        // 4. Incoming URL extraction supports interleaf://follow, ?follow=, and /live/
+        XCTAssertEqual(
+            LiveSpaceFeedClient.extractIncomingFollowURL(from: URL(string: "interleaf://follow?url=https://raw.githubusercontent.com/a/b/main/s.leaf")!),
+            "https://raw.githubusercontent.com/a/b/main/s.leaf"
+        )
+        XCTAssertEqual(
+            LiveSpaceFeedClient.extractIncomingFollowURL(from: URL(string: "https://interleaf.bible/live/\(tok)")!),
+            "https://interleaf.bible/live/\(tok).leaf"
+        )
+
+        // 5. SpaceGrouping classifies feed layers under `.following` and preserves feed metadata on clone
+        let liveLayer = OverlayLayer(
+            id: "live:abc1234",
+            name: "romans-abc1234.leaf",
+            source: "title \"Romans — Spring 2027\"\nv11n eng\nby human:\"Pastor Mark\"\n\n@ROM.8.1\n  mark gold\n",
+            enabled: true,
+            editable: nil,
+            feedUrl: "https://interleaf.bible/live/\(tok).leaf",
+            feedEtag: "\"lf-1234\"",
+            feedSyncedAt: 1700000000
+        )
+        let cloned = liveLayer.withEnabled(false)
+        XCTAssertEqual(cloned.feedUrl, liveLayer.feedUrl)
+        XCTAssertEqual(cloned.feedEtag, liveLayer.feedEtag)
+        XCTAssertEqual(cloned.enabled, false)
+
+        let groups = SpaceGrouping.group(layers: [liveLayer], catalog: nil)
+        XCTAssertEqual(groups.first?.id, .following)
+        XCTAssertEqual(groups.first?.works.first?.title, "Romans — Spring 2027")
+        XCTAssertEqual(groups.first?.works.first?.entries.first?.feedUrl, liveLayer.feedUrl)
+    }
 }

@@ -372,6 +372,7 @@ export function scopeAllowsKind(scopes: readonly string[], kind: string): boolea
 
 export const TOKEN_RE = /^sv2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 export const REFRESH_TOKEN_RE = /^svr2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
+export const LIVE_SHARE_TOKEN_RE = /^lf1\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{32,48})$/;
 export const SESSION_COOKIE = "selah_session";
 /** Non-secret presence cookie set on `.route.bible` so static pages know synchronously whether to hydrate an account. */
 export const SIGNED_IN_HINT_COOKIE = "rb_signed_in";
@@ -486,6 +487,14 @@ export function parseRefreshToken(raw: string | null | undefined): ParsedToken |
   return { raw: m[0], userId: m[1], secret: m[2] };
 }
 
+export function parseLiveShareToken(raw: string | null | undefined): ParsedToken | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\.leaf$/i, "");
+  const m = LIVE_SHARE_TOKEN_RE.exec(trimmed);
+  if (!m) return null;
+  return { raw: m[0], userId: m[1], secret: m[2] };
+}
+
 export function readCookie(cookieHeader: string | null, name: string): string | null {
   if (!cookieHeader) return null;
   for (const part of cookieHeader.split(";")) {
@@ -584,6 +593,13 @@ export function makeToken(userId: string, secret = newSecret()): ParsedToken {
 
 export function makeRefreshToken(userId: string, secret = newSecret()): ParsedToken {
   return { raw: `svr2.${userId}.${secret}`, userId, secret };
+}
+
+export function makeLiveShareToken(
+  userId: string,
+  secret = b64uEncode(crypto.getRandomValues(new Uint8Array(24))),
+): ParsedToken {
+  return { raw: `lf1.${userId}.${secret}`, userId, secret };
 }
 
 export function sessionCookieHeader(
