@@ -46,7 +46,7 @@ description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, root packa
 run = "node scripts/sync-packages.mjs --version"
 
 [tasks.release]
-description = "Deterministic lockstep release: verify clean trunk, bump Cargo/npm/iOS, verify WASM+packages, push main + v* tag, and watch GitHub Actions publish CLI + npm via OIDC (e.g. `mise run release -- patch [--dry-run] [--no-watch]`)"
+description = "Deterministic lockstep release: classify SemVer bump (`plan` / `auto`), enforce under-bump guard, bump all manifests, verify packages, push main + v* tag, and watch GitHub Actions (e.g. `mise run release -- plan`, `mise run release -- auto [--dry-run]`)"
 run = "node scripts/release.mjs"
 
 [tasks.build]

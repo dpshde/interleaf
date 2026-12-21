@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
- * Deterministic Interleaf lockstep release driver (`mise run release -- <patch|minor|major|semver>`).
+ * Deterministic Interleaf lockstep release driver (`mise run release -- <plan|auto|patch|minor|major|semver>`).
  *
- * Enforces every invariant mechanically so releases cannot drift or publish half-bumped state:
+ * Enforces every invariant mechanically so releases cannot drift, under-bump, or publish half-bumped state:
+ *   0. Deterministic SemVer classifier (`plan` / `auto` / under-bump guard) comparing HEAD against the last `v*` tag
+ *      across published paths, WASM/C-FFI exports, Rust mutation ops, npm/embed TS declarations, CLI subcommands,
+ *      and conformance vectors (`vectors/v0.1.json`).
  *   1. Clean working tree & HEAD === origin/main (via scripts/check-deploy-safe.mjs).
  *   2. Valid next SemVer strictly newer/distinct from current version; tag `v<ver>` unused locally & on origin.
- *   3. Lockstep version bump across Cargo crates, Cargo.lock, packages/interleaf, packages/interleaf-embed
- *      (+ peerDependencies.interleaf), root package.json, LICENSE mirrors, and ios/Interleaf.xcodeproj.
- *   4. Rebuilds WASM & verifies `sync:packages`, `check:v11n`, `check:pkg`, and `check:embed`.
+ *   3. Lockstep version bump across Cargo crates, Cargo.lock, npm, Python, Android POM, Package.swift, Go CLI, and iOS.
+ *   4. Rebuilds WASM & verifies `sync:packages`, `check:v11n`, `check:pkg`, `check:embed`, `check:python`, `check:android-jni` (+ `check:swift` on macOS).
  *   5. Stages ONLY allowlisted release files, refuses if any unexpected dirty file appeared.
  *   6. Commits and pushes `HEAD:main` FIRST; only creates & pushes annotated tag `v<ver>` if `main` succeeds.
- *   7. Optionally watches GitHub Actions `release.yml` (CLI tarballs + OIDC npm publish) and verifies npm versions.
+ *   7. Uploads checksum-matched SwiftPM XCFramework (macOS) and watches GitHub Actions `release.yml`.
  */
 
 import { execFileSync } from "node:child_process";
@@ -39,15 +41,34 @@ const ALLOWED_RELEASE_PATHS = [
   "cli/internal/bible/search-pack.json.gz",
 ];
 
+const PUBLISHED_PREFIXES = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/",
+  "crates/interleaf-import/",
+  "crates/interleaf-wasm/",
+  "crates/interleaf-ffi/",
+  "packages/interleaf/",
+  "packages/interleaf-embed/",
+  "packages/python/",
+  "packages/swift/Sources/",
+  "packages/swift/README.md",
+  "packages/android/",
+  "Package.swift",
+  "cli/",
+];
+
+const BUMP_RANK = { none: 0, patch: 1, minor: 2, major: 3 };
+
 function usage(exitCode = 1) {
   console.error(
     [
-      "Usage: mise run release -- <patch|minor|major|X.Y.Z> [--dry-run] [--no-watch]",
+      "Usage: mise run release -- <plan|auto|patch|minor|major|X.Y.Z> [--dry-run] [--no-watch] [--allow-breaking] [--allow-underbump] [--base <ref>]",
       "",
       "Examples:",
-      "  mise run release -- patch --dry-run   # preview next patch release without changing git",
-      "  mise run release -- patch             # bump, verify, push main + vX.Y.Z, watch CI/npm publish",
-      "  mise run release -- minor --no-watch  # bump, verify, push main + vX.Y.0 without blocking on gh watch",
+      "  mise run release -- plan              # inspect diff since last tag and print exact recommended SemVer bump",
+      "  mise run release -- auto --dry-run    # preview automatic deterministic release without changing git",
+      "  mise run release -- auto              # compute bump (none/patch/minor), verify, push main + tag, watch CI",
+      "  mise run release -- patch             # explicit patch (refuses if public APIs were added or removed)",
     ].join("\n"),
   );
   process.exit(exitCode);
@@ -57,9 +78,17 @@ function parseArgs(argv) {
   let spec = null;
   let dryRun = false;
   let watch = true;
-  for (const a of argv) {
+  let allowBreaking = false;
+  let allowUnderbump = false;
+  let baseRef = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === "--dry-run" || a === "-n") dryRun = true;
     else if (a === "--no-watch") watch = false;
+    else if (a === "--allow-breaking") allowBreaking = true;
+    else if (a === "--allow-underbump") allowUnderbump = true;
+    else if (a === "--base") baseRef = argv[++i] ?? "";
+    else if (a.startsWith("--base=")) baseRef = a.slice("--base=".length);
     else if (a === "--help" || a === "-h") usage(0);
     else if (!a.startsWith("-") && spec === null) spec = a;
     else {
@@ -68,17 +97,30 @@ function parseArgs(argv) {
     }
   }
   if (!spec) usage(1);
-  return { spec, dryRun, watch };
+  return { spec, dryRun, watch, allowBreaking, allowUnderbump, baseRef };
+}
+
+function parseSemverTuple(ver) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(ver || "");
+  if (!m) throw new Error(`Cannot parse non-semver version: "${ver}"`);
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
 
 function bumpSemver(current, spec) {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current || "");
-  if (!m) throw new Error(`Cannot bump non-semver current version: "${current}"`);
-  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [major, minor, patch] = parseSemverTuple(current);
   if (spec === "patch") return `${major}.${minor}.${patch + 1}`;
   if (spec === "minor") return `${major}.${minor + 1}.0`;
   if (spec === "major") return `${major + 1}.0.0`;
   return spec;
+}
+
+function inferBumpKind(current, target) {
+  const [cMaj, cMin, cPat] = parseSemverTuple(current);
+  const [tMaj, tMin, tPat] = parseSemverTuple(target);
+  if (tMaj > cMaj) return "major";
+  if (tMaj === cMaj && tMin > cMin) return "minor";
+  if (tMaj === cMaj && tMin === cMin && tPat > cPat) return "patch";
+  return "none";
 }
 
 function run(cmd, args, opts = {}) {
@@ -97,6 +139,212 @@ function capture(cmd, args) {
   }).trim();
 }
 
+function readGitFile(ref, relPath) {
+  try {
+    return execFileSync("git", ["show", `${ref}:${relPath}`], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function extractDtsExports(dts, targetSet) {
+  for (const m of dts.matchAll(/^export\s+(?:declare\s+)?(?:type|interface|function|const|class)\s+([A-Za-z0-9_]+)/gm)) {
+    targetSet.add(m[1]);
+  }
+  for (const m of dts.matchAll(/^export\s+(?:type\s+)?\{([^}]+)\}/gm)) {
+    for (const part of m[1].split(",")) {
+      const cleaned = part.replace(/\/\/.*$/gm, "").trim();
+      if (!cleaned) continue;
+      const asMatch = /\bas\s+([A-Za-z0-9_]+)$/.exec(cleaned);
+      const ident = asMatch ? asMatch[1] : /^(?:type\s+)?([A-Za-z0-9_]+)/.exec(cleaned)?.[1];
+      if (ident) targetSet.add(ident);
+    }
+  }
+}
+
+function isPublishedPath(relPath) {
+  return PUBLISHED_PREFIXES.some((p) => (p.endsWith("/") ? relPath.startsWith(p) : relPath === p));
+}
+
+function extractContracts(readFn) {
+  const sets = {
+    wasm: new Set(),
+    ffi: new Set(),
+    mutationOps: new Set(),
+    npmApi: new Set(),
+    embedApi: new Set(),
+    cliCmds: new Set(),
+  };
+
+  const wasmRs = readFn("crates/interleaf-wasm/src/lib.rs") ?? "";
+  for (const m of wasmRs.matchAll(/pub extern "C" fn (wasm_[a-z0-9_]+)/g)) sets.wasm.add(m[1]);
+
+  const ffiHdr = readFn("crates/interleaf-ffi/include/interleaf_ffi.h") ?? "";
+  for (const m of ffiHdr.matchAll(/\b(interleaf_[a-z0-9_]+)\s*\(/g)) sets.ffi.add(m[1]);
+
+  const mutRs = readFn("crates/interleaf-core/src/mutations.rs") ?? "";
+  const mutStart = mutRs.indexOf("pub fn apply_mutation_json_with_corpus");
+  if (mutStart >= 0) {
+    for (const m of mutRs.slice(mutStart).matchAll(/^\s+"([a-zA-Z0-9_]+)"\s*=>/gm)) {
+      sets.mutationOps.add(m[1]);
+    }
+  }
+
+  const npmDts = readFn("packages/interleaf/index.d.ts") ?? "";
+  extractDtsExports(npmDts, sets.npmApi);
+  const engStart = npmDts.indexOf("export interface InterleafEngine {");
+  if (engStart >= 0) {
+    const engEnd = npmDts.indexOf("\n}", engStart);
+    const body = engEnd > engStart ? npmDts.slice(engStart, engEnd) : npmDts.slice(engStart);
+    for (const m of body.matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*\(/gm)) {
+      sets.npmApi.add(`InterleafEngine.${m[1]}`);
+    }
+  }
+
+  const embedDts = readFn("packages/interleaf-embed/index.d.ts") ?? "";
+  extractDtsExports(embedDts, sets.embedApi);
+
+  const cliGo = readFn("cli/cmd/leaf/main.go") ?? "";
+  const mainStart = cliGo.indexOf("switch cmd {");
+  if (mainStart >= 0) {
+    const mainEnd = cliGo.indexOf("\n\tdefault:", mainStart);
+    const block = mainEnd > mainStart ? cliGo.slice(mainStart, mainEnd) : cliGo.slice(mainStart, mainStart + 2500);
+    for (const m of block.matchAll(/^\s+case\s+([^:]+):/gm)) {
+      for (const s of m[1].matchAll(/"([a-z0-9_-]+)"/g)) sets.cliCmds.add(s[1]);
+    }
+  }
+
+  const validDocVectorIds = new Set();
+  const vecRaw = readFn("vectors/v0.1.json");
+  if (vecRaw) {
+    try {
+      const vec = JSON.parse(vecRaw);
+      for (const d of vec.documents ?? []) {
+        if ((d.expectErrors ?? []).length === 0 && d.id) validDocVectorIds.add(d.id);
+      }
+    } catch {
+      // ignore malformed JSON in historical ref
+    }
+  }
+
+  return { sets, validDocVectorIds };
+}
+
+function classifyRelease(explicitBaseRef, currentVersion) {
+  let baseTag = explicitBaseRef;
+  if (!baseTag) {
+    try {
+      baseTag = capture("git", ["describe", "--tags", "--abbrev=0", "--match", "v*"]);
+    } catch {
+      return {
+        baseTag: null,
+        changedPublished: [],
+        added: [],
+        removed: [],
+        brokenVectors: [],
+        isBreaking: false,
+        bump: "patch",
+        reason: "No prior v* tag found; defaulting to patch.",
+      };
+    }
+  }
+
+  let changedAll;
+  try {
+    changedAll = capture("git", ["diff", "--name-only", `${baseTag}..HEAD`])
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch {
+    fail(`Invalid base ref "${baseTag}" (not resolvable by git).`);
+  }
+  const changedPublished = changedAll.filter(isPublishedPath);
+
+  const before = extractContracts((p) => readGitFile(baseTag, p));
+  const after = extractContracts((p) => readGitFile("HEAD", p));
+
+  const added = [];
+  const removed = [];
+  for (const surface of Object.keys(before.sets)) {
+    for (const sym of after.sets[surface]) {
+      if (!before.sets[surface].has(sym)) added.push(`${surface}:${sym}`);
+    }
+    for (const sym of before.sets[surface]) {
+      if (!after.sets[surface].has(sym)) removed.push(`${surface}:${sym}`);
+    }
+  }
+
+  const brokenVectors = [];
+  for (const id of before.validDocVectorIds) {
+    if (!after.validDocVectorIds.has(id)) brokenVectors.push(id);
+  }
+
+  const [major] = parseSemverTuple(currentVersion);
+  const isBreaking = removed.length > 0 || brokenVectors.length > 0;
+  let bump = "none";
+  let reason = `No published package files changed since ${baseTag} (${changedAll.length} non-package file(s) changed).`;
+
+  if (isBreaking) {
+    bump = major === 0 ? "minor" : "major";
+    reason =
+      major === 0
+        ? `Breaking contract change detected (${removed.length} removed symbol(s), ${brokenVectors.length} broken valid vector(s)) on 0.x -> minor.`
+        : `Breaking contract change detected (${removed.length} removed symbol(s), ${brokenVectors.length} broken valid vector(s)) on >=1.0 -> major.`;
+  } else if (added.length > 0) {
+    bump = "minor";
+    reason = `${added.length} backwards-compatible public symbol(s) added since ${baseTag} -> minor.`;
+  } else if (changedPublished.length > 0) {
+    bump = "patch";
+    reason = `${changedPublished.length} published package file(s) changed since ${baseTag} with zero public API additions or removals -> patch.`;
+  }
+
+  return { baseTag, changedPublished, added, removed, brokenVectors, isBreaking, bump, reason };
+}
+
+function uncommittedPublishedFiles() {
+  try {
+    return execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+      .split("\n")
+      .map((l) => l.slice(3).trim())
+      .filter((p) => p && isPublishedPath(p));
+  } catch {
+    return [];
+  }
+}
+
+function printPlan(plan, currentVersion) {
+  console.log("");
+  console.log(`[release] Deterministic SemVer Plan (${plan.baseTag ?? "no-tag"} -> HEAD, current v${currentVersion})`);
+  console.log(`  Recommended bump: ${plan.bump.toUpperCase()}${plan.bump !== "none" ? ` (v${currentVersion} -> v${bumpSemver(currentVersion, plan.bump)})` : ""}`);
+  console.log(`  Reason:           ${plan.reason}`);
+  if (plan.changedPublished.length > 0) {
+    const preview = plan.changedPublished.slice(0, 10);
+    console.log(`  Published files (${plan.changedPublished.length}): ${preview.join(", ")}${plan.changedPublished.length > 10 ? `, +${plan.changedPublished.length - 10} more` : ""}`);
+  }
+  if (plan.added.length > 0) {
+    console.log(`  Added APIs (${plan.added.length}):      ${plan.added.slice(0, 12).join(", ")}${plan.added.length > 12 ? `, +${plan.added.length - 12} more` : ""}`);
+  }
+  if (plan.removed.length > 0) {
+    console.log(`  REMOVED APIs (${plan.removed.length}):    ${plan.removed.join(", ")}`);
+  }
+  if (plan.brokenVectors.length > 0) {
+    console.log(`  BROKEN vectors (${plan.brokenVectors.length}):  ${plan.brokenVectors.join(", ")}`);
+  }
+  const dirtyPub = uncommittedPublishedFiles();
+  if (dirtyPub.length > 0) {
+    console.log(`  Note:             ${dirtyPub.length} uncommitted published file(s) in working tree (commit first to include in plan): ${dirtyPub.slice(0, 5).join(", ")}${dirtyPub.length > 5 ? `, +${dirtyPub.length - 5} more` : ""}`);
+  }
+  console.log("");
+}
+
 function fail(msg) {
   console.error(`\n[release] ERROR: ${msg}\n`);
   process.exit(1);
@@ -106,21 +354,59 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-const { spec, dryRun, watch } = parseArgs(process.argv.slice(2));
+const { spec: rawSpec, dryRun, watch, allowBreaking, allowUnderbump, baseRef } = parseArgs(process.argv.slice(2));
+const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+const currentVersion = rootPkg.version;
+const plan = classifyRelease(baseRef, currentVersion);
 
-// 1. Clean working tree & HEAD === origin/main
+if (rawSpec === "plan") {
+  printPlan(plan, currentVersion);
+  process.exit(0);
+}
+
+printPlan(plan, currentVersion);
+
+// 1. Clean working tree & HEAD === origin/main (runs BEFORE `auto` decides "none" so uncommitted work or stale branches are never silently skipped)
 console.log("[release] 1/6 Checking clean trunk parity with origin/main...");
 run("node", ["scripts/check-deploy-safe.mjs"]);
 
-// 2. Compute & validate target version
-const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-const currentVersion = rootPkg.version;
+let spec = rawSpec;
+if (spec === "auto") {
+  if (plan.bump === "none") {
+    console.log("[release] Nothing to release (no published package changes since last tag).");
+    process.exit(0);
+  }
+  spec = plan.bump;
+}
+
+// 2. Compute & validate target version + breaking & under-bump safety guards
 const nextVersion = bumpSemver(currentVersion, spec);
 if (!SEMVER_RE.test(nextVersion)) {
-  fail(`Invalid SemVer "${spec}" -> "${nextVersion}" (expected patch | minor | major | X.Y.Z).`);
+  fail(`Invalid SemVer "${spec}" -> "${nextVersion}" (expected plan | auto | patch | minor | major | X.Y.Z).`);
 }
 if (nextVersion === currentVersion) {
   fail(`Target version ${nextVersion} matches current version ${currentVersion}.`);
+}
+const [cMaj, cMin, cPat] = parseSemverTuple(currentVersion);
+const [tMaj, tMin, tPat] = parseSemverTuple(nextVersion);
+if (tMaj < cMaj || (tMaj === cMaj && tMin < cMin) || (tMaj === cMaj && tMin === cMin && tPat < cPat)) {
+  fail(`Target version ${nextVersion} is lower than current version ${currentVersion}.`);
+}
+if (plan.isBreaking && !allowBreaking) {
+  fail(
+    `Refusing release on a BREAKING change (${plan.reason}). Inspect removed symbols / broken vectors above, then pass --allow-breaking if intentional.`,
+  );
+}
+const chosenBump = inferBumpKind(currentVersion, nextVersion);
+if (BUMP_RANK[chosenBump] < BUMP_RANK[plan.bump] && !allowUnderbump) {
+  fail(
+    `Requested '${rawSpec}' (${chosenBump}: v${currentVersion} -> v${nextVersion}) under-bumps the deterministic requirement '${plan.bump}'.\n` +
+      `Reason: ${plan.reason}\n` +
+      `Use 'mise run release -- ${plan.bump}' (or pass --allow-underbump if overriding intentionally).`,
+  );
+}
+if (plan.bump === "none" && !dryRun) {
+  console.log(`[release] WARNING: No published package files changed since ${plan.baseTag}; proceeding because '${rawSpec}' was requested explicitly.`);
 }
 const tag = `v${nextVersion}`;
 
