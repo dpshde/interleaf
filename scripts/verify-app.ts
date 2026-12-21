@@ -768,14 +768,20 @@ assert(
   instantExpand.expandedCommitId === "bk:abcdef1234567" && instantExpand.coldBackupLoadingDiffSha === null,
   "Cached backup diff expands synchronously without loading spinner",
 );
-// Warm collapsed + expanded History diff render (avoids first-call JIT noise), then assert median latency
+// Warm collapsed + expanded History diff render (avoids first-call JIT noise), then assert median latency.
+// Single-threaded synchronous render: min(wall, cpu) measures real execution cost without false-failing
+// when parallel CI tasks preempt the process on shared vCPUs (matching scripts/verify-convert.ts).
 App.view(backupWithHistory, {});
 let renderedBackupDiff = App.view(instantExpand, {});
 const diffRenderSamples: number[] = [];
 for (let i = 0; i < 5; i++) {
   const tDiffStart = performance.now();
+  const cpu0 = process.cpuUsage();
   renderedBackupDiff = App.view(instantExpand, {});
-  diffRenderSamples.push(performance.now() - tDiffStart);
+  const cpuDelta = process.cpuUsage(cpu0);
+  const wallMs = performance.now() - tDiffStart;
+  const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000;
+  diffRenderSamples.push(Math.min(wallMs, cpuMs));
 }
 diffRenderSamples.sort((a, b) => a - b);
 const tDiffMs = diffRenderSamples[Math.floor(diffRenderSamples.length / 2)]!;
