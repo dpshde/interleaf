@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   bench:
-    name: Benchmark leaf installers (${{ matrix.label }})
+    name: Benchmark interleaf installers (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -73,7 +73,7 @@ jobs:
                 t2="$(python3 -c 'import time; print(time.monotonic_ns())')"
                 warm_ms="$(( (t2 - t1) / 1000000 ))"
                 status="PASS"
-                version_line="$(grep -m1 '^leaf ' "$log_file" || true)"
+                version_line="$(grep -m1 '^interleaf ' "$log_file" || true)"
                 note="${version_line:-ok}"
               else
                 t2="$(python3 -c 'import time; print(time.monotonic_ns())')"
@@ -100,22 +100,22 @@ jobs:
           # 1. mise packslip (Sigstore OIDC signed + skill)
           D1="$(mktemp -d)"
           run_bench "mise packslip:dpshde/interleaf" \
-            "MISE_DATA_DIR='$D1/data' MISE_CACHE_DIR='$D1/cache' MISE_STATE_DIR='$D1/state' mise exec packslip:dpshde/interleaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'" \
-            "MISE_DATA_DIR='$D1/data' MISE_CACHE_DIR='$D1/cache' MISE_STATE_DIR='$D1/state' mise exec packslip:dpshde/interleaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'"
+            "MISE_DATA_DIR='$D1/data' MISE_CACHE_DIR='$D1/cache' MISE_STATE_DIR='$D1/state' mise exec packslip:dpshde/interleaf@latest -- sh -c 'interleaf --version && interleaf check examples/romans-8-study.leaf'" \
+            "MISE_DATA_DIR='$D1/data' MISE_CACHE_DIR='$D1/cache' MISE_STATE_DIR='$D1/state' mise exec packslip:dpshde/interleaf@latest -- sh -c 'interleaf --version && interleaf check examples/romans-8-study.leaf'"
           rm -rf "$D1"
 
           # 2. mise github (checksums.txt verified)
           D2="$(mktemp -d)"
           run_bench "mise github:dpshde/interleaf" \
-            "MISE_DATA_DIR='$D2/data' MISE_CACHE_DIR='$D2/cache' MISE_STATE_DIR='$D2/state' mise exec github:dpshde/interleaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'" \
-            "MISE_DATA_DIR='$D2/data' MISE_CACHE_DIR='$D2/cache' MISE_STATE_DIR='$D2/state' mise exec github:dpshde/interleaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'"
+            "MISE_DATA_DIR='$D2/data' MISE_CACHE_DIR='$D2/cache' MISE_STATE_DIR='$D2/state' mise exec github:dpshde/interleaf@latest -- sh -c 'interleaf --version && interleaf check examples/romans-8-study.leaf'" \
+            "MISE_DATA_DIR='$D2/data' MISE_CACHE_DIR='$D2/cache' MISE_STATE_DIR='$D2/state' mise exec github:dpshde/interleaf@latest -- sh -c 'interleaf --version && interleaf check examples/romans-8-study.leaf'"
           rm -rf "$D2"
 
           # 3. shell installer (curl | sh, SHA-256 verified)
           D3="$(mktemp -d)"
-          run_bench "curl | sh (install-leaf.sh)" \
-            "INTERLEAF_BIN_DIR='$D3/bin' sh -c 'curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh' && '$D3/bin/leaf' --version && '$D3/bin/leaf' check examples/romans-8-study.leaf" \
-            "'$D3/bin/leaf' --version && '$D3/bin/leaf' check examples/romans-8-study.leaf"
+          run_bench "curl | sh (install.sh)" \
+            "INTERLEAF_BIN_DIR='$D3/bin' sh -c 'curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh' && '$D3/bin/interleaf' --version && '$D3/bin/interleaf' check examples/romans-8-study.leaf" \
+            "'$D3/bin/interleaf' --version && '$D3/bin/interleaf' check examples/romans-8-study.leaf"
           rm -rf "$D3"
 
           # 4. jdix (rootless Nix, zero /nix installed; keep default $HOME/.jdix under 44-byte relocation prefix limit)
@@ -127,8 +127,8 @@ jobs:
           # 5. go install (source build baseline, CGO_ENABLED=0)
           D5="$(mktemp -d)"
           run_bench "go install (source build)" \
-            "CGO_ENABLED=0 GOBIN='$D5/bin' GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' go install github.com/dpshde/interleaf/cli/cmd/leaf@latest && '$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf" \
-            "'$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf"
+            "CGO_ENABLED=0 GOBIN='$D5/bin' GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' go install github.com/dpshde/interleaf/cli/cmd/interleaf@latest && '$D5/bin/interleaf' --version && '$D5/bin/interleaf' check examples/romans-8-study.leaf" \
+            "'$D5/bin/interleaf' --version && '$D5/bin/interleaf' check examples/romans-8-study.leaf"
           chmod -R u+w "$D5" && rm -rf "$D5"
 
       - name: Install Nix (Determinate Nix Installer)
@@ -156,7 +156,7 @@ jobs:
               t2="$(python3 -c 'import time; print(time.monotonic_ns())')"
               warm_ms="$(( (t2 - t1) / 1000000 ))"
               status="PASS"
-              note="$(grep -m1 '^leaf ' "$log_file" || echo ok)"
+              note="$(grep -m1 '^interleaf ' "$log_file" || echo ok)"
             else
               t2="$(python3 -c 'import time; print(time.monotonic_ns())')"
               warm_ms="$(( (t2 - t1) / 1000000 ))"
@@ -179,7 +179,7 @@ jobs:
           rm -f "$log_file"
 
           {
-            echo "### leaf CLI Install Benchmark (${PLATFORM_LABEL})"
+            echo "### interleaf CLI Install Benchmark (${PLATFORM_LABEL})"
             echo ""
             echo "| Channel | Status | Cold (ms) | Warm (ms) | Output / Note |"
             echo "|---|---|---:|---:|---|"

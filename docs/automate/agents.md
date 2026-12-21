@@ -1,6 +1,6 @@
 ---
 title: "Agents & MCP"
-description: "Connect AI agents via SKILL.md, hosted Streamable HTTP MCP (/mcp), offline local stdio MCP (leaf mcp), and PATCH /v1/leaf."
+description: "Connect AI agents via SKILL.md, hosted Streamable HTTP MCP (/mcp), offline local stdio MCP (interleaf mcp), and PATCH /v1/leaf."
 section: "Automate"
 order: 14
 ---
@@ -34,13 +34,13 @@ Both expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_v
 }
 ```
 
-**Offline Local Stdio (`leaf mcp`)** — zero account or network:
+**Offline Local Stdio (`interleaf mcp`)** — zero account or network:
 
 ```json
 {
   "mcpServers": {
     "interleaf-local": {
-      "command": "leaf",
+      "command": "interleaf",
       "args": ["-f", "/path/to/study.leaf", "mcp"]
     }
   }
@@ -70,8 +70,8 @@ curl -X PATCH https://account.route.bible/v1/leaf \
 ## 4. Validate-and-Repair Loop & Hard Rules
 
 ```bash
-leaf check study.leaf && leaf fmt --write study.leaf
-leaf query study.leaf 'artifacts where trusted = false' --json
+interleaf check study.leaf && interleaf fmt --write study.leaf
+interleaf query study.leaf 'artifacts where trusted = false' --json
 ```
 
 1. **Always attribute:** Add `[by ai:<model>]` to AI-authored lines, or `[via tool:<id>]` / `[via ai:<model>]` when placing/transcribing human words.

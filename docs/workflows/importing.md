@@ -7,7 +7,7 @@ order: 11
 
 # Importing Studies
 
-Both `leaf` and the Web/iOS Readers share the Rust `interleaf-import` crate (`--from auto` by default). For rough sermon notes (`:::`), voice, handwriting photos, Supernote, or reMarkable, see [Capture & Convert](/docs/workflows/capture).
+Both `interleaf` and the Web/iOS Readers share the Rust `interleaf-import` crate (`--from auto` by default). For rough sermon notes (`:::`), voice, handwriting photos, Supernote, or reMarkable, see [Capture & Convert](/docs/workflows/capture).
 
 ## Supported Formats
 
@@ -24,22 +24,22 @@ Both `leaf` and the Web/iOS Readers share the Rust `interleaf-import` crate (`--
 ## CLI & Reader Import
 
 ```bash
-leaf import route-bible-vault.jsonl --into study.leaf
-leaf import logos-romans.html --tag #logos --into study.leaf
-leaf import ~/Vault/Bible/ --from obsidian --tag-from-file --into study.leaf
-pbpaste | leaf import - --tag #youversion --into study.leaf
-leaf import cross_references.txt --from tsk --min-votes 20 --by source:tsk --out tsk.leaf
+interleaf import route-bible-vault.jsonl --into study.leaf
+interleaf import logos-romans.html --tag #logos --into study.leaf
+interleaf import ~/Vault/Bible/ --from obsidian --tag-from-file --into study.leaf
+pbpaste | interleaf import - --tag #youversion --into study.leaf
+interleaf import cross_references.txt --from tsk --min-votes 20 --by source:tsk --out tsk.leaf
 ```
 
 In Web & iOS: connect **YouVersion** via OAuth in Study Controls / `⌘K`, drop any file onto the reader, or press `⌘V` to paste clipboard notes.
 
 ## Exporting & Two-Way Folder Sync
 
-Export anytime from **Export** / `⌘K` (`.leaf`, `/s#v1.` zero-server share links, printable `.html`, `.md`, Obsidian `[[md]]`, `.csv`, `.json`, Git `.bundle`), link a local folder via File System Access API, or use `leaf`:
+Export anytime from **Export** / `⌘K` (`.leaf`, `/s#v1.` zero-server share links, printable `.html`, `.md`, Obsidian `[[md]]`, `.csv`, `.json`, Git `.bundle`), link a local folder via File System Access API, or use `interleaf`:
 
 ```bash
-leaf export study.leaf --out study.md
-leaf export study.leaf --format html --out study.html
-leaf export study.leaf --format obsidian --out ~/Vault/Bible/
-leaf sync study.leaf ~/Vault/Bible/
+interleaf export study.leaf --out study.md
+interleaf export study.leaf --format html --out study.html
+interleaf export study.leaf --format obsidian --out ~/Vault/Bible/
+interleaf sync study.leaf ~/Vault/Bible/
 ```

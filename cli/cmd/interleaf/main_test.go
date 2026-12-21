@@ -235,7 +235,7 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("fmt must preserve forward-compatible W004 metadata losslessly:\n%s", string(extAfter))
 	}
 
-	// 7b. Fenced draft block (::: ... :::): warns W007, fails --strict, survives fmt, converts via `leaf convert --write`
+	// 7b. Fenced draft block (::: ... :::): warns W007, fails --strict, survives fmt, converts via `interleaf convert --write`
 	draftPath := filepath.Join(dir, "draft-notes.leaf")
 	draftSrc := "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, but God establishes our steps.\ncf. Rom 8:28\n:::\n"
 	if err := os.WriteFile(draftPath, []byte(draftSrc), 0o644); err != nil {
@@ -260,13 +260,13 @@ func TestCLIBatchCommands(t *testing.T) {
 	convDraft, _ := os.ReadFile(draftPath)
 	convStr := string(convDraft)
 	if !strings.Contains(convStr, "@PRO.16.9") || !strings.Contains(convStr, "via tool:convert") || !strings.Contains(convStr, "xref -> ROM.8.28") {
-		t.Fatalf("leaf convert must ground draft fence into proposed @REF + xref:\n%s", convStr)
+		t.Fatalf("interleaf convert must ground draft fence into proposed @REF + xref:\n%s", convStr)
 	}
 	if err := run([]string{"check", "--strict", draftPath}); err != nil {
 		t.Fatalf("converted file must pass strict check cleanly: %v\n%s", err, convStr)
 	}
 
-	// 7c. Offline SearchPackV3 parity + scoped `leaf fmt --scope` and `leaf convert --scope/--hint/--keep-note`
+	// 7c. Offline SearchPackV3 parity + scoped `interleaf fmt --scope` and `interleaf convert --scope/--hint/--keep-note`
 	searchResp := leaf.SearchScripture("paul pleads three times to remove the thorn", "BSB", 5, false)
 	if !searchResp.OK || !searchResp.PackLoaded || len(searchResp.Results) == 0 || searchResp.Results[0].Ref != "2CO.12.8" {
 		t.Fatalf("expected embedded SearchPackV3 to rank 2CO.12.8 #1 offline, got: %+v", searchResp)

@@ -8,7 +8,7 @@ reference: "diagnostics"
 
 # Diagnostics
 
-Errors (`E001`–`E019`; `E008` is reserved) fail validation with an exact line number; warnings (`W001`–`W007`) are non-fatal and normalized or preserved by `leaf fmt`.
+Errors (`E001`–`E019`; `E008` is reserved) fail validation with an exact line number; warnings (`W001`–`W007`) are non-fatal and normalized or preserved by `interleaf fmt`.
 
 ## Errors (`E001`–`E019`)
 
@@ -35,7 +35,7 @@ Errors (`E001`–`E019`; `E008` is reserved) fail validation with an exact line 
 
 ## Warnings (`W001`–`W007`)
 
-| Code | Cause | `leaf fmt` / `convert` Behavior |
+| Code | Cause | `interleaf fmt` / `convert` Behavior |
 | --- | --- | --- |
 | `W001` | `chain` block has fewer than 2 valid references | Add a second `-> <REF>` hop so the chain connects at least two passages |
 | `W002` | Top-level `translation` header | Stripped by `fmt`; use per-line `[tr BSB]` |
@@ -43,7 +43,7 @@ Errors (`E001`–`E019`; `E008` is reserved) fail validation with an exact line 
 | `W004` | Unknown `[key val]` metadata | Preserved losslessly (rejected by `--strict` / `leaf:propose`) |
 | `W005` | Redundant `status` metadata | Stripped by `fmt` (derived from `by` + `via` + `verified`) |
 | `W006` | Empty `note:` block with no body lines | Add deeper-indented body lines beneath `note:` or delete the empty line |
-| `W007` | Non-empty `::: ... :::` draft block (top-level or `@REF`-owned) | Preserved verbatim by `fmt`; convert via `leaf convert` (rejected by `--strict` / `leaf:propose`) |
+| `W007` | Non-empty `::: ... :::` draft block (top-level or `@REF`-owned) | Preserved verbatim by `fmt`; convert via `interleaf convert` (rejected by `--strict` / `leaf:propose`) |
 
 ## Quick Repairs
 

@@ -1,15 +1,15 @@
 ---
 title: "Quickstart"
-description: "Install leaf, write and validate your first .leaf file, run queries, and open it in the reader or MCP."
+description: "Install interleaf, write and validate your first .leaf file, run queries, and open it in the reader or MCP."
 section: ""
 order: 2
 ---
 
 # Quickstart
 
-Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`leaf`**—one zero-CGo binary containing the CLI, Bubbletea TUI, and stdio MCP server.
+Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`interleaf`**—one zero-CGo binary containing the CLI, Bubbletea TUI, and stdio MCP server.
 
-## 1. Install `leaf`
+## 1. Install `interleaf`
 
 Prebuilt binary via **mise** (macOS / Linux, Sigstore OIDC-signed):
 
@@ -30,7 +30,7 @@ jdix run github:dpshde/interleaf -- --version
 Via **shell installer** (SHA-256 verified):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
 ```
 
 ## 2. Create `study.leaf`
@@ -57,15 +57,15 @@ date 2026-12-16
 ## 3. Validate, Format & Query
 
 ```bash
-leaf check study.leaf                                         # offline v11n & blame check
-leaf fmt --write --order canonical study.leaf                 # idempotent format & sort
-leaf query study.leaf 'notes where tag = #christology'        # query without a database
-leaf query study.leaf 'chapters where ref in JHN and has no read' --count
-leaf study.leaf                                               # launch interactive TUI
+interleaf check study.leaf                                         # offline v11n & blame check
+interleaf fmt --write --order canonical study.leaf                 # idempotent format & sort
+interleaf query study.leaf 'notes where tag = #christology'        # query without a database
+interleaf query study.leaf 'chapters where ref in JHN and has no read' --count
+interleaf study.leaf                                               # launch interactive TUI
 ```
 
 ## 4. Open Anywhere
 
 - **Web Reader:** Drop `study.leaf` (or exports from YouVersion, Logos, Obsidian, or `route.bible`) onto [interleaf.bible](/).
 - **Open `.leaf` Library:** Mount 24 open commentaries & 341k TSK cross-references directly in the Reader (e.g. [Romans 8 + TSK](/?library=tsk&ref=ROM.8) or [Romans 8 + Calvin](/?library=john-calvin&ref=ROM.8)), or clone [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) locally.
-- **Local AI / MCP:** Run `leaf -f study.leaf mcp` (offline) or connect `https://account.route.bible/mcp` ([Agents & MCP](/docs/automate/agents)).
+- **Local AI / MCP:** Run `interleaf -f study.leaf mcp` (offline) or connect `https://account.route.bible/mcp` ([Agents & MCP](/docs/automate/agents)).

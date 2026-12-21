@@ -37,7 +37,7 @@ const ALLOWED_RELEASE_PATHS = [
   "crates/Cargo.lock",
   "crates/interleaf-import/Cargo.toml",
   "ios/Interleaf.xcodeproj/project.pbxproj",
-  "cli/cmd/leaf/main.go",
+  "cli/cmd/interleaf/main.go",
   "cli/leaf/interleaf_wasm.wasm.gz",
   "cli/internal/bible/search-pack.json.gz",
   "editors/vscode/package.json",
@@ -217,6 +217,7 @@ function extractContracts(readFn) {
     mutationOps: new Set(),
     npmApi: new Set(),
     embedApi: new Set(),
+    cliBin: new Set(),
     cliCmds: new Set(),
   };
 
@@ -248,7 +249,11 @@ function extractContracts(readFn) {
   const embedDts = readFn("packages/interleaf-embed/index.d.ts") ?? "";
   extractDtsExports(embedDts, sets.embedApi);
 
-  const cliGo = readFn("cli/cmd/leaf/main.go") ?? "";
+  const interleafCliGo = readFn("cli/cmd/interleaf/main.go");
+  const legacyLeafCliGo = readFn("cli/cmd/leaf/main.go");
+  if (interleafCliGo !== null) sets.cliBin.add("interleaf");
+  if (legacyLeafCliGo !== null) sets.cliBin.add("leaf");
+  const cliGo = interleafCliGo ?? legacyLeafCliGo ?? "";
   const mainStart = cliGo.indexOf("switch cmd {");
   if (mainStart >= 0) {
     const mainEnd = cliGo.indexOf("\n\tdefault:", mainStart);
@@ -454,7 +459,7 @@ function buildReleaseNotes(explicitBaseTag, versionOrTag) {
       `| **Python** | \`pip install interleaf-core==${ver}\` | [PyPI](https://pypi.org/project/interleaf-core/${ver}/) · zero-dep universal \`ctypes\` wheels attached below |`,
       `| **Swift / Apple** | \`.package(url: "https://github.com/dpshde/interleaf", from: "${ver}")\` | SwiftPM · universal \`InterleafCore.xcframework.zip\` attached below |`,
       `| **Android / Kotlin** | \`implementation("bible.interleaf:interleaf-android:${ver}")\` | [Maven Central](https://central.sonatype.com/artifact/bible.interleaf/interleaf-android/${ver}) · 16 KB-aligned AAR attached below |`,
-      `| **CLI / TUI (\`leaf\`)** | \`mise use -g packslip:dpshde/interleaf@${ver}\` | Sigstore-signed \`packslip.sigstore.json\`, static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below; Nix/jdix via \`nix run github:dpshde/interleaf\` |`,
+      `| **CLI / TUI (\`interleaf\`)** | \`mise use -g packslip:dpshde/interleaf@${ver}\` | Sigstore-signed \`packslip.sigstore.json\`, static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below; Nix/jdix via \`nix run github:dpshde/interleaf\` |`,
       `| **Go Library** | \`go get github.com/dpshde/interleaf/cli/leaf@${tag}\` | Pure Go (\`CGO_ENABLED=0\`) via \`wazero\` |`,
     ].join("\n"),
   );

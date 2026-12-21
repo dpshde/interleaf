@@ -20,7 +20,7 @@ const ANDROID_POM_PATH = path.join(ROOT, "packages/android/pom.xml");
 const ANDROID_LICENSE_PATH = path.join(ROOT, "packages/android/LICENSE");
 const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
 const FLAKE_NIX_PATH = path.join(ROOT, "flake.nix");
-const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
+const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/interleaf/main.go");
 const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
 const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json");
 const OBSIDIAN_VERSIONS_PATH = path.join(ROOT, "editors/obsidian/versions.json");
@@ -123,7 +123,7 @@ function readCliGoVersion(goSrc) {
 function replaceCliGoVersion(goSrc, version) {
   const next = goSrc.replace(/^(var\s+version\s*=\s*")([^"]+)(")/m, `$1${version}$3`);
   if (next === goSrc && readCliGoVersion(goSrc) !== version) {
-    throw new Error("Could not update var version in cli/cmd/leaf/main.go");
+    throw new Error("Could not update var version in cli/cmd/interleaf/main.go");
   }
   return next;
 }
@@ -182,10 +182,10 @@ function replaceSwiftPackageChecksum(swiftSrc, checksum) {
 }
 
 const FLAKE_ASSETS = [
-  ["aarch64-darwin", "leaf_darwin_arm64.tar.gz"],
-  ["x86_64-darwin", "leaf_darwin_amd64.tar.gz"],
-  ["aarch64-linux", "leaf_linux_arm64.tar.gz"],
-  ["x86_64-linux", "leaf_linux_amd64.tar.gz"],
+  ["aarch64-darwin", "interleaf_darwin_arm64.tar.gz"],
+  ["x86_64-darwin", "interleaf_darwin_amd64.tar.gz"],
+  ["aarch64-linux", "interleaf_linux_arm64.tar.gz"],
+  ["x86_64-linux", "interleaf_linux_amd64.tar.gz"],
 ];
 
 function hexSha256ToNixSri(hex) {
@@ -433,7 +433,7 @@ const versions = {
   "packages/interleaf-embed/package.json (peer interleaf)": embedPeerInterleaf,
   "package.json": JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")).version,
   ...(fs.existsSync(CLI_MAIN_GO_PATH)
-    ? { "cli/cmd/leaf/main.go (var version)": readCliGoVersion(fs.readFileSync(CLI_MAIN_GO_PATH, "utf8")) }
+    ? { "cli/cmd/interleaf/main.go (var version)": readCliGoVersion(fs.readFileSync(CLI_MAIN_GO_PATH, "utf8")) }
     : {}),
   ...(fs.existsSync(PYTHON_PYPROJECT_PATH)
     ? { "packages/python/pyproject.toml": readPythonVersion(fs.readFileSync(PYTHON_PYPROJECT_PATH, "utf8")) }

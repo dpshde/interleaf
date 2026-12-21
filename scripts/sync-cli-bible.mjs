@@ -3,7 +3,7 @@
  * Packs the public-domain Berean Standard Bible (BSB) verse text and chapter
  * paragraph/heading/poetry layout from `src/data/corpus.json` into a compact,
  * deterministic gzip archive (`cli/internal/bible/bsb.dat.gz`, ~1.26 MB)
- * embedded directly in the offline `leaf` Go CLI/TUI.
+ * embedded directly in the offline `interleaf` Go CLI/TUI.
  */
 import fs from "node:fs";
 import path from "node:path";

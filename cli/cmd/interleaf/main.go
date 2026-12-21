@@ -1,4 +1,4 @@
-// Command leaf is the Interleaf CLI and Bubbletea TUI.
+// Command interleaf is the Interleaf CLI and Bubbletea TUI.
 //
 // It works seamlessly with local `.leaf` files (100% offline, no account required)
 // AND remote Interleaf accounts over the minimal `/v1/leaf` API (`GET`/`PATCH`/`PUT`
@@ -39,7 +39,7 @@ type globalOpts struct {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "leaf: %v\n", err)
+		fmt.Fprintf(os.Stderr, "interleaf: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -85,7 +85,7 @@ func run(argv []string) error {
 			printUsage()
 			return nil
 		case arg == "-v" || arg == "--version":
-			fmt.Printf("leaf %s (Interleaf CLI/TUI)\n", version)
+			fmt.Printf("interleaf %s (Interleaf CLI/TUI)\n", version)
 			return nil
 		default:
 			goto doneGlobal
@@ -94,7 +94,7 @@ func run(argv []string) error {
 doneGlobal:
 	rest := argv[i:]
 
-	// Default invocation: `leaf` or `leaf study.leaf` opens the Bubbletea TUI.
+	// Default invocation: `interleaf` or `interleaf study.leaf` opens the Bubbletea TUI.
 	if len(rest) == 0 {
 		return cmdTUI(g, nil)
 	}
@@ -161,7 +161,7 @@ doneGlobal:
 		if _, ok := bible.LookupPassage(strings.Join(rest, " ")); ok {
 			return cmdTUI(g, rest)
 		}
-		return fmt.Errorf("unknown command %q (run 'leaf --help')", cmd)
+		return fmt.Errorf("unknown command %q (run 'interleaf --help')", cmd)
 	}
 }
 
@@ -302,7 +302,7 @@ func cmdQuery(g globalOpts, args []string) error {
 		expr = strings.TrimSpace(*queryShort)
 	}
 
-	// Support `leaf query <path...> "<expr>"` for local files or directories
+	// Support `interleaf query <path...> "<expr>"` for local files or directories
 	var pathArgs []string
 	if expr != "" {
 		pathArgs = posArgs
@@ -322,7 +322,7 @@ func cmdQuery(g globalOpts, args []string) error {
 	}
 
 	if strings.TrimSpace(expr) == "" {
-		return errors.New(`usage: leaf query [path...] "<expr>" [--json|--count] (e.g. leaf query "notes where ref in ROM.8")`)
+		return errors.New(`usage: interleaf query [path...] "<expr>" [--json|--count] (e.g. interleaf query "notes where ref in ROM.8")`)
 	}
 
 	if len(pathArgs) > 0 {
@@ -561,7 +561,7 @@ func cmdMark(g globalOpts, args []string) error {
 		return err
 	}
 	if fs.NArg() < 2 {
-		return errors.New(`usage: leaf mark <REF> <style> ["quote"] [--tag #grace] [--tr BSB]`)
+		return errors.New(`usage: interleaf mark <REF> <style> ["quote"] [--tag #grace] [--tr BSB]`)
 	}
 	ref := leaf.NormalizeRef(fs.Arg(0))
 	style := strings.ToLower(fs.Arg(1))
@@ -606,7 +606,7 @@ func cmdNote(g globalOpts, args []string) error {
 		return err
 	}
 	if fs.NArg() < 2 {
-		return errors.New(`usage: leaf note <REF> "<text>" (or '-' to read stdin) [--tag #study] [--by ai:...]`)
+		return errors.New(`usage: interleaf note <REF> "<text>" (or '-' to read stdin) [--tag #study] [--by ai:...]`)
 	}
 	ref := leaf.NormalizeRef(fs.Arg(0))
 	text := strings.Join(fs.Args()[1:], " ")
@@ -658,7 +658,7 @@ func cmdLog(g globalOpts, args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New(`usage: leaf log <REF...> [--plan "Bible in a Year"] [--date YYYY-MM-DD]`)
+		return errors.New(`usage: interleaf log <REF...> [--plan "Bible in a Year"] [--date YYYY-MM-DD]`)
 	}
 	var meta []string
 	if p := strings.TrimSpace(*planFlag); p != "" {
@@ -700,7 +700,7 @@ func cmdXref(g globalOpts, args []string) error {
 		return err
 	}
 	if fs.NArg() < 2 {
-		return errors.New(`usage: leaf xref <FROM> <TO> [--rel fulfills] [--bidir]`)
+		return errors.New(`usage: interleaf xref <FROM> <TO> [--rel fulfills] [--bidir]`)
 	}
 	from := leaf.NormalizeRef(fs.Arg(0))
 	to := leaf.NormalizeRef(fs.Arg(1))
@@ -737,7 +737,7 @@ func cmdVerify(g globalOpts, args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: leaf verify <REF|artifact-id>")
+		return errors.New("usage: interleaf verify <REF|artifact-id>")
 	}
 	target := strings.TrimSpace(fs.Arg(0))
 	st, err := openStore(g, "")
@@ -864,7 +864,7 @@ func cmdPull(g globalOpts, args []string) error {
 		return err
 	}
 	if cfg == nil {
-		return errors.New("not signed in; run 'leaf login' first")
+		return errors.New("not signed in; run 'interleaf login' first")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -900,7 +900,7 @@ func cmdPush(g globalOpts, args []string) error {
 		return err
 	}
 	if cfg == nil {
-		return errors.New("not signed in; run 'leaf login' first")
+		return errors.New("not signed in; run 'interleaf login' first")
 	}
 	cli := client.New(cfg.Origin, cfg.Token)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -988,7 +988,7 @@ func cmdPassage(args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New(`usage: leaf passage "<ref>" [--plain|--json] (e.g. leaf passage "Romans 8:28-30" or leaf passage isa 52:13-53:12)`)
+		return errors.New(`usage: interleaf passage "<ref>" [--plain|--json] (e.g. interleaf passage "Romans 8:28-30" or interleaf passage isa 52:13-53:12)`)
 	}
 	query := strings.Join(fs.Args(), " ")
 	pp, ok := bible.LookupPassage(query)
@@ -1047,7 +1047,7 @@ func cmdStatus(g globalOpts) error {
 	fmt.Printf("Active source: %s (%s)\n", info.Target, info.Kind)
 	cfg, _ := auth.Load()
 	if cfg == nil {
-		fmt.Println("Remote auth:   not signed in (local mode works offline; run 'leaf login' for remote sync)")
+		fmt.Println("Remote auth:   not signed in (local mode works offline; run 'interleaf login' for remote sync)")
 	} else {
 		who := cfg.UserName
 		if who == "" {
@@ -1083,39 +1083,39 @@ func splitTags(raw string) []string {
 }
 
 func printUsage() {
-	fmt.Print(`leaf — The Interleaf CLI, Bubbletea TUI & stdio MCP server (powered by Rust WASM)
+	fmt.Print(`interleaf — The Interleaf CLI, Bubbletea TUI & stdio MCP server (powered by Rust WASM)
 
 Usage:
-  leaf [file.leaf] [passage]                        Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
-  leaf passage <REF> [--plain|--json]               Pull offline BSB text for any verse, range, chapter, or span
-  leaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
-  leaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
-  leaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
-  leaf fmt [--write] [--order <mode>] [--scope <REF>] [path...]
-                                                    Canonicalize & optionally reorder .leaf file(s), directories, or one chapter/book scope
-  leaf convert [--write] [--scope <REF>] [--hint <text>] [--keep-note] [path...]
-                                                    Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
-  leaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
-  leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
-  leaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
-  leaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder
-  leaf bench                                        Run 50-year lifelong archive benchmark (20,000 annotations)
-  leaf mark <REF> <style> ["quote"]                 Add a highlight (gold|blue|green|pink|purple|orange|underline)
-  leaf note <REF> "<text>"                          Add a margin note (pass '-' for stdin)
-  leaf log <REF...> [--plan "..."]                  Log a reading touch (chapter/passage read)
-  leaf xref <FROM> <TO> [--rel ...]                 Add a cross-reference
-  leaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
-  leaf edit [file.leaf]                             Open in $EDITOR (with ETag/If-Match on remote)
-  leaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
-  leaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
-  leaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
-  leaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
-  leaf logout | status                              Manage remote credentials and inspect active source
+  interleaf [file.leaf] [passage]                        Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
+  interleaf passage <REF> [--plain|--json]               Pull offline BSB text for any verse, range, chapter, or span
+  interleaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
+  interleaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
+  interleaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
+  interleaf fmt [--write] [--order <mode>] [--scope <REF>] [path...]
+                                                         Canonicalize & optionally reorder .leaf file(s), directories, or one chapter/book scope
+  interleaf convert [--write] [--scope <REF>] [--hint <text>] [--keep-note] [path...]
+                                                         Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
+  interleaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
+  interleaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
+  interleaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
+  interleaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder
+  interleaf bench                                        Run 50-year lifelong archive benchmark (20,000 annotations)
+  interleaf mark <REF> <style> ["quote"]                 Add a highlight (gold|blue|green|pink|purple|orange|underline)
+  interleaf note <REF> "<text>"                          Add a margin note (pass '-' for stdin)
+  interleaf log <REF...> [--plan "..."]                  Log a reading touch (chapter/passage read)
+  interleaf xref <FROM> <TO> [--rel ...]                 Add a cross-reference
+  interleaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
+  interleaf edit [file.leaf]                             Open in $EDITOR (with ETag/If-Match on remote)
+  interleaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
+  interleaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
+  interleaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
+  interleaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
+  interleaf logout | status                              Manage remote credentials and inspect active source
 
 Global flags (before subcommand):
-  -f, --file <path.leaf>                            Use a specific local .leaf file (100% offline)
-  --remote                                          Force remote /v1/leaf even when local .leaf files exist
-  --origin <url>                                    Override API origin (default https://account.route.bible)
-  --token <sv2...>                                  Use an explicit Bearer token (or set INTERLEAF_TOKEN)
+  -f, --file <path.leaf>                                 Use a specific local .leaf file (100% offline)
+  --remote                                               Force remote /v1/leaf even when local .leaf files exist
+  --origin <url>                                         Override API origin (default https://account.route.bible)
+  --token <sv2...>                                       Use an explicit Bearer token (or set INTERLEAF_TOKEN)
 `)
 }

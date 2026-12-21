@@ -168,12 +168,13 @@ async function checkGitHubReleaseAndSwift(expected: string): Promise<ChannelChec
   }
   const assets = ((res.data as { assets?: Array<{ name: string; browser_download_url: string }> }).assets ?? []);
   const names = new Set(assets.map((a) => a.name));
+  const cliPrefix = isVersionAtLeast(expected, [0, 7, 0]) ? "interleaf" : "leaf";
   const requiredExact = [
     "checksums.txt",
-    "leaf_darwin_arm64.tar.gz",
-    "leaf_darwin_amd64.tar.gz",
-    "leaf_linux_arm64.tar.gz",
-    "leaf_linux_amd64.tar.gz",
+    `${cliPrefix}_darwin_arm64.tar.gz`,
+    `${cliPrefix}_darwin_amd64.tar.gz`,
+    `${cliPrefix}_linux_arm64.tar.gz`,
+    `${cliPrefix}_linux_amd64.tar.gz`,
     "InterleafCore.xcframework.zip",
     "InterleafCore.xcframework.zip.sha256",
     `interleaf-android-${expected}.aar`,
@@ -250,10 +251,10 @@ async function checkGitHubReleaseAndSwift(expected: string): Promise<ChannelChec
         if (m?.[1] && m[2]) remoteSums.set(m[2], `sha256-${Buffer.from(m[1], "hex").toString("base64")}`);
       }
       const expectedAssets = [
-        "leaf_darwin_arm64.tar.gz",
-        "leaf_darwin_amd64.tar.gz",
-        "leaf_linux_arm64.tar.gz",
-        "leaf_linux_amd64.tar.gz",
+        `${cliPrefix}_darwin_arm64.tar.gz`,
+        `${cliPrefix}_darwin_amd64.tar.gz`,
+        `${cliPrefix}_linux_arm64.tar.gz`,
+        `${cliPrefix}_linux_amd64.tar.gz`,
       ];
       const mismatched = expectedAssets.filter((a) => !remoteSums.has(a) || flake.hashes[a] !== remoteSums.get(a));
       if (mismatched.length === 0) {

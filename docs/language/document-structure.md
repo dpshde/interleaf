@@ -34,7 +34,7 @@ date 2026-12-16
 - Column 0: headers, `@REF`, `chain`, `rule`, `:::`.
 - 2 spaces: statements inside a block (`mark`, `xref`, `note:`, `read`, `where`, `tag`).
 - 4 spaces (or deeper than `note:`): prose/bullets inside `note:`.
-- `#` lines (outside `note:`) are comments and preserved verbatim by `leaf fmt`.
+- `#` lines (outside `note:`) are comments and preserved verbatim by `interleaf fmt`.
 
 ## Draft Containers (`::: ... :::`)
 
@@ -47,13 +47,13 @@ cf. Rom 8:28
 :::
 ```
 
-Click **Convert** in Web/iOS Raw or run `leaf convert --write` to ground lines offline into proposed `@REF` entries (`[via tool:convert]`). Non-Scripture lines stay inside `:::`. Preserved verbatim by `fmt` (`W007`; unclosed fence emits `E017`). See [Capture & Convert](/docs/workflows/capture).
+Click **Convert** in Web/iOS Raw or run `interleaf convert --write` to ground lines offline into proposed `@REF` entries (`[via tool:convert]`). Non-Scripture lines stay inside `:::`. Preserved verbatim by `fmt` (`W007`; unclosed fence emits `E017`). See [Capture & Convert](/docs/workflows/capture).
 
 ## Formatting & Auto-Ordering
 
-`leaf fmt` normalizes headers, canonical USFM references (`Rom 8:1` → `ROM.8.1`), `[tr <CODE>]`, and 2/4-space indentation idempotently (`fmt(fmt(x)) == fmt(x)`).
+`interleaf fmt` normalizes headers, canonical USFM references (`Rom 8:1` → `ROM.8.1`), `[tr <CODE>]`, and 2/4-space indentation idempotently (`fmt(fmt(x)) == fmt(x)`).
 
-Sort `@REF` blocks anytime via `leaf fmt --order <mode>` or the Raw toolbar:
+Sort `@REF` blocks anytime via `interleaf fmt --order <mode>` or the Raw toolbar:
 
 | Mode | Order |
 | --- | --- |

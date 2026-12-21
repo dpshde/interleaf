@@ -502,7 +502,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const convertRs = readRepoFile("crates/interleaf-core/src/convert.rs");
   const releaseMjs = readRepoFile("scripts/release.mjs");
   const releaseYml = readRepoFile(".github/workflows/release.yml");
-  const cliMainGo = readRepoFile("cli/cmd/leaf/main.go");
+  const cliMainGo = readRepoFile("cli/cmd/interleaf/main.go");
   const pyInit = readRepoFile("packages/python/interleaf_core/__init__.py");
   const pyProject = readRepoFile("packages/python/pyproject.toml");
   const swiftPkgManifest = readRepoFile("Package.swift");
@@ -721,7 +721,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const cliVerMatch = /^var\s+version\s*=\s*"([^"]+)"/m.exec(cliMainGo);
   assert(
     cliVerMatch?.[1] === rootPkgVer,
-    `cli/cmd/leaf/main.go var version (${cliVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
+    `cli/cmd/interleaf/main.go var version (${cliVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
   );
   const pyVerMatch = /^version\s*=\s*"([^"]+)"/m.exec(pyProject);
   assert(
@@ -762,7 +762,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "crates/Cargo.lock",
     "crates/interleaf-import/Cargo.toml",
     "ios/Interleaf.xcodeproj/project.pbxproj",
-    "cli/cmd/leaf/main.go",
+    "cli/cmd/interleaf/main.go",
     "cli/leaf/interleaf_wasm.wasm.gz",
     "cli/internal/bible/search-pack.json.gz",
     "README.md",
@@ -775,7 +775,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     );
   }
   for (const requiredYmlCheck of [
-    "cli/cmd/leaf/main.go",
+    "cli/cmd/interleaf/main.go",
     "packages/python/pyproject.toml",
     "packages/android/pom.xml",
     "Package.swift",
@@ -836,7 +836,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     prePushHook.includes("INTERLEAF_ENABLE_IOS_OTA") && prePushHook.includes("dpshde/interleaf"),
     ".githooks/pre-push must gate background iOS OTA behind explicit INTERLEAF_ENABLE_IOS_OTA opt-in and dpshde/interleaf remote check",
   );
-  for (const shRel of [".githooks/pre-commit", ".githooks/pre-push", "scripts/install-leaf.sh"]) {
+  for (const shRel of [".githooks/pre-commit", ".githooks/pre-push", "scripts/install.sh"]) {
     execFileSync("sh", ["-n", path.join(ROOT, shRel)], { stdio: "pipe" });
   }
 
@@ -915,16 +915,16 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const flakeLock = readRepoFile("flake.lock");
   assert(
     /^\s*releaseVersion\s*=\s*"\d+\.\d+\.\d+";/m.test(flakeNix) &&
-      flakeNix.includes('mainProgram = "leaf";') &&
+      flakeNix.includes('mainProgram = "interleaf";') &&
       !flakeNix.includes("fakeHash") &&
       !flakeNix.includes("AAAA"),
-    "flake.nix must pin a valid releaseVersion, set mainProgram = \"leaf\", and avoid placeholder hashes",
+    "flake.nix must pin a valid releaseVersion, set mainProgram = \"interleaf\", and avoid placeholder hashes",
   );
   for (const flakeAsset of [
-    "leaf_darwin_arm64.tar.gz",
-    "leaf_darwin_amd64.tar.gz",
-    "leaf_linux_arm64.tar.gz",
-    "leaf_linux_amd64.tar.gz",
+    "interleaf_darwin_arm64.tar.gz",
+    "interleaf_darwin_amd64.tar.gz",
+    "interleaf_linux_arm64.tar.gz",
+    "interleaf_linux_amd64.tar.gz",
   ]) {
     assert(
       new RegExp(`asset\\s*=\\s*"${flakeAsset.replace(/\./g, "\\.")}";[\\s\\S]*?hash\\s*=\\s*"sha256-[A-Za-z0-9+/=]{43,44}";`).test(
@@ -945,16 +945,16 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       verifyRegistriesTs.includes("flake.nix"),
     "scripts/verify-registries.ts must verify live Go module cli/vX.Y.Z, packslip.sigstore.json, and flake.nix parity",
   );
-  const installLeafSh = readRepoFile("scripts/install-leaf.sh");
-  const verifyFnMatch = /verify_checksum\(\)\s*\{([\s\S]*?)^\}/m.exec(installLeafSh);
-  assert(verifyFnMatch !== null, "scripts/install-leaf.sh missing verify_checksum()");
+  const installSh = readRepoFile("scripts/install.sh");
+  const verifyFnMatch = /verify_checksum\(\)\s*\{([\s\S]*?)^\}/m.exec(installSh);
+  assert(verifyFnMatch !== null, "scripts/install.sh missing verify_checksum()");
   assert(
     !verifyFnMatch[1].includes("return 0"),
-    "scripts/install-leaf.sh verify_checksum() must fail closed (never silently return 0 when checksums or hash tools are missing)",
+    "scripts/install.sh verify_checksum() must fail closed (never silently return 0 when checksums or hash tools are missing)",
   );
   assert(
-    installLeafSh.includes("INTERLEAF_ALLOW_UNVERIFIED") && installLeafSh.includes('elif [ "$rc" -eq 1 ]; then'),
-    "scripts/install-leaf.sh must fail closed on missing/mismatched checksums without silently falling back to Go build",
+    installSh.includes("INTERLEAF_ALLOW_UNVERIFIED") && installSh.includes('elif [ "$rc" -eq 1 ]; then'),
+    "scripts/install.sh must fail closed on missing/mismatched checksums without silently falling back to Go build",
   );
 
   // 5f-4. Pin all third-party GitHub Actions to 40-char commit SHAs across workflows and composite actions.

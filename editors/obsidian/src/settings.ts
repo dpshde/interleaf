@@ -144,7 +144,7 @@ export class InterleafSettingTab extends PluginSettingTab {
           {
             id: "remote-pat",
             name: "Personal access token",
-            desc: "Optional `sv2.*` token (same token used by `leaf login --token`).",
+            desc: "Optional `sv2.*` token (same token used by `interleaf login --token`).",
             aliases: ["token", "pat", "sv2"],
             visible: () => !isConnected(),
             render: (setting) => this.renderPatSetting(setting),
@@ -310,7 +310,7 @@ export class InterleafSettingTab extends PluginSettingTab {
   private renderPatSetting(setting: Setting): void {
     setting
       .setName("Personal access token")
-      .setDesc("Optional `sv2.*` token (same token used by `leaf login --token`).")
+      .setDesc("Optional `sv2.*` token (same token used by `interleaf login --token`).")
       .addText((text) => {
         text.inputEl.type = "password";
         text

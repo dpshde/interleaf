@@ -17,7 +17,7 @@ order: 18
 | `crates/interleaf-wasm/` · `crates/interleaf-ffi/` | Thin WASM and C ABI (`include/interleaf_ffi.h`) bridges | `interleaf-core`, `interleaf-import` |
 | `packages/interleaf/` | Zero-dep npm/WASM package (mirrored at [`/interleaf-core.mjs`](/interleaf-core.mjs) + [`/interleaf-core.d.ts`](/interleaf-core.d.ts)) | None |
 | `packages/interleaf-embed/` | `<interleaf-passage>` custom element over `interleaf` + `@faith-tools/bible-sdk` | Peers only |
-| `cli/` | Zero-CGo Go CLI, TUI, MCP (`leaf`), and library (`github.com/dpshde/interleaf/cli/leaf`) via `wazero` | Pure Go |
+| `cli/` | Zero-CGo Go CLI, TUI, MCP (`interleaf`), and library (`github.com/dpshde/interleaf/cli/leaf`) via `wazero` | Pure Go |
 | `worker/` · `capture/` | Cloudflare Workers (`UserLeafDO` `/v1/leaf` + `/mcp`, and stateless Capture Worker) | `interleaf-wasm` |
 | `src/` · `ios/` | Replaceable Web and native SwiftUI iOS readers | TypeScript / SwiftUI |
 | [`/editors/interleaf.tmLanguage.json`](/editors/interleaf.tmLanguage.json) | TextMate grammar for VS Code, Shiki, and Obsidian | None |

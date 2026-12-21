@@ -23,9 +23,9 @@ A single `study.leaf` holding 20,000 annotations (~50 years of daily study) is ~
 Keep reference sets (`source:tsk`) or group studies as separate read-only layers when desired:
 
 ```bash
-leaf check studies/
-leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-leaf merge studies/ --tag-from-file --order canonical --out master.leaf
+interleaf check studies/
+interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+interleaf merge studies/ --tag-from-file --order canonical --out master.leaf
 ```
 
 In the Web Reader, importing a file lets you **Merge into file** (deduplicated) or **Mount as layer** (toggleable overlay).

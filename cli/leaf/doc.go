@@ -186,7 +186,7 @@ type SourceFile struct {
 	Source string `json:"source"`
 }
 
-// CombineOptions configures `CombineDocuments` (`leaf merge`).
+// CombineOptions configures `CombineDocuments` (`interleaf merge`).
 type CombineOptions struct {
 	Title           *string  `json:"title,omitempty"`
 	By              *string  `json:"by,omitempty"`
@@ -205,7 +205,7 @@ type CombineResult struct {
 	FilesMerged       int    `json:"filesMerged"`
 }
 
-// ImportOptions configures `ImportToLeaf` (`leaf import`).
+// ImportOptions configures `ImportToLeaf` (`interleaf import`).
 type ImportOptions struct {
 	Format          string   `json:"format,omitempty"`
 	Filename        string   `json:"filename,omitempty"`

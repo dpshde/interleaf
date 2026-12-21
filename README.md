@@ -42,9 +42,9 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 ---
 
-## Install CLI & Bubbletea TUI (`leaf`)
+## Install CLI & Bubbletea TUI (`interleaf`)
 
-`leaf` works **100% offline** with any local `.leaf` file (zero account required) and optionally syncs with a remote `/v1/leaf` server.
+`interleaf` works **100% offline** with any local `.leaf` file (zero account required) and optionally syncs with a remote `/v1/leaf` server.
 
 Prebuilt binary via **[mise](https://mise.jdx.dev)** (macOS / Linux, Sigstore OIDC-signed via `packslip`, zero Go required):
 
@@ -65,31 +65,31 @@ jdix run github:dpshde/interleaf -- study.leaf
 Via **shell installer** (macOS / Linux, SHA-256 verified):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
 ```
 
 Or build from source with Go (`CGO_ENABLED=0`):
 
 ```bash
-CGO_ENABLED=0 go install github.com/dpshde/interleaf/cli/cmd/leaf@latest
+CGO_ENABLED=0 go install github.com/dpshde/interleaf/cli/cmd/interleaf@latest
 ```
 
 ```bash
 # Open a local .leaf file in the Bubbletea TUI (100% offline, no login needed)
-leaf study.leaf
+interleaf study.leaf
 
 # Add marks, margin notes, reading logs, and queries from your shell
-leaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
-leaf -f study.leaf note ROM.8.28 "Anchored in God's eternal purpose." --tag suffering
-leaf -f study.leaf log GEN.1 GEN.2 --plan "Bible in a Year"
-leaf -f study.leaf query "notes where ref in ROM.8"
-leaf -f study.leaf verify ROM.8.28
+interleaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
+interleaf -f study.leaf note ROM.8.28 "Anchored in God's eternal purpose." --tag suffering
+interleaf -f study.leaf log GEN.1 GEN.2 --plan "Bible in a Year"
+interleaf -f study.leaf query "notes where ref in ROM.8"
+interleaf -f study.leaf verify ROM.8.28
 
 # Optional: sign in for live remote /v1/leaf sync (OAuth 2.1 PKCE or PAT)
-leaf login
-leaf --remote
-leaf pull study.leaf
-leaf push study.leaf --patch
+interleaf login
+interleaf --remote
+interleaf pull study.leaf
+interleaf push study.leaf --patch
 ```
 
 ---
@@ -127,7 +127,7 @@ Interleaf exposes its study surface over both **OpenAPI 3.1** and the **Model Co
 
 - **OpenAPI 3.1.0 schema:** `https://account.route.bible/openapi.json` (also served at `/docs/openapi.json`)
 - **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` (OAuth 2.1 + PKCE discovery via `/.well-known/oauth-protected-resource` or Bearer PAT)
-- **Offline / Local Stdio MCP:** `leaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy synced `/v1/leaf`)
+- **Offline / Local Stdio MCP:** `interleaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy synced `/v1/leaf`)
 
 Both MCP transports expose 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by source:<id>` attribution and blocks human verification stamps.
 
@@ -138,7 +138,7 @@ Both MCP transports expose 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `
       "url": "https://account.route.bible/mcp"
     },
     "interleaf-local": {
-      "command": "leaf",
+      "command": "interleaf",
       "args": ["-f", "/path/to/study.leaf", "mcp"]
     }
   }
@@ -161,7 +161,7 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite verified across Rust, TypeScript, npm, Go, Python, and SwiftPM.
 * **`crates/`** — Zero-external-crate (`std`-only) Rust workspace: `interleaf-core` (format, canon, parser, formatter, 3-way merge, queries, mutators), `interleaf-import` (importers & exporters), `interleaf-wasm` (WASM bridge), and `interleaf-ffi` (C ABI).
 * **`packages/`** — Published SDK wrappers (`interleaf`, `interleaf-embed`, `python/`, `swift/`, `android/`).
-* **`cli/`** — Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go package (`cli/leaf`).
+* **`cli/`** — Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`interleaf`), and importable Go package (`cli/leaf`).
 * **`editors/`** — Shared TextMate grammar (`interleaf.tmLanguage.json`), VS Code extension (`vscode/`), Obsidian plugin (`obsidian/`), and GitHub Linguist kit (`linguist/`).
 * **`src/`** — Local-first Web Reader (`interleaf.bible`): flowing USFM & verse-by-verse views, inline highlights, wide-margin sidenotes, offline BSB & KJV corpus, Strong's lookup, `⌘K` Omnibox, zero-server `/s#...` share links, raw `.leaf` editor, local folder/Obsidian sync, and optional live sync & GitHub backup.
 * **`ios/`** — Native SwiftUI iOS reader consuming `InterleafCore.xcframework` directly via C-FFI.
@@ -186,10 +186,10 @@ cargo test --manifest-path crates/Cargo.toml -p interleaf-core --all-features
 bun install
 bun run dev
 
-# Build & run the `leaf` CLI locally
+# Build & run the `interleaf` CLI locally
 bun run build:cli
-./cli/bin/leaf check examples/romans-8-study.leaf
-./cli/bin/leaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
+./cli/bin/interleaf check examples/romans-8-study.leaf
+./cli/bin/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
 # Run the full verification suite across Web, Rust, WASM, API, Go, Python, Android JNI & editors
 mise run check:all
@@ -198,25 +198,25 @@ mise run check:all
 mise run release -- plan
 ```
 
-### Importing & Exporting via `leaf`
+### Importing & Exporting via `interleaf`
 
 ```bash
 # Merge external exports directly into one master .leaf file with a #tag
-./cli/bin/leaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
-./cli/bin/leaf import logos-notes.html --tag #logos --into study.leaf
-pbpaste | ./cli/bin/leaf import - --tag #youversion --into study.leaf
+./cli/bin/interleaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
+./cli/bin/interleaf import logos-notes.html --tag #logos --into study.leaf
+pbpaste | ./cli/bin/interleaf import - --tag #youversion --into study.leaf
 
 # Or emit a standalone overlay layer / collapse multiple .leaf files
-./cli/bin/leaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
-./cli/bin/leaf merge examples/ --tag-from-file --out all-in-one.leaf
+./cli/bin/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+./cli/bin/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
 
 # Export Markdown, archival HTML, CSV, JSON, Obsidian vault, or two-way local sync
-./cli/bin/leaf export examples/romans-8-study.leaf --out study.md
-./cli/bin/leaf export examples/romans-8-study.leaf --format html --out study.html
-./cli/bin/leaf export examples/romans-8-study.leaf --format csv --out study.csv
-./cli/bin/leaf export examples/romans-8-study.leaf --format json --out study.json
-./cli/bin/leaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
-./cli/bin/leaf sync study.leaf ./obsidian-vault
+./cli/bin/interleaf export examples/romans-8-study.leaf --out study.md
+./cli/bin/interleaf export examples/romans-8-study.leaf --format html --out study.html
+./cli/bin/interleaf export examples/romans-8-study.leaf --format csv --out study.csv
+./cli/bin/interleaf export examples/romans-8-study.leaf --format json --out study.json
+./cli/bin/interleaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
+./cli/bin/interleaf sync study.leaf ./obsidian-vault
 ```
 
 ---

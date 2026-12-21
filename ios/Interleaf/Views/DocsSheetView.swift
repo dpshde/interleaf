@@ -294,7 +294,7 @@ struct DocsSheetView: View {
         codeBlock(
             id: "local-mcp",
             title: "Local Stdio MCP (Zero Account)",
-            code: "leaf -f study.leaf mcp",
+            code: "interleaf -f study.leaf mcp",
             palette: p
         )
 
@@ -369,13 +369,13 @@ struct DocsSheetView: View {
         sectionHeader("TERMINAL CLI & TUI", palette: p)
         codeBlock(
             id: "cli-commands",
-            title: "leaf CLI (macOS / Linux)",
+            title: "interleaf CLI (macOS / Linux)",
             code: """
-            mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
-            leaf study.leaf                  # interactive TUI
-            leaf check study.leaf            # validate syntax & blame
-            leaf fmt -w study.leaf           # canonical format
-            leaf query study.leaf 'marks where color = gold' --json
+            mise use -g packslip:dpshde/interleaf@latest
+            interleaf study.leaf                  # interactive TUI
+            interleaf check study.leaf            # validate syntax & blame
+            interleaf fmt -w study.leaf           # canonical format
+            interleaf query study.leaf 'marks where color = gold' --json
             """,
             palette: p
         )

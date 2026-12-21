@@ -195,7 +195,7 @@ assert(
     docsLlmsFull.includes("# Query Language") &&
     docsLlmsFull.includes("/mcp") &&
     docsLlmsFull.includes("/openapi.json") &&
-    docsLlmsFull.includes("leaf mcp"),
+    docsLlmsFull.includes("interleaf mcp"),
   "docs/llms-full.txt incomplete",
 );
 const docsSearch = JSON.parse(readDist("docs/search.json"));

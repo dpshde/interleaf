@@ -1210,7 +1210,7 @@ export function renderSyncHistoryTab(
                           .on("click", Msg.ObsidianLinkFolder())
                           .children(model.obsSyncing ? "Syncing…" : "Link…"),
                       )
-                    : h.div.class("obs-meta").children("CLI: leaf sync study.leaf ./vault"),
+                    : h.div.class("obs-meta").children("CLI: interleaf sync study.leaf ./vault"),
                 model.obsError
                   ? h.div.class("sync-error").children(h.span.children(model.obsError))
                   : null,

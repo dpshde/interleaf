@@ -62,7 +62,7 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
 - **`note: [#tag...] [meta]`** — canonical note block (indent body 4 spaces; supports single-line prose, multiple paragraphs, bullets, `*italic*`/`**bold**` inline emphasis, unescaped quotes, and inline `[[REF]]` links).
 - **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** — log only dates the user *actually* read the passage (never pre-fill unread future reading plan days).
 - **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside quoted phrases or indented `note:` bodies are safe literal prose.
-- **No unconverted draft fences in agent proposals (`W007`):** Humans may stage rough notes inside column-0 `::: [optional ref / #tags] ... :::` draft containers and click **Convert** (or run `leaf convert`) to ground them offline into proposed `@REF` entries (`[via tool:convert]`). Agents authoring under `leaf_propose` must always emit anchored `@REF` blocks—`W007` draft fences are rejected by strict proposal validation.
+- **No unconverted draft fences in agent proposals (`W007`):** Humans may stage rough notes inside column-0 `::: [optional ref / #tags] ... :::` draft containers and click **Convert** (or run `interleaf convert`) to ground them offline into proposed `@REF` entries (`[via tool:convert]`). Agents authoring under `leaf_propose` must always emit anchored `@REF` blocks—`W007` draft fences are rejected by strict proposal validation.
 
 ## 3. Chains & Declarative Rules
 
@@ -100,12 +100,12 @@ Interleaf provides an official Model Context Protocol (MCP) server in both hoste
   - Supports automatic RFC 9728 OAuth 2.1 + PKCE discovery (`/.well-known/oauth-protected-resource` + stateless `POST /oauth/register`) or a scoped Bearer Personal Access Token (`leaf:read`, `leaf:propose`, `leaf:write`).
   - Full OpenAPI 3.1 schema for `/v1/leaf` and `/mcp`: `https://interleaf.bible/openapi.json`
   - Building a `.leaf` client (offline/local files, Remote Sync API, or Git repo): `https://interleaf.bible/docs/automate/build-a-client.md`
-- **Local / Offline Stdio MCP:** `leaf -f /path/to/study.leaf mcp`
+- **Local / Offline Stdio MCP:** `interleaf -f /path/to/study.leaf mcp`
   - Zero-dependency local MCP server operating directly on any `.leaf` file with no account or network required (or against a remote `/v1/leaf` server with `--remote`).
 
 ### MCP Tools, Resources, & Prompts
 
-Both hosted `/mcp` and local `leaf mcp` expose the same surface:
+Both hosted `/mcp` and local `interleaf mcp` expose the same surface:
 
 - **Tools (7):**
   - `leaf_summary` — header metadata, artifact counts, tags, and current `ETag`.
@@ -120,16 +120,16 @@ Both hosted `/mcp` and local `leaf mcp` expose the same surface:
 
 ## 6. Validate, Query, Merge, & Import Before Delivering
 
-Whenever the `leaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
+Whenever the `interleaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
 
 ```bash
-leaf check path/to/study.leaf
-leaf convert path/to/study.leaf --write
-leaf query path/to/study.leaf 'artifacts where trusted = false' --json
-leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-leaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
-leaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf
-leaf import export.json --from auto --tag #youversion --into study.leaf
+interleaf check path/to/study.leaf
+interleaf convert path/to/study.leaf --write
+interleaf query path/to/study.leaf 'artifacts where trusted = false' --json
+interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+interleaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
+interleaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf
+interleaf import export.json --from auto --tag #youversion --into study.leaf
 ```
 
 Fix any `E001`–`E019` diagnostics before finishing.

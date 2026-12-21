@@ -1,8 +1,8 @@
-# Interleaf CLI, Bubbletea TUI & Stdio MCP (`leaf`)
+# Interleaf CLI, Bubbletea TUI & Stdio MCP (`interleaf`)
 
 Interleaf's single zero-CGo CLI, [Bubbletea](https://github.com/charmbracelet/bubbletea) TUI, and stdio MCP server — powered by Interleaf's embedded Rust WASM core (`interleaf-core` + `interleaf-import` via `wazero`).
 
-Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp` — no account required) and syncs seamlessly with any remote Interleaf server over `/v1/leaf` (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, and `interleaf-poke-v1` live WebSocket pokes).
+Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `interleaf mcp` — no account required) and syncs seamlessly with any remote Interleaf server over `/v1/leaf` (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, and `interleaf-poke-v1` live WebSocket pokes).
 
 ## Install & Build
 
@@ -25,13 +25,13 @@ jdix run github:dpshde/interleaf -- study.leaf
 Via **shell installer** (SHA-256 verified):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
 ```
 
 Or build from source (`CGO_ENABLED=0`):
 
 ```bash
-cd cli && CGO_ENABLED=0 go build -o leaf ./cmd/leaf
+cd cli && CGO_ENABLED=0 go build -o interleaf ./cmd/interleaf
 ```
 
 ## Quick Start
@@ -40,49 +40,49 @@ cd cli && CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 
 ```bash
 # Open an existing or new local .leaf file in the Interleaved Reader TUI
-./leaf study.leaf
-./leaf study.leaf isa 53:5
-./leaf ps 23
+./interleaf study.leaf
+./interleaf study.leaf isa 53:5
+./interleaf ps 23
 
 # Pull offline BSB text for any verse, range, or cross-chapter passage
-./leaf passage "Romans 8:28-30"
-./leaf passage isa 52:13-53:12
-./leaf verse jn 3:16 --plain
+./interleaf passage "Romans 8:28-30"
+./interleaf passage isa 52:13-53:12
+./interleaf verse jn 3:16 --plain
 
 # Add annotations directly from your shell
-./leaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
-./leaf -f study.leaf note ROM.8.28 "Anchored in God's eternal purpose." --tag suffering
-./leaf -f study.leaf log GEN.1 GEN.2 --plan "Bible in a Year"
-./leaf -f study.leaf query "marks where ref in ROM.8"
-./leaf -f study.leaf read --md --wikilinks
+./interleaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
+./interleaf -f study.leaf note ROM.8.28 "Anchored in God's eternal purpose." --tag suffering
+./interleaf -f study.leaf log GEN.1 GEN.2 --plan "Bible in a Year"
+./interleaf -f study.leaf query "marks where ref in ROM.8"
+./interleaf -f study.leaf read --md --wikilinks
 ```
 
 ### Remote `/v1/leaf` sync (optional)
 
 ```bash
 # Browser OAuth 2.1 + PKCE S256 (ephemeral 127.0.0.1 callback)
-./leaf login
+./interleaf login
 
 # Or save a Personal Access Token directly (headless / agents / CI)
-./leaf login --token sv2.<user>.<secret>
+./interleaf login --token sv2.<user>.<secret>
 
 # Open live-synced remote TUI (receives wss://.../v1/leaf pokes)
-./leaf --remote
+./interleaf --remote
 
 # Sync between local .leaf and remote /v1/leaf
-./leaf pull study.leaf
-./leaf push study.leaf --patch   # additive union merge
-./leaf push study.leaf           # full PUT with If-Match (pass --force for intentional large shrinks)
+./interleaf pull study.leaf
+./interleaf push study.leaf --patch   # additive union merge
+./interleaf push study.leaf           # full PUT with If-Match (pass --force for intentional large shrinks)
 ```
 
 ### Stdio MCP Server (local offline or remote)
 
 ```bash
 # Serve any local .leaf file over MCP stdio (zero account required)
-./leaf -f study.leaf mcp
+./interleaf -f study.leaf mcp
 
 # Or serve your synced remote /v1/leaf study over MCP stdio
-./leaf --remote mcp
+./interleaf --remote mcp
 ```
 
 Exposes 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`).

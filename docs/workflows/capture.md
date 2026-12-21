@@ -1,6 +1,6 @@
 ---
 title: "Capture & Convert"
-description: "Ground ::: draft blocks offline via leaf convert, or turn voice, handwriting photos, Supernote, and reMarkable into .leaf via capture.interleaf.bible."
+description: "Ground ::: draft blocks offline via interleaf convert, or turn voice, handwriting photos, Supernote, and reMarkable into .leaf via capture.interleaf.bible."
 section: "Workflows"
 order: 11.5
 ---
@@ -11,12 +11,12 @@ Two paths turn unreferenced notes into proposed `@REF` entries while keeping you
 
 | Path | Runs Where | Best For | Provenance |
 | --- | --- | --- | --- |
-| **Offline `:::` Convert** | 100% offline in Web, iOS, and `leaf convert` (`v6-Det` + BSB) | Typed/pasted rough notes, `.txt`/`.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc` dropped into Raw | `[via tool:convert, date YYYY-MM-DD]` |
+| **Offline `:::` Convert** | 100% offline in Web, iOS, and `interleaf convert` (`v6-Det` + BSB) | Typed/pasted rough notes, `.txt`/`.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc` dropped into Raw | `[via tool:convert, date YYYY-MM-DD]` |
 | **[Interleaf Capture](https://capture.interleaf.bible)** | Stateless Worker (`capture.interleaf.bible`) + offline fallback | Voice audio, photos of handwritten margins, verbally unreferenced reflections, e-ink OCR | `[via tool:capture]` or `[via ai:<model>]` |
 
 ## Draft Containers (`::: ... :::`) & Offline Convert
 
-Wrap rough text in column-0 `:::` (or `::::` to nest literal `:::`) with an optional passage/`#tag` hint. Type `:::` in Web/iOS Raw (or tap `:::` in the keyboard bar) to auto-close, drop files onto Raw, and click **Convert** (or run `leaf convert`):
+Wrap rough text in column-0 `:::` (or `::::` to nest literal `:::`) with an optional passage/`#tag` hint. Type `:::` in Web/iOS Raw (or tap `:::` in the keyboard bar) to auto-close, drop files onto Raw, and click **Convert** (or run `interleaf convert`):
 
 ```interleaf
 ::: Prov 16 #sermon
@@ -40,16 +40,16 @@ Buy coffee filters after church
 ```
 
 ```bash
-leaf convert study.leaf          # preview on stdout
-leaf convert --write study.leaf  # apply in place
+interleaf convert study.leaf          # preview on stdout
+interleaf convert --write study.leaf  # apply in place
 ```
 
-> Closed non-empty draft blocks emit `W007` and round-trip verbatim through `leaf fmt` and 3-way sync; unclosed fences emit `E017`.
+> Closed non-empty draft blocks emit `W007` and round-trip verbatim through `interleaf fmt` and 3-way sync; unclosed fences emit `E017`.
 
 ## Interleaf Capture (`capture.interleaf.bible`)
 
 - **Inputs:** Browser voice recording / audio upload, handwritten margin photos, Supernote `.note`/`.mark`, reMarkable `.rmdoc`/`.txt`, and unreferenced prose.
-- **0-byte-mutation proof:** Incoming lines are hashed (`SHA-256`) before routing; the router returns only span IDs + USFM coordinates/filter enums (zero prose fields permitted), and the compiler verifies byte identity and `0` `leaf check` errors.
+- **0-byte-mutation proof:** Incoming lines are hashed (`SHA-256`) before routing; the router returns only span IDs + USFM coordinates/filter enums (zero prose fields permitted), and the compiler verifies byte identity and `0` `interleaf check` errors.
 - **Output:** Download/copy `.leaf` with **zero account**, or sign in with `route.bible` to append via `PATCH /v1/leaf`.
 
 ## Review & Verify

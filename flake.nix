@@ -10,24 +10,24 @@
     let
       releaseVersion = "0.6.1";
 
-      # Prebuilt static (CGO_ENABLED=0) leaf binaries from GitHub Releases, kept in
+      # Prebuilt static (CGO_ENABLED=0) interleaf binaries from GitHub Releases, kept in
       # sync with release checksums.txt via `mise run sync:flake` and verified by
       # `mise run check:registries`.
       sources = {
         aarch64-darwin = {
-          asset = "leaf_darwin_arm64.tar.gz";
+          asset = "interleaf_darwin_arm64.tar.gz";
           hash = "sha256-BMXwxMzwZC0hjBBElrvOqHWEaP0sSV+M1lXQWw47keM=";
         };
         x86_64-darwin = {
-          asset = "leaf_darwin_amd64.tar.gz";
+          asset = "interleaf_darwin_amd64.tar.gz";
           hash = "sha256-gl6Eh6UnYMHxQiNDYRval87mrwXVYGMes0vSpEkwhdE=";
         };
         aarch64-linux = {
-          asset = "leaf_linux_arm64.tar.gz";
+          asset = "interleaf_linux_arm64.tar.gz";
           hash = "sha256-qJcxmkblkuPn5segkN7OozHYaOgtGVL9YB6FOKnQECg=";
         };
         x86_64-linux = {
-          asset = "leaf_linux_amd64.tar.gz";
+          asset = "interleaf_linux_amd64.tar.gz";
           hash = "sha256-bfGxg4D/m/ziCJMLelfFGmXHjrsO5bC2O3wWwmAj4gI=";
         };
       };
@@ -41,7 +41,7 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      mkLeaf =
+      mkInterleaf =
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
@@ -71,7 +71,7 @@
           installPhase = ''
             runHook preInstall
             mkdir -p "$out/bin"
-            install -m 755 leaf "$out/bin/leaf"
+            install -m 755 interleaf "$out/bin/interleaf"
             runHook postInstall
           '';
 
@@ -80,7 +80,7 @@
             homepage = "https://interleaf.bible";
             changelog = "https://github.com/dpshde/interleaf/releases/tag/v${releaseVersion}";
             license = licenses.mit;
-            mainProgram = "leaf";
+            mainProgram = "interleaf";
             platforms = builtins.attrNames sources;
           };
         };
@@ -89,24 +89,24 @@
       packages = forAllSystems (
         pkgs:
         let
-          leaf = mkLeaf pkgs;
+          interleaf = mkInterleaf pkgs;
         in
         {
-          inherit leaf;
-          default = leaf;
+          inherit interleaf;
+          default = interleaf;
         }
       );
 
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.leaf}/bin/leaf";
-          meta.description = "Run the Interleaf leaf CLI/TUI/MCP binary";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.interleaf}/bin/interleaf";
+          meta.description = "Run the Interleaf CLI/TUI/MCP binary";
         };
       });
 
       overlays.default = final: _prev: {
-        interleaf = mkLeaf final;
+        interleaf = mkInterleaf final;
       };
     };
 }

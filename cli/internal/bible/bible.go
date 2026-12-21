@@ -1,6 +1,6 @@
 // Package bible embeds the complete 66-book Berean Standard Bible (BSB, CC0
 // public domain) with section headings, paragraph breaks, and poetry layout for
-// 100% offline interleaved Scripture reading and instant verse search in `leaf`.
+// 100% offline interleaved Scripture reading and instant verse search in `interleaf`.
 //
 // Canonical book metadata, reference parsing, and verse range expansion delegate
 // to the single-source Rust WASM engine (`cli/leaf` -> `crates/interleaf-core`).
@@ -401,7 +401,7 @@ func (p PulledPassage) InlineText() string {
 }
 
 // FormattedBlock formats the pulled passage as a clean multi-line Scripture block
-// suitable for clipboard copy (`y` / `Ctrl+Y`) and `leaf passage` CLI output.
+// suitable for clipboard copy (`y` / `Ctrl+Y`) and `interleaf passage` CLI output.
 func (p PulledPassage) FormattedBlock() string {
 	if len(p.Verses) == 0 {
 		return ""

@@ -163,7 +163,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Open API & MCP Access
 
 - **Hosted Streamable HTTP MCP:** \`https://account.route.bible/mcp\` (RFC 9728 OAuth 2.1 + PKCE discovery at \`https://account.route.bible/.well-known/oauth-protected-resource\` and stateless DCR at \`https://account.route.bible/oauth/register\`, or Bearer PAT)
-- **Offline / Local Stdio MCP:** \`leaf -f study.leaf mcp\` (zero-account local \`.leaf\` file or remote \`/v1/leaf\` sync via the Go CLI)
+- **Offline / Local Stdio MCP:** \`interleaf -f study.leaf mcp\` (zero-account local \`.leaf\` file or remote \`/v1/leaf\` sync via the Go CLI)
 - **MCP Registry Manifest:** \`io.github.dpshde/interleaf\` ([server.json](https://github.com/dpshde/interleaf/blob/main/server.json))
 - **Public Single-Resource HTTP + WS API:** \`https://account.route.bible/v1/leaf\` (\`GET\`/\`HEAD\`/\`PATCH\`/\`PUT\`, \`ETag\`/\`304\`, \`?q=\` queries, \`interleaf-poke-v1\` WebSocket pokes, strict \`leaf:propose\` blame)
 
@@ -185,7 +185,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Standalone WASM Engine (interleaf_wasm.wasm)](/interleaf_wasm.wasm): Zero-dependency Rust core compiled to WASM for offline clients
 - [Zero-Dependency JS/TS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (mirrors \`packages/interleaf\`, with TypeScript definitions at [\`/interleaf-core.d.ts\`](/interleaf-core.d.ts)) over \`interleaf_wasm.wasm\`
 - [Embeddable Reading Widget (/docs/automate/embed)](/docs/automate/embed): Thin consumer Web Component (\`packages/interleaf-embed\`, \`<interleaf-passage>\`) pairing \`interleaf\` WASM with \`@faith-tools/bible-sdk\`
-- [Capture & Convert (/docs/workflows/capture)](/docs/workflows/capture): Draft containers (\`::: ... :::\`), offline \`v6-Det\` Convert (\`leaf convert\`), and Interleaf Capture (\`capture.interleaf.bible\`) for voice, handwritten margins, Supernote, and reMarkable with cryptographic 0-byte-mutation proofs
+- [Capture & Convert (/docs/workflows/capture)](/docs/workflows/capture): Draft containers (\`::: ... :::\`), offline \`v6-Det\` Convert (\`interleaf convert\`), and Interleaf Capture (\`capture.interleaf.bible\`) for voice, handwritten margins, Supernote, and reMarkable with cryptographic 0-byte-mutation proofs
 - [TextMate Syntax Grammar](/editors/interleaf.tmLanguage.json): Syntax highlighting for VS Code, Shiki, and Obsidian
 - [Example: Romans 8 Study](/examples/romans-8-study.leaf): Mixed human, AI-proposed, and TSK annotations with cross-chapter pericope, chain, Strong's rule, and read log
 - [Example: Strong's Chesed Study](/examples/strongs-chesed.leaf): Cross-translation Strong's inductive layers (BSB & KJV)
@@ -270,20 +270,20 @@ nix run github:dpshde/interleaf -- study.leaf
 Via **shell installer** (SHA-256 verified):
 
 \`\`\`bash
-curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
 \`\`\`
 
 \`\`\`bash
-leaf study.leaf                # interactive TUI (100% offline)
-leaf -f study.leaf mcp         # stdio MCP server against local .leaf
+interleaf study.leaf                # interactive TUI (100% offline)
+interleaf -f study.leaf mcp         # stdio MCP server against local .leaf
 
 # Hosted Streamable HTTP MCP: https://account.route.bible/mcp
 # OpenAPI 3.1.0 schema:       https://account.route.bible/openapi.json
 
 # Validation, formatting, queries, imports/exports, and benchmark (same single binary)
-leaf check examples/romans-8-study.leaf
-leaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
-leaf bench
+interleaf check examples/romans-8-study.leaf
+interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
+interleaf bench
 \`\`\`
 
 ## Canonical Resources

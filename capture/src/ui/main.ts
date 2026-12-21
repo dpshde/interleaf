@@ -683,7 +683,7 @@ function applyRawLeafEdit(nextSource: string, opts: { fromEditorInput?: boolean 
   }
   el("proof-detail").textContent =
     validation.errors.length === 0
-      ? `leaf check: 0 errors · ${artifactCount} artifact${artifactCount === 1 ? "" : "s"} · manually edited`
+      ? `interleaf check: 0 errors · ${artifactCount} artifact${artifactCount === 1 ? "" : "s"} · manually edited`
       : validation.errors.map((e) => `L${e.line} ${e.code}: ${e.message}`).join("; ");
 
   syncSumiEditorDisplay(nextSource, validation);
@@ -710,7 +710,7 @@ function renderResult(compiled: CompiledCaptureResult): void {
     (state.userEditedSpans
       ? "manually edited · "
       : `SHA-256 byte identity: ${compiled.proof.byteIdentityVerified ? "pass" : "fail"} · `) +
-    `leaf check: ${compiled.proof.leafCheckPassed ? "0 errors" : compiled.proof.diagnostics.join("; ")} · ` +
+    `interleaf check: ${compiled.proof.leafCheckPassed ? "0 errors" : compiled.proof.diagnostics.join("; ")} · ` +
     `spans: ${kept} kept, ${compiled.proof.filteredSpans} skipped, ${compiled.proof.headerSpans} headings` +
     (usedOffline
       ? state.searchGrounded

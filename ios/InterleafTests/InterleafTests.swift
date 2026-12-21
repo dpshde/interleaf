@@ -2215,7 +2215,7 @@ by human:dylan
         // 5. Bundled SKILL.md informs agents about hosted & local Interleaf MCP
         XCTAssertTrue(store.skillMarkdown.contains("https://account.route.bible/mcp"))
         XCTAssertTrue(store.skillMarkdown.contains("leaf_propose"))
-        XCTAssertTrue(store.skillMarkdown.contains("leaf -f /path/to/study.leaf mcp"))
+        XCTAssertTrue(store.skillMarkdown.contains("interleaf -f /path/to/study.leaf mcp"))
 
         // 6. Compact GitHub backup diff decodes even if hunk header is omitted
         let json = """

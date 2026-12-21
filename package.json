@@ -33,7 +33,7 @@
     "test:capture": "bun run build:wasm && bun run sync:agentic && cd capture && bunx tsc -p tsconfig.json --noEmit && bun test tests/ && bunx vite build",
     "test:rust": "cargo test --manifest-path crates/Cargo.toml",
     "test:go": "cd cli && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...",
-    "build:cli": "cd cli && mkdir -p bin && ver=\"${LEAF_VERSION:-$(node ../scripts/version.mjs --full)}\" && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.version=${ver}\" -o bin/leaf ./cmd/leaf",
+    "build:cli": "cd cli && mkdir -p bin && ver=\"${INTERLEAF_VERSION:-$(node ../scripts/version.mjs --full)}\" && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.version=${ver}\" -o bin/interleaf ./cmd/interleaf",
     "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
     "check": "bun run typecheck && bun run build:wasm && node scripts/sync-packages.mjs && bun run scripts/verify-vectors.ts && bun run scripts/verify-v11n.ts && bun run scripts/verify-search.ts && bun run scripts/verify-convert.ts && bun run scripts/verify-npm-pkg.ts && bun run scripts/verify-embed-pkg.ts && bun run scripts/verify-graph.ts && bun run scripts/verify-share.ts && bun run scripts/verify-engrave.ts && bun run scripts/verify-app.ts && bun run scripts/verify-youversion-oauth.ts && bun run scripts/verify-user-leaf.ts && bun run test:rust && bun run test:go && bun run sync:agentic && vite build && bun run check:agentic && (cd capture && bunx tsc -p tsconfig.json --noEmit && bun test tests/ && bunx vite build)"
   },

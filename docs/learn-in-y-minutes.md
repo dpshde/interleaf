@@ -45,7 +45,7 @@ artifacts where trusted = false
 
 | Goal | Go to |
 | --- | --- |
-| Install the `leaf` CLI / TUI and create your first file | [Quickstart](/docs/quickstart) · [CLI & TUI](/docs/automate/cli) |
+| Install the `interleaf` CLI / TUI and create your first file | [Quickstart](/docs/quickstart) · [CLI & TUI](/docs/automate/cli) |
 | Import from YouVersion, Logos, Obsidian, voice, or handwriting | [Importing](/docs/workflows/importing) · [Capture & Convert](/docs/workflows/capture) |
 | Embed `<interleaf-passage>` on any website | [Embed Widget](/docs/automate/embed) |
 | Build a `.leaf` app or agent integration (local WASM/FFI, `/v1/leaf`, MCP) | [Build a Client](/docs/automate/build-a-client) · [Agents & MCP](/docs/automate/agents) |

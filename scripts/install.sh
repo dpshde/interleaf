@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
-# Install the Interleaf `leaf` CLI & Bubbletea TUI (works offline with local .leaf files or remote /v1/leaf).
+# Install the `interleaf` CLI & Bubbletea TUI (works offline with local .leaf files or remote /v1/leaf).
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
 set -eu
 
 REPO="${INTERLEAF_REPO:-dpshde/interleaf}"
@@ -13,7 +13,7 @@ detect_os() {
     Darwin*) echo "darwin" ;;
     Linux*)  echo "linux" ;;
     *)
-      echo "Unsupported OS: $(uname -s). Build from source with: CGO_ENABLED=0 go install github.com/${REPO}/cli/cmd/leaf@latest" >&2
+      echo "Unsupported OS: $(uname -s). Build from source with: CGO_ENABLED=0 go install github.com/${REPO}/cli/cmd/interleaf@latest" >&2
       exit 1
       ;;
   esac
@@ -24,7 +24,7 @@ detect_arch() {
     arm64|aarch64) echo "arm64" ;;
     x86_64|amd64)  echo "amd64" ;;
     *)
-      echo "Unsupported architecture: $(uname -m). Build from source with: CGO_ENABLED=0 go install github.com/${REPO}/cli/cmd/leaf@latest" >&2
+      echo "Unsupported architecture: $(uname -m). Build from source with: CGO_ENABLED=0 go install github.com/${REPO}/cli/cmd/interleaf@latest" >&2
       exit 1
       ;;
   esac
@@ -34,7 +34,7 @@ OS="$(detect_os)"
 ARCH="$(detect_arch)"
 mkdir -p "$BIN_DIR"
 
-ASSET="leaf_${OS}_${ARCH}.tar.gz"
+ASSET="interleaf_${OS}_${ARCH}.tar.gz"
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
@@ -83,8 +83,8 @@ install_from_release() {
     verify_checksum "${TMP_DIR}/${ASSET}" "${TMP_DIR}/checksums.txt" || return 1
   fi
   tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
-  if [ -f "${TMP_DIR}/leaf" ]; then
-    install -m 755 "${TMP_DIR}/leaf" "${BIN_DIR}/leaf"
+  if [ -f "${TMP_DIR}/interleaf" ]; then
+    install -m 755 "${TMP_DIR}/interleaf" "${BIN_DIR}/interleaf"
     return 0
   fi
   return 2
@@ -94,26 +94,26 @@ install_from_go() {
   if ! command -v go >/dev/null 2>&1; then
     return 1
   fi
-  echo "Building leaf from source via Go (CGO_ENABLED=0)..."
-  CGO_ENABLED=0 GOBIN="$BIN_DIR" go install "github.com/${REPO}/cli/cmd/leaf@latest"
+  echo "Building interleaf from source via Go (CGO_ENABLED=0)..."
+  CGO_ENABLED=0 GOBIN="$BIN_DIR" go install "github.com/${REPO}/cli/cmd/interleaf@latest"
 }
 
 if [ "${INTERLEAF_FROM_SOURCE:-0}" != "1" ]; then
   rc=0
   install_from_release || rc=$?
   if [ "$rc" -eq 0 ]; then
-    echo "Installed leaf (${OS}/${ARCH}) to ${BIN_DIR}/leaf"
+    echo "Installed interleaf (${OS}/${ARCH}) to ${BIN_DIR}/interleaf"
   elif [ "$rc" -eq 1 ]; then
     exit 1
   elif install_from_go; then
-    echo "Installed leaf from source to ${BIN_DIR}/leaf"
+    echo "Installed interleaf from source to ${BIN_DIR}/interleaf"
   else
     echo "Could not download prebuilt release (${DOWNLOAD_URL}) and Go is not installed." >&2
     echo "Install mise (mise use -g packslip:${REPO}@latest), Nix/jdix (nix run github:${REPO}), or Go 1.21+ and retry." >&2
     exit 1
   fi
 elif install_from_go; then
-  echo "Installed leaf from source to ${BIN_DIR}/leaf"
+  echo "Installed interleaf from source to ${BIN_DIR}/interleaf"
 else
   echo "INTERLEAF_FROM_SOURCE=1 requested, but Go is not installed." >&2
   exit 1
@@ -123,13 +123,13 @@ case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
     echo ""
-    echo "Add ${BIN_DIR} to your PATH to run 'leaf' from anywhere:"
+    echo "Add ${BIN_DIR} to your PATH to run 'interleaf' from anywhere:"
     echo "  export PATH=\"${BIN_DIR}:\$PATH\""
     ;;
 esac
 
 echo ""
 echo "Try it offline with any local .leaf file:"
-echo "  leaf study.leaf"
+echo "  interleaf study.leaf"
 echo "Or connect to your remote /v1/leaf account:"
-echo "  leaf login"
+echo "  interleaf login"
