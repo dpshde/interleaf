@@ -50,6 +50,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MISE_YES: "1"
+          MISE_MINIMUM_RELEASE_AGE: "0"
           RESULTS_FILE: ${{ runner.temp }}/bench-results.tsv
         run: |
           set -euo pipefail
@@ -123,11 +124,11 @@ jobs:
             "'$JDIX_BIN' run github:dpshde/interleaf -- --version && '$JDIX_BIN' run github:dpshde/interleaf -- check examples/romans-8-study.leaf" \
             "'$JDIX_BIN' run github:dpshde/interleaf -- --version && '$JDIX_BIN' run github:dpshde/interleaf -- check examples/romans-8-study.leaf"
 
-          # 5. mise go (source build baseline, CGO_ENABLED=0)
+          # 5. go install (source build baseline, CGO_ENABLED=0)
           D5="$(mktemp -d)"
-          run_bench "mise go (source build)" \
-            "CGO_ENABLED=0 GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' MISE_DATA_DIR='$D5/data' MISE_CACHE_DIR='$D5/cache' MISE_STATE_DIR='$D5/state' mise exec go:github.com/dpshde/interleaf/cli/cmd/leaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'" \
-            "CGO_ENABLED=0 GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' MISE_DATA_DIR='$D5/data' MISE_CACHE_DIR='$D5/cache' MISE_STATE_DIR='$D5/state' mise exec go:github.com/dpshde/interleaf/cli/cmd/leaf@latest -- sh -c 'leaf --version && leaf check examples/romans-8-study.leaf'"
+          run_bench "go install (source build)" \
+            "CGO_ENABLED=0 GOBIN='$D5/bin' GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' go install github.com/dpshde/interleaf/cli/cmd/leaf@latest && '$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf" \
+            "'$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf"
           rm -rf "$D5"
 
       - name: Install Nix (Determinate Nix Installer)

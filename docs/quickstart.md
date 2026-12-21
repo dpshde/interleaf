@@ -11,7 +11,7 @@ Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`leaf
 
 ## 1. Install `leaf`
 
-Prebuilt binary via **mise** (macOS / Linux, Sigstore-signed via `packslip`, or `github:dpshde/interleaf@latest`):
+Prebuilt binary via **mise** (macOS / Linux, Sigstore OIDC-signed):
 
 ```bash
 mise use -g packslip:dpshde/interleaf@latest

@@ -2838,6 +2838,7 @@ Unfinished private draft scratchpad
         assert!(json_out.contains("\"ok\":true") && json_out.contains("Romans Live") && !json_out.contains("Private prayer request"));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn slice_selected_artifacts_picks_lines_preserves_provenance_and_tags() {
         let src = r#"title "Harvous notes"

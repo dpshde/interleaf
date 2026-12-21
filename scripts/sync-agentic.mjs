@@ -255,7 +255,7 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 
 ## CLI, TUI & MCP Access
 
-Prebuilt binary via **mise** (Sigstore-signed via \`packslip\`, or \`github:dpshde/interleaf@latest\`):
+Prebuilt binary via **mise** (Sigstore OIDC-signed):
 
 \`\`\`bash
 mise use -g packslip:dpshde/interleaf@latest

@@ -46,14 +46,10 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 `leaf` works **100% offline** with any local `.leaf` file (zero account required) and optionally syncs with a remote `/v1/leaf` server.
 
-Prebuilt binary via **[mise](https://mise.jdx.dev)** (macOS / Linux, zero Go required — Sigstore OIDC-signed via `packslip`, or directly from GitHub Releases):
+Prebuilt binary via **[mise](https://mise.jdx.dev)** (macOS / Linux, Sigstore OIDC-signed via `packslip`, zero Go required):
 
 ```bash
 mise use -g packslip:dpshde/interleaf@latest
-```
-
-```bash
-mise use -g github:dpshde/interleaf@latest
 ```
 
 Via **[Nix](https://nixos.org)** or **[jdix](https://github.com/jdx/jdix)** (rootless Nix flake):
@@ -75,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/insta
 Or build from source with Go (`CGO_ENABLED=0`):
 
 ```bash
-mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
+CGO_ENABLED=0 go install github.com/dpshde/interleaf/cli/cmd/leaf@latest
 ```
 
 ```bash
