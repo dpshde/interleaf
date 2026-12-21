@@ -43,7 +43,7 @@ if [[ "$MODE" == "local" ]]; then
   fi
   MAC_TDIR="$TARGET_DIR/swift-$MAC_TARGET"
   echo "Building interleaf-ffi staticlib for $MAC_TARGET (fast local SwiftPM test XCFramework)..."
-  RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS" \
+  RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
     cargo build --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
       --target "$MAC_TARGET" --target-dir "$MAC_TDIR"
   MAC_LIB="$MAC_TDIR/$MAC_TARGET/release/libinterleaf_ffi.a"
@@ -140,6 +140,22 @@ find "$OUT_XCFRAMEWORK" -exec touch -t 202601010000 {} +
 
 CHECKSUM="$(swift package compute-checksum "$ZIP_PATH")"
 printf "%s  InterleafCore.xcframework.zip\n" "$CHECKSUM" > "$ZIP_PATH.sha256"
+
+# Reuse the freshly compiled host macOS cdylib for `ffi:host` / `check:python`
+# so local releases never compile `interleaf-ffi` twice for the same host target.
+HOST_ARCH="$(uname -m)"
+if [[ "$HOST_ARCH" == "arm64" ]]; then
+  HOST_TARGET="aarch64-apple-darwin"
+else
+  HOST_TARGET="x86_64-apple-darwin"
+fi
+HOST_DYLIB="$TARGET_DIR/swift-$HOST_TARGET/$HOST_TARGET/release/libinterleaf_ffi.dylib"
+if [[ -f "$HOST_DYLIB" ]]; then
+  check_no_host_path_leak "$HOST_DYLIB"
+  mkdir -p "$TARGET_DIR/release"
+  cp "$HOST_DYLIB" "$TARGET_DIR/release/libinterleaf_ffi.dylib"
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$TARGET_DIR/release/.ffi-host.stamp"
+fi
 
 echo "Built $ZIP_PATH ($(du -h "$ZIP_PATH" | awk '{print $1}'))"
 echo "SwiftPM checksum: $CHECKSUM"

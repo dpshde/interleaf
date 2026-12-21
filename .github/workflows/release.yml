@@ -63,14 +63,21 @@ jobs:
             src/core/interleaf_wasm.wasm
             packages/interleaf/interleaf_wasm.wasm
             cli/leaf/interleaf_wasm.wasm.gz
-          key: release-wasm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**') }}
+          key: release-wasm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/interleaf-core/src/**', 'crates/interleaf-import/src/**', 'crates/interleaf-wasm/src/**', 'crates/interleaf-core/Cargo.toml', 'crates/interleaf-wasm/Cargo.toml') }}
 
       - name: Mark cached shipping WASM outputs fresh for mise
         if: steps.release-wasm-cache.outputs.cache-hit == 'true'
         run: touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
 
-      - name: Verify full suite & crates.io packaging
-        run: "mise run check:all ::: check:crates"
+      - name: Verify suite, crates.io packaging & cross-compile leaf tarballs in parallel
+        # Python wheels & native cdylibs are built and verified across 4 OS/arch pairs
+        # concurrently by `build-python`, so `release` skips redundant host `ffi:host` / `check:python`
+        # and runs `tui:cross` in parallel with checks right after shared `wasm` finishes.
+        env:
+          LEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
+        run: |
+          LEAF_VERSION="${LEAF_VERSION#v}" mise run check:web ::: check:capture ::: check:api ::: tui:test ::: check:android-jni ::: check:crates ::: tui:cross
+          cat cli/dist/checksums.txt
 
       - name: Upload verified npm WASM artifact
         if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_NPM == 'true'
@@ -79,13 +86,6 @@ jobs:
           name: interleaf-npm-wasm
           path: packages/interleaf/interleaf_wasm.wasm
           retention-days: 1
-
-      - name: Cross-compile static leaf release tarballs
-        env:
-          LEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
-        run: |
-          LEAF_VERSION="${LEAF_VERSION#v}" mise run tui:cross
-          cat cli/dist/checksums.txt
 
       - name: Smoke-test linux/amd64 release binary
         run: |
@@ -111,7 +111,6 @@ jobs:
 
   build-python:
     name: Build & verify Python wheel (${{ matrix.label }})
-    needs: release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -155,29 +154,21 @@ jobs:
           python scripts/build-python-wheel.py --out-dir packages/python/dist
           ls -lh packages/python/dist/*.whl
 
-      - name: Upload wheel artifact for PyPI publish
+      - name: Upload wheel artifact for publish
         uses: actions/upload-artifact@v4
         with:
           name: python-wheel-${{ matrix.label }}
           path: packages/python/dist/*.whl
           retention-days: 1
 
-      - name: Attach Python wheel to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${GITHUB_REF_NAME}" packages/python/dist/*.whl --clobber
-
   publish-pypi:
-    name: Publish Python wheels to PyPI (OIDC)
-    needs: build-python
-    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
+    name: Attach Python wheels & publish to PyPI (OIDC)
+    needs: [release, build-python]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write
       id-token: write
 
     steps:
@@ -188,59 +179,124 @@ jobs:
           merge-multiple: true
           path: dist/
 
+      - name: Attach Python wheels to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber
+
       - name: Publish to PyPI via Trusted Publishing
+        if: vars.PUBLISH_PYPI == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
           skip-existing: true
 
   build-swift:
-    name: Build & verify SwiftPM XCFramework (iOS + macOS)
-    needs: release
+    name: Verify or build SwiftPM XCFramework (iOS + macOS)
     runs-on: macos-15
     timeout-minutes: 25
+    outputs:
+      built_fallback: ${{ steps.swift-check.outputs.built_fallback }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust Apple targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Build universal InterleafCore.xcframework & run SwiftPM tests
-        run: |
-          ./scripts/build-swift-xcframework.sh --release
-          INTERLEAF_LOCAL_XCFRAMEWORK=1 swift test
-
-      - name: Verify or attach InterleafCore.xcframework.zip on GitHub Release
+      - name: Fast-path verify pre-uploaded InterleafCore.xcframework.zip
+        id: prebuilt
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           EXPECTED_SHA="$(sed -n 's/^let releaseChecksum = "\([0-9a-f]\{64\}\)"/\1/p' Package.swift)"
-          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx 'InterleafCore.xcframework.zip'; then
+          FOUND=0
+          if [ -n "$EXPECTED_SHA" ]; then
+            # scripts/release.mjs uploads InterleafCore.xcframework.zip immediately after pushing the tag;
+            # poll briefly so the upload finishes before deciding whether to fall back to building from source.
+            for _ in $(seq 1 15); do
+              if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'InterleafCore.xcframework.zip'; then
+                FOUND=1
+                break
+              fi
+              sleep 3
+            done
+          fi
+          if [ "$FOUND" -eq 1 ]; then
             tmp_dir="$(mktemp -d)"
             gh release download "$TAG" -p 'InterleafCore.xcframework.zip' -D "$tmp_dir"
             ACTUAL_SHA="$(swift package compute-checksum "$tmp_dir/InterleafCore.xcframework.zip")"
-            rm -rf "$tmp_dir"
-            echo "Existing release InterleafCore.xcframework.zip checksum: ${ACTUAL_SHA}"
-            if [ -n "$EXPECTED_SHA" ] && [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "Uploaded InterleafCore.xcframework.zip checksum: ${ACTUAL_SHA}"
+            if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
               echo "ERROR: Uploaded InterleafCore.xcframework.zip checksum (${ACTUAL_SHA}) != Package.swift releaseChecksum (${EXPECTED_SHA})" >&2
+              rm -rf "$tmp_dir"
               exit 1
             fi
+            rm -rf packages/swift/InterleafCore.xcframework
+            unzip -q "$tmp_dir/InterleafCore.xcframework.zip" -d packages/swift
+            rm -rf "$tmp_dir"
+            INTERLEAF_LOCAL_XCFRAMEWORK=1 swift test
+            echo "used_prebuilt=true" >> "$GITHUB_OUTPUT"
           else
-            gh release upload "$TAG" \
-              packages/swift/dist/InterleafCore.xcframework.zip \
-              packages/swift/dist/InterleafCore.xcframework.zip.sha256 \
-              --clobber
+            echo "used_prebuilt=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Setup Rust Apple targets (fallback build)
+        if: steps.prebuilt.outputs.used_prebuilt != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build universal InterleafCore.xcframework & run SwiftPM tests (fallback)
+        id: swift-check
+        run: |
+          if [ "${{ steps.prebuilt.outputs.used_prebuilt }}" = "true" ]; then
+            echo "built_fallback=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ./scripts/build-swift-xcframework.sh --release
+          INTERLEAF_LOCAL_XCFRAMEWORK=1 swift test
+          echo "built_fallback=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload fallback XCFramework artifact
+        if: steps.swift-check.outputs.built_fallback == 'true' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-xcframework-fallback
+          path: |
+            packages/swift/dist/InterleafCore.xcframework.zip
+            packages/swift/dist/InterleafCore.xcframework.zip.sha256
+          retention-days: 1
+
+  publish-swift:
+    name: Attach fallback SwiftPM XCFramework to GitHub Release
+    needs: [release, build-swift]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-swift.outputs.built_fallback == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download fallback XCFramework
+        uses: actions/download-artifact@v4
+        with:
+          name: swift-xcframework-fallback
+          path: dist/
+
+      - name: Attach InterleafCore.xcframework.zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/InterleafCore.xcframework.zip \
+            dist/InterleafCore.xcframework.zip.sha256 \
+            --clobber
+
   build-android:
-    name: Build & publish Android AAR (arm64-v8a, armeabi-v7a, x86_64)
-    needs: release
+    name: Build & verify Android AAR (arm64-v8a, armeabi-v7a, x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -264,32 +320,20 @@ jobs:
           name: android-maven-artifacts
           path: |
             packages/android/dist/interleaf-android-*.aar
+            packages/android/dist/interleaf-android-*.aar.sha256
             packages/android/dist/interleaf-android-*.pom
             packages/android/dist/interleaf-android-*-sources.jar
             packages/android/dist/interleaf-android-*-javadoc.jar
           retention-days: 1
 
-      - name: Attach Android AAR & POM to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${GITHUB_REF_NAME}" \
-            packages/android/dist/interleaf-android-*.aar \
-            packages/android/dist/interleaf-android-*.aar.sha256 \
-            packages/android/dist/interleaf-android-*.pom \
-            packages/android/dist/interleaf-android-*-sources.jar \
-            packages/android/dist/interleaf-android-*-javadoc.jar \
-            --clobber
-
   publish-maven:
-    name: Publish bible.interleaf:interleaf-android to Maven Central
-    needs: build-android
-    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_MAVEN == 'true'
+    name: Attach Android AAR & publish to Maven Central
+    needs: [release, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Download built Android Maven artifacts
@@ -298,7 +342,20 @@ jobs:
           name: android-maven-artifacts
           path: staging/
 
+      - name: Attach Android AAR & POM to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            staging/interleaf-android-*.aar \
+            staging/interleaf-android-*.aar.sha256 \
+            staging/interleaf-android-*.pom \
+            staging/interleaf-android-*-sources.jar \
+            staging/interleaf-android-*-javadoc.jar \
+            --clobber
+
       - name: Sign, checksum, bundle & upload to Sonatype Central Portal
+        if: vars.PUBLISH_MAVEN == 'true'
         env:
           MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
           MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}

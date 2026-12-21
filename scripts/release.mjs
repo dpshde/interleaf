@@ -15,11 +15,12 @@
  *   7. Uploads checksum-matched SwiftPM XCFramework (macOS) and watches GitHub Actions `release.yml`.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
+const RELEASE_START_MS = Date.now();
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const ALLOWED_RELEASE_PATHS = [
   "package.json",
@@ -131,6 +132,33 @@ function run(cmd, args, opts = {}) {
     cwd: ROOT,
     stdio: "inherit",
     ...opts,
+  });
+}
+
+function fmtElapsed(ms) {
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m${s}s`;
+}
+
+function runAsync(label, cmd, args, opts = {}) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: ROOT,
+      stdio: "inherit",
+      ...opts,
+    });
+    child.on("error", (err) => reject(new Error(`${label} failed to start: ${err.message}`)));
+    child.on("close", (code, signal) => {
+      if (code === 0) {
+        resolve(Date.now() - t0);
+      } else {
+        reject(new Error(`${label} exited with ${signal ? `signal ${signal}` : `code ${code}`}`));
+      }
+    });
   });
 }
 
@@ -445,30 +473,40 @@ if (dryRun) {
   process.exit(0);
 }
 
-// 4. Bump versions in lockstep & verify WASM + single-source + native packages
+// 4. Bump versions in lockstep, then build WASM & universal SwiftPM XCFramework in parallel
 console.log(`[release] 3/6 Bumping all packages ${currentVersion} -> ${nextVersion}...`);
 run("node", ["scripts/sync-packages.mjs", "--version", nextVersion]);
 
 let builtSwiftZip = null;
+let hasXcodebuild = false;
 if (process.platform === "darwin") {
-  let hasXcodebuild = false;
   try {
     capture("xcodebuild", ["-version"]);
     hasXcodebuild = true;
   } catch {
     hasXcodebuild = false;
   }
-  if (hasXcodebuild) {
-    console.log("[release] Building universal Apple InterleafCore.xcframework.zip & stamping exact SHA-256 into Package.swift...");
-    run("bash", ["scripts/build-swift-xcframework.sh", "--release"]);
-    const shaFile = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip.sha256");
-    const checksum = fs.readFileSync(shaFile, "utf8").trim().split(/\s+/)[0];
-    run("node", ["scripts/sync-packages.mjs", "--swift-checksum", checksum]);
-    builtSwiftZip = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip");
-  }
 }
 
-console.log("[release] 4/6 Rebuilding WASM and verifying lockstep, npm, Python, SwiftPM & Android JNI...");
+const buildStart = Date.now();
+if (hasXcodebuild) {
+  console.log("[release] Building shipping WASM + universal Apple InterleafCore.xcframework.zip in parallel...");
+  await Promise.all([
+    runAsync("build:wasm", "bun", ["run", "build:wasm"]),
+    runAsync("swift:xcframework", "bash", ["scripts/build-swift-xcframework.sh", "--release"]),
+  ]);
+  const shaFile = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip.sha256");
+  const checksum = fs.readFileSync(shaFile, "utf8").trim().split(/\s+/)[0];
+  run("node", ["scripts/sync-packages.mjs", "--swift-checksum", checksum]);
+  builtSwiftZip = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip");
+} else {
+  console.log("[release] Building shipping WASM...");
+  await runAsync("build:wasm", "bun", ["run", "build:wasm"]);
+}
+console.log(`[release] Native & WASM builds finished in ${fmtElapsed(Date.now() - buildStart)}.`);
+
+console.log("[release] 4/6 Verifying lockstep, npm, Python, SwiftPM & Android JNI in parallel...");
+const verifyStart = Date.now();
 const verifyTasks = [
   "run",
   "sync:packages",
@@ -486,9 +524,18 @@ const verifyTasks = [
   "check:editors",
 ];
 if (builtSwiftZip) {
-  verifyTasks.push(":::", "check:swift");
+  // Test the exact universal InterleafCore.xcframework we just zipped & checksummed
+  // (never run `check:swift` / `--local` here, which would overwrite and recompile it).
+  await Promise.all([
+    runAsync("mise verify", "mise", verifyTasks),
+    runAsync("swift test", "swift", ["test"], {
+      env: { ...process.env, INTERLEAF_LOCAL_XCFRAMEWORK: "1" },
+    }),
+  ]);
+} else {
+  await runAsync("mise verify", "mise", verifyTasks);
 }
-run("mise", verifyTasks);
+console.log(`[release] Verification finished in ${fmtElapsed(Date.now() - verifyStart)}.`);
 
 // 5. Stage only allowlisted release paths and assert no stray edits
 const dirtyLines = execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
@@ -518,7 +565,10 @@ if (toStage.length === 0) {
 
 console.log(`[release] 5/6 Committing ${toStage.length} release files and pushing main, then ${tag}...`);
 run("git", ["add", "--", ...toStage]);
-run("git", ["commit", "-m", `chore: release ${tag}`]);
+// Step 4 literally just ran sync:packages, check:v11n, check:pkg & check:embed; skip redundant pre-commit re-runs.
+run("git", ["commit", "-m", `chore: release ${tag}`], {
+  env: { ...process.env, SKIP_INTERLEAF_HOOKS: "1" },
+});
 
 // Push main BEFORE creating/pushing tag so a race with origin/main never leaves an orphan tag.
 try {
@@ -534,7 +584,10 @@ try {
 }
 
 run("git", ["tag", "-a", tag, "-m", `Release ${tag}`]);
-run("git", ["push", "origin", tag]);
+// Tag push does not need pre-push sync:packages (just verified on main push) or duplicate iOS OTA.
+run("git", ["push", "origin", tag], {
+  env: { ...process.env, SKIP_INTERLEAF_HOOKS: "1" },
+});
 
 let hasGh = false;
 try {
@@ -628,4 +681,4 @@ try {
     `[release] Some registry caches may still be propagating; re-run 'mise run check:registries -- ${nextVersion}' shortly.`,
   );
 }
-console.log(`\n[release] Release ${tag} complete!`);
+console.log(`\n[release] Release ${tag} complete in ${fmtElapsed(Date.now() - RELEASE_START_MS)}!`);
