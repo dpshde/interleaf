@@ -77,3 +77,8 @@ leaf query study.leaf 'artifacts where trusted = false' --json
 1. **Always attribute:** Add `[by ai:<model>]` to AI-authored lines, or `[via tool:<id>]` / `[via ai:<model>]` when placing/transcribing human words.
 2. **Never self-verify:** Never write `verified human:<id>` (`E005`) or `status verified` (`E003`) without explicit human instruction.
 3. **Never pre-fill unread `read` dates** or top-level `translation` (`W002`).
+
+## 5. Open `.leaf` Datasets & Registry Manifest
+
+- **Open `.leaf` Library (18 packs, 223,812 notes, 346,406 xrefs, 1,550 chains):** [GitHub (`dpshde/interleaf-library`)](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet (`dpshade22/open-bible-commentaries`)](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](https://interleaf.bible/library/catalog.json)
+- **Official MCP Registry manifest:** [`server.json`](https://github.com/dpshde/interleaf/blob/main/server.json) (`io.github.dpshde/interleaf`) · **Context7 config:** [`context7.json`](https://github.com/dpshde/interleaf/blob/main/context7.json)

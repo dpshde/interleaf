@@ -23,6 +23,7 @@ const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
 const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
 const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json");
 const OBSIDIAN_PKG_PATH = path.join(ROOT, "editors/obsidian/package.json");
+const MCP_SERVER_JSON_PATH = path.join(ROOT, "server.json");
 const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
 const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
@@ -252,6 +253,7 @@ if (rawNextVersion !== null) {
     VSCODE_PKG_PATH,
     OBSIDIAN_MANIFEST_PATH,
     OBSIDIAN_PKG_PATH,
+    MCP_SERVER_JSON_PATH,
   ]) {
     if (!fs.existsSync(jsonPath)) continue;
     const pkg = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
@@ -350,6 +352,9 @@ const versions = {
     : {}),
   ...(fs.existsSync(OBSIDIAN_PKG_PATH)
     ? { "editors/obsidian/package.json": JSON.parse(fs.readFileSync(OBSIDIAN_PKG_PATH, "utf8")).version }
+    : {}),
+  ...(fs.existsSync(MCP_SERVER_JSON_PATH)
+    ? { "server.json": JSON.parse(fs.readFileSync(MCP_SERVER_JSON_PATH, "utf8")).version }
     : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }

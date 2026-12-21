@@ -133,3 +133,11 @@ leaf import export.json --from auto --tag #youversion --into study.leaf
 ```
 
 Fix any `E001`–`E019` diagnostics before finishing.
+
+## 7. Open `.leaf` Library & Datasets
+
+Eighteen validated open-licensed commentaries, Church Fathers, study notes, historic creeds, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`223,812` notes, `346,406` xrefs, `1,550` chains, `0` errors) are published in native `.leaf` and Parquet:
+
+- **GitHub & Release Tarballs (includes 14-pack Public Domain subset):** `https://github.com/dpshde/interleaf-library`
+- **Hugging Face Datasets (`notes`, `xrefs`, `chains` Parquet + raw `.leaf`):** `https://huggingface.co/datasets/dpshade22/open-bible-commentaries`
+- **Live Brotli-11 / Gzip-9 Edge Catalog:** `https://interleaf.bible/library/catalog.json`

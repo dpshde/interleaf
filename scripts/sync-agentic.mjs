@@ -164,7 +164,14 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 - **Hosted Streamable HTTP MCP:** \`https://account.route.bible/mcp\` (RFC 9728 OAuth 2.1 + PKCE discovery at \`https://account.route.bible/.well-known/oauth-protected-resource\` and stateless DCR at \`https://account.route.bible/oauth/register\`, or Bearer PAT)
 - **Offline / Local Stdio MCP:** \`leaf -f study.leaf mcp\` (zero-account local \`.leaf\` file or remote \`/v1/leaf\` sync via the Go CLI)
+- **MCP Registry Manifest:** \`io.github.dpshde/interleaf\` ([server.json](https://github.com/dpshde/interleaf/blob/main/server.json))
 - **Public Single-Resource HTTP + WS API:** \`https://account.route.bible/v1/leaf\` (\`GET\`/\`HEAD\`/\`PATCH\`/\`PUT\`, \`ETag\`/\`304\`, \`?q=\` queries, \`interleaf-poke-v1\` WebSocket pokes, strict \`leaf:propose\` blame)
+
+## Open .leaf Library & Datasets (18 Packs, 0 Errors)
+
+- **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (18 open-licensed packs, 566 canonical UTF-8 \`.leaf\` files, 223,812 notes, 346,406 cross-references including complete 66-book TSK / OpenBible.info graph, 1,550 doctrinal chains, plus a separate 14-pack Public Domain tarball covering Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and historic creeds)
+- **Hugging Face Datasets (Parquet + raw \`.leaf\`):** [dpshade22/open-bible-commentaries](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) (\`load_dataset("dpshade22/open-bible-commentaries", "notes" | "xrefs" | "chains")\` with \`public_domain\` filter and \`leaf_path\`/\`leaf_line\` back-pointers)
+- **Live Edge Catalog (Brotli-11 / Gzip-9):** \`https://interleaf.bible/library/catalog.json\`
 
 ## Trust & Project Pages
 
