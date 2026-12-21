@@ -301,7 +301,12 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("scoped convert with embedded SearchPackV3 + --keep-note must ground 2CO.12.8 xref and preserve note:\n%s", afterScopedConv)
 	}
 
-	// 8. 50-year archive benchmark (20,000 annotations)
+	// 8. Pretty single-document reading preview (`interleaf read --pretty`)
+	if err := run([]string{"read", "--pretty", "--no-color", "--width", "76", scopedPath}); err != nil {
+		t.Fatalf("read --pretty failed: %v", err)
+	}
+
+	// 9. 50-year archive benchmark (20,000 annotations)
 	if err := run([]string{"bench"}); err != nil {
 		t.Fatalf("bench failed: %v", err)
 	}

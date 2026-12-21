@@ -17,7 +17,7 @@ Target resolution order: `-f` / positional `.leaf` / `INTERLEAF_FILE` → `--rem
 | Command | Purpose & Flags |
 | --- | --- |
 | `interleaf [file.leaf]` | Launch Bubbletea TUI (`1`–`8` views, `/` query, `n`/`m`/`r` add, `v` verify, `d` delete, `e` `$EDITOR`, `s` source, `?` help) |
-| `interleaf read [file.leaf]` | Print raw `.leaf`, `--canonical`, `--json` (AST), or `--md` (`--wikilinks`) |
+| `interleaf read [file.leaf]` | Print raw `.leaf`, `--pretty` (`--width`, `--theme ink\|paper`, `--no-color`), `--canonical`, `--json` (AST), or `--md` (`--wikilinks`) |
 | `interleaf mark <REF> <style> ["quote"]` | Add highlight (`--tag <tags>`, `--tr <CODE>`) |
 | `interleaf note <REF> "<text\|->"` | Add margin note (`--tag <tags>`, `-` reads `stdin`) |
 | `interleaf log <REF...>` | Append `read` date (`--plan "<name>"`, `--date YYYY-MM-DD`) |

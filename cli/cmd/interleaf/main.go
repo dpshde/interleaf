@@ -24,6 +24,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/leaf"
 	"github.com/dpshde/interleaf/cli/internal/mcp"
+	"github.com/dpshde/interleaf/cli/internal/pretty"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/internal/tui"
 )
@@ -235,6 +236,10 @@ func cmdRead(g globalOpts, args []string) error {
 	canonical := fs.Bool("canonical", false, "Format canonically")
 	asJSON := fs.Bool("json", false, "Output SPEC.md ParsedDocument JSON")
 	asMD := fs.Bool("md", false, "Export clean Markdown")
+	asPretty := fs.Bool("pretty", false, "Render calm terminal preview with expanded offline BSB verses")
+	width := fs.Int("width", 78, "Target column width for --pretty (default 78)")
+	theme := fs.String("theme", os.Getenv("INTERLEAF_THEME"), "Color theme for --pretty: ink (default) or paper")
+	noColor := fs.Bool("no-color", os.Getenv("NO_COLOR") != "", "Disable ANSI colors in --pretty output")
 	wikilinks := fs.Bool("wikilinks", false, "Use Obsidian [[REF]] wikilinks in Markdown")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
@@ -250,6 +255,18 @@ func cmdRead(g globalOpts, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	if *asPretty {
+		doc, _, err := st.Load(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Print(pretty.Render(doc, pretty.Options{
+			Width: *width,
+			Theme: *theme,
+			Color: !*noColor,
+		}))
+		return nil
+	}
 	if *asMD {
 		md, err := st.ExportMarkdown(ctx, *wikilinks)
 		if err != nil {
@@ -1088,7 +1105,7 @@ func printUsage() {
 Usage:
   interleaf [file.leaf] [passage]                        Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
   interleaf passage <REF> [--plain|--json]               Pull offline BSB text for any verse, range, chapter, or span
-  interleaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
+  interleaf read [file.leaf] [--pretty|--canonical|--json|--md [--wikilinks]]
   interleaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
   interleaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
   interleaf fmt [--write] [--order <mode>] [--scope <REF>] [path...]
