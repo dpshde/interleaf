@@ -25,7 +25,10 @@ pub use commit_diff::{
     resolve_commit_message, HeaderChange, LeafCommitDescription, LeafCommitDiff, MarkEntry,
     NoteEntry, ReadEntry, XrefEntry,
 };
-pub use convert::{convert_draft_blocks, convert_draft_blocks_with_hint, ConvertDraftResult};
+pub use convert::{
+    convert_draft_blocks, convert_draft_blocks_with_hint, convert_draft_blocks_with_options,
+    ConvertDraftResult,
+};
 pub use intellisense::{
     complete_leaf, complete_leaf_json, IntelliSenseItem, IntelliSenseMode, IntelliSenseProvider,
     IntelliSenseRequest, IntelliSenseResult,

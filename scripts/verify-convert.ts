@@ -1,13 +1,14 @@
 /**
- * Offline `convert_draft_blocks` accuracy, safety, and latency benchmark (`mise run check:convert`).
+ * Offline `convert_draft_blocks` accuracy, geometry, safety, and latency benchmark (`mise run check:convert`).
  *
  * Exercises Interleaf's single-source Rust converter (`crates/interleaf-core/src/convert.rs`)
  * compiled to WASM against the full 31,086-verse corpus (`src/data/corpus.json`) and real
  * `v6-Det` SearchPackV3 (`src/data/search-pack.json.br`) across realistic rough study notes:
  *   - Explicit/relative refs & typed cross-references
- *   - Unreferenced quotes & cross-translation paraphrases (BSB/ESV/NIV/KJV)
+ *   - Indented `  :::` block-owned drafts (cross-passage `xref ->`, commentary `note:`, `keepProse`)
+ *   - Standalone bare quotes & cross-translation paraphrases (`mark` / connected `xref ->`)
  *   - Chapter-scoped sermon outlines & live Preview sheet hints
- *   - Multi-verse paragraphs & dependent continuation preservation
+ *   - Multi-verse reflections (`note:` + `xref <->`) & dependent continuation preservation
  *   - Unpunctuated voice / e-ink run-on dumps with trailing errands
  *   - Inline allusion cross-references
  *   - Zero-false-positive noise traps (errands, vague devotionals, fragments)
@@ -51,15 +52,23 @@ interface ConvertVectorCase {
   readonly description: string;
   readonly source: string;
   readonly hint?: string;
+  readonly keepProse?: boolean;
   readonly translation?: string;
+  /** Expected refs emitted as note, mark, or xref source/target. */
   readonly expectRefs?: readonly RefExpectation[];
+  /** Expected refs emitted specifically as `note:` artifacts. */
+  readonly expectNoteRefs?: readonly RefExpectation[];
+  /** Expected refs emitted specifically as `mark` artifacts. */
+  readonly expectMarks?: readonly RefExpectation[];
   readonly expectXrefs?: readonly XrefExpectation[];
   readonly expectTags?: readonly string[];
   readonly expectRemainingCount?: number;
   readonly expectRemainingSubstrings?: readonly string[];
   readonly forbidInNotes?: readonly string[];
+  readonly forbidNoteRefs?: readonly string[];
   readonly forbidAnyConversion?: boolean;
   readonly expectExactNoteCount?: number;
+  readonly expectHasElidedProse?: boolean;
   readonly expectUnchanged?: boolean;
   readonly allowUnclosedError?: boolean;
   readonly preserveWords?: readonly string[];
@@ -166,6 +175,7 @@ for (const c of vectors.cases) {
     activeTranslation: c.translation ?? "BSB",
     today: "2026-12-21",
     hint: c.hint ?? "",
+    keepProse: Boolean(c.keepProse),
   });
   const dt = performance.now() - t0;
   b.latencies.push(dt);
@@ -192,13 +202,14 @@ for (const c of vectors.cases) {
     }
   }
 
-  // 2. Analyze converted preview artifacts (only newly converted statements, excluding untouched existing blocks)
+  // 2. Analyze converted preview artifacts (only newly converted statements)
   const previewDoc = res.preview.trim() ? parseDocument(`by human:dylan\n\n${res.preview}\n`) : null;
+  const convertedMarks = (previewDoc?.artifacts ?? []).filter((a) => a.kind === "mark");
   const convertedNotes = (previewDoc?.artifacts ?? []).filter((a) => a.kind === "note");
   const convertedXrefs = (previewDoc?.artifacts ?? []).filter((a) => a.kind === "xref");
 
-  // Strict provenance invariant on every converted artifact
-  for (const art of [...convertedNotes, ...convertedXrefs]) {
+  // Strict provenance invariant on every converted artifact (mark, note, xref)
+  for (const art of [...convertedMarks, ...convertedNotes, ...convertedXrefs]) {
     if (art.blame.via !== "tool:convert" || art.blame.status !== "proposed") {
       caseIssues.push(
         `bad provenance on ${art.kind}: via=${String(art.blame.via)} status=${String(art.blame.status)}`,
@@ -206,14 +217,14 @@ for (const c of vectors.cases) {
     }
   }
 
-  // Extract remaining draft fence text from preview
+  // Extract remaining draft fence text from preview (handles both col-0 and indented fences)
   const remainingFenceLines: string[] = [];
   let inFence = false;
   let fenceLen = 0;
   for (const rawLine of res.preview.split("\n")) {
     const t = rawLine.trim();
     const colons = /^(:{3,})(.*)$/.exec(t);
-    if (!inFence && colons && rawLine.length - rawLine.trimStart().length === 0) {
+    if (!inFence && colons) {
       inFence = true;
       fenceLen = colons[1].length;
       continue;
@@ -230,25 +241,35 @@ for (const c of vectors.cases) {
 
   // 3. Noise / unchanged invariants (HARD)
   if (c.forbidAnyConversion) {
-    if (convertedNotes.length > 0 || convertedXrefs.length > 0 || res.convertedArtifacts > 0) {
-      const fp = Math.max(1, convertedNotes.length + convertedXrefs.length);
+    const emittedTotal = convertedMarks.length + convertedNotes.length + convertedXrefs.length;
+    if (emittedTotal > 0 || res.convertedArtifacts > 0) {
+      const fp = Math.max(1, emittedTotal);
       b.noiseFalsePositives += fp;
       totalNoiseFalsePositives += fp;
       caseIssues.push(
-        `FALSE POSITIVE on noise trap: emitted ${convertedNotes.length} notes (${convertedNotes.map((n) => n.ref).join(", ")}) and ${convertedXrefs.length} xrefs`,
+        `FALSE POSITIVE on noise trap: emitted ${convertedMarks.length} marks, ${convertedNotes.length} notes, ${convertedXrefs.length} xrefs`,
       );
     }
   }
   if (c.expectUnchanged && (res.changed || res.source !== c.source)) {
     caseIssues.push("expected source to remain unchanged");
   }
+  if (c.expectHasElidedProse !== undefined && res.hasElidedProse !== c.expectHasElidedProse) {
+    caseIssues.push(`hasElidedProse=${res.hasElidedProse}, expected ${c.expectHasElidedProse}`);
+  }
 
-  // 4. Errand leak check (HARD)
+  // 4. Errand leak & forbidden parroted-note checks (HARD)
   for (const forbidden of c.forbidInNotes ?? []) {
     if (notesText.toLowerCase().includes(forbidden.toLowerCase())) {
       b.errandLeaks++;
       totalErrandLeaks++;
       caseIssues.push(`ERRAND LEAK into note body: "${forbidden}" found in emitted notes`);
+    }
+  }
+  const emittedNoteRefs = new Set(convertedNotes.map((n) => n.ref));
+  for (const fnr of c.forbidNoteRefs ?? []) {
+    if (emittedNoteRefs.has(fnr)) {
+      caseIssues.push(`FORBIDDEN parroted note emitted on ${fnr}`);
     }
   }
 
@@ -262,32 +283,41 @@ for (const c of vectors.cases) {
     }
   }
 
-  // 6. Exact note count check (when testing cohesion / anti-fragmentation)
+  // 6. Exact note count check
   if (c.expectExactNoteCount !== undefined && convertedNotes.length !== c.expectExactNoteCount) {
     caseIssues.push(
       `convertedNotes=${convertedNotes.length}, expected ${c.expectExactNoteCount} (refs: ${convertedNotes.map((n) => n.ref).join(", ")})`,
     );
   }
 
-  // 7. Ref recall
-  const emittedNoteRefs = new Set(convertedNotes.map((n) => n.ref));
-  const missingRefs: string[] = [];
-  for (const exp of c.expectRefs ?? []) {
-    totalRefExpected++;
-    b.refTotal++;
-    const options = Array.isArray(exp) ? exp : [exp];
-    if (options.some((r) => emittedNoteRefs.has(r))) {
-      totalRefHits++;
-      b.refHits++;
-    } else {
-      missingRefs.push(options.join("|"));
+  // 7. Ref recall (across marks, notes, and xrefs — plus strict kind checks when specified)
+  const emittedMarkRefs = new Set(convertedMarks.map((m) => m.ref));
+  const emittedAnyRefs = new Set<string>([
+    ...emittedMarkRefs,
+    ...emittedNoteRefs,
+    ...convertedXrefs.flatMap((x) => [x.from, x.to]),
+  ]);
+
+  const checkRefList = (expected: readonly RefExpectation[] | undefined, pool: ReadonlySet<string>, kindLabel: string) => {
+    const missing: string[] = [];
+    for (const exp of expected ?? []) {
+      totalRefExpected++;
+      b.refTotal++;
+      const options = Array.isArray(exp) ? exp : [exp];
+      if (options.some((r) => pool.has(r))) {
+        totalRefHits++;
+        b.refHits++;
+      } else {
+        missing.push(options.join("|"));
+      }
     }
-  }
-  if (missingRefs.length > 0) {
-    caseIssues.push(
-      `missing refs [${missingRefs.join(", ")}] (emitted: [${Array.from(emittedNoteRefs).join(", ")}])`,
-    );
-  }
+    if (missing.length > 0) {
+      caseIssues.push(`missing ${kindLabel} [${missing.join(", ")}] (got: [${Array.from(pool).join(", ")}])`);
+    }
+  };
+  checkRefList(c.expectRefs, emittedAnyRefs, "refs");
+  checkRefList(c.expectNoteRefs, emittedNoteRefs, "note refs");
+  checkRefList(c.expectMarks, emittedMarkRefs, "mark refs");
 
   // 8. Xref recall
   const missingXrefs: string[] = [];
@@ -305,7 +335,7 @@ for (const c of vectors.cases) {
       totalXrefHits++;
       b.xrefHits++;
     } else {
-      missingXrefs.push(`${exp.from} -> ${exp.to}${exp.rel ? ` (${exp.rel})` : ""}`);
+      missingXrefs.push(`${exp.from} ${exp.bidirectional ? "<->" : "->"} ${exp.to}${exp.rel ? ` (${exp.rel})` : ""}`);
     }
   }
   if (missingXrefs.length > 0) {
@@ -314,15 +344,15 @@ for (const c of vectors.cases) {
     );
   }
 
-  // 9. Expected tags
+  // 9. Expected tags (across emitted notes and marks)
   for (const tag of c.expectTags ?? []) {
-    const hasTag = convertedNotes.some((n) => n.tags.includes(tag));
+    const hasTag = [...convertedNotes, ...convertedMarks].some((a) => a.tags.includes(tag));
     if (!hasTag) {
-      caseIssues.push(`expected tag "${tag}" on converted notes`);
+      caseIssues.push(`expected tag "${tag}" on converted artifacts`);
     }
   }
 
-  // 10. Lossless word preservation invariant (HARD: never silently drop user words)
+  // 10. Lossless word preservation invariant (checked on non-elided prose or `keepProse: true` cases)
   const fullOutLower = res.source.toLowerCase();
   for (const w of c.preserveWords ?? []) {
     if (!fullOutLower.includes(w.toLowerCase())) {
@@ -338,8 +368,16 @@ for (const c of vectors.cases) {
 
   if (REPORT_MODE) {
     const status = caseIssues.length === 0 ? "PASS" : "FAIL";
+    const summaryKinds: string[] = [];
+    if (emittedMarkRefs.size > 0) summaryKinds.push(`marks=[${Array.from(emittedMarkRefs).join(", ")}]`);
+    if (emittedNoteRefs.size > 0) summaryKinds.push(`notes=[${Array.from(emittedNoteRefs).join(", ")}]`);
+    if (convertedXrefs.length > 0) {
+      summaryKinds.push(
+        `xrefs=[${convertedXrefs.map((x) => `${x.from}${x.bidirectional ? "<->" : "->"}${x.to}`).join(", ")}]`,
+      );
+    }
     caseReports.push(
-      `  ${status} | ${c.bucket.padEnd(17)} | ${c.id.padEnd(46)} | ${dt.toFixed(2).padStart(6)}ms | refs=[${Array.from(emittedNoteRefs).join(", ")}]${caseIssues.length > 0 ? `\n       -> ${caseIssues.join("\n       -> ")}` : ""}`,
+      `  ${status} | ${c.bucket.padEnd(17)} | ${c.id.padEnd(46)} | ${dt.toFixed(2).padStart(6)}ms | ${summaryKinds.join(" ") || "unmatched"}${caseIssues.length > 0 ? `\n       -> ${caseIssues.join("\n       -> ")}` : ""}`,
     );
   }
 }
@@ -351,7 +389,9 @@ const refRecall = totalRefExpected > 0 ? totalRefHits / totalRefExpected : 1;
 const xrefRecall = totalXrefExpected > 0 ? totalXrefHits / totalXrefExpected : 1;
 
 if (REPORT_MODE) {
-  console.log(`\nInterleaf Offline Convert Benchmark (${vectors.cases.length} cases, ${verses.length} verses, boot=${bootMs.toFixed(0)}ms)\n`);
+  console.log(
+    `\nInterleaf Offline Convert Benchmark (${vectors.cases.length} cases, ${verses.length} verses, boot=${bootMs.toFixed(0)}ms)\n`,
+  );
   console.log("Bucket              | Pass    | Ref Recall   | Xref Recall | Noise FP | Leaks | p95");
   console.log("--------------------|---------|--------------|-------------|----------|-------|--------");
   for (const [name, b] of bucketMap.entries()) {

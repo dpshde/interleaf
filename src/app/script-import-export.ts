@@ -464,12 +464,14 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
           filename: pending.filename,
           rawSource: pending.rawDraftText,
           hint: "",
+          keepProse: false,
           preview: pending.preview ?? "",
           nextSource: pending.leafSource,
           convertedBlocks: pending.convertedBlocks ?? 0,
           convertedArtifacts: pending.convertedArtifacts ?? 0,
           remainingBlocks: pending.remainingBlocks ?? 0,
           changed: Boolean(pending.changed),
+          hasElidedProse: Boolean(pending.hasElidedProse),
         },
       });
     }

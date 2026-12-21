@@ -1,14 +1,19 @@
-//! Single-source offline deterministic converter for column-0 fenced draft blocks
-//! (`::: [optional ref / #tags] ... :::`) into canonical `.leaf` `@REF` proposals.
+//! Single-source offline deterministic converter for fenced draft containers
+//! (`::: [optional ref / #tags] ... :::` at column 0 for standalone drafts, or indented
+//! `  ::: ... :::` inside an `@REF` block for block-owned cross-references & notes).
 //!
 //! Zero external crates (`std` only), exposed symmetrically via WASM, C-FFI, npm, Swift, and Go:
 //! - Explicit refs (`Rom 8:28 - ...`, `Proverbs 16:9:`, `@ROM.8.1`, `v. 9`, `[[REF]]`) snap
 //!   deterministically via `parse_ref`.
 //! - Explicit cross-references (`cf. Rom 5:1`, `see Isa 53:5`, `-> GAL.2.16`, `<-> JHN.3.18`)
 //!   emit `xref` lines anchored to the active passage.
-//! - Unreferenced notes/paraphrases ground offline via `v6-Det` (`SearchEngineCache` + `CorpusIndex`)
-//!   with battle-tested score, margin, and content-word overlap guards so non-Scripture lines
-//!   stay safely inside a kept `::: ... :::` fence rather than hallucinating a bogus verse.
+//! - Indented `  :::` blocks owned by `@REF` (or explicitly hinted blocks) use passage geometry:
+//!   clauses matching verses outside the active passage emit `xref ->` on `@REF`, while
+//!   same-passage matches and original commentary emit `note:` on `@REF` (with optional
+//!   `keep_prose` toggle to also preserve raw prose as a `note:`).
+//! - Standalone column-0 `:::` blocks emit `mark` for a single bare verse quote/paraphrase,
+//!   `xref ->` for connected bare paraphrases, `note:` + `xref <->` for multi-verse reflections,
+//!   and keep low-confidence / non-Scripture lines safely inside `::: ... :::`.
 //! - Every emitted artifact carries `[via tool:convert, date YYYY-MM-DD]` so strict Rust provenance
 //!   marks it `proposed` for one-key human verification in Proposal Triage.
 
@@ -31,11 +36,12 @@ pub struct ConvertDraftResult {
     pub converted_artifacts: usize,
     pub remaining_blocks: usize,
     pub changed: bool,
+    pub has_elided_prose: bool,
 }
 
 impl ConvertDraftResult {
     pub fn to_json(&self) -> String {
-        let mut out = String::with_capacity(self.source.len() + self.preview.len() + 192);
+        let mut out = String::with_capacity(self.source.len() + self.preview.len() + 224);
         out.push_str("{\"source\":");
         push_json_escaped(&mut out, &self.source);
         out.push_str(",\"preview\":");
@@ -48,6 +54,8 @@ impl ConvertDraftResult {
         push_json_usize(&mut out, self.remaining_blocks);
         out.push_str(",\"changed\":");
         out.push_str(if self.changed { "true" } else { "false" });
+        out.push_str(",\"hasElidedProse\":");
+        out.push_str(if self.has_elided_prose { "true" } else { "false" });
         out.push('}');
         out
     }
@@ -510,13 +518,19 @@ fn split_inline_allusion(text: &str) -> Option<(&str, &str, &'static str)> {
     None
 }
 
-fn search_ground_global(
+#[derive(Debug, Clone)]
+struct GlobalGroundHit {
+    canonical_ref: String,
+    pure_paraphrase: bool,
+}
+
+fn search_ground_global_info(
     query: &str,
     corpus: &CorpusIndex,
     search: &mut SearchEngineCache,
     active_tr: &str,
     for_xref: bool,
-) -> Option<String> {
+) -> Option<GlobalGroundHit> {
     if word_count(query) < 3 {
         return None;
     }
@@ -532,7 +546,7 @@ fn search_ground_global(
     let near_same = top2.is_some_and(|t2| same_local_passage(top1, t2));
     let verbatim_ng = max_verbatim_ngram(&norm_q, &top1.text);
 
-    if res.pack_loaded {
+    let accepted = if res.pack_loaded {
         let strong_verbatim = top1.score >= 52.0
             && (ratio >= 1.5 || near_same || top1.score >= 120.0)
             && ((overlap >= 1 && verbatim_ng >= 4) || verbatim_ng >= 6);
@@ -541,28 +555,65 @@ fn search_ground_global(
             let strong_text = top1.score >= 55.0
                 && (ratio >= 1.4 || near_same || top1.score >= 95.0)
                 && overlap >= 2;
-            if strong_entity || strong_text || strong_verbatim {
-                return Some(top1.canonical_ref.clone());
-            }
+            strong_entity || strong_text || strong_verbatim
         } else {
             let strong_entity = top1.score >= 100.0 && ratio >= 2.0 && overlap >= 1;
             let strong_text = overlap >= 2
                 && ((top1.score >= 52.0 && (ratio >= 1.5 || near_same || top1.score >= 120.0))
                     || (top1.score >= 32.0 && ratio >= 1.4));
-            if strong_entity || strong_text || strong_verbatim {
-                return Some(top1.canonical_ref.clone());
-            }
+            strong_entity || strong_text || strong_verbatim
         }
     } else {
         // Pure-corpus BM25 fallback when SearchPackV3 is not yet hydrated
-        if (overlap >= 2 || (overlap >= 1 && verbatim_ng >= 4))
+        (overlap >= 2 || (overlap >= 1 && verbatim_ng >= 4))
             && top1.score >= 18.0
             && (ratio >= 1.35 || near_same)
-        {
-            return Some(top1.canonical_ref.clone());
+    };
+    if !accepted {
+        return None;
+    }
+
+    // Measure pure paraphrase vs original commentary using existing overlap + pericope context
+    // (strict noise-trap gates already ran above; here we fold stems/4-char roots like
+    // `hoped`/`hope` and `hunger`/`hungry` across translations).
+    let q_cw = extract_content_words(&norm_q);
+    let mut local_text = top1.text.clone();
+    for h in res.results.iter().skip(1) {
+        if same_local_passage(top1, h) {
+            local_text.push(' ');
+            local_text.push_str(&h.text);
         }
     }
-    None
+    let v_cw = extract_content_words(&local_text);
+    let local_overlap = q_cw
+        .iter()
+        .filter(|w| {
+            v_cw.contains(*w)
+                || v_cw.iter().any(|vw| {
+                    simple_word_root(w) == simple_word_root(vw)
+                        || (w.len() >= 5 && vw.len() >= 5 && w[..4] == vw[..4])
+                })
+        })
+        .count();
+    let q_content = q_cw.len();
+    let extra_content = q_content.saturating_sub(local_overlap);
+    let pure_paraphrase = (verbatim_ng >= 5 && extra_content <= 3)
+        || (q_content > 0 && local_overlap * 2 >= q_content && extra_content <= 3);
+
+    Some(GlobalGroundHit {
+        canonical_ref: top1.canonical_ref.clone(),
+        pure_paraphrase,
+    })
+}
+
+fn search_ground_global(
+    query: &str,
+    corpus: &CorpusIndex,
+    search: &mut SearchEngineCache,
+    active_tr: &str,
+    for_xref: bool,
+) -> Option<String> {
+    search_ground_global_info(query, corpus, search, active_tr, for_xref).map(|h| h.canonical_ref)
 }
 
 fn search_refine_in_scope(
@@ -932,15 +983,39 @@ fn split_paragraph_into_clauses(item_lines: &[String]) -> Vec<DraftClause> {
     clauses
 }
 
-/// Resolves a single prose clause into an optional verse-specific canonical ref and optional
-/// inline allusion cross-reference (`"... which reminds me of ..."`).
+#[derive(Debug, Clone)]
+enum ClauseAnchor {
+    None,
+    /// Verse matched inside the active scope or explicitly via `[[REF]]` (commentary note).
+    SameScope(String),
+    /// Verse matched *outside* an active scope (`@REF` owner or hint) -> cross-passage `xref`.
+    CrossPassageXref(String),
+    /// Standalone verse match (no active scope), carrying whether the clause is a pure paraphrase.
+    Standalone {
+        ref_str: String,
+        pure_paraphrase: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct ClauseResolution {
+    anchor: ClauseAnchor,
+    inline_xref: Option<(String, &'static str)>,
+}
+
+/// Resolves a single prose clause using pure passage geometry:
+/// - When `scope_ctx` is active (indented `  :::` inside `@REF` or explicit passage hint):
+///   same-passage matches emit notes (`SameScope`), while matches *outside* `scope_ctx` emit
+///   cross-passage `xref`s (`CrossPassageXref`).
+/// - When standalone (column-0 `:::` with no scope): returns `Standalone` with pure-paraphrase
+///   classification so bare quotes become `mark`/`xref` rather than parroted notes.
 fn resolve_clause(
     query_raw: &str,
     scope_ctx: Option<&ParsedRef>,
     corpus: Option<&CorpusIndex>,
     search: &mut Option<&mut SearchEngineCache>,
     tr: &str,
-) -> (Option<String>, Option<(String, &'static str)>) {
+) -> ClauseResolution {
     let mut main_query = query_raw;
     let mut inline_xref: Option<(String, &'static str)> = None;
     if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
@@ -953,23 +1028,45 @@ fn resolve_clause(
     }
     if let Some(first_inline) = extract_inline_refs(query_raw).first() {
         if let Some(p) = parse_ref(first_inline) {
-            return (Some(p.canonical), inline_xref);
+            return ClauseResolution {
+                anchor: ClauseAnchor::SameScope(p.canonical),
+                inline_xref,
+            };
         }
     }
-    let resolved = if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+    let anchor = if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
         if let Some(sc) = scope_ctx {
-            if is_verse_level(sc) {
-                Some(sc.canonical.clone())
+            if !is_verse_level(sc) {
+                if let Some(refined) = search_refine_in_scope(main_query, sc, c, s, tr) {
+                    return ClauseResolution {
+                        anchor: ClauseAnchor::SameScope(refined),
+                        inline_xref,
+                    };
+                }
+            }
+            if let Some(g) = search_ground_global_info(main_query, c, s, tr, false) {
+                if !ref_in_scope(&g.canonical_ref, &sc.canonical) {
+                    ClauseAnchor::CrossPassageXref(g.canonical_ref)
+                } else if !is_verse_level(sc) {
+                    ClauseAnchor::SameScope(g.canonical_ref)
+                } else {
+                    ClauseAnchor::None
+                }
             } else {
-                search_refine_in_scope(main_query, sc, c, s, tr)
+                ClauseAnchor::None
+            }
+        } else if let Some(g) = search_ground_global_info(main_query, c, s, tr, false) {
+            ClauseAnchor::Standalone {
+                ref_str: g.canonical_ref,
+                pure_paraphrase: g.pure_paraphrase,
             }
         } else {
-            search_ground_global(main_query, c, s, tr, false)
+            ClauseAnchor::None
         }
     } else {
-        None
+        ClauseAnchor::None
     };
-    (resolved, inline_xref)
+    ClauseResolution { anchor, inline_xref }
 }
 
 enum ClauseGroup {
@@ -977,12 +1074,19 @@ enum ClauseGroup {
         ref_str: String,
         texts: Vec<String>,
         xrefs: Vec<(String, &'static str)>,
+        pure_paraphrase: bool,
+        from_pivot: bool,
     },
     Unmatched(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
 enum EmittedStmt {
+    Mark {
+        ref_str: String,
+        style: &'static str,
+        tags: Vec<String>,
+    },
     Note {
         ref_str: String,
         tags: Vec<String>,
@@ -1024,12 +1128,29 @@ fn render_emitted_statements(
     stmts: &[EmittedStmt],
     today_iso: &str,
     header_date: Option<&str>,
+    initial_ref: Option<&str>,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut current_ref: Option<&str> = None;
+    let mut current_ref: Option<&str> = initial_ref;
 
     for stmt in stmts {
         match stmt {
+            EmittedStmt::Mark { ref_str, style, tags } => {
+                if current_ref != Some(ref_str.as_str()) {
+                    if !out.is_empty() {
+                        out.push(String::new());
+                    }
+                    out.push(format!("@{ref_str}"));
+                    current_ref = Some(ref_str.as_str());
+                }
+                let tag_str = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", tags.join(" "))
+                };
+                let meta = format_convert_meta(None, today_iso, header_date);
+                out.push(format!("  mark {style}{tag_str}{meta}"));
+            }
             EmittedStmt::Note { ref_str, tags, lines } => {
                 if current_ref != Some(ref_str.as_str()) {
                     if !out.is_empty() {
@@ -1075,12 +1196,8 @@ fn render_emitted_statements(
     out
 }
 
-/// Converts all closed column-0 `::: ... :::` draft blocks in `source` into proposed
-/// `@REF` statements (`[via tool:convert, date YYYY-MM-DD]`) using explicit reference parsing
-/// and optional offline `v6-Det` Scripture search (`corpus` + `search`).
-///
-/// Unclosed fences (`E017`) and low-confidence non-Scripture lines are never dropped or
-/// hallucinated; unmatched lines remain safely inside a kept draft fence.
+/// Converts all closed `::: ... :::` draft blocks (both column-0 standalone and indented
+/// `  :::` blocks owned by an `@REF`) into proposed `.leaf` statements (`[via tool:convert]`).
 pub fn convert_draft_blocks(
     source: &str,
     corpus: Option<&CorpusIndex>,
@@ -1088,20 +1205,41 @@ pub fn convert_draft_blocks(
     active_tr: &str,
     today_iso: &str,
 ) -> ConvertDraftResult {
-    convert_draft_blocks_with_hint(source, corpus, search, active_tr, today_iso, "")
+    convert_draft_blocks_with_options(source, corpus, search, active_tr, today_iso, "", false)
 }
 
 /// Same as [`convert_draft_blocks`], with an optional fallback passage/#tag `default_hint`
-/// (e.g. `"Rom 8 #sermon"`) applied when a draft block omits its own scope hint, and returning
-/// a compact `preview` snippet containing only the newly proposed `@REF` blocks and remaining
-/// unmatched `:::` draft blocks for preview-before-apply confirmation sheets.
+/// (e.g. `"Rom 8 #sermon"`).
 pub fn convert_draft_blocks_with_hint(
+    source: &str,
+    corpus: Option<&CorpusIndex>,
+    search: Option<&mut SearchEngineCache>,
+    active_tr: &str,
+    today_iso: &str,
+    default_hint: &str,
+) -> ConvertDraftResult {
+    convert_draft_blocks_with_options(
+        source,
+        corpus,
+        search,
+        active_tr,
+        today_iso,
+        default_hint,
+        false,
+    )
+}
+
+/// Full offline draft converter supporting live `default_hint` override and `keep_prose` toggle
+/// (when `true`, preserves verbatim draft prose as a `note:` even when clauses distilled into
+/// cross-passage `xref`s or standalone `mark`s).
+pub fn convert_draft_blocks_with_options(
     source: &str,
     corpus: Option<&CorpusIndex>,
     mut search: Option<&mut SearchEngineCache>,
     active_tr: &str,
     today_iso: &str,
     default_hint: &str,
+    keep_prose: bool,
 ) -> ConvertDraftResult {
     let parsed_doc = parse_document(source);
     let header_date = parsed_doc.header.date.as_deref();
@@ -1123,6 +1261,7 @@ pub fn convert_draft_blocks_with_hint(
     let mut converted_artifacts = 0usize;
     let mut remaining_blocks = 0usize;
     let mut any_changed = false;
+    let mut has_elided_prose = false;
 
     let mut in_note = false;
     let mut note_indent = 0usize;
@@ -1180,7 +1319,18 @@ pub fn convert_draft_blocks_with_hint(
 
             let body_lines = &raw_lines[i + 1..end_idx];
             let block_hint = parse_fence_hint(raw_hint);
-            let effective_scope = block_hint.scope.clone().or_else(|| global_hint.scope.clone());
+            // Indentation is ownership: indented `  :::` inside `@REF` belongs to that `@REF`
+            // unless overridden by an explicit fence hint (`::: Rom 8`) or live Preview hint.
+            let in_block_owner: Option<ParsedRef> = if open_indent > 0 {
+                preceding_ref.clone()
+            } else {
+                None
+            };
+            let effective_scope = block_hint
+                .scope
+                .clone()
+                .or_else(|| global_hint.scope.clone())
+                .or_else(|| in_block_owner.clone());
             let effective_tags = merge_tag_slices(&block_hint.tags, &global_hint.tags);
             let items = split_draft_body_into_items(body_lines);
 
@@ -1192,7 +1342,8 @@ pub fn convert_draft_blocks_with_hint(
                 continue;
             }
 
-            let mut active_ref: Option<ParsedRef> = effective_scope.clone().or_else(|| preceding_ref.clone());
+            let mut active_ref: Option<ParsedRef> =
+                effective_scope.clone().or_else(|| preceding_ref.clone());
             let mut section_ref: Option<ParsedRef> = None;
             let mut section_tags: Vec<String> = Vec::new();
             let mut emitted: Vec<EmittedStmt> = Vec::new();
@@ -1259,15 +1410,18 @@ pub fn convert_draft_blocks_with_hint(
                     continue;
                 }
 
-                // 4. Unified clause resolution & grouping (handles bullets, single-sentence,
-                // multi-sentence paragraphs, and unpunctuated voice pivots in one pipeline)
+                // 4. Unified clause resolution & geometry-aware emission
                 let scope_ctx = section_ref.as_ref().or(effective_scope.as_ref());
-                let clauses: Vec<DraftClause> = if !is_bullet && corpus.is_some() && search.is_some() {
+                let clauses: Vec<DraftClause> = if !is_bullet && corpus.is_some() && search.is_some()
+                {
                     let split = split_paragraph_into_clauses(&item_lines);
                     if split.len() >= 2 {
                         split
                     } else {
-                        vec![DraftClause { text: joined.trim().to_string(), from_pivot: false }]
+                        vec![DraftClause {
+                            text: joined.trim().to_string(),
+                            from_pivot: false,
+                        }]
                     }
                 } else {
                     let q_text = if is_bullet {
@@ -1281,132 +1435,420 @@ pub fn convert_draft_blocks_with_hint(
                     } else {
                         joined.trim().to_string()
                     };
-                    vec![DraftClause { text: q_text, from_pivot: false }]
+                    vec![DraftClause {
+                        text: q_text,
+                        from_pivot: false,
+                    }]
                 };
 
-                let mut clause_hits: Vec<(Option<String>, Option<(String, &'static str)>)> =
-                    Vec::with_capacity(clauses.len());
-                let mut grounded_count = 0usize;
+                let mut clause_hits: Vec<ClauseResolution> = Vec::with_capacity(clauses.len());
                 for cl in &clauses {
-                    let hit = resolve_clause(&cl.text, scope_ctx, corpus, &mut search, tr);
-                    if hit.0.is_some() {
-                        grounded_count += 1;
-                    }
-                    clause_hits.push(hit);
+                    clause_hits.push(resolve_clause(&cl.text, scope_ctx, corpus, &mut search, tr));
                 }
-
                 let tags = merge_tag_slices(&effective_tags, &section_tags);
-                if clauses.len() == 1 || grounded_count == 0 {
-                    let (mut resolved_ref, inline_xref) = if clauses.len() == 1 {
-                        clause_hits.into_iter().next().unwrap_or((None, None))
-                    } else {
-                        (None, None)
-                    };
-                    if resolved_ref.is_none() {
-                        if let Some(sc) = scope_ctx {
-                            resolved_ref = Some(sc.canonical.clone());
+
+                // 4a. Active passage scope (indented `  :::` inside `@REF`, `::: Ref`, or Preview hint)
+                if let Some(sc) = scope_ctx {
+                    let mut cross_targets: Vec<String> = Vec::new();
+                    let mut cross_prose: Vec<String> = Vec::new();
+                    let mut same_notes: Vec<(String, String, Option<(String, &'static str)>)> =
+                        Vec::new();
+                    let mut commentary_clauses: Vec<String> = Vec::new();
+
+                    for (cl, res) in clauses.into_iter().zip(clause_hits) {
+                        match res.anchor {
+                            ClauseAnchor::CrossPassageXref(target) => {
+                                if target != sc.canonical && !cross_targets.contains(&target) {
+                                    cross_targets.push(target);
+                                }
+                                if let Some((xt, _)) = res.inline_xref {
+                                    if xt != sc.canonical && !cross_targets.contains(&xt) {
+                                        cross_targets.push(xt);
+                                    }
+                                }
+                                cross_prose.push(cl.text);
+                            }
+                            ClauseAnchor::SameScope(ref_str) => {
+                                same_notes.push((ref_str, cl.text, res.inline_xref));
+                            }
+                            ClauseAnchor::None | ClauseAnchor::Standalone { .. } => {
+                                if let Some((xt, _)) = res.inline_xref {
+                                    if xt != sc.canonical && !cross_targets.contains(&xt) {
+                                        cross_targets.push(xt);
+                                    }
+                                }
+                                commentary_clauses.push(cl.text);
+                            }
                         }
                     }
-                    if let Some(canon_ref) = resolved_ref {
-                        if let Some(p) = parse_ref(&canon_ref) {
+
+                    if !cross_targets.is_empty() {
+                        has_elided_prose = true;
+                        active_ref = Some(sc.clone());
+                        emitted.push(EmittedStmt::Xref {
+                            from: sc.canonical.clone(),
+                            bidirectional: false,
+                            rel: "see",
+                            targets: cross_targets,
+                        });
+                        if keep_prose {
+                            let note_lines: Vec<String> = if is_bullet {
+                                vec![item_lines[0].trim().to_string()]
+                            } else if commentary_clauses.is_empty() && same_notes.is_empty() {
+                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                            } else {
+                                vec![cross_prose.join(" ")]
+                            };
+                            emitted.push(EmittedStmt::Note {
+                                ref_str: sc.canonical.clone(),
+                                tags: tags.clone(),
+                                lines: note_lines,
+                            });
+                        }
+                    }
+
+                    for (ref_str, text, inline_xref) in &same_notes {
+                        if let Some(p) = parse_ref(ref_str) {
                             active_ref = Some(p);
                         }
-                        let note_lines: Vec<String> = if is_bullet {
+                        let note_lines = if is_bullet && same_notes.len() == 1 {
                             vec![item_lines[0].trim().to_string()]
-                        } else {
+                        } else if same_notes.len() == 1
+                            && commentary_clauses.is_empty()
+                            && cross_prose.is_empty()
+                        {
                             item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        } else {
+                            vec![text.clone()]
                         };
                         emitted.push(EmittedStmt::Note {
-                            ref_str: canon_ref.clone(),
-                            tags,
+                            ref_str: ref_str.clone(),
+                            tags: tags.clone(),
                             lines: note_lines,
                         });
-                        if let Some((xref_target, xref_rel)) = inline_xref {
-                            if xref_target != canon_ref {
+                        if let Some((xt, xr)) = inline_xref {
+                            if xt != ref_str {
                                 emitted.push(EmittedStmt::Xref {
-                                    from: canon_ref,
+                                    from: ref_str.clone(),
                                     bidirectional: false,
-                                    rel: xref_rel,
-                                    targets: vec![xref_target],
+                                    rel: xr,
+                                    targets: vec![xt.clone()],
                                 });
                             }
                         }
-                    } else {
-                        unmatched_chunks.push(item_lines);
-                    }
-                } else {
-                    let mut groups: Vec<ClauseGroup> = Vec::new();
-                    let mut para_seen = String::new();
-                    for (cl, (cl_ref, cl_xref)) in clauses.into_iter().zip(clause_hits) {
-                        if let Some(canon_ref) = cl_ref {
-                            let merge_same = !cl.from_pivot
-                                && matches!(
-                                    groups.last(),
-                                    Some(ClauseGroup::Anchored { ref_str, .. }) if ref_str == &canon_ref
-                                );
-                            if merge_same {
-                                if let Some(ClauseGroup::Anchored { texts, xrefs, .. }) = groups.last_mut() {
-                                    texts.push(cl.text.clone());
-                                    if let Some(xr) = cl_xref {
-                                        if xr.0 != canon_ref && !xrefs.contains(&xr) {
-                                            xrefs.push(xr);
-                                        }
-                                    }
-                                }
-                            } else {
-                                let xrefs = cl_xref.into_iter().filter(|xr| xr.0 != canon_ref).collect();
-                                groups.push(ClauseGroup::Anchored {
-                                    ref_str: canon_ref,
-                                    texts: vec![cl.text.clone()],
-                                    xrefs,
-                                });
-                            }
-                        } else {
-                            let can_attach = !cl.from_pivot
-                                && matches!(groups.last(), Some(ClauseGroup::Anchored { .. }))
-                                && (is_dependent_continuation(&cl.text)
-                                    || shares_content_stem(&para_seen, &cl.text));
-                            if can_attach {
-                                if let Some(ClauseGroup::Anchored { texts, .. }) = groups.last_mut() {
-                                    texts.push(cl.text.clone());
-                                }
-                            } else if let Some(sc) = scope_ctx.filter(|_| !cl.from_pivot) {
-                                let sc_ref = sc.canonical.clone();
-                                let merge_scope = matches!(
-                                    groups.last(),
-                                    Some(ClauseGroup::Anchored { ref_str, .. }) if ref_str == &sc_ref
-                                );
-                                if merge_scope {
-                                    if let Some(ClauseGroup::Anchored { texts, .. }) = groups.last_mut() {
-                                        texts.push(cl.text.clone());
-                                    }
-                                } else {
-                                    groups.push(ClauseGroup::Anchored {
-                                        ref_str: sc_ref,
-                                        texts: vec![cl.text.clone()],
-                                        xrefs: Vec::new(),
-                                    });
-                                }
-                            } else if let Some(ClauseGroup::Unmatched(us)) = groups.last_mut() {
-                                us.push(cl.text.clone());
-                            } else {
-                                groups.push(ClauseGroup::Unmatched(vec![cl.text.clone()]));
-                            }
-                        }
-                        if !para_seen.is_empty() {
-                            para_seen.push(' ');
-                        }
-                        para_seen.push_str(&cl.text);
                     }
 
-                    let single_intact = groups.len() == 1
-                        && matches!(groups.first(), Some(ClauseGroup::Anchored { .. }));
-                    for g in groups {
-                        match g {
-                            ClauseGroup::Anchored { ref_str, texts, xrefs } => {
-                                if let Some(p) = parse_ref(&ref_str) {
-                                    active_ref = Some(p);
+                    if !commentary_clauses.is_empty() {
+                        active_ref = Some(sc.clone());
+                        let note_lines = if is_bullet {
+                            vec![item_lines[0].trim().to_string()]
+                        } else if cross_prose.is_empty() && same_notes.is_empty() {
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        } else {
+                            vec![commentary_clauses.join(" ")]
+                        };
+                        emitted.push(EmittedStmt::Note {
+                            ref_str: sc.canonical.clone(),
+                            tags: tags.clone(),
+                            lines: note_lines,
+                        });
+                    }
+                    continue;
+                }
+
+                // 4b. Standalone column-0 `:::` (no active scope)
+                let grounded_count = clause_hits
+                    .iter()
+                    .filter(|h| !matches!(h.anchor, ClauseAnchor::None))
+                    .count();
+
+                if grounded_count == 0 {
+                    unmatched_chunks.push(item_lines);
+                    continue;
+                }
+
+                if clauses.len() == 1 {
+                    let res = clause_hits.into_iter().next().unwrap();
+                    match res.anchor {
+                        ClauseAnchor::SameScope(canon_ref) => {
+                            if let Some(p) = parse_ref(&canon_ref) {
+                                active_ref = Some(p);
+                            }
+                            let note_lines: Vec<String> = if is_bullet {
+                                vec![item_lines[0].trim().to_string()]
+                            } else {
+                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                            };
+                            emitted.push(EmittedStmt::Note {
+                                ref_str: canon_ref.clone(),
+                                tags,
+                                lines: note_lines,
+                            });
+                            if let Some((xt, xr)) = res.inline_xref {
+                                if xt != canon_ref {
+                                    emitted.push(EmittedStmt::Xref {
+                                        from: canon_ref,
+                                        bidirectional: false,
+                                        rel: xr,
+                                        targets: vec![xt],
+                                    });
                                 }
+                            }
+                        }
+                        ClauseAnchor::Standalone {
+                            ref_str: canon_ref,
+                            pure_paraphrase,
+                        } => {
+                            if let Some(p) = parse_ref(&canon_ref) {
+                                active_ref = Some(p);
+                            }
+                            if pure_paraphrase {
+                                has_elided_prose = true;
+                            }
+                            if pure_paraphrase && !keep_prose {
+                                if let Some((xt, xr)) = res.inline_xref {
+                                    if xt != canon_ref {
+                                        emitted.push(EmittedStmt::Xref {
+                                            from: canon_ref,
+                                            bidirectional: false,
+                                            rel: xr,
+                                            targets: vec![xt],
+                                        });
+                                    } else {
+                                        emitted.push(EmittedStmt::Mark {
+                                            ref_str: canon_ref,
+                                            style: "gold",
+                                            tags,
+                                        });
+                                    }
+                                } else {
+                                    emitted.push(EmittedStmt::Mark {
+                                        ref_str: canon_ref,
+                                        style: "gold",
+                                        tags,
+                                    });
+                                }
+                            } else {
+                                let note_lines: Vec<String> = if is_bullet {
+                                    vec![item_lines[0].trim().to_string()]
+                                } else {
+                                    item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                                };
+                                emitted.push(EmittedStmt::Note {
+                                    ref_str: canon_ref.clone(),
+                                    tags,
+                                    lines: note_lines,
+                                });
+                                if let Some((xt, xr)) = res.inline_xref {
+                                    if xt != canon_ref {
+                                        emitted.push(EmittedStmt::Xref {
+                                            from: canon_ref,
+                                            bidirectional: false,
+                                            rel: xr,
+                                            targets: vec![xt],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        ClauseAnchor::CrossPassageXref(_) | ClauseAnchor::None => {
+                            unmatched_chunks.push(item_lines);
+                        }
+                    }
+                    continue;
+                }
+
+                // Multi-clause standalone paragraph / voice run-on
+                let mut groups: Vec<ClauseGroup> = Vec::new();
+                let mut para_seen = String::new();
+                for (cl, res) in clauses.into_iter().zip(clause_hits) {
+                    let cl_anchor = match res.anchor {
+                        ClauseAnchor::SameScope(r) => Some((r, false)),
+                        ClauseAnchor::Standalone {
+                            ref_str,
+                            pure_paraphrase,
+                        } => Some((ref_str, pure_paraphrase)),
+                        ClauseAnchor::CrossPassageXref(r) => Some((r, true)),
+                        ClauseAnchor::None => None,
+                    };
+                    if let Some((canon_ref, is_pure)) = cl_anchor {
+                        let merge_same = !cl.from_pivot
+                            && matches!(
+                                groups.last(),
+                                Some(ClauseGroup::Anchored { ref_str, .. }) if ref_str == &canon_ref
+                            );
+                        if merge_same {
+                            if let Some(ClauseGroup::Anchored {
+                                texts,
+                                xrefs,
+                                pure_paraphrase,
+                                ..
+                            }) = groups.last_mut()
+                            {
+                                texts.push(cl.text.clone());
+                                *pure_paraphrase = *pure_paraphrase && is_pure;
+                                if let Some(xr) = res.inline_xref {
+                                    if xr.0 != canon_ref && !xrefs.contains(&xr) {
+                                        xrefs.push(xr);
+                                    }
+                                }
+                            }
+                        } else {
+                            let xrefs = res
+                                .inline_xref
+                                .into_iter()
+                                .filter(|xr| xr.0 != canon_ref)
+                                .collect();
+                            groups.push(ClauseGroup::Anchored {
+                                ref_str: canon_ref,
+                                texts: vec![cl.text.clone()],
+                                xrefs,
+                                pure_paraphrase: is_pure,
+                                from_pivot: cl.from_pivot,
+                            });
+                        }
+                    } else {
+                        let can_attach = !cl.from_pivot
+                            && matches!(groups.last(), Some(ClauseGroup::Anchored { .. }))
+                            && (is_dependent_continuation(&cl.text)
+                                || shares_content_stem(&para_seen, &cl.text));
+                        if can_attach {
+                            if let Some(ClauseGroup::Anchored {
+                                texts,
+                                pure_paraphrase,
+                                ..
+                            }) = groups.last_mut()
+                            {
+                                texts.push(cl.text.clone());
+                                *pure_paraphrase = false;
+                            }
+                        } else if let Some(ClauseGroup::Unmatched(us)) = groups.last_mut() {
+                            us.push(cl.text.clone());
+                        } else {
+                            groups.push(ClauseGroup::Unmatched(vec![cl.text.clone()]));
+                        }
+                    }
+                    if !para_seen.is_empty() {
+                        para_seen.push(' ');
+                    }
+                    para_seen.push_str(&cl.text);
+                }
+
+                // Partition anchored groups into connected non-pivot chains vs pivot-separated thoughts
+                let any_pivot = groups.iter().any(|g| {
+                    matches!(g, ClauseGroup::Anchored { from_pivot: true, .. })
+                });
+                let anchored_indices: Vec<usize> = groups
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, g)| {
+                        matches!(g, ClauseGroup::Anchored { .. }).then_some(idx)
+                    })
+                    .collect();
+                let all_anchored_pure = anchored_indices.iter().all(|&idx| {
+                    matches!(
+                        groups[idx],
+                        ClauseGroup::Anchored {
+                            pure_paraphrase: true,
+                            ..
+                        }
+                    )
+                });
+
+                // Connected non-pivot chain of 2+ pure paraphrases -> link as `@FIRST -> REST`
+                if !any_pivot && anchored_indices.len() >= 2 && all_anchored_pure {
+                    has_elided_prose = true;
+                    let mut ordered_refs: Vec<String> = Vec::new();
+                    let mut extra_xrefs: Vec<(String, &'static str)> = Vec::new();
+                    for &idx in &anchored_indices {
+                        if let ClauseGroup::Anchored {
+                            ref ref_str,
+                            ref xrefs,
+                            ..
+                        } = groups[idx]
+                        {
+                            if !ordered_refs.contains(ref_str) {
+                                ordered_refs.push(ref_str.clone());
+                            }
+                            for xr in xrefs {
+                                if !extra_xrefs.contains(xr) {
+                                    extra_xrefs.push(xr.clone());
+                                }
+                            }
+                        }
+                    }
+                    if !keep_prose && ordered_refs.len() >= 2 {
+                        let first = ordered_refs[0].clone();
+                        let targets = ordered_refs[1..].to_vec();
+                        if let Some(p) = parse_ref(&first) {
+                            active_ref = Some(p);
+                        }
+                        emitted.push(EmittedStmt::Xref {
+                            from: first.clone(),
+                            bidirectional: false,
+                            rel: "see",
+                            targets,
+                        });
+                        for (xt, xr) in extra_xrefs {
+                            if xt != first {
+                                emitted.push(EmittedStmt::Xref {
+                                    from: first.clone(),
+                                    bidirectional: false,
+                                    rel: xr,
+                                    targets: vec![xt],
+                                });
+                            }
+                        }
+                        for g in groups {
+                            if let ClauseGroup::Unmatched(us) = g {
+                                unmatched_chunks.push(us);
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                // Connected multi-verse commentary paragraph: auto-link distinct verses via `xref <->`
+                let connected_peer_refs: Vec<String> = if !any_pivot && anchored_indices.len() >= 2
+                {
+                    let mut peers = Vec::new();
+                    for &idx in &anchored_indices {
+                        if let ClauseGroup::Anchored { ref ref_str, .. } = groups[idx] {
+                            if !peers.contains(ref_str) {
+                                peers.push(ref_str.clone());
+                            }
+                        }
+                    }
+                    peers
+                } else {
+                    Vec::new()
+                };
+
+                let single_intact = groups.len() == 1
+                    && matches!(groups.first(), Some(ClauseGroup::Anchored { .. }));
+                let mut linked_peers = false;
+                for g in groups {
+                    match g {
+                        ClauseGroup::Anchored {
+                            ref_str,
+                            texts,
+                            xrefs,
+                            pure_paraphrase,
+                            ..
+                        } => {
+                            if let Some(p) = parse_ref(&ref_str) {
+                                active_ref = Some(p);
+                            }
+                            if pure_paraphrase {
+                                has_elided_prose = true;
+                            }
+                            if pure_paraphrase && !keep_prose {
+                                emitted.push(EmittedStmt::Mark {
+                                    ref_str: ref_str.clone(),
+                                    style: "gold",
+                                    tags: tags.clone(),
+                                });
+                            } else {
                                 let note_lines = if single_intact {
                                     item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                                 } else {
@@ -1417,19 +1859,35 @@ pub fn convert_draft_blocks_with_hint(
                                     tags: tags.clone(),
                                     lines: note_lines,
                                 });
-                                for (xt, xr) in xrefs {
-                                    if xt != ref_str {
-                                        emitted.push(EmittedStmt::Xref {
-                                            from: ref_str.clone(),
-                                            bidirectional: false,
-                                            rel: xr,
-                                            targets: vec![xt],
-                                        });
-                                    }
+                            }
+                            if !linked_peers && connected_peer_refs.len() >= 2 {
+                                let others: Vec<String> = connected_peer_refs
+                                    .iter()
+                                    .filter(|r| *r != &ref_str)
+                                    .cloned()
+                                    .collect();
+                                if !others.is_empty() {
+                                    emitted.push(EmittedStmt::Xref {
+                                        from: ref_str.clone(),
+                                        bidirectional: true,
+                                        rel: "see",
+                                        targets: others,
+                                    });
+                                    linked_peers = true;
                                 }
                             }
-                            ClauseGroup::Unmatched(us) => unmatched_chunks.push(us),
+                            for (xt, xr) in xrefs {
+                                if xt != ref_str {
+                                    emitted.push(EmittedStmt::Xref {
+                                        from: ref_str.clone(),
+                                        bidirectional: false,
+                                        rel: xr,
+                                        targets: vec![xt],
+                                    });
+                                }
+                            }
                         }
+                        ClauseGroup::Unmatched(us) => unmatched_chunks.push(us),
                     }
                 }
             }
@@ -1438,15 +1896,21 @@ pub fn convert_draft_blocks_with_hint(
                 converted_blocks += 1;
                 converted_artifacts += emitted.len();
                 any_changed = true;
-                let rendered = render_emitted_statements(&emitted, today_iso, header_date);
+                let preview_rendered =
+                    render_emitted_statements(&emitted, today_iso, header_date, None);
+                let out_initial = in_block_owner.as_ref().map(|r| r.canonical.as_str());
+                let out_rendered =
+                    render_emitted_statements(&emitted, today_iso, header_date, out_initial);
                 if !preview_lines.is_empty() {
                     preview_lines.push(String::new());
                 }
-                preview_lines.extend(rendered.iter().cloned());
-                out_lines.extend(rendered);
+                preview_lines.extend(preview_rendered);
+                out_lines.extend(out_rendered);
                 if let Some(last) = emitted.last() {
                     let last_ref = match last {
-                        EmittedStmt::Note { ref_str, .. } => ref_str,
+                        EmittedStmt::Mark { ref_str, .. } | EmittedStmt::Note { ref_str, .. } => {
+                            ref_str
+                        }
                         EmittedStmt::Xref { from, .. } => from,
                     };
                     preceding_ref = parse_ref(last_ref);
@@ -1464,17 +1928,18 @@ pub fn convert_draft_blocks_with_hint(
                 let mut safe_len = fence_len.max(3);
                 for chunk in &unmatched_chunks {
                     for ln in chunk {
-                        let c = ln.bytes().take_while(|&b| b == b':').count();
-                        if c >= safe_len && ln[c..].trim().is_empty() {
+                        let c = ln.trim_start().bytes().take_while(|&b| b == b':').count();
+                        if c >= safe_len && ln.trim_start()[c..].trim().is_empty() {
                             safe_len = c + 1;
                         }
                     }
                 }
                 let fence_delim = ":".repeat(safe_len);
+                let pad = if in_block_owner.is_some() { "  " } else { "" };
                 let open_line = if block_hint.raw.is_empty() {
-                    fence_delim.clone()
+                    format!("{pad}{fence_delim}")
                 } else {
-                    format!("{fence_delim} {}", block_hint.raw)
+                    format!("{pad}{fence_delim} {}", block_hint.raw)
                 };
                 out_lines.push(open_line.clone());
                 preview_lines.push(open_line);
@@ -1488,8 +1953,9 @@ pub fn convert_draft_blocks_with_hint(
                         preview_lines.push(ln.clone());
                     }
                 }
-                out_lines.push(fence_delim.clone());
-                preview_lines.push(fence_delim);
+                let close_line = format!("{pad}{fence_delim}");
+                out_lines.push(close_line.clone());
+                preview_lines.push(close_line);
             }
 
             i = end_idx + 1;
@@ -1530,6 +1996,7 @@ pub fn convert_draft_blocks_with_hint(
             converted_artifacts: 0,
             remaining_blocks,
             changed: false,
+            has_elided_prose,
         };
     }
 
@@ -1542,6 +2009,7 @@ pub fn convert_draft_blocks_with_hint(
         converted_artifacts,
         remaining_blocks,
         changed,
+        has_elided_prose,
     }
 }
 
@@ -1586,12 +2054,17 @@ Buy groceries and call dentist Tuesday.
         assert_eq!(res.remaining_blocks, 1);
         assert!(res.converted_artifacts >= 3, "got:\n{}", res.source);
 
-        // Grounded prose + xref under ROM.8.1 and hinted PRO.16.9
-        assert!(res.source.contains("@ROM.8.1\n  note: [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
+        // Bare verbatim quote becomes `mark gold` + `xref` on ROM.8.1 (with `has_elided_prose = true`),
+        // while `keep_prose = true` preserves verbatim note prose; hinted PRO.16.9 stays `note: #sermon`.
+        assert!(res.has_elided_prose);
+        assert!(res.source.contains("@ROM.8.1\n  mark gold [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
         assert!(res.source.contains("  xref -> ROM.5.1, JHN.3.18 [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
         assert!(res.source.contains("@PRO.16.9\n  note: #sermon [via tool:convert, date 2026-12-20]"), "src:\n{}", res.source);
         // Errand stays safely inside remaining fence — zero hallucination, zero data loss!
         assert!(res.source.contains(":::\nBuy groceries and call dentist Tuesday.\n:::"), "src:\n{}", res.source);
+
+        let keep = convert_draft_blocks_with_options(src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20", "", true);
+        assert!(keep.source.contains("@ROM.8.1\n  note: [via tool:convert, date 2026-12-20]"), "keep:\n{}", keep.source);
 
         // Every converted artifact resolves to status "proposed" under strict provenance!
         let parsed = parse_document(&res.source);
@@ -1599,7 +2072,7 @@ Buy groceries and call dentist Tuesday.
         assert!(parsed.diagnostics.iter().any(|d| d.code == "W007"));
         for a in &parsed.artifacts {
             let blame = match a {
-                Artifact::Note { blame, .. } | Artifact::Xref { blame, .. } => blame,
+                Artifact::Mark { blame, .. } | Artifact::Note { blame, .. } | Artifact::Xref { blame, .. } => blame,
                 _ => continue,
             };
             assert_eq!(blame.by, "human:dylan");
@@ -1788,8 +2261,9 @@ fn main() { println!(\"hello\"); }
         assert!(!with_hint.preview.contains("@GEN.1.1"), "preview must stay focused on converted drafts");
         assert!(with_hint.source.contains("@GEN.1.1") && with_hint.source.contains("@ROM.8.28"));
 
-        // Accidentally auto-indented `  :::` after a `note:` block (common on mobile Return)
-        // must parse cleanly as W007 (never E015), normalize to column 0 on fmt, and convert.
+        // Indented `  :::` inside `@HAG.1.14` is owned by `@HAG.1.14`:
+        // preserves 2-space indentation on fmt/order/merge, stays in Chapter scope,
+        // routes outside verse matches to `xref ->` inside `@HAG.1.14`, and keeps commentary as `note:`.
         let indented_ios = "\
 by human:dylan
 
@@ -1808,12 +2282,50 @@ by human:dylan
         let ifmt1 = format_document(indented_ios);
         let ifmt2 = format_document(&ifmt1);
         assert_eq!(ifmt1, ifmt2, "indented ::: fmt must be idempotent");
-        assert!(ifmt1.contains("\n:::\n  testin\n:::"), "fmt should normalize fence to col 0:\n{ifmt1}");
-        let iconv = convert_draft_blocks_with_hint(indented_ios, None, None, "BSB", "2026-12-20", "Hag 1");
-        assert!(iconv.changed);
-        assert!(iconv.preview.contains("@HAG.1\n  note: [via tool:convert, date 2026-12-20]\n    testin"), "got:\n{}", iconv.preview);
+        assert!(ifmt1.contains("\n  :::\n  testin\n  :::"), "fmt should preserve 2-space ownership indent:\n{ifmt1}");
 
-        // Hinted draft fence stays visible in Chapter scope
+        // Without any hint, indented `  :::` automatically anchors to owning `@HAG.1.14` (no duplicate `@HAG.1.14`)
+        let iconv_owned = convert_draft_blocks(indented_ios, None, None, "BSB", "2026-12-20");
+        assert!(iconv_owned.changed);
+        assert!(iconv_owned.preview.contains("@HAG.1.14\n  note: [via tool:convert, date 2026-12-20]\n    testin"), "preview:\n{}", iconv_owned.preview);
+        assert_eq!(iconv_owned.source.matches("@HAG.1.14").count(), 1, "must not duplicate @HAG.1.14 header:\n{}", iconv_owned.source);
+
+        // Live Preview hint still overrides indentation owner when user types one
+        let iconv_override = convert_draft_blocks_with_hint(indented_ios, None, None, "BSB", "2026-12-20", "Hag 1");
+        assert!(iconv_override.changed);
+        assert!(iconv_override.preview.contains("@HAG.1\n  note: [via tool:convert, date 2026-12-20]\n    testin"), "got:\n{}", iconv_override.preview);
+
+        // Indented `  :::` stays inside `@HAG.1.14` across order_document, Chapter scope, and 3-way sync
+        let ordered_ind = crate::workspace::order_document(indented_ios, crate::workspace::OrderMode::Canonical);
+        assert!(ordered_ind.contains("@HAG.1.14") && ordered_ind.contains("\n  :::\n  testin\n  :::"), "ordered:\n{ordered_ind}");
+        let islice = crate::mutations::extract_scoped_script(indented_ios, "chapter", "HAG.1");
+        assert!(islice.text.contains("  :::\n  testin\n  :::"), "chapter slice missing owned draft:\n{}", islice.text);
+
+        // Indented `  :::` under `@HAG.1.14` matching verses outside HAG.1 emits `xref ->` on `@HAG.1.14`
+        // (no duplicate `@HAG.1.14`, no parroted notes on ROM.8.1/PSA.23.1), with `keep_prose` opt-in
+        let corpus = mini_corpus();
+        let mut search = SearchEngineCache::new();
+        let indented_xref_src = "\
+by human:dylan
+
+@HAG.1.14
+  mark gold
+
+  :::
+  There is now no condemnation for those who are in Christ Jesus. The LORD is my shepherd; I shall not want.
+  :::
+";
+        let ix = convert_draft_blocks(indented_xref_src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20");
+        assert!(ix.changed && ix.has_elided_prose);
+        assert!(ix.preview.contains("@HAG.1.14\n  xref -> ROM.8.1, PSA.23.1 [via tool:convert, date 2026-12-20]"), "preview:\n{}", ix.preview);
+        assert!(!ix.preview.contains("note:"), "default xref-only should omit parroted note:\n{}", ix.preview);
+        assert_eq!(ix.source.matches("@HAG.1.14").count(), 1, "src:\n{}", ix.source);
+
+        let ix_keep = convert_draft_blocks_with_options(indented_xref_src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20", "", true);
+        assert!(ix_keep.preview.contains("xref -> ROM.8.1, PSA.23.1"));
+        assert!(ix_keep.preview.contains("  note: [via tool:convert, date 2026-12-20]"), "keep_prose preview:\n{}", ix_keep.preview);
+
+        // Hinted col-0 draft fence stays visible in Chapter scope
         let hinted_chapter = "by human:dylan\n\n@HAG.1.14\n  mark gold\n\n::: Hag 1 #sermon\ntestin\n:::\n";
         let hslice = crate::mutations::extract_scoped_script(hinted_chapter, "chapter", "HAG.1");
         assert!(hslice.text.contains("::: Hag 1 #sermon\ntestin\n:::"), "hinted draft should match chapter scope:\n{}", hslice.text);

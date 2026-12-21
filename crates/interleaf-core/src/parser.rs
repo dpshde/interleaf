@@ -1639,11 +1639,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             }
         }
 
-        // Fenced draft block (::: [optional ref / #tags] ... :::, or >=3 colons).
-        // Indented ::: inside an open note: body is consumed above as literal note prose;
-        // accidentally indented ::: outside a note: body is accepted and normalized to column 0 by fmt.
+        // Fenced draft block (`::: ... :::`, or >=3 colons):
+        // - Indented `    :::` inside an open `note:` body is consumed above as literal note prose.
+        // - Indented `  :::` inside an `@REF` block stays owned by that `@REF` block (preserves `Block::Ref`).
+        // - Column-0 `:::` is a standalone top-level draft block.
         if let Some((open_indent, fence_len, _)) = draft_fence_open(raw_line) {
-            flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+            let owned_by_ref = open_indent > 0 && matches!(block, Some(Block::Ref(_)));
+            if !owned_by_ref {
+                flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+            }
             open_draft_fence = Some((line_num, open_indent, fence_len, false));
             continue;
         }
@@ -2444,11 +2448,14 @@ pub fn format_document(source: &str) -> String {
     let mut in_ref = false;
     let mut in_rule = false;
     let mut in_chain = false;
-    let mut draft_fence: Option<(usize, usize)> = None;
+    let mut draft_fence: Option<(usize, usize, bool)> = None;
 
     while let Some(raw) = lines.next_line() {
-        if let Some((open_indent, min_colons)) = draft_fence {
+        if let Some((open_indent, min_colons, owned_by_ref)) = draft_fence {
             if is_draft_fence_close_with(raw, open_indent, min_colons) {
+                if owned_by_ref {
+                    w.buf.push_str("  ");
+                }
                 w.buf.push_str(raw.trim());
                 w.finish_content_line();
                 draft_fence = None;
@@ -2523,13 +2530,20 @@ pub fn format_document(source: &str) -> String {
         }
 
         if let Some((open_indent, colons, _)) = draft_fence_open(raw) {
-            in_ref = false;
-            in_rule = false;
-            in_chain = false;
-            w.push_blank_if_content();
-            w.buf.push_str(raw.trim());
-            w.finish_content_line();
-            draft_fence = Some((open_indent, colons));
+            let owned_by_ref = open_indent > 0 && in_ref && !in_rule && !in_chain;
+            if owned_by_ref {
+                w.buf.push_str("  ");
+                w.buf.push_str(raw.trim());
+                w.finish_content_line();
+            } else {
+                in_ref = false;
+                in_rule = false;
+                in_chain = false;
+                w.push_blank_if_content();
+                w.buf.push_str(raw.trim());
+                w.finish_content_line();
+            }
+            draft_fence = Some((open_indent, colons, owned_by_ref));
             continue;
         }
 

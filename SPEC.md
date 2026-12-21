@@ -95,12 +95,16 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
 ```
 
 * `chain` defaults to `rel see` unless `[rel ...]` is specified.
-* **Column-0 fenced draft containers (`::: [optional ref / #tags] ... :::`):**
-  * Top-level (column-0) colon container fences (three or more colons: `:::`, `::::`, optionally followed by a passage hint and/or `#tags` such as `::: Prov 16:9 #sermon`) act as a lossless staging buffer for unreferenced rough notes, Markdown, or code without introducing unanchored artifacts into the Part I AST.
-  * Because the delimiter is `:`, `.leaf` files embed cleanly inside Markdown ```` ```interleaf ```` code fences with zero escaping, and literal Markdown ```` ``` ```` code snippets can be pasted directly inside `::: ... :::`. Indented `:::` inside an open `note:` body remains literal note prose; opening with four or more colons (`::::`) safely embeds literal column-0 `:::` lines inside a draft.
-  * A non-empty closed column-0 draft block emits warning `W007` (*unconverted draft block*, signaled by the Raw toolbar **Convert** indicator rather than syntax suggestion trays), survives `fmt` and 3-way sync merges verbatim, and is rejected by `leaf check --strict` and `leaf:propose` until converted. Empty closed fences emit zero diagnostics.
-  * An unclosed column-0 draft fence at EOF fails validation with `E017` so 3-way sync defers safely mid-typing.
-  * Converting a draft block (`leaf convert`, or the Raw `.leaf` Convert indicator on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
+* **Fenced draft containers (`::: [optional ref / #tags] ... :::`):**
+  * Colon container fences (three or more colons: `:::`, `::::`, optionally followed by a passage hint and/or `#tags` such as `::: Prov 16:9 #sermon`) act as a lossless staging buffer for unreferenced rough notes, Markdown, or code without introducing unanchored artifacts into the Part I AST.
+  * **Indentation indicates ownership:**
+    * **Column-0 `:::`** is a standalone draft block (resolves independently of any `@REF` block above it).
+    * **2-space indented `  :::` inside an `@REF` block** is owned by that `@REF` block (stays attached across `fmt`, `order`, Chapter/Book scope, and 3-way sync): clauses matching verses outside `@REF` emit `xref ->` inside `@REF`, while same-passage matches and original commentary emit `note:` inside `@REF`.
+    * **Deeper-indented `    :::` inside an open `note:` body** remains literal note prose; opening with four or more colons (`::::`) safely embeds literal `:::` lines inside a draft.
+  * Because the delimiter is `:`, `.leaf` files embed cleanly inside Markdown ```` ```interleaf ```` code fences with zero escaping, and literal Markdown ```` ``` ```` code snippets can be pasted directly inside `::: ... :::`.
+  * A non-empty closed draft block emits warning `W007` (*unconverted draft block*, signaled by the Raw toolbar **Convert** indicator rather than syntax suggestion trays), survives `fmt` and 3-way sync merges verbatim, and is rejected by `leaf check --strict` and `leaf:propose` until converted. Empty closed fences emit zero diagnostics.
+  * An unclosed draft fence at EOF fails validation with `E017` so 3-way sync defers safely mid-typing.
+  * Converting a draft block (`leaf convert`, or the Raw `.leaf` Convert Preview sheet on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements (`xref`, `mark`, `note:`) attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
 
 ---
 

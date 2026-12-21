@@ -292,6 +292,7 @@ type ScriptCoreMsgTag =
   | "ConvertDraftBlocks"
   | "ConvertPreviewReady"
   | "SetConvertHint"
+  | "ToggleConvertKeepProse"
   | "ApplyPendingConvert"
   | "StagePendingConvert"
   | "CancelPendingConvert"
@@ -664,6 +665,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               filename: null,
               rawSource: snap,
               hint: "",
+              keepProse: false,
               ...res,
             }),
           ),
@@ -919,18 +921,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
       const beforeCaret = value.slice(lineStart, cursor);
       const afterCaret = value.slice(cursor, lineEnd);
+      const leadingIndent = beforeCaret.length - beforeCaret.trimStart().length;
       if (
         beforeCaret.trim() === ":::" &&
+        leadingIndent <= 2 &&
         afterCaret.trim().length === 0 &&
         !isInsideDraftFenceBefore(value, lineStart)
       ) {
-        const hadIndent = beforeCaret.length > 3;
-        const prevLineStart = lineStart > 1 ? value.lastIndexOf("\n", lineStart - 2) + 1 : 0;
-        const prevLine = lineStart > 0 ? value.slice(prevLineStart, lineStart - 1).trim() : "";
-        const leadingSep = hadIndent && prevLine.length > 0 ? "\n" : "";
-        const replacement = `${leadingSep}:::\n\n:::`;
+        const pad = leadingIndent > 0 ? "  " : "";
+        const replacement = `${pad}:::\n${pad}\n${pad}:::`;
         effectiveValue = `${value.slice(0, lineStart)}${replacement}${value.slice(cursor)}`;
-        effectiveCursor = lineStart + (leadingSep ? 5 : 4);
+        effectiveCursor = lineStart + pad.length + 4 + pad.length;
         caretRepositioned = true;
       }
     }
@@ -1278,6 +1279,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
             filename: null,
             rawSource: snap,
             hint: "",
+            keepProse: false,
             ...res,
           }),
         ),
@@ -1291,12 +1293,14 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         filename: payload.filename,
         rawSource: payload.rawSource,
         hint: payload.hint,
+        keepProse: payload.keepProse,
         preview: payload.preview,
         nextSource: payload.source,
         convertedBlocks: payload.convertedBlocks,
         convertedArtifacts: payload.convertedArtifacts,
         remainingBlocks: payload.remainingBlocks,
         changed: payload.changed,
+        hasElidedProse: payload.hasElidedProse,
       },
     }),
   SetConvertHint: ($, { value }) => {
@@ -1309,6 +1313,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         activeTranslation: $.model.translation,
         today: todayIsoDate(),
         hint: value,
+        keepProse: p.keepProse,
       });
       return $.evolve({
         pendingConvert: {
@@ -1320,6 +1325,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           convertedArtifacts: res.convertedArtifacts,
           remainingBlocks: res.remainingBlocks,
           changed: res.changed,
+          hasElidedProse: res.hasElidedProse,
         },
       });
     } catch {
@@ -1329,6 +1335,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           activeTranslation: $.model.translation,
           today: todayIsoDate(),
           hint: value,
+          keepProse: p.keepProse,
         }).pipe(
           Command.map((res) =>
             Msg.ConvertPreviewReady({
@@ -1336,6 +1343,56 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               filename: p.filename,
               rawSource: p.rawSource,
               hint: value,
+              keepProse: p.keepProse,
+              ...res,
+            }),
+          ),
+        ),
+      );
+    }
+  },
+  ToggleConvertKeepProse: ($) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const nextKeep = !p.keepProse;
+    const inputSource =
+      p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
+    try {
+      const res = convertDraftBlocksWasm(inputSource, {
+        activeTranslation: $.model.translation,
+        today: todayIsoDate(),
+        hint: p.hint,
+        keepProse: nextKeep,
+      });
+      return $.evolve({
+        pendingConvert: {
+          ...p,
+          keepProse: nextKeep,
+          preview: res.preview,
+          nextSource: res.source,
+          convertedBlocks: res.convertedBlocks,
+          convertedArtifacts: res.convertedArtifacts,
+          remainingBlocks: res.remainingBlocks,
+          changed: res.changed,
+          hasElidedProse: res.hasElidedProse,
+        },
+      });
+    } catch {
+      return $.evolve({ pendingConvert: { ...p, keepProse: nextKeep } }).run(
+        ConvertDraftsWithWasm.make({
+          source: inputSource,
+          activeTranslation: $.model.translation,
+          today: todayIsoDate(),
+          hint: p.hint,
+          keepProse: nextKeep,
+        }).pipe(
+          Command.map((res) =>
+            Msg.ConvertPreviewReady({
+              mode: p.mode,
+              filename: p.filename,
+              rawSource: p.rawSource,
+              hint: p.hint,
+              keepProse: nextKeep,
               ...res,
             }),
           ),
@@ -2534,14 +2591,25 @@ export function renderConvertPreviewModal(
               : h.div.class("convert-preview-empty").children("Empty draft block will be removed."),
           ),
           h.div.class("convert-modal-actions").children(
-            p.mode === "file"
-              ? h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .attr("title", "Append raw text inside a ::: draft block in study.leaf")
-                  .on("click", Msg.StagePendingConvert())
-                  .children("Stage in :::")
-              : h.span(),
+            h.div.class("convert-modal-actions-left").children(
+              p.mode === "file"
+                ? h.button
+                    .class("drop-pill")
+                    .attr("type", "button")
+                    .attr("title", "Append raw text inside a ::: draft block in study.leaf")
+                    .on("click", Msg.StagePendingConvert())
+                    .children("Stage in :::")
+                : null,
+              p.hasElidedProse || p.keepProse
+                ? h.button
+                    .class("drop-pill convert-keep-toggle", p.keepProse ? "is-on" : "")
+                    .attr("type", "button")
+                    .attr("aria-pressed", p.keepProse ? "true" : "false")
+                    .attr("title", "Also keep the draft prose as a note alongside proposed xrefs or marks")
+                    .on("click", Msg.ToggleConvertKeepProse())
+                    .children(icon(h, I.fileText, 12), "Keep note")
+                : null,
+            ),
             h.div.class("convert-modal-actions-right").children(
               h.button
                 .class("drop-pill")

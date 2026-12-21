@@ -281,6 +281,7 @@ export interface ConvertDraftOptions {
   readonly activeTranslation?: string;
   readonly today?: string;
   readonly hint?: string;
+  readonly keepProse?: boolean;
 }
 
 export interface ConvertDraftResult {
@@ -290,6 +291,7 @@ export interface ConvertDraftResult {
   readonly convertedArtifacts: number;
   readonly remainingBlocks: number;
   readonly changed: boolean;
+  readonly hasElidedProse: boolean;
 }
 
 export type {

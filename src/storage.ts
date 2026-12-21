@@ -914,13 +914,19 @@ export const ConvertDraftsWithWasm = Command.make(
       activeTranslation: Schema.String,
       today: Schema.String,
       hint: Schema.optional(Schema.String),
+      keepProse: Schema.optional(Schema.Boolean),
     },
   },
-  ({ source, activeTranslation, today, hint }) =>
+  ({ source, activeTranslation, today, hint, keepProse }) =>
     Effect.promise(async () => {
       await ensureWasmReady();
       await ensureMainThreadSearchReady();
-      return convertDraftBlocksWasm(source, { activeTranslation, today, hint: hint ?? "" });
+      return convertDraftBlocksWasm(source, {
+        activeTranslation,
+        today,
+        hint: hint ?? "",
+        keepProse: Boolean(keepProse),
+      });
     }),
 );
 
@@ -1189,6 +1195,7 @@ export const ImportWithWasm = Command.make(
                 convertedArtifacts: converted.convertedArtifacts,
                 remainingBlocks: converted.remainingBlocks,
                 changed: converted.changed,
+                hasElidedProse: converted.hasElidedProse,
                 error: null,
                 hint: null,
               };

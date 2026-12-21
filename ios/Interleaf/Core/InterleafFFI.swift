@@ -594,13 +594,15 @@ enum InterleafFFI {
         source: String,
         activeTranslation: String = "BSB",
         today: String = "",
-        hint: String = ""
+        hint: String = "",
+        keepProse: Bool = false
     ) -> CoreConvertDraftResult {
         let payload: [String: Any] = [
             "source": source,
             "activeTranslation": activeTranslation,
             "today": today,
             "hint": hint,
+            "keepProse": keepProse,
         ]
         guard let str = encodeJSON(payload) else {
             return CoreConvertDraftResult(
@@ -609,7 +611,8 @@ enum InterleafFFI {
                 convertedBlocks: 0,
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
-                changed: false
+                changed: false,
+                hasElidedProse: false
             )
         }
         let out = str.withCString { takeString(interleaf_convert_draft_blocks($0)) }
@@ -622,7 +625,8 @@ enum InterleafFFI {
                 convertedBlocks: 0,
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
-                changed: false
+                changed: false,
+                hasElidedProse: false
             )
         }
         return res
@@ -636,6 +640,7 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let convertedArtifacts: Int
     let remainingBlocks: Int
     let changed: Bool
+    let hasElidedProse: Bool
 }
 
 struct CoreProposalValidation: Codable, Sendable, Hashable {

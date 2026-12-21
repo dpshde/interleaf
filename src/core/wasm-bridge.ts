@@ -610,11 +610,17 @@ export interface ConvertDraftResult {
   readonly convertedArtifacts: number;
   readonly remainingBlocks: number;
   readonly changed: boolean;
+  readonly hasElidedProse: boolean;
 }
 
 export function convertDraftBlocksWasm(
   source: string,
-  options: { readonly activeTranslation?: string; readonly today?: string; readonly hint?: string } = {},
+  options: {
+    readonly activeTranslation?: string;
+    readonly today?: string;
+    readonly hint?: string;
+    readonly keepProse?: boolean;
+  } = {},
 ): ConvertDraftResult {
   const raw = callWasm(
     "wasm_convert_draft_blocks",
@@ -623,10 +629,19 @@ export function convertDraftBlocksWasm(
       activeTranslation: options.activeTranslation ?? "BSB",
       today: options.today ?? "",
       hint: options.hint ?? "",
+      keepProse: Boolean(options.keepProse),
     }),
   );
   if (!raw) {
-    return { source, preview: "", convertedBlocks: 0, convertedArtifacts: 0, remainingBlocks: 0, changed: false };
+    return {
+      source,
+      preview: "",
+      convertedBlocks: 0,
+      convertedArtifacts: 0,
+      remainingBlocks: 0,
+      changed: false,
+      hasElidedProse: false,
+    };
   }
   return JSON.parse(raw) as ConvertDraftResult;
 }

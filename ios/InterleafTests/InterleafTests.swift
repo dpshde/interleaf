@@ -1938,16 +1938,20 @@ by human:dylan
         XCTAssertTrue(
             RawWorkspaceView.filteredVisibleDiagnostics(unclosedDiags, activeFullLine: 4, isEditing: true, jumpedLine: nil).isEmpty
         )
-        // Auto-indented `  :::` after a `note:` block (mobile Return) must still parse cleanly as W007, never E015
+        // Indented `  :::` inside `@HAG.1.14` is owned by `@HAG.1.14` (parses as W007, converts without hint)
         let indentedDraft = "by human:dylan\n\n@HAG.1.14\n  mark gold\n  note:\n    - Does He do so for us?\n\n  :::\n  testin\n  :::\n"
         let indentedParsed = InterleafFFI.parseDocument(indentedDraft)
         XCTAssertFalse(indentedParsed.diagnostics.contains(where: { $0.severity == "error" }))
         XCTAssertTrue(indentedParsed.diagnostics.contains(where: { $0.code == "W007" }))
+        let indentedOwned = InterleafFFI.convertDraftBlocks(source: indentedDraft, activeTranslation: "BSB", today: "2026-12-20")
+        XCTAssertTrue(indentedOwned.changed)
+        XCTAssertTrue(indentedOwned.preview.contains("@HAG.1.14"))
+        XCTAssertTrue(indentedOwned.preview.contains("testin"))
         let indentedConv = InterleafFFI.convertDraftBlocks(source: indentedDraft, activeTranslation: "BSB", today: "2026-12-20", hint: "Hag 1")
         XCTAssertTrue(indentedConv.changed)
         XCTAssertTrue(indentedConv.preview.contains("@HAG.1"))
         XCTAssertTrue(indentedConv.preview.contains("testin"))
-        // Keyboard recommendation bar surfaces `::: convert` on blank lines and inserts col-0 `:::\n|\n:::`
+        // Keyboard recommendation bar surfaces `::: convert` on blank lines inside `@HAG.1.14` inserting indented `  :::\n  \n  :::`
         let kbdProbe = "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n    "
         let kbdRes = InterleafFFI.completeLeaf(
             mode: "script",
@@ -1956,7 +1960,7 @@ by human:dylan
             manual: true,
             currentChapter: "HAG.1"
         )
-        XCTAssertTrue(kbdRes.items.contains(where: { $0.label == "::: convert" && $0.insertText.contains(":::\n\n:::") }))
+        XCTAssertTrue(kbdRes.items.contains(where: { $0.label == "::: convert" && $0.insertText.contains("  :::\n  \n  :::") }))
 
         // 5. Spaced & named human/source/group actors round-trip across FFI, display, highlighter & heirloom handoff
         XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("  Dylan   Shade  "), "Dylan Shade")

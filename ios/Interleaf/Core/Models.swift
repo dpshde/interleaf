@@ -513,10 +513,12 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     let filename: String?
     let rawSource: String
     var hint: String
+    var keepProse: Bool
     var preview: String
     var nextSource: String
     var convertedBlocks: Int
     var convertedArtifacts: Int
     var remainingBlocks: Int
     var changed: Bool
+    var hasElidedProse: Bool
 }

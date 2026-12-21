@@ -782,7 +782,7 @@ fn recommends_convert_draft_block_at_top_level_in_ref_blocks_and_after_note_body
         (out, item.caret_offset)
     };
 
-    // 1. Indented blank line inside `@REF` block recommends `::: convert` and dedents to col 0
+    // 1. Indented blank line inside `@REF` block recommends indented `  :::` owned by `@HAG.1.14`
     let in_ref = "@HAG.1.14\n  mark gold\n  ";
     let res_ref = complete_leaf(&IntelliSenseRequest {
         mode: IntelliSenseMode::Script,
@@ -798,11 +798,12 @@ fn recommends_convert_draft_block_at_top_level_in_ref_blocks_and_after_note_body
         .find(|i| i.label == "::: convert")
         .expect("expected ::: convert inside @REF block");
     let (after_ref, caret_ref) = apply(in_ref, conv_ref);
-    assert_eq!(after_ref, "@HAG.1.14\n  mark gold\n\n:::\n\n:::");
-    assert_eq!(caret_ref, "@HAG.1.14\n  mark gold\n\n:::\n".encode_utf16().count());
+    assert_eq!(after_ref, "@HAG.1.14\n  mark gold\n  :::\n  \n  :::");
+    assert_eq!(caret_ref, "@HAG.1.14\n  mark gold\n  :::\n  ".encode_utf16().count());
     assert!(!conv_ref.chain);
 
     // 2. Blank line inside `note:` body (iOS keyboard bar passes manual=true on blank lines)
+    // inserts indented `  :::` owned by `@HAG.1.14` after closing the note body with a blank line
     let in_note = "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n    ";
     let res_note = complete_leaf(&IntelliSenseRequest {
         mode: IntelliSenseMode::Script,
@@ -818,8 +819,8 @@ fn recommends_convert_draft_block_at_top_level_in_ref_blocks_and_after_note_body
         .find(|i| i.label == "::: convert")
         .expect("expected ::: convert on blank line after note: body");
     let (after_note, caret_note) = apply(in_note, conv_note);
-    assert_eq!(after_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n:::\n\n:::");
-    assert_eq!(caret_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n:::\n".encode_utf16().count());
+    assert_eq!(after_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n  :::\n  \n  :::");
+    assert_eq!(caret_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n  :::\n  ".encode_utf16().count());
 
     // 3. Column-0 blank line (manual) and `:` / `::` / `conv` / `draft` prefixes
     for (probe, manual) in [

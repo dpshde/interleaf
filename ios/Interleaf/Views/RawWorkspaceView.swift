@@ -3977,28 +3977,24 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 return true
             }
 
-            // Auto-dedent & auto-close `:::` (even on auto-indented blank lines after Return)
-            // into `:::\n|\n:::` so users can immediately type or paste rough notes.
+            // Auto-close `:::` preserving 2-space `@REF` ownership indent (`  :::\n  |\n  :::`)
+            // or column-0 standalone (`:::\n|\n:::`); leave 4+ space `note:` prose untouched.
             if text == ":", range.length == 0, range.location <= ns.length {
                 let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
                 let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: range.location - lineRange.location))
                 let trimmedBefore = beforeCaret.trimmingCharacters(in: .whitespaces)
+                let leadingIndent = beforeCaret.count - trimmedBefore.count
                 let afterCaretLen = max(0, (lineRange.location + lineRange.length) - range.location)
                 let trailing = ns.substring(with: NSRange(location: range.location, length: afterCaretLen))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmedBefore == "::",
+                   leadingIndent <= 2,
                    trailing.isEmpty,
                    LeafHighlighter.draftFenceLenBefore(offset: lineRange.location, in: ns) == 0
                 {
-                    let hadIndent = beforeCaret.count > 2
-                    let needsLeadingBlank: Bool = {
-                        guard hadIndent, lineRange.location > 0 else { return false }
-                        let prevRange = ns.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
-                        let prevLine = ns.substring(with: prevRange).trimmingCharacters(in: .whitespacesAndNewlines)
-                        return !prevLine.isEmpty
-                    }()
+                    let pad = leadingIndent > 0 ? "  " : ""
                     let replaceRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
-                    let insertion = (needsLeadingBlank ? "\n" : "") + ":::\n\n:::"
+                    let insertion = "\(pad):::\n\(pad)\n\(pad):::"
                     isUpdating = true
                     let savedOffset = textView.contentOffset
                     if let startPos = textView.position(from: textView.beginningOfDocument, offset: replaceRange.location),
@@ -4009,7 +4005,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                         textView.textStorage.replaceCharacters(in: replaceRange, with: insertion)
                     }
                     let updatedText = textView.text ?? ""
-                    let caretOffsetInInsertion = needsLeadingBlank ? 5 : 4
+                    let caretOffsetInInsertion = pad.count + 4 + pad.count
                     let newCaret = min(lineRange.location + caretOffsetInInsertion, (updatedText as NSString).length)
                     let hlRange = NSRange(
                         location: lineRange.location,
@@ -4286,6 +4282,30 @@ private struct ConvertPreviewSheet: View {
                             )
                     }
                     .buttonStyle(.plain)
+                }
+
+                if cur.hasElidedProse || cur.keepProse {
+                    Button {
+                        store.togglePendingConvertKeepProse()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "text.alignleft")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("Keep note")
+                                .font(InterleafFonts.ui(13, weight: .medium))
+                        }
+                        .foregroundStyle(cur.keepProse ? p.ai : p.inkSoft)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(cur.keepProse ? p.aiSoft : p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(cur.keepProse ? p.ai : p.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(cur.keepProse ? .isSelected : [])
+                    .accessibilityLabel("Keep draft prose as note")
                 }
 
                 Spacer()

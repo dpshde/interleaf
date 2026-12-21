@@ -2417,8 +2417,25 @@ fn extract_scoped_fast(
             }
         } else {
             i = anchor_idx.unwrap_or(start) + 1;
+            let mut in_block_draft: Option<(usize, usize)> = None;
             while i < lines.len() {
                 let ln = lines[i];
+                if let Some((open_ind, min_c)) = in_block_draft {
+                    if crate::parser::is_draft_fence_close_with(ln, open_ind, min_c) {
+                        in_block_draft = None;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if anchor_idx.is_some() {
+                    if let Some((oi, colons, _)) = crate::parser::draft_fence_open(ln) {
+                        if oi > 0 {
+                            in_block_draft = Some((oi, colons));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
                 let b0 = ln.as_bytes().first().copied();
                 if let Some(b) = b0 {
                     if b != b' ' && b != b'\t' && !ln.trim().is_empty() {
@@ -2580,8 +2597,25 @@ where
             }
         } else {
             i = anchor_idx.unwrap_or(start) + 1;
+            let mut in_block_draft: Option<(usize, usize)> = None;
             while i < lines.len() {
                 let cur = &lines[i];
+                if let Some((open_ind, min_c)) = in_block_draft {
+                    if crate::parser::is_draft_fence_close_with(cur, open_ind, min_c) {
+                        in_block_draft = None;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if anchor_idx.is_some() {
+                    if let Some((oi, colons, _)) = crate::parser::draft_fence_open(cur) {
+                        if oi > 0 {
+                            in_block_draft = Some((oi, colons));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
                 if !cur.trim().is_empty() && !cur.starts_with(' ') && !cur.starts_with('\t') {
                     let is_top_bullet = anchor_idx.is_some()
                         && cur

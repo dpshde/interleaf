@@ -111,6 +111,7 @@ fn convert_block_item(
     before_line: &str,
     line_start_u16: usize,
     cursor_u16: usize,
+    indented_owner: Option<&str>,
     pad_from_prev: bool,
 ) -> IntelliSenseItem {
     let prev_nonempty = before_line
@@ -118,20 +119,38 @@ fn convert_block_item(
         .last()
         .is_some_and(|l| !l.trim().is_empty());
     let needs_blank = pad_from_prev && prev_nonempty;
-    let insert_text = if needs_blank {
-        "\n:::\n\n:::"
+    let (insert_text, caret_back, detail) = if let Some(anchor) = indented_owner {
+        let text = if needs_blank {
+            "\n  :::\n  \n  :::"
+        } else {
+            "  :::\n  \n  :::"
+        };
+        (
+            text,
+            6,
+            format!("Draft notes or xrefs inside @{anchor} to convert offline"),
+        )
     } else {
-        ":::\n\n:::"
+        let text = if needs_blank {
+            "\n:::\n\n:::"
+        } else {
+            ":::\n\n:::"
+        };
+        (
+            text,
+            4,
+            "Draft rough notes to convert offline into @REF entries".to_string(),
+        )
     };
     IntelliSenseItem::new(
         "::: convert",
         insert_text,
-        "Draft rough notes to convert offline into @REF entries",
+        detail,
         "sigil",
         line_start_u16,
         cursor_u16,
     )
-    .with_caret_back(4)
+    .with_caret_back(caret_back)
     .with_chain(false)
 }
 
@@ -263,7 +282,13 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             .with_caret_back(3)
             .with_chain(true)];
             if trimmed.is_empty() {
-                note_items.push(convert_block_item(before_line, line_start_u16, cursor_u16, true));
+                note_items.push(convert_block_item(
+                    before_line,
+                    line_start_u16,
+                    cursor_u16,
+                    blk.active_anchor.as_deref(),
+                    true,
+                ));
             }
             return IntelliSenseResult {
                 context: "note_body",
@@ -876,7 +901,13 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     })
                     .collect();
                 if matches_convert_block_prefix(q) {
-                    items.push(convert_block_item(before_line, line_start_u16, cursor_u16, true));
+                    items.push(convert_block_item(
+                        before_line,
+                        line_start_u16,
+                        cursor_u16,
+                        blk.active_anchor.as_deref(),
+                        false,
+                    ));
                 }
                 if !items.is_empty() {
                     let label = match &blk.active_anchor {
@@ -1824,12 +1855,12 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     );
                 }
                 if idx == 0 && matches_convert_block_prefix(q) {
-                    items.push(convert_block_item(before_line, line_start_u16, cursor_u16, false));
+                    items.push(convert_block_item(before_line, line_start_u16, cursor_u16, None, false));
                     inserted_convert = true;
                 }
             }
             if !inserted_convert && matches_convert_block_prefix(q) {
-                items.push(convert_block_item(before_line, line_start_u16, cursor_u16, false));
+                items.push(convert_block_item(before_line, line_start_u16, cursor_u16, None, false));
             }
         }
 

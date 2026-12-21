@@ -10630,10 +10630,23 @@ body.is-dock-dragging * {
   gap: 8px;
 }
 
+.convert-modal-actions-left,
 .convert-modal-actions-right {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.convert-keep-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.convert-keep-toggle.is-on {
+  background: var(--ai-soft);
+  border-color: var(--ai);
+  color: var(--ai);
 }
 
 .convert-apply-btn {

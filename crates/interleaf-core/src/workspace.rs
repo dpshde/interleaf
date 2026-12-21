@@ -3,7 +3,7 @@ use crate::parser::{
     Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -255,6 +255,8 @@ struct DocComments {
     by_block: BTreeMap<String, Vec<String>>,
     trailing: Vec<String>,
     draft_blocks: Vec<String>,
+    /// Indented `  ::: ... :::` draft blocks owned by a specific canonical `@REF` block.
+    ref_draft_blocks: BTreeMap<String, Vec<String>>,
 }
 
 fn extract_quoted_block_name(rest: &str) -> Option<String> {
@@ -289,14 +291,23 @@ fn extract_doc_comments(source: &str) -> DocComments {
     let mut seen_any_block = false;
     let mut in_note = false;
     let mut note_indent = 0usize;
-    let mut draft_fence: Option<(usize, usize)> = None;
+    let mut active_ref: Option<String> = None;
+    let mut draft_fence: Option<(usize, usize, Option<String>)> = None;
     let mut cur_draft_lines: Vec<String> = Vec::new();
 
     for (idx, raw) in lines.iter().enumerate() {
-        if let Some((open_indent, min_colons)) = draft_fence {
+        if let Some((open_indent, min_colons, ref owner_ref)) = draft_fence {
             if is_draft_fence_close_with(raw, open_indent, min_colons) {
-                cur_draft_lines.push(raw.trim().to_string());
-                out.draft_blocks.push(cur_draft_lines.join("\n"));
+                if let Some(canon) = owner_ref {
+                    cur_draft_lines.push(format!("  {}", raw.trim()));
+                    out.ref_draft_blocks
+                        .entry(canon.clone())
+                        .or_default()
+                        .push(cur_draft_lines.join("\n"));
+                } else {
+                    cur_draft_lines.push(raw.trim().to_string());
+                    out.draft_blocks.push(cur_draft_lines.join("\n"));
+                }
                 cur_draft_lines.clear();
                 draft_fence = None;
             } else {
@@ -330,12 +341,18 @@ fn extract_doc_comments(source: &str) -> DocComments {
 
         if let Some((open_indent, colons, _)) = draft_fence_open(raw) {
             seen_any_block = true;
-            if !pending.is_empty() {
-                out.trailing.append(&mut pending);
-            }
             cur_draft_lines.clear();
-            cur_draft_lines.push(raw.trim().to_string());
-            draft_fence = Some((open_indent, colons));
+            let owner = if open_indent > 0 { active_ref.clone() } else { None };
+            if owner.is_some() {
+                cur_draft_lines.push(format!("  {}", raw.trim()));
+            } else {
+                active_ref = None;
+                if !pending.is_empty() {
+                    out.trailing.append(&mut pending);
+                }
+                cur_draft_lines.push(raw.trim().to_string());
+            }
+            draft_fence = Some((open_indent, colons, owner));
             continue;
         }
 
@@ -367,10 +384,12 @@ fn extract_doc_comments(source: &str) -> DocComments {
             }
             if let Some(raw_ref) = trimmed.strip_prefix('@') {
                 seen_any_block = true;
+                let ref_head = raw_ref.split(" #").next().unwrap_or(raw_ref);
+                let norm_ref = ref_head.replace(['\u{2013}', '\u{2014}'], "-");
+                let canon = crate::refs::parse_ref_canonical(&norm_ref)
+                    .unwrap_or_else(|| norm_ref.trim().to_string());
+                active_ref = Some(canon.clone());
                 if !pending.is_empty() {
-                    let norm_ref = raw_ref.replace(['\u{2013}', '\u{2014}'], "-");
-                    let canon = crate::refs::parse_ref_canonical(&norm_ref)
-                        .unwrap_or_else(|| norm_ref.trim().to_string());
                     out.by_block
                         .entry(format!("@{canon}"))
                         .or_default()
@@ -380,6 +399,7 @@ fn extract_doc_comments(source: &str) -> DocComments {
             }
             if low.starts_with("chain ") {
                 seen_any_block = true;
+                active_ref = None;
                 if !pending.is_empty() {
                     if let Some(name) = extract_quoted_block_name(&trimmed[6..]) {
                         out.by_block
@@ -394,6 +414,7 @@ fn extract_doc_comments(source: &str) -> DocComments {
             }
             if low.starts_with("rule ") {
                 seen_any_block = true;
+                active_ref = None;
                 if !pending.is_empty() {
                     if let Some(name) = extract_quoted_block_name(&trimmed[5..]) {
                         out.by_block
@@ -443,6 +464,7 @@ fn merge_doc_comments_3way(
         by_block: local.by_block.clone(),
         trailing: local.trailing.clone(),
         draft_blocks: Vec::new(),
+        ref_draft_blocks: BTreeMap::new(),
     };
     push_unique_lines(&mut merged.header, &remote.header);
     for (k, lines) in &remote.by_block {
@@ -453,21 +475,43 @@ fn merge_doc_comments_3way(
 
     // 3-way set merge for closed draft blocks so converting/deleting a draft on one
     // device never resurrects it, while adding a new draft on either device keeps it.
-    let base_drafts: HashSet<&str> = base
-        .map(|b| b.draft_blocks.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    let remote_set: HashSet<&str> = remote.draft_blocks.iter().map(String::as_str).collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    for blk in &local.draft_blocks {
-        let keep = remote_set.contains(blk.as_str()) || !base_drafts.contains(blk.as_str());
-        if keep && seen.insert(blk.clone()) {
-            merged.draft_blocks.push(blk.clone());
+    let merge_draft_vec = |b_opt: Option<&Vec<String>>, l: &[String], r: &[String]| -> Vec<String> {
+        let base_set: HashSet<&str> = b_opt
+            .map(|v| v.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let remote_set: HashSet<&str> = r.iter().map(String::as_str).collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out_v = Vec::new();
+        for blk in l {
+            let keep = remote_set.contains(blk.as_str()) || !base_set.contains(blk.as_str());
+            if keep && seen.insert(blk.clone()) {
+                out_v.push(blk.clone());
+            }
         }
+        for blk in r {
+            let keep = !base_set.contains(blk.as_str());
+            if keep && seen.insert(blk.clone()) {
+                out_v.push(blk.clone());
+            }
+        }
+        out_v
+    };
+    merged.draft_blocks = merge_draft_vec(
+        base.map(|b| &b.draft_blocks),
+        &local.draft_blocks,
+        &remote.draft_blocks,
+    );
+    let mut ref_keys: BTreeSet<&String> = BTreeSet::new();
+    for k in local.ref_draft_blocks.keys().chain(remote.ref_draft_blocks.keys()) {
+        ref_keys.insert(k);
     }
-    for blk in &remote.draft_blocks {
-        let keep = !base_drafts.contains(blk.as_str());
-        if keep && seen.insert(blk.clone()) {
-            merged.draft_blocks.push(blk.clone());
+    for k in ref_keys {
+        let l = local.ref_draft_blocks.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let r = remote.ref_draft_blocks.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let b = base.and_then(|bm| bm.ref_draft_blocks.get(k));
+        let mv = merge_draft_vec(b, l, r);
+        if !mv.is_empty() {
+            merged.ref_draft_blocks.insert(k.clone(), mv);
         }
     }
     merged
@@ -478,7 +522,8 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
     let has_comments = !comments.header.is_empty()
         || !comments.by_block.is_empty()
         || !comments.trailing.is_empty()
-        || !comments.draft_blocks.is_empty();
+        || !comments.draft_blocks.is_empty()
+        || !comments.ref_draft_blocks.is_empty();
     combine_documents_to_source_inner(
         &[LeafSourceFile {
             name: "study.leaf".into(),
@@ -506,14 +551,20 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
 /// same bytes (`0` Git diff lines).
 pub fn canonicalize_document(source: &str) -> String {
     let extracted = extract_doc_comments(source);
-    let drafts_only = if extracted.draft_blocks.is_empty() {
+    let drafts_only = if extracted.draft_blocks.is_empty() && extracted.ref_draft_blocks.is_empty() {
         None
     } else {
         let mut draft_blocks = extracted.draft_blocks;
         draft_blocks.sort();
         draft_blocks.dedup();
+        let mut ref_draft_blocks = extracted.ref_draft_blocks;
+        for v in ref_draft_blocks.values_mut() {
+            v.sort();
+            v.dedup();
+        }
         Some(DocComments {
             draft_blocks,
+            ref_draft_blocks,
             ..Default::default()
         })
     };
@@ -636,10 +687,12 @@ fn render_buckets_to_source(
         push_chains_and_rules(&mut lines, &chains, &rules);
     }
 
+    let mut rendered_refs: HashSet<String> = HashSet::new();
     for ref_key in refs {
         let Some(mut b) = buckets.remove(&ref_key) else {
             continue;
         };
+        rendered_refs.insert(ref_key.clone());
         lines.push(String::new());
         if let Some(c) = comments {
             if let Some(block_lines) = c.by_block.get(&format!("@{ref_key}")) {
@@ -795,6 +848,31 @@ fn render_buckets_to_source(
                     lines.push(String::new());
                 } else {
                     lines.push(format!("    {}", nl.trim_end()));
+                }
+            }
+        }
+        if let Some(cm) = comments {
+            if let Some(rdrafts) = cm.ref_draft_blocks.get(&ref_key) {
+                for blk in rdrafts {
+                    lines.push(String::new());
+                    for dl in blk.split('\n') {
+                        lines.push(dl.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // Emit any `@REF` block that currently holds ONLY indented `  :::` draft block(s)
+    if let Some(cm) = comments {
+        for (rkey, rdrafts) in &cm.ref_draft_blocks {
+            if !rendered_refs.contains(rkey.as_str()) {
+                lines.push(String::new());
+                lines.push(format!("@{rkey}"));
+                for blk in rdrafts {
+                    for dl in blk.split('\n') {
+                        lines.push(dl.to_string());
+                    }
                 }
             }
         }
@@ -973,18 +1051,29 @@ pub fn combine_documents_to_source(
     opts: &CombineOptions,
 ) -> CombineResult {
     let mut draft_blocks: Vec<String> = Vec::new();
+    let mut ref_draft_blocks: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for f in files {
-        for blk in extract_doc_comments(&f.source).draft_blocks {
+        let cm = extract_doc_comments(&f.source);
+        for blk in cm.draft_blocks {
             if !draft_blocks.contains(&blk) {
                 draft_blocks.push(blk);
             }
         }
+        for (rkey, blks) in cm.ref_draft_blocks {
+            let entry = ref_draft_blocks.entry(rkey).or_default();
+            for blk in blks {
+                if !entry.contains(&blk) {
+                    entry.push(blk);
+                }
+            }
+        }
     }
-    let comments = if draft_blocks.is_empty() {
+    let comments = if draft_blocks.is_empty() && ref_draft_blocks.is_empty() {
         None
     } else {
         Some(DocComments {
             draft_blocks,
+            ref_draft_blocks,
             ..Default::default()
         })
     };
@@ -2088,7 +2177,8 @@ pub fn merge_leaf_for_sync(
     let has_comments = !merged_comments.header.is_empty()
         || !merged_comments.by_block.is_empty()
         || !merged_comments.trailing.is_empty()
-        || !merged_comments.draft_blocks.is_empty();
+        || !merged_comments.draft_blocks.is_empty()
+        || !merged_comments.ref_draft_blocks.is_empty();
 
     let formatted = render_buckets_to_source(
         header_title.as_deref(),

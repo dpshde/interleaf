@@ -1243,6 +1243,7 @@ type ConvertDraftResult struct {
 	ConvertedArtifacts int    `json:"convertedArtifacts"`
 	RemainingBlocks    int    `json:"remainingBlocks"`
 	Changed            bool   `json:"changed"`
+	HasElidedProse     bool   `json:"hasElidedProse"`
 }
 
 // ConvertDraftBlocks converts closed column-0 fenced draft blocks (`::: ... :::`) into proposed `@REF`

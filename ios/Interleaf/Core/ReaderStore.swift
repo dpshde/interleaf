@@ -1813,16 +1813,28 @@ final class ReaderStore {
             filename: nil,
             rawSource: snap,
             hint: "",
+            keepProse: false,
             preview: res.preview,
             nextSource: res.source,
             convertedBlocks: res.convertedBlocks,
             convertedArtifacts: res.convertedArtifacts,
             remainingBlocks: res.remainingBlocks,
-            changed: res.changed
+            changed: res.changed,
+            hasElidedProse: res.hasElidedProse
         )
     }
 
     func updatePendingConvertHint(_ hint: String) {
+        recomputePendingConvert(hint: hint, keepProse: pendingConvert?.keepProse ?? false)
+    }
+
+    func togglePendingConvertKeepProse() {
+        guard let pending = pendingConvert else { return }
+        InterleafHaptics.select()
+        recomputePendingConvert(hint: pending.hint, keepProse: !pending.keepProse)
+    }
+
+    private func recomputePendingConvert(hint: String, keepProse: Bool) {
         guard var pending = pendingConvert else { return }
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
         corpus.ensureLocalSearchPackLoaded()
@@ -1831,15 +1843,18 @@ final class ReaderStore {
             source: inputSource,
             activeTranslation: translation.rawValue,
             today: LeafMutations.todayISO(),
-            hint: hint
+            hint: hint,
+            keepProse: keepProse
         )
         pending.hint = hint
+        pending.keepProse = keepProse
         pending.preview = res.preview
         pending.nextSource = res.source
         pending.convertedBlocks = res.convertedBlocks
         pending.convertedArtifacts = res.convertedArtifacts
         pending.remainingBlocks = res.remainingBlocks
         pending.changed = res.changed
+        pending.hasElidedProse = res.hasElidedProse
         pendingConvert = pending
     }
 
@@ -2390,12 +2405,14 @@ final class ReaderStore {
                         filename: filename,
                         rawSource: trimmed,
                         hint: "",
+                        keepProse: false,
                         preview: conv.preview.isEmpty ? "\(fallbackDelim)\n\(trimmed)\n\(fallbackDelim)" : conv.preview,
                         nextSource: conv.source,
                         convertedBlocks: conv.convertedBlocks,
                         convertedArtifacts: conv.convertedArtifacts,
                         remainingBlocks: conv.remainingBlocks,
-                        changed: conv.changed
+                        changed: conv.changed,
+                        hasElidedProse: conv.hasElidedProse
                     )
                     InterleafHaptics.tap()
                     return
