@@ -80,13 +80,21 @@ description = "Type-check TypeScript sources without emitting"
 run = "bunx tsc --noEmit"
 
 [tasks."check:core"]
-description = "Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)"
-run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
+description = "Verify only the zero-dependency Rust core & conformance vectors (default Part I core and full feature, no Node/Vite/Cloudflare)"
+env = { RUSTFLAGS = "-D dead_code -D unused_imports" }
+run = """
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features full
+"""
 
 [tasks."check:rust"]
-description = "Run the full Rust workspace test suite (core, import, wasm, ffi) with dead_code and unused_imports denied"
+description = "Run the full Rust workspace test suite across default Part I core and full feature tiers with dead_code and unused_imports denied"
 env = { RUSTFLAGS = "-D dead_code -D unused_imports" }
-run = "cargo test --manifest-path crates/Cargo.toml"
+run = """
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
+cargo check --tests --manifest-path crates/Cargo.toml -p interleaf-import &&
+cargo test --manifest-path crates/Cargo.toml
+"""
 
 [tasks."check:vectors"]
 description = "Verify TypeScript + WASM conformance vectors against vectors/v0.1.json"

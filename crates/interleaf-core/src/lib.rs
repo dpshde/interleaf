@@ -1,34 +1,47 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "full")]
 pub mod atlas;
+#[cfg(feature = "full")]
 pub mod bridge;
+#[cfg(feature = "full")]
 pub mod commit_diff;
+#[cfg(feature = "full")]
 pub mod convert;
+#[cfg(feature = "full")]
 pub mod intellisense;
 #[cfg(test)]
 mod invariants;
 pub mod json;
+#[cfg(feature = "full")]
 pub mod mutations;
 pub mod parser;
 pub mod phrase;
+#[cfg(feature = "full")]
 pub mod query;
 pub mod refs;
+#[cfg(feature = "full")]
 pub mod search;
 pub mod v11n_eng;
+pub mod where_syntax;
 pub mod workspace;
 
+#[cfg(feature = "full")]
 pub use atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
+#[cfg(feature = "full")]
 pub use commit_diff::{
     collapse_readable_refs, describe_leaf_commit, describe_leaf_commit_to_json,
     diff_leaf_for_commit, format_readable_ref, is_auto_or_generic_commit_message,
     resolve_commit_message, HeaderChange, LeafCommitDescription, LeafCommitDiff, MarkEntry,
     NoteEntry, ReadEntry, XrefEntry,
 };
+#[cfg(feature = "full")]
 pub use convert::{
     convert_draft_blocks, convert_draft_blocks_with_hint, convert_draft_blocks_with_options,
     ConvertDraftResult,
 };
+#[cfg(feature = "full")]
 pub use intellisense::{
     complete_leaf, complete_leaf_json, IntelliSenseItem, IntelliSenseMode, IntelliSenseProvider,
     IntelliSenseRequest, IntelliSenseResult,
@@ -37,6 +50,7 @@ pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
 };
+#[cfg(feature = "full")]
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
     apply_gui_mark_dated, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
@@ -59,11 +73,12 @@ pub use parser::{
 pub use phrase::{
     find_phrase_span_utf16, find_phrase_spans_utf16, find_phrase_spans_utf8, PhraseSpan,
 };
+#[cfg(feature = "full")]
 pub use query::{
     apply_tag_rules, apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query,
     evaluate_query_with_corpus, evaluate_query_with_index, evaluate_rules_with_corpus, lift_query,
-    parse_query_parts_json, parse_top_level_query, parse_where_ast, split_top_level_and,
-    ComputedRuleMark, CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
+    parse_query_parts_json, parse_top_level_query, split_top_level_and, ComputedRuleMark,
+    CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
 };
 pub use refs::{
     book_matches_section, book_sections, book_short_label, books_catalog_json, build_verse_range,
@@ -71,12 +86,14 @@ pub use refs::{
     human_ref_label, is_valid_section_name, lookup_book, parse_ref, parsed_ref_to_json,
     ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
 };
+#[cfg(feature = "full")]
 pub use search::{
     damerau_distance, extract_book_hint, normalize_text, parse_search_pack_json, search_error_json,
     stem, BookHintResult, ScriptureSearchEngine, ScriptureSearchHit, ScriptureSearchResponse,
     SearchPack, SearchScratch,
 };
 pub use v11n_eng::{eng_book_verse_counts, eng_max_verse, eng_verse_counts_json};
+pub use where_syntax::parse_where_ast;
 pub use workspace::{
     canonicalize_document, combine_documents_to_source, has_semantic_leaf_changes, merge_documents,
     merge_leaf_for_sync, normalize_tag, order_document, prepare_semantic_leaf_diff_pair,
@@ -186,6 +203,7 @@ mod tests {
         assert!(bad_note_tail.diagnostics.iter().any(|d| d.code == "E018"));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn batch_apply_lines_tags_marks_xrefs_and_dates() {
         let src = [
@@ -285,6 +303,7 @@ mod tests {
         assert!(validate_where_expr("ROM.8 --").is_err());
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn query_engine_parity_and_features() {
         let src = r#"title "Query Test"
@@ -506,12 +525,15 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         assert!(merged.diagnostics.is_empty());
         assert_eq!(merged.artifacts.len(), 5);
 
-        let q_tsk = evaluate_query("artifacts where file = tsk.leaf", &merged);
-        assert!(q_tsk.ok && q_tsk.items.len() == 2);
-        assert_eq!(q_tsk.items[0].source_file.as_deref(), Some("tsk.leaf"));
+        #[cfg(feature = "full")]
+        {
+            let q_tsk = evaluate_query("artifacts where file = tsk.leaf", &merged);
+            assert!(q_tsk.ok && q_tsk.items.len() == 2);
+            assert_eq!(q_tsk.items[0].source_file.as_deref(), Some("tsk.leaf"));
 
-        let q_gb = evaluate_query("artifacts group by file order by file asc", &merged);
-        assert!(q_gb.ok && q_gb.items[0].group_key == "ai-drafts.leaf");
+            let q_gb = evaluate_query("artifacts group by file order by file asc", &merged);
+            assert!(q_gb.ok && q_gb.items[0].group_key == "ai-drafts.leaf");
+        }
 
         let collapsed = combine_documents_to_source(
             &[f1.clone(), f2, f3],
@@ -624,6 +646,7 @@ chain "Beta"
         );
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn newline_date_stamping_and_overrides() {
         let src = "by human:dylan\n\n@ROM.8.28\n  mark gold\n  note \"All things work together\" #grace\n  xref -> GEN.50.20 [rel parallel]\n  note \"Hand dated\" [date 2023-05-01]\n  note \"AI verified\" [by ai:claude, verified human:dylan 2025-04-01]\n  read 2026-12-15\n  note: #study\n    - bullet line\n  note \"Unclosed quote\n\nrule \"Auto\"\n  where text ~ /grace/i\n  mark gold #grace\n";
@@ -823,6 +846,7 @@ rule "Auto tag"
         assert_eq!(canonicalize_document(legacy), canonicalize_document(canon));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn deterministic_auto_tag_rules_on_notes_and_marks() {
         let src = r#"by human:dylan
@@ -1044,86 +1068,89 @@ rule "Tag Romans 8 marks"
         }
 
         // 3. Corpus-free queries & strict query error vectors
-        let fixture = root
-            .get("queryFixture")
-            .and_then(|v| v.as_str())
-            .expect("missing queryFixture");
-        let base_doc = parse_document(fixture);
-        assert!(
-            base_doc.diagnostics.iter().all(|d| d.severity != "error"),
-            "queryFixture parse errors: {:?}",
-            base_doc.diagnostics
-        );
+        #[cfg(feature = "full")]
+        {
+            let fixture = root
+                .get("queryFixture")
+                .and_then(|v| v.as_str())
+                .expect("missing queryFixture");
+            let base_doc = parse_document(fixture);
+            assert!(
+                base_doc.diagnostics.iter().all(|d| d.severity != "error"),
+                "queryFixture parse errors: {:?}",
+                base_doc.diagnostics
+            );
 
-        let queries = root.get("queries").and_then(|v| v.as_arr()).expect("missing queries array");
-        let mut ran_queries = 0usize;
-        for q in queries {
-            if q.get("shorthand").is_some() {
-                continue; // UI shorthand lift is web-client specific
-            }
-            let id = q.get("id").and_then(|v| v.as_str()).expect("query id");
-            let query_str = q.get("query").and_then(|v| v.as_str()).expect("query str");
-            let expect_error = q.get("expectError").and_then(|v| v.as_bool()).unwrap_or(false);
+            let queries = root.get("queries").and_then(|v| v.as_arr()).expect("missing queries array");
+            let mut ran_queries = 0usize;
+            for q in queries {
+                if q.get("shorthand").is_some() {
+                    continue; // UI shorthand lift is web-client specific
+                }
+                let id = q.get("id").and_then(|v| v.as_str()).expect("query id");
+                let query_str = q.get("query").and_then(|v| v.as_str()).expect("query str");
+                let expect_error = q.get("expectError").and_then(|v| v.as_bool()).unwrap_or(false);
 
-            // Corpus-free CLI does not evaluate positive `verses` queries (requires Bible text corpus),
-            // but DOES validate `verses` query syntax errors.
-            if query_str.starts_with("verses ") && !expect_error {
-                continue;
-            }
+                // Corpus-free CLI does not evaluate positive `verses` queries (requires Bible text corpus),
+                // but DOES validate `verses` query syntax errors.
+                if query_str.starts_with("verses ") && !expect_error {
+                    continue;
+                }
 
-            ran_queries += 1;
-            let res = evaluate_query(query_str, &base_doc);
-            if expect_error {
-                assert!(!res.ok, "{}: expected query error, got ok=true ({} hits)", id, res.items.len());
-                continue;
-            }
-            assert!(res.ok, "{}: unexpected query error: {:?}", id, res.error);
+                ran_queries += 1;
+                let res = evaluate_query(query_str, &base_doc);
+                if expect_error {
+                    assert!(!res.ok, "{}: expected query error, got ok=true ({} hits)", id, res.items.len());
+                    continue;
+                }
+                assert!(res.ok, "{}: unexpected query error: {:?}", id, res.error);
 
-            if let Some(min_hits) = q.get("minHits").and_then(|v| v.as_i64()) {
-                assert!(
-                    res.items.len() >= min_hits as usize,
-                    "{}: expected >= {} hits, got {}",
-                    id,
-                    min_hits,
-                    res.items.len()
-                );
+                if let Some(min_hits) = q.get("minHits").and_then(|v| v.as_i64()) {
+                    assert!(
+                        res.items.len() >= min_hits as usize,
+                        "{}: expected >= {} hits, got {}",
+                        id,
+                        min_hits,
+                        res.items.len()
+                    );
+                }
+                if let Some(exact_hits) = q.get("exactHits").and_then(|v| v.as_i64()) {
+                    assert_eq!(
+                        res.items.len(),
+                        exact_hits as usize,
+                        "{}: expected exact {} hits, got {}",
+                        id,
+                        exact_hits,
+                        res.items.len()
+                    );
+                }
+                if let Some(exp_ref) = q.get("expectFirstRef").and_then(|v| v.as_str()) {
+                    assert_eq!(
+                        res.items.first().map(|i| i.ref_str.as_str()),
+                        Some(exp_ref),
+                        "{}: first ref mismatch",
+                        id
+                    );
+                }
+                if let Some(exp_date) = q.get("expectFirstDate").and_then(|v| v.as_str()) {
+                    assert_eq!(
+                        res.items.first().and_then(|i| i.date.as_deref()),
+                        Some(exp_date),
+                        "{}: first date mismatch",
+                        id
+                    );
+                }
+                if let Some(exp_gk) = q.get("expectFirstGroupKey").and_then(|v| v.as_str()) {
+                    assert_eq!(
+                        res.items.first().map(|i| i.group_key.as_str()),
+                        Some(exp_gk),
+                        "{}: first groupKey mismatch",
+                        id
+                    );
+                }
             }
-            if let Some(exact_hits) = q.get("exactHits").and_then(|v| v.as_i64()) {
-                assert_eq!(
-                    res.items.len(),
-                    exact_hits as usize,
-                    "{}: expected exact {} hits, got {}",
-                    id,
-                    exact_hits,
-                    res.items.len()
-                );
-            }
-            if let Some(exp_ref) = q.get("expectFirstRef").and_then(|v| v.as_str()) {
-                assert_eq!(
-                    res.items.first().map(|i| i.ref_str.as_str()),
-                    Some(exp_ref),
-                    "{}: first ref mismatch",
-                    id
-                );
-            }
-            if let Some(exp_date) = q.get("expectFirstDate").and_then(|v| v.as_str()) {
-                assert_eq!(
-                    res.items.first().and_then(|i| i.date.as_deref()),
-                    Some(exp_date),
-                    "{}: first date mismatch",
-                    id
-                );
-            }
-            if let Some(exp_gk) = q.get("expectFirstGroupKey").and_then(|v| v.as_str()) {
-                assert_eq!(
-                    res.items.first().map(|i| i.group_key.as_str()),
-                    Some(exp_gk),
-                    "{}: first groupKey mismatch",
-                    id
-                );
-            }
+            assert!(ran_queries >= 23, "expected at least 23 Rust query vectors, ran {}", ran_queries);
         }
-        assert!(ran_queries >= 23, "expected at least 23 Rust query vectors, ran {}", ran_queries);
 
         // 4. Canonical phrase-mark matching vectors (UTF-16 offsets)
         let phrase_matches = root
@@ -1151,6 +1178,7 @@ rule "Tag Romans 8 marks"
         }
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn upgraded_ql_contains_word_sections_validation_and_corpus() {
         let src = r#"by human:dylan
@@ -1249,6 +1277,7 @@ rule "Tag Romans 8 marks"
         assert!(v2.ok && v2.items.len() == 1 && v2.items[0].ref_str == "ROM.8.2");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn single_source_refs_mutations_and_rich_corpus_queries() {
         // 1. expand_ref_to_verses, build_verse_range, books_catalog_json
@@ -1338,6 +1367,7 @@ rule "Tag Romans 8 marks"
         assert!(has_semantic_leaf_changes(ordered_src, &substantive));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn semantic_commit_diff_and_message_resolution() {
         let base_no_title = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-10-24]\n";
@@ -1511,6 +1541,7 @@ rule "Tag Romans 8 marks"
         assert!(!has_semantic_leaf_changes(&synced.merged, &third.merged));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn inherited_authorship_preserved_on_header_actor_change() {
         let dad_study = concat!(
@@ -1668,6 +1699,7 @@ rule "Tag Romans 8 marks"
         assert!(validate_where_expr("text ~ /(a|b){65}/i").is_err());
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn apply_gui_xref_upgrades_one_way_to_bidirectional_in_place() {
         let src = "v11n eng\nby human:dylan\n\n@ROM.8.1-2\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n  xref -> ROM.5.1, JHN.3.18 [rel parallel]\n";
@@ -1748,6 +1780,7 @@ rule "Tag Romans 8 marks"
         );
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn shorthand_bullet_lines_auto_parse_and_convert() {
         // Unindented `- ` bullet directly under @REF (with URL & prose) parses with 0 errors and formats to `note:`
@@ -1896,6 +1929,7 @@ rule "Tag Romans 8 marks"
         assert_eq!(n6, n5, "note body prose containing 'yesterday' and 'Dec 14' must never be altered");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn query_scoped_script_extract_and_splice_round_trip() {
         let src = concat!(
@@ -1966,6 +2000,7 @@ rule "Tag Romans 8 marks"
         assert!(bad_slice.text.is_empty());
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn compose_active_raw_script_solo_and_merged() {
         let personal = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Personal reflection.\n\n@PSA.23.1\n  mark gold\n";
@@ -2190,6 +2225,7 @@ rule "Tag Romans 8 marks"
         assert!(send_xref.source.contains("xref <-> GAL.5.1 [rel parallel, by source:tsk]"));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn has_question_predicate_across_targets_rules_and_edge_cases() {
         // 1. Direct text_has_question edge cases (human questions vs. URLs & uncertainty glosses)
@@ -2334,6 +2370,7 @@ rule "Highlight verses with study questions" [by human:dylan]
         assert!(res_has_no.items.iter().any(|i| i.label == "question"));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn structured_ops_preserve_comments_order_and_proposed_via_items() {
         let src = concat!(
@@ -2421,6 +2458,7 @@ rule "Highlight verses with study questions" [by human:dylan]
         assert!(inline_src.contains("mark blue #servant # inline note"), "inline comment lost:\n{inline_src}");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn red_team_p0_blame_proposal_workspace_and_query_lockdown() {
         // 1. Illegal [verified ai:...] & malformed by/via fail CLOSED to "proposed" + emit E005/E003/E002.
@@ -2512,6 +2550,7 @@ rule "Highlight verses with study questions" [by human:dylan]
         assert!(!forged_rule.ok && forged_rule.kind == "forbidden_actor");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn red_team_p1_parser_refs_mutations_merge_atlas_and_query() {
         // 1. Quote-state-aware smart quotes (BSB ROM.8.15) & plan escaping & invalid rel/tr preservation.
@@ -2601,6 +2640,7 @@ rule "Highlight verses with study questions" [by human:dylan]
         assert!(atlas_json.contains("\"p\":\"a\""), "atlas should mark unverified via tool:capture as proposed 'a': {atlas_json}");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn spaced_and_named_actors_roundtrip_and_invariants() {
         // 1. Canonical quoted named actors across header, inline by, verified, chain, and rule

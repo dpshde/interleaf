@@ -13,12 +13,27 @@ An entire 50-year Bible study—highlights (`mark`), cross-references (`xref`), 
 - **Part II query & rule engine:** Full `where` AST parser, strict validator, targetless shorthand lifting, `group by` / `order by` / `limit`, and pluggable corpus/Strong's/entity evaluation.
 - **2-way mutations & IntelliSense:** Line-preserving document mutations (`apply_gui_mark`, `apply_gui_xref`, `apply_gui_read`, `verify_line`, `batch_apply_lines`, chapter/book script extract & splice) and completion suggestions.
 
+## Cargo Features
+
+`interleaf-core` has **zero external crates** (`std`-only) and ships **Part I Core by default**:
+
+| Feature config | Included |
+|---|---|
+| default (`[]`) | **Part I Core** — `v11n: eng` canon bounds, `refs`, `parser` & all `E001`–`E019` / `W002`–`W007` diagnostics (including `where` syntax validation), `phrase` spans, formatter, canonicalizer, and 3-way sync merge (`workspace`). |
+| `features = ["full"]` | Complete engine adding Part II `query` & `rule` evaluation, `mutations`, `intellisense`, `search`, `convert`, `atlas`, `commit_diff`, and JSON `bridge`. |
+
+```toml
+# Minimal Part I `.leaf` parser, formatter, refs, phrase spans, and 3-way merge (default):
+interleaf-core = "0.3"
+
+# Full engine including Part II query/rule evaluation and Interleaf app modules:
+# interleaf-core = { version = "0.3", features = ["full"] }
+```
+
 ## Example
 
 ```rust
-use interleaf_core::{
-    evaluate_query, format_document, merge_leaf_for_sync, parse_document, parse_ref,
-};
+use interleaf_core::{format_document, merge_leaf_for_sync, parse_document, parse_ref};
 
 let source = r#"title "Romans 8"
 by human:dylan
@@ -43,14 +58,20 @@ assert!(parse_ref("ROM.13.15").is_none());
 let formatted = format_document(source);
 assert_eq!(format_document(&formatted), formatted);
 
-// Corpus-free Part II query
-let proposed = evaluate_query("artifacts where by = ai:* and verified = none", &doc);
-assert!(proposed.ok);
-assert_eq!(proposed.items.len(), 1);
-
 // Semantic 3-way sync merge
 let merged = merge_leaf_for_sync(&formatted, &formatted, Some(&formatted));
 assert!(!merged.changed);
+
+// Corpus-free Part II query (opt-in via `features = ["full"]`)
+# #[cfg(feature = "full")]
+# {
+let proposed = interleaf_core::evaluate_query(
+    "artifacts where by = ai:* and verified = none",
+    &doc,
+);
+assert!(proposed.ok);
+assert_eq!(proposed.items.len(), 1);
+# }
 ```
 
 ## Specification & Conformance

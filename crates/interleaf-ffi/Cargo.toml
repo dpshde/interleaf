@@ -14,5 +14,5 @@ crate-type = ["staticlib", "cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-interleaf-core = { path = "../interleaf-core" }
+interleaf-core = { path = "../interleaf-core", features = ["full"] }
 interleaf-import = { path = "../interleaf-import" }

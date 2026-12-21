@@ -88,7 +88,7 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 - **Python (`interleaf-core`):** Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy) attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
 - **Android / Kotlin (`bible.interleaf:interleaf-android`):** Zero-dependency 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI shim attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
 - **Go (`github.com/dpshde/interleaf/cli/leaf`):** Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`, decoupled from the CLI's offline BSB corpus.
-- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates (`interleaf-core` has zero external dependencies).
+- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates with zero external dependencies (`interleaf-core` ships Part I core by default; opt into `features = ["full"]` for Part II queries, mutators, IntelliSense, and search).
 - **C ABI (`crates/interleaf-ffi`):** Zero-dependency C header (`crates/interleaf-ffi/include/interleaf_ffi.h`) backing SwiftPM, Python, Android JNI, and any custom FFI host.
 
 ---

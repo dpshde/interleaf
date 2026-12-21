@@ -15,5 +15,13 @@ categories = ["parser-implementations", "text-processing"]
 name = "interleaf_core"
 path = "src/lib.rs"
 
+[features]
+# Default compiles ONLY the minimal Part I `.leaf` core (canon, refs, parser,
+# diagnostics, formatter, canonicalizer, phrase spans, and 3-way sync merge).
+# Enable `features = ["full"]` for the Part II query/rule evaluator, 2-way GUI mutations,
+# IntelliSense, deterministic Scripture search, draft conversion, atlas, and JSON bridge.
+default = []
+full = []
+
 [dependencies]
 # Intentionally zero external crates (std-only core)

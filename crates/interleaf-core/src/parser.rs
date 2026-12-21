@@ -4,7 +4,7 @@ use crate::json::{
     push_json_escaped, push_json_escaped_inner, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
 };
-use crate::query::validate_where_expr as validate_query_where_expr;
+use crate::where_syntax::validate_where_expr as validate_query_where_expr;
 use crate::refs::{extract_inline_refs, parse_ref_canonical, push_canonical_ref};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1400,6 +1400,7 @@ pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, usize, &str)> {
 
 /// Column-0-only variant for top-level block partitioning (never matches indented lines inside blocks).
 #[inline]
+#[cfg(feature = "full")]
 pub(crate) fn draft_fence_open_col0(raw_line: &str) -> Option<(usize, &str)> {
     let colons = raw_line.bytes().take_while(|&b| b == b':').count();
     if colons >= 3 {

@@ -8,8 +8,10 @@
 
 use std::cmp::Ordering;
 
+#[cfg(feature = "full")]
 use crate::intellisense::{complete_leaf, IntelliSenseMode, IntelliSenseRequest};
 use crate::json::parse_json;
+#[cfg(feature = "full")]
 use crate::mutations::{
     apply_diagnostic_fix, extract_scoped_script, splice_scoped_script, stamp_statement_line_date,
     update_human_header_actor,
@@ -19,13 +21,18 @@ use crate::parser::{
     validate_proposal_fragment, validate_where_expr, ActorKind, Artifact,
 };
 use crate::phrase::{find_phrase_spans_utf16, find_phrase_spans_utf8};
-use crate::query::{evaluate_query, parse_top_level_query, parse_where_ast, SimpleRegex};
+#[cfg(feature = "full")]
+use crate::query::{evaluate_query, parse_top_level_query};
 use crate::refs::{
     classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
     parse_ref, parse_ref_canonical, ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::{eng_book_verse_counts, eng_max_verse};
-use crate::workspace::{has_semantic_leaf_changes, merge_leaf_for_sync};
+use crate::where_syntax::{parse_where_ast, SimpleRegex};
+#[cfg(feature = "full")]
+use crate::workspace::has_semantic_leaf_changes;
+use crate::workspace::merge_leaf_for_sync;
+#[cfg(feature = "full")]
 use crate::describe_leaf_commit;
 
 /// Minimal deterministic PRNG (zero external crates, reproducible across platforms).
@@ -259,22 +266,31 @@ by human:dylan
         panic!("expected Note");
     }
     // Verifying preserves both `by human:dylan` and `via tool:capture` while transitioning to verified
-    let verified_src = crate::verify_line(mediated_src, 3, "human:dylan", "2026-12-20");
-    assert!(verified_src.contains("[via tool:capture, date 2026-12-20, verified human:dylan 2026-12-20]"));
-    let verified_doc = parse_document(&verified_src);
-    assert!(verified_doc.diagnostics.is_empty());
-    if let Artifact::Note { blame, .. } = &verified_doc.artifacts[0] {
-        assert_eq!(blame.by, "human:dylan");
-        assert_eq!(blame.via.as_deref(), Some("tool:capture"));
-        assert_eq!(blame.status, "verified");
-        assert_eq!(blame.verified_by.as_deref(), Some("human:dylan"));
-    } else {
-        panic!("expected Note");
+    #[cfg(feature = "full")]
+    {
+        let verified_src = crate::verify_line(mediated_src, 3, "human:dylan", "2026-12-20");
+        assert!(verified_src.contains("[via tool:capture, date 2026-12-20, verified human:dylan 2026-12-20]"));
+        let verified_doc = parse_document(&verified_src);
+        assert!(verified_doc.diagnostics.is_empty());
+        if let Artifact::Note { blame, .. } = &verified_doc.artifacts[0] {
+            assert_eq!(blame.by, "human:dylan");
+            assert_eq!(blame.via.as_deref(), Some("tool:capture"));
+            assert_eq!(blame.status, "verified");
+            assert_eq!(blame.verified_by.as_deref(), Some("human:dylan"));
+        } else {
+            panic!("expected Note");
+        }
+        // Formatting round-trips `via` idempotently
+        let fmt1 = crate::format_document(&verified_src);
+        assert_eq!(fmt1, crate::format_document(&fmt1));
+        assert!(fmt1.contains("[via tool:capture, verified human:dylan 2026-12-20, date 2026-12-20]"));
     }
-    // Formatting round-trips `via` idempotently
-    let fmt1 = crate::format_document(&verified_src);
-    assert_eq!(fmt1, crate::format_document(&fmt1));
-    assert!(fmt1.contains("[via tool:capture, verified human:dylan 2026-12-20, date 2026-12-20]"));
+    #[cfg(not(feature = "full"))]
+    {
+        let fmt1 = crate::format_document(mediated_src);
+        assert_eq!(fmt1, crate::format_document(&fmt1));
+        assert!(fmt1.contains("[via tool:capture, date 2026-12-20]"));
+    }
     // Invalid `via` emits E002; unverified `via tool:*` claiming `status verified` emits E003
     let bad_via = parse_document("by human:dylan\n@ROM.8.1\n  note: [via bogus]\n    Hi\n");
     assert!(bad_via.diagnostics.iter().any(|d| d.code == "E002"));
@@ -597,6 +613,7 @@ fn law_fuzz_leaf_formatter_idempotence_and_json_roundtrip() {
         let parsed_fmt = parse_document(&fmt1);
         let json_fmt = parsed_fmt.to_json();
         assert!(parse_json(&json_fmt).is_ok(), "invalid JSON after format on case {case_id}");
+        #[cfg(feature = "full")]
         let _ = describe_leaf_commit(Some(&doc), &fmt1, "study.leaf");
     }
 }
@@ -622,6 +639,7 @@ fn gen_adversarial_utf8(rng: &mut Rng) -> String {
 #[test]
 fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
     let mut rng = Rng::new(0x1E4F_AD7E_2026_0003);
+    #[cfg(feature = "full")]
     let sample_doc = parse_document(
         "by human:dylan\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n  note:\n    See [[JHN.3.16]]?\n",
     );
@@ -662,62 +680,80 @@ fn law_fuzz_adversarial_utf8_totality_across_all_entry_points() {
         // 4. Query & regex validator totality (must never panic or blow up)
         let _ = validate_where_expr(&s);
         let _ = parse_where_ast(&s);
-        let _ = parse_top_level_query(&s);
-        let _ = evaluate_query(&s, &sample_doc);
+        #[cfg(feature = "full")]
+        {
+            let _ = parse_top_level_query(&s);
+            let _ = evaluate_query(&s, &sample_doc);
+        }
 
         // 5. JSON parser totality
         let _ = parse_json(&s);
 
         // 6. IntelliSense & Legend totality at arbitrary UTF-16 carets (including mid-surrogate & OOB)
-        let utf16_len = s.encode_utf16().count();
-        let probe_cursors = [0, utf16_len / 2, utf16_len, utf16_len.saturating_add(3)];
-        let cursor = *rng.pick(&probe_cursors);
-        let mode = *rng.pick(&[
-            IntelliSenseMode::Script,
-            IntelliSenseMode::Inline,
-            IntelliSenseMode::Query,
-        ]);
-        let req = IntelliSenseRequest {
-            mode,
-            text: s.clone(),
-            cursor_utf16: cursor,
-            manual: rng.coin(1, 2),
-            current_chapter: Some("ROM.8".to_string()),
-            ..IntelliSenseRequest::default()
-        };
-        let res = complete_leaf(&req);
-        assert!(parse_json(&res.to_json()).is_ok(), "invalid intellisense JSON on case {case_id}");
+        #[cfg(feature = "full")]
+        {
+            let utf16_len = s.encode_utf16().count();
+            let probe_cursors = [0, utf16_len / 2, utf16_len, utf16_len.saturating_add(3)];
+            let cursor = *rng.pick(&probe_cursors);
+            let mode = *rng.pick(&[
+                IntelliSenseMode::Script,
+                IntelliSenseMode::Inline,
+                IntelliSenseMode::Query,
+            ]);
+            let req = IntelliSenseRequest {
+                mode,
+                text: s.clone(),
+                cursor_utf16: cursor,
+                manual: rng.coin(1, 2),
+                current_chapter: Some("ROM.8".to_string()),
+                ..IntelliSenseRequest::default()
+            };
+            let res = complete_leaf(&req);
+            assert!(parse_json(&res.to_json()).is_ok(), "invalid intellisense JSON on case {case_id}");
+        }
 
         // 7. Line-mutation helpers & phrase matcher totality on adversarial UTF-8
-        let _ = stamp_statement_line_date(&s, 1, "2026-12-19");
-        let _ = update_human_header_actor(&s, "human:dylan");
-        let _ = apply_diagnostic_fix(&s, "E007", 1, "human:dylan");
+        #[cfg(feature = "full")]
+        {
+            let _ = stamp_statement_line_date(&s, 1, "2026-12-19");
+            let _ = update_human_header_actor(&s, "human:dylan");
+            let _ = apply_diagnostic_fix(&s, "E007", 1, "human:dylan");
+        }
         let q_probe = gen_adversarial_utf8(&mut rng);
         let _ = find_phrase_spans_utf8(&s, &q_probe, true);
         let _ = find_phrase_spans_utf16(&s, &q_probe, true);
         let _ = validate_proposal_fragment(&s);
-        let conv = crate::convert::convert_draft_blocks(&s, None, None, "BSB", "2026-12-20");
-        assert!(parse_json(&conv.to_json()).is_ok(), "invalid convert JSON on case {case_id}");
+        #[cfg(feature = "full")]
+        {
+            let conv = crate::convert::convert_draft_blocks(&s, None, None, "BSB", "2026-12-20");
+            assert!(parse_json(&conv.to_json()).is_ok(), "invalid convert JSON on case {case_id}");
+        }
     }
 
     // Pinned Layer-4 counterexamples discovered by RED TEAMER & Law-Fuzz:
     // 0a. Multi-char lowercasing (İ U+0130 -> i + U+0307) overlapping UTF-8 byte spans must never panic.
     let _ = find_phrase_spans_utf16("\u{0307}\u{0130}i", "\u{0307}i", true);
     // 0b. Leading non-ASCII whitespace (NBSP) in Query IntelliSense must never panic on byte slice.
-    let nbsp_req = IntelliSenseRequest {
-        mode: IntelliSenseMode::Query,
-        text: "\u{00A0}\u{00A0}\u{00A0}notes ".to_string(),
-        cursor_utf16: 9,
-        manual: true,
-        current_chapter: Some("ROM.8".to_string()),
-        ..IntelliSenseRequest::default()
-    };
-    let nbsp_res = complete_leaf(&nbsp_req);
-    assert!(parse_json(&nbsp_res.to_json()).is_ok());
-    assert!(!nbsp_res.items.is_empty(), "leading NBSP query should still suggest clauses");
+    #[cfg(feature = "full")]
+    {
+        let nbsp_req = IntelliSenseRequest {
+            mode: IntelliSenseMode::Query,
+            text: "\u{00A0}\u{00A0}\u{00A0}notes ".to_string(),
+            cursor_utf16: 9,
+            manual: true,
+            current_chapter: Some("ROM.8".to_string()),
+            ..IntelliSenseRequest::default()
+        };
+        let nbsp_res = complete_leaf(&nbsp_req);
+        assert!(parse_json(&nbsp_res.to_json()).is_ok());
+        assert!(!nbsp_res.items.is_empty(), "leading NBSP query should still suggest clauses");
+    }
     // 1. Multi-byte smart quote at byte boundary inside top-level query keyword matching.
-    let _ = parse_top_level_query("marks ”where in NT");
-    let _ = evaluate_query("marks ”where in NT", &sample_doc);
+    #[cfg(feature = "full")]
+    {
+        let _ = parse_top_level_query("marks ”where in NT");
+        let _ = evaluate_query("marks ”where in NT", &sample_doc);
+    }
     // 2. Non-space arrow after `xref` and arrow inside quoted `mark` text preserve formatter idempotence.
     for tricky in [
         "xref↔note1CO>note:by,-)question|\"((a+)+)1CO",
@@ -762,15 +798,18 @@ fn law_fuzz_three_way_merge_and_scoped_splice_conservation() {
         assert_eq!(mf1, mf2);
 
         // Law 3: Scoped extract + untouched splice preserves semantic equivalence.
-        let scoped = format!(
-            "by human:dylan\n\n@GEN.1.1\n  mark blue #creation\n\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n  note: #study\n    Line one ({case_id})\n\n@JHN.3.16\n  xref -> ROM.5.8 [rel parallel]\n"
-        );
-        let slice = extract_scoped_script(&scoped, "chapter", "ROM.8");
-        let spliced = splice_scoped_script(&scoped, "chapter", "ROM.8", &slice.text);
-        assert!(
-            !has_semantic_leaf_changes(&scoped, &spliced),
-            "untouched scoped extract+splice introduced semantic diff on case {case_id}:\n--- orig ---\n{scoped}\n--- spliced ---\n{spliced}"
-        );
+        #[cfg(feature = "full")]
+        {
+            let scoped = format!(
+                "by human:dylan\n\n@GEN.1.1\n  mark blue #creation\n\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n  note: #study\n    Line one ({case_id})\n\n@JHN.3.16\n  xref -> ROM.5.8 [rel parallel]\n"
+            );
+            let slice = extract_scoped_script(&scoped, "chapter", "ROM.8");
+            let spliced = splice_scoped_script(&scoped, "chapter", "ROM.8", &slice.text);
+            assert!(
+                !has_semantic_leaf_changes(&scoped, &spliced),
+                "untouched scoped extract+splice introduced semantic diff on case {case_id}:\n--- orig ---\n{scoped}\n--- spliced ---\n{spliced}"
+            );
+        }
     }
 
     // Law 4: Explicit 3-way tombstone preservation (local deletes GEN.1.1 while remote adds JHN.3.16).

@@ -27,7 +27,7 @@ Never hand-roll 85-book `v11n: eng` tables, reference parsers, or line mutatorsâ
 | **Swift / Apple** | SwiftPM `.package(url: "https://github.com/dpshde/interleaf", from: "...")` (`InterleafCore` XCFramework â€” iOS + macOS, no Cargo needed) |
 | **Android / Kotlin** | `interleaf-android-<ver>.aar` from GitHub Releases (`bible.interleaf.InterleafCore`, 16 KB-aligned `arm64-v8a`/`armeabi-v7a`/`x86_64`) |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` (`wazero`, `CGO_ENABLED=0`) |
-| **Rust / C** | `interleaf-core` (`std`-only) + `interleaf-import`, or `crates/interleaf-ffi` (`include/interleaf_ffi.h`) |
+| **Rust / C** | `interleaf-core` (`std`-only; Part I core by default, `features = ["full"]` for queries/mutators/search) + `interleaf-import`, or `crates/interleaf-ffi` (`include/interleaf_ffi.h`) |
 
 All native packages (Python, SwiftPM, Android AAR) call the exact same C-ABI (`crates/interleaf-ffi`) with zero runtime dependencies and identical 85-book `v11n: eng`, formatting, 3-way merge, and offline draft conversion semantics:
 
