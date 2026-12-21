@@ -1,6 +1,6 @@
 [project]
 name = "interleaf-core"
-version = "0.5.0"
+version = "0.6.0"
 description = "Zero-dependency native Python bindings for the single-source Rust Interleaf (.leaf) Scripture study engine."
 readme = "README.md"
 license = "MIT"
