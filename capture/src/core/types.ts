@@ -75,6 +75,8 @@ export interface CompiledXref {
   readonly toRef: string;
   readonly rel: XrefRel;
   readonly rawText: string;
+  /** Resolved ISO date (`YYYY-MM-DD`) stamped on this cross-reference. */
+  readonly dateIso?: string;
 }
 
 export interface CompiledMark {
@@ -130,6 +132,10 @@ export interface CompileOptions {
 export interface CompiledCaptureResult {
   readonly chapter: string | null;
   readonly precision: CapturePrecision;
+  /** Effective ISO document date (`YYYY-MM-DD`) used in the compiled `.leaf` header. */
+  readonly dateIso: string;
+  /** ISO date extracted from the note or title, or `null` when falling back to capture date. */
+  readonly detectedNoteDate: string | null;
   readonly blocks: readonly CompiledBlock[];
   readonly verseBlocks: readonly CompiledBlock[];
   readonly filtered: readonly FilteredSpanItem[];

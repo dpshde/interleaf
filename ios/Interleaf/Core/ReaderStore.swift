@@ -333,6 +333,7 @@ final class ReaderStore {
     var pendingImport: PendingImportState?
     var pendingConvert: PendingConvertState?
     var importError: String?
+    var ocrBusyMessage: String?
     var toastMessage: String?
 
     // route.bible Account & Live Sync (DO primary source) + read-only GitHub backup status/log
@@ -1958,7 +1959,7 @@ final class ReaderStore {
         let res = InterleafFFI.convertDraftBlocks(
             source: inputSource,
             activeTranslation: translation.rawValue,
-            today: LeafMutations.todayISO(),
+            today: pending.noteDateISO ?? LeafMutations.todayISO(),
             hint: hint,
             keepProse: keepProse,
             headerSource: pending.mode == .inline ? pending.scopedTarget?.headerSource : nil
@@ -2498,18 +2499,27 @@ final class ReaderStore {
 
     // MARK: - Import & Layers
 
-    func prepareImport(content: String, filename: String, preferConvertPreview: Bool = false) {
+    func prepareImport(
+        content: String,
+        filename: String,
+        preferConvertPreview: Bool = false,
+        noteDateISO: String? = nil,
+        fromOfflineOCR: Bool = false
+    ) {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             importError = "\"\(filename)\" is empty."
             InterleafHaptics.warning()
             return
         }
-        let res = InterleafFFI.importToLeaf(content: content, filename: filename, by: activeHumanActor)
+        let res = fromOfflineOCR
+            ? ImportLeafResult(format: "ocr", source: "", importedMarks: 0, importedNotes: 0, importedXrefs: 0, importedReads: 0, skipped: 0, warnings: [])
+            : InterleafFFI.importToLeaf(content: content, filename: filename, by: activeHumanActor)
         if res.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Offline v6-Det draft-conversion fallback for pasted, dropped, or unreferenced plain-text notes
+            // Offline v6-Det draft-conversion fallback for OCR transcripts, pasted, or plain-text notes
             let lowerName = filename.lowercased()
-            let allowDraftFallback = filename == "pasted-study.txt"
+            let allowDraftFallback = fromOfflineOCR
+                || filename == "pasted-study.txt"
                 || lowerName.hasSuffix(" files")
                 || lowerName.hasSuffix(".txt")
                 || lowerName.hasSuffix(".md")
@@ -2521,16 +2531,20 @@ final class ReaderStore {
                 InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
                 corpus.ensureLocalSearchPackLoaded()
                 let wrapped = wrapRawDraftDoc(trimmed)
+                let effectiveDate = noteDateISO ?? LeafMutations.todayISO()
                 let conv = InterleafFFI.convertDraftBlocks(
                     source: wrapped,
                     activeTranslation: translation.rawValue,
-                    today: LeafMutations.todayISO(),
+                    today: effectiveDate,
                     hint: ""
                 )
-                if preferConvertPreview {
+                if preferConvertPreview || (fromOfflineOCR && conv.convertedArtifacts == 0) {
                     importError = nil
                     pendingImport = nil
                     openPanel = .none
+                    if !preferConvertPreview {
+                        viewMode = .raw
+                    }
                     let fallbackDelim = Self.safeDraftFenceDelim(for: trimmed)
                     pendingConvert = PendingConvertState(
                         mode: .file,
@@ -2544,7 +2558,8 @@ final class ReaderStore {
                         convertedArtifacts: conv.convertedArtifacts,
                         remainingBlocks: conv.remainingBlocks,
                         changed: conv.changed,
-                        hasElidedProse: conv.hasElidedProse
+                        hasElidedProse: conv.hasElidedProse,
+                        noteDateISO: noteDateISO
                     )
                     InterleafHaptics.tap()
                     return
@@ -2556,12 +2571,14 @@ final class ReaderStore {
                     if conv.remainingBlocks > 0 {
                         convWarnings.insert("Some lines could not be grounded to a verse and were kept in a draft fence.", at: 0)
                     }
+                    let viaLabel = fromOfflineOCR ? "offline OCR" : "offline convert"
+                    let dateSuffix = noteDateISO.map { " · \($0)" } ?? ""
                     pendingImport = PendingImportState(
                         filename: filename,
-                        format: "convert",
+                        format: fromOfflineOCR ? "ocr" : "convert",
                         leafSource: conv.source,
-                        tag: "",
-                        summary: "\(conv.convertedArtifacts) proposed (via offline convert)",
+                        tag: fromOfflineOCR ? "#capture" : "",
+                        summary: "\(conv.convertedArtifacts) proposed (via \(viaLabel)\(dateSuffix))",
                         warnings: convWarnings
                     )
                     return
@@ -2592,9 +2609,44 @@ final class ReaderStore {
         }
     }
 
+    /// Run 100% offline Apple Vision OCR on one or more photos/scanned pages, then route into draft conversion.
+    func importScannedImages(_ imageDatas: [Data], filename: String, preferConvertPreview: Bool) {
+        let validPages = imageDatas.filter { !$0.isEmpty }
+        guard !validPages.isEmpty else { return }
+        importError = nil
+        ocrBusyMessage = validPages.count == 1
+            ? "Reading image offline…"
+            : "Reading \(validPages.count) pages offline…"
+        InterleafHaptics.tap()
+
+        Task { @MainActor in
+            defer { ocrBusyMessage = nil }
+            do {
+                let ocr = try await OfflineVisionOCR.recognize(pages: validPages)
+                if !preferConvertPreview {
+                    controlsTab = .files
+                    openPanel = .controls
+                }
+                prepareImport(
+                    content: ocr.text,
+                    filename: filename,
+                    preferConvertPreview: preferConvertPreview,
+                    noteDateISO: ocr.detectedDateISO,
+                    fromOfflineOCR: true
+                )
+            } catch {
+                importError = error.localizedDescription
+                InterleafHaptics.warning()
+                controlsTab = .files
+                openPanel = .controls
+            }
+        }
+    }
+
     func importPickedURLs(_ urls: [URL], preferConvertPreview: Bool) {
         guard !urls.isEmpty else { return }
         var texts: [(name: String, content: String)] = []
+        var ocrImages: [(name: String, data: Data)] = []
         var firstError: String? = nil
 
         for url in urls {
@@ -2610,15 +2662,24 @@ final class ReaderStore {
                 if let embeddedLeaf = PngLeafMeta.extractLeaf(from: rawData) {
                     let baseName = url.deletingPathExtension().lastPathComponent
                     texts.append(("\(baseName).leaf", embeddedLeaf))
-                } else if firstError == nil {
-                    firstError = "\"\(url.lastPathComponent)\" is a PNG without embedded Interleaf .leaf metadata. Use capture.interleaf.bible for photo OCR."
+                } else {
+                    // Plain PNG photo/screenshot without embedded .leaf metadata -> run offline Vision OCR!
+                    ocrImages.append((url.lastPathComponent, rawData))
                 }
+            } else if OfflineVisionOCR.isSupportedImageURL(url) || OfflineVisionOCR.isSupportedImageData(rawData) {
+                ocrImages.append((url.lastPathComponent, rawData))
             } else if let content = String(data: rawData, encoding: .utf8),
                       !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 texts.append((url.lastPathComponent, content))
             } else if firstError == nil {
-                firstError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text or an engraved Interleaf PNG."
+                firstError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text or an image."
             }
+        }
+
+        if texts.isEmpty && !ocrImages.isEmpty {
+            let displayName = ocrImages.count == 1 ? ocrImages[0].name : "\(ocrImages.count) photos"
+            importScannedImages(ocrImages.map(\.data), filename: displayName, preferConvertPreview: preferConvertPreview)
+            return
         }
 
         guard !texts.isEmpty else {

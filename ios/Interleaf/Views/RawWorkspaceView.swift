@@ -599,7 +599,7 @@ struct RawWorkspaceView: View {
                 .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL, .plainText], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: [.fileURL, .image, .plainText], isTargeted: $isDropTargeted) { providers in
             handleRawDrop(providers: providers)
         }
         .sheet(item: $store.pendingConvert) { pending in
@@ -844,6 +844,34 @@ struct RawWorkspaceView: View {
             }
             group.notify(queue: .main) {
                 store.importPickedURLs(urls, preferConvertPreview: true)
+            }
+            return true
+        }
+        let imageProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        if !imageProviders.isEmpty {
+            final class LockedDatas: @unchecked Sendable {
+                private let lock = NSLock()
+                private var items: [Data] = []
+                func append(_ data: Data) { lock.lock(); items.append(data); lock.unlock() }
+                func snapshot() -> [Data] { lock.lock(); defer { lock.unlock() }; return items }
+            }
+            let group = DispatchGroup()
+            let collected = LockedDatas()
+            for provider in imageProviders {
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    defer { group.leave() }
+                    if let data, !data.isEmpty {
+                        collected.append(data)
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                let imageDatas = collected.snapshot()
+                if !imageDatas.isEmpty {
+                    let name = imageDatas.count == 1 ? "dropped-photo.png" : "\(imageDatas.count) photos"
+                    store.importScannedImages(imageDatas, filename: name, preferConvertPreview: true)
+                }
             }
             return true
         }

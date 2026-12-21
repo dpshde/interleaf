@@ -37,6 +37,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan handwritten or printed Bible study notes offline on this device.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>Newsreader-Variable.ttf</string>

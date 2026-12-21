@@ -7,12 +7,14 @@ import {
   parseBsbBookJson,
 } from "../src/core/bsb-grounding.js";
 import { assertZeroProsePlan, compileAndVerifyCapture } from "../src/core/compiler.js";
+import { extractNoteDateIso, isStandaloneMetadataDateLine } from "../src/core/date.js";
 import { getSyncInterleaf } from "../src/core/interleaf-bridge.js";
 import type { ZeroProseSpanPlan } from "../src/core/types.js";
 import { buildZeroProseRoutingSchema } from "../src/core/zero-prose-schema.js";
 import {
   buildDeterministicFallbackPlan,
   createVerbatimSpans,
+  maskCanonicalRefs,
   scanCanonicalRefs,
   splitRawSegments,
   splitRawSegmentsWithParagraphs,
@@ -73,12 +75,16 @@ describe("Interleaf Capture — Zero-Mutation & Filtering Proofs", () => {
     expect(res.blocks[1].inferredAnchor).toBe(true);
     expect(res.filtered.map((f) => f.span.id)).toEqual([0, 5, 6]);
 
-    // Clutter never leaks into `.leaf`
-    expect(res.leafDocument).not.toContain("Buy coffee filters");
+    // Clutter never leaks into `.leaf`, while the note's written date (`2026-10-19`) stamps header & artifacts
+    // and verification keeps the capture/verification date (`2026-12-19`).
+    expect(res.dateIso).toBe("2026-10-19");
+    expect(res.detectedNoteDate).toBe("2026-10-19");
     expect(res.leafDocument).not.toContain("Oct 19, 2026");
+    expect(res.leafDocument).not.toContain("Buy coffee filters");
     expect(res.leafDocument).not.toContain("God is faithful");
+    expect(res.leafDocument).toContain("date 2026-10-19");
     expect(res.leafDocument).toContain("xref -> JHN.3.18");
-    expect(res.leafDocument).toContain("verified human:dylan 2026-12-19");
+    expect(res.leafDocument).toContain("verified human:dylan 2026-12-19, date 2026-10-19");
   });
 
   test("100% non-Scripture page emits zero blocks and passes leaf check", async () => {
@@ -388,5 +394,190 @@ Saul is honestly a bit perplexing to me lol`;
     expect(parsedDirect.artifacts[0].blame.status).toBe("verified");
     expect(parsedDirect.artifacts[0].blame.by).toBe("human:dylan");
     expect(parsedDirect.artifacts[0].blame.via).toBeUndefined();
+  });
+
+  test("extracts handwritten/typed note dates into .leaf header and artifact brackets (AI + offline + title fallback)", async () => {
+    // 1. Separate corner date line ("Highview - Luke 24" + "12/20/2026")
+    const lines = [
+      "Highview - Luke 24",
+      "12/20/2026",
+      "- Peter's shame -> Faith at the tomb",
+      "He shut their eyes to get to their hearts",
+    ];
+    const spans = await createVerbatimSpans(lines, "supernote_ink", engine);
+    const aiPlan: ZeroProseSpanPlan = {
+      s0: { kind: "header", ref: "LUK.24", to_ref: "", rel: "see", confidence: "high", filter_reason: "none" },
+      s1: { kind: "filter", ref: "", to_ref: "", rel: "see", confidence: "high", filter_reason: "metadata_date_title" },
+      s2: { kind: "note", ref: "LUK.24.12", to_ref: "", rel: "see", confidence: "high", filter_reason: "none" },
+      s3: { kind: "note", ref: "LUK.24.16", to_ref: "", rel: "see", confidence: "high", filter_reason: "none" },
+    };
+
+    const aiRes = await compileAndVerifyCapture(spans, aiPlan, engine, {
+      mode: "pending",
+      dateIso: "2026-12-21",
+      humanActor: "human:reader",
+      aiActor: "ai:cf-gemma-4-26b",
+      title: "HV 12-20",
+      tag: "#capture",
+    });
+    expect(aiRes.proof.passed).toBe(true);
+    expect(aiRes.dateIso).toBe("2026-12-20");
+    expect(aiRes.detectedNoteDate).toBe("2026-12-20");
+    expect(aiRes.leafDocument).toContain("\ndate 2026-12-20\n");
+    expect(aiRes.leafDocument).toContain("[by human:reader, via ai:cf-gemma-4-26b, date 2026-12-20]");
+    expect(aiRes.leafDocument).not.toContain("2026-12-21");
+    expect(aiRes.leafDocument).not.toContain("12/20/2026");
+
+    // Offline fallback also filters the standalone "12/20/2026" line instead of leaking it as a note!
+    const offPlan = buildDeterministicFallbackPlan(spans, engine, null);
+    expect(offPlan.s0.kind).toBe("header");
+    expect(offPlan.s1.kind).toBe("filter");
+    expect(offPlan.s1.filter_reason).toBe("metadata_date_title");
+    const offRes = await compileAndVerifyCapture(spans, offPlan, engine, {
+      mode: "pending",
+      dateIso: "2026-12-21",
+      title: "HV 12-20",
+    });
+    expect(offRes.proof.passed).toBe(true);
+    expect(offRes.dateIso).toBe("2026-12-20");
+    expect(offRes.leafDocument).not.toContain("12/20/2026");
+    expect(offRes.leafDocument).toContain("\ndate 2026-12-20\n");
+
+    // 2. Single-line header with passage + date ("Highview - Luke 4 - 12/20/2026" must not eat `12` as `LUK.4-12`!)
+    expect(scanCanonicalRefs("Highview - Luke 4 - 12/20/2026", engine)).toEqual(["LUK.4"]);
+    const mergedSpans = await createVerbatimSpans(
+      ["Highview - Luke 4 - 12/20/2026", "Man shall not live on bread alone."],
+      "text",
+      engine,
+    );
+    const mergedPlan = buildDeterministicFallbackPlan(mergedSpans, engine, null);
+    expect(mergedPlan.s0).toMatchObject({ kind: "header", ref: "LUK.4" });
+    const mergedRes = await compileAndVerifyCapture(mergedSpans, mergedPlan, engine, {
+      mode: "pending",
+      dateIso: "2026-12-21",
+    });
+    expect(mergedRes.proof.passed).toBe(true);
+    expect(mergedRes.dateIso).toBe("2026-12-20");
+    expect(mergedRes.leafDocument).toContain("@LUK.4");
+    expect(mergedRes.leafDocument).toContain("date 2026-12-20");
+
+    // 3. Title/filename fallback when no date appears in note text ("HV 12-20" & Supernote "20261220_101532")
+    const undatedSpans = await createVerbatimSpans(
+      ["Luke 24:12", "- Peter's shame -> Faith at the tomb"],
+      "supernote_ink",
+      engine,
+    );
+    const titleFallbackRes = await compileAndVerifyCapture(
+      undatedSpans,
+      buildDeterministicFallbackPlan(undatedSpans, engine, null),
+      engine,
+      { mode: "pending", dateIso: "2026-12-21", title: "HV 12-20" },
+    );
+    expect(titleFallbackRes.proof.passed).toBe(true);
+    expect(titleFallbackRes.dateIso).toBe("2026-12-20");
+    expect(titleFallbackRes.detectedNoteDate).toBe("2026-12-20");
+
+    // Year rollover: "HV 12-20" captured on 2027-01-03 resolves to 2026-12-20 (not future 2027-12-20)
+    const rolloverRes = await compileAndVerifyCapture(
+      undatedSpans,
+      buildDeterministicFallbackPlan(undatedSpans, engine, null),
+      engine,
+      { mode: "pending", dateIso: "2027-01-03", title: "HV 12-20" },
+    );
+    expect(rolloverRes.dateIso).toBe("2026-12-20");
+
+    // Written note date overrides filename date when both exist
+    const overrideSpans = await createVerbatimSpans(
+      ["Highview - Luke 24", "12/18/2026", "- Peter's shame -> Faith at the tomb"],
+      "supernote_ink",
+      engine,
+    );
+    const overrideRes = await compileAndVerifyCapture(
+      overrideSpans,
+      buildDeterministicFallbackPlan(overrideSpans, engine, null),
+      engine,
+      { mode: "pending", dateIso: "2026-12-21", title: "HV 12-20" },
+    );
+    expect(overrideRes.dateIso).toBe("2026-12-18");
+  });
+
+  test("preserves per-section dates in multi-day captures and rejects Bible-ref/prose false positives", async () => {
+    const maskRefs = (t: string) => maskCanonicalRefs(t, engine);
+    const extract = (s: string, opts: { hyphen?: boolean; compact?: boolean } = {}) =>
+      extractNoteDateIso(s, {
+        referenceDateIso: "2026-12-21",
+        maskRefs,
+        allowYearlessSlash: true,
+        allowYearlessHyphen: opts.hyphen ?? false,
+        allowCompactYmd: opts.compact ?? false,
+      });
+
+    // Supported date formats
+    expect(extract("2026-12-20")).toBe("2026-12-20");
+    expect(extract("12/20/2026")).toBe("2026-12-20");
+    expect(extract("12 / 20 / 2026")).toBe("2026-12-20");
+    expect(extract("12/20/26")).toBe("2026-12-20");
+    expect(extract("20/12/2026")).toBe("2026-12-20");
+    expect(extract("20.12.2026")).toBe("2026-12-20");
+    expect(extract("Dec. 20th, 2026")).toBe("2026-12-20");
+    expect(extract("20 Dec 2026")).toBe("2026-12-20");
+    expect(extract("Dec 20")).toBe("2026-12-20");
+    expect(extract("20261220_101532", { compact: true })).toBe("2026-12-20");
+    expect(extract("HV 12-20", { hyphen: true })).toBe("2026-12-20");
+
+    // Strict false-positive rejection (Scripture ranges, versions, fractions, invalid calendar dates, range titles)
+    expect(extract("Luke 12-20", { hyphen: true })).toBeNull();
+    expect(extract("1 Samuel 13-14", { hyphen: true })).toBeNull();
+    expect(extract("Romans 8:1-2", { hyphen: true })).toBeNull();
+    expect(extract("Notes 1-3", { hyphen: true })).toBeNull();
+    expect(extract("Pages 2-5", { hyphen: true })).toBeNull();
+    expect(extract("Sermon 1-2", { hyphen: true })).toBeNull();
+    expect(extract("Release v0.2.2")).toBeNull();
+    expect(extract("3/4 of the crowd left")).toBeNull();
+    expect(extract("2026-02-29")).toBeNull(); // 2026 is not a leap year
+    expect(extract("2024-02-29")).toBe("2024-02-29");
+    expect(extract("04/31/2026")).toBeNull();
+    expect(isStandaloneMetadataDateLine("On 12/20/2026 Peter's shame turned to faith at the tomb.", { referenceDateIso: "2026-12-21", maskRefs })).toBe(false);
+
+    // Historical dates mentioned inside regular note prose MUST NOT hijack the note's date
+    const proseDateSpans = await createVerbatimSpans(
+      ["Romans 1:17", "In Oct 31, 1999 (or back on 12/25/2020) we remembered justification by faith."],
+      "text",
+      engine,
+    );
+    const proseDateRes = await compileAndVerifyCapture(
+      proseDateSpans,
+      buildDeterministicFallbackPlan(proseDateSpans, engine, null),
+      engine,
+      { mode: "human", dateIso: "2026-12-21", title: "Study Capture" },
+    );
+    expect(proseDateRes.detectedNoteDate).toBeNull();
+    expect(proseDateRes.dateIso).toBe("2026-12-21");
+
+    // Multi-date capture (Dec 13 then Dec 20, including two entries on the same verse)
+    const multiSpans = await createVerbatimSpans(
+      [
+        "Dec 13, 2026",
+        "Luke 24:12",
+        "First reflection on Peter running to the tomb.",
+        "Dec 20, 2026",
+        "Luke 24:12",
+        "Second reflection: Peter's shame -> Faith at the tomb.",
+        "cf. John 20:3",
+      ],
+      "text",
+      engine,
+    );
+    const multiPlan = buildDeterministicFallbackPlan(multiSpans, engine, null);
+    const multiRes = await compileAndVerifyCapture(multiSpans, multiPlan, engine, {
+      mode: "pending",
+      dateIso: "2026-12-21",
+    });
+    expect(multiRes.proof.passed).toBe(true);
+    expect(multiRes.proof.byteIdentityVerified).toBe(true);
+    expect(multiRes.dateIso).toBe("2026-12-20");
+    expect(multiRes.leafDocument).toContain("date 2026-12-13");
+    expect(multiRes.leafDocument).toContain("date 2026-12-20");
+    expect(multiRes.leafDocument).toContain("xref -> JHN.20.3 [by human:reader, via tool:capture, date 2026-12-20]");
   });
 });

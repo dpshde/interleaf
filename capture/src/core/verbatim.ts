@@ -1,5 +1,6 @@
 import type { BookMeta, InterleafEngine, XrefRel } from "../../../packages/interleaf/index.js";
 import { groundSpanOfflineToBsbVerse } from "./bsb-grounding.js";
+import { isStandaloneMetadataDateLine, stripNoteDateText } from "./date.js";
 import type {
   BsbVerse,
   SourceModality,
@@ -78,7 +79,7 @@ function getRefScanner(engine: InterleafEngine): RefScanner {
     .sort((a, b) => b.length - a.length)
     .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp(
-    `\\b(${escaped.join("|")})\\.?\\s+(\\d{1,3})(?:(?:\\s*(?:[-–—]|and|&)\\s*(\\d{1,3})(?!\\s*[:.]\\d))|(?:[:.](\\d{1,3})(?:\\s*[-–—]\\s*(\\d{1,3}))?))?\\b`,
+    `\\b(${escaped.join("|")})\\.?\\s+(\\d{1,3})(?:(?:\\s*(?:[-–—]|and|&)\\s*(\\d{1,3})\\b(?!\\s*[:./-]\\s*\\d))|(?:[:.](\\d{1,3})(?:\\s*[-–—]\\s*(\\d{1,3}))?))?\\b`,
     "gi",
   );
   const scanner: RefScanner = { regex: pattern, aliasToCode };
@@ -125,6 +126,45 @@ export function scanCanonicalRefs(text: string, engine: InterleafEngine): string
     }
   }
   return out;
+}
+
+/**
+ * Replace validated Scripture references in `text` with spaces (backed by `interleaf-core`'s
+ * single-source 85-book catalog) so date scanners never misread chapter/verse ranges like
+ * `Luke 12-20` or `1 Samuel 13-14` as calendar dates.
+ */
+export function maskCanonicalRefs(text: string, engine: InterleafEngine): string {
+  const { regex, aliasToCode } = getRefScanner(engine);
+  const norm = normalizeForRefScan(text);
+  let masked = norm;
+
+  regex.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(norm)) !== null) {
+    const bookKey = m[1].toLowerCase().replace(/\s+/g, " ");
+    const code = aliasToCode.get(bookKey);
+    if (!code) continue;
+    const ch = Number.parseInt(m[2], 10);
+    const chEnd = m[3] ? Number.parseInt(m[3], 10) : null;
+    const v1 = m[4] ? Number.parseInt(m[4], 10) : null;
+    const v2 = m[5] ? Number.parseInt(m[5], 10) : null;
+    if (ch < 1) continue;
+    if (chEnd !== null && chEnd < ch) continue;
+    if ((v1 !== null && v1 < 1) || (v2 !== null && v1 !== null && v2 < v1)) continue;
+
+    const rawCandidate =
+      chEnd !== null
+        ? `${code}.${ch}-${chEnd}`
+        : v1 !== null && v2 !== null
+          ? `${code}.${ch}.${v1}-${v2}`
+          : v1 !== null
+            ? `${code}.${ch}.${v1}`
+            : `${code}.${ch}`;
+    if (engine.parseRef(rawCandidate)) {
+      masked = masked.slice(0, m.index) + " ".repeat(m[0].length) + masked.slice(m.index + m[0].length);
+    }
+  }
+  return masked;
 }
 
 export function isXrefPrefixLine(text: string): boolean {
@@ -371,10 +411,30 @@ export function buildDeterministicFallbackPlan(
 
   const plan: Record<string, SpanRouteDecision> = {};
   const INTRO_RE = /^(?:i\s+(?:just\s+)?(?:finished|read|was\s+reading|am\s+reading|studied)|reading|notes?\s+(?:on|from)|studying)\b/i;
+  const refDateIso = new Date().toISOString().slice(0, 10);
+  const maskRefs = (t: string) => maskCanonicalRefs(t, engine);
 
   for (const sp of spans) {
     const key = `s${sp.id}`;
     const isXrefLine = isXrefPrefixLine(sp.rawText);
+
+    // Filter standalone date / dated-header metadata lines (e.g. "12/20/2026", "Oct 19, 2026 - Morning study")
+    // before active-passage attachment so corner dates never leak into `note:` bodies.
+    if (
+      sp.detectedRefs.length === 0 &&
+      !isXrefLine &&
+      isStandaloneMetadataDateLine(sp.rawText, { referenceDateIso: refDateIso, maskRefs })
+    ) {
+      plan[key] = {
+        kind: "filter",
+        ref: "",
+        to_ref: "",
+        rel: "see",
+        confidence: "high",
+        filter_reason: "metadata_date_title",
+      };
+      continue;
+    }
 
     // Check explicit standalone cross-reference callouts BEFORE heading detection
     // (never let `-> John 3:18` strip `-` and masquerade as a passage heading!).
@@ -390,11 +450,11 @@ export function buildDeterministicFallbackPlan(
       continue;
     }
 
-    const strippedHeading = sp.rawText
-      .replace(/^#{1,6}\s+/, "")
-      .replace(/^[-*]\s+/, "")
-      .trim();
-    const wordCount = strippedHeading.split(/\s+/).length;
+    const strippedHeading = stripNoteDateText(
+      sp.rawText.replace(/^#{1,6}\s+/, "").replace(/^[-*]\s+/, "").trim(),
+      { referenceDateIso: refDateIso, maskRefs, allowYearlessSlash: true },
+    );
+    const wordCount = strippedHeading.split(/\s+/).filter(Boolean).length;
     const isSingleSentence = !/[.!?]\s+\S/.test(strippedHeading);
     const looksLikeHeading =
       !isXrefLine &&

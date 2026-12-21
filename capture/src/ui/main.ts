@@ -1,7 +1,31 @@
-import type { InterleafEngine } from "../../../packages/interleaf/index.js";
+import type {
+  InterleafEngine,
+  MarkArtifact,
+  NoteArtifact,
+  ReadArtifact,
+  XrefArtifact,
+} from "../../../packages/interleaf/index.js";
 import { extractBsbChapterTargets, loadBsbVersesForTargets } from "../core/bsb-grounding.js";
 import { compileAndVerifyCapture } from "../core/compiler.js";
+import { localTodayIso } from "../core/date.js";
+import {
+  deriveFileTitle,
+  extractTransferFiles,
+  partitionInputFiles,
+  shouldTreatPasteAsFile,
+  SUPPORTED_FILE_HINT,
+} from "../core/file-input.js";
 import { getBrowserInterleaf } from "../core/interleaf-bridge.js";
+import {
+  applyLeafMutationPreservingHeader,
+  buildLeafHeaderBlock,
+  formatShareTextFromParsed,
+  stripLeadingLeafHeader,
+  toggleLeafHeader,
+  validateEditableLeaf,
+  type EditableLeafValidation,
+} from "../core/leaf-edit.js";
+import { runBrowserOfflineOcr } from "../core/offline-ocr.js";
 import { applyOfflineSearchToPlan, getBrowserOfflineSearch } from "../core/offline-search.js";
 import { parseRemarkableRmdoc, parseRemarkableText } from "../core/remarkable.js";
 import { parseSupernoteBinary, type SupernotePageBitmap } from "../core/supernote.js";
@@ -18,6 +42,8 @@ import type {
 import {
   buildDeterministicFallbackPlan,
   createVerbatimSpans,
+  scanCanonicalRefs,
+  sha256Hex,
   splitRawSegmentsWithParagraphs,
 } from "../core/verbatim.js";
 import { interleafReaderUrl, renderHighlightedLeaf } from "./leaf-highlight.js";
@@ -32,6 +58,25 @@ The older brother's resentment shows you can be lost inside the Father's house t
 God is faithful even when life feels heavy.
 Buy coffee filters after church`;
 
+const HEADER_STORAGE_KEY = "ic_include_header";
+const OFFLINE_OCR_STORAGE_KEY = "ic_offline_ocr";
+
+function readStoredBool(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function persistStoredBool(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, value ? "true" : "false");
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 interface AppState {
   engine: InterleafEngine | null;
   signedIn: boolean;
@@ -40,12 +85,19 @@ interface AppState {
   vaultAvailable: boolean;
   precision: CapturePrecision;
   provenance: ProvenanceMode;
+  includeHeader: boolean;
+  preferOfflineOcr: boolean;
   usedAi: boolean;
   bsbGrounded: boolean;
   searchGrounded: boolean;
   bsbVerses: BsbVerse[];
   spans: VerbatimSpan[];
   plan: Record<string, SpanRouteDecision>;
+  originalSpans: VerbatimSpan[];
+  originalPlan: Record<string, SpanRouteDecision>;
+  userEditedSpans: boolean;
+  rawLeafOverride: string | null;
+  rawValidation: EditableLeafValidation | null;
   compiled: CompiledCaptureResult | null;
   sourceKind: SourceModality;
   title: string;
@@ -60,12 +112,19 @@ const state: AppState = {
   vaultAvailable: false,
   precision: "verse",
   provenance: "pending",
+  includeHeader: readStoredBool(HEADER_STORAGE_KEY),
+  preferOfflineOcr: readStoredBool(OFFLINE_OCR_STORAGE_KEY),
   usedAi: false,
   bsbGrounded: false,
   searchGrounded: false,
   bsbVerses: [],
   spans: [],
   plan: {},
+  originalSpans: [],
+  originalPlan: {},
+  userEditedSpans: false,
+  rawLeafOverride: null,
+  rawValidation: null,
   compiled: null,
   sourceKind: "text",
   title: "Study Capture",
@@ -130,10 +189,66 @@ function sliceBitmapCropDataUrl(
   return cropCanvas.toDataURL("image/png");
 }
 
+function clonePlan(plan: Record<string, SpanRouteDecision>): Record<string, SpanRouteDecision> {
+  const copy: Record<string, SpanRouteDecision> = {};
+  for (const [k, v] of Object.entries(plan)) copy[k] = { ...v };
+  return copy;
+}
+
+function snapshotOriginalCapture(): void {
+  state.originalSpans = state.spans.map((s) => ({ ...s, detectedRefs: [...s.detectedRefs] }));
+  state.originalPlan = clonePlan(state.plan);
+  state.userEditedSpans = false;
+  state.rawLeafOverride = null;
+  state.rawValidation = null;
+}
+
+function getCompiledLeafText(): string {
+  if (!state.compiled) return "";
+  return state.includeHeader ? state.compiled.leafDocument : state.compiled.leafFragment;
+}
+
+function getActiveLeafText(): string {
+  return state.rawLeafOverride ?? getCompiledLeafText();
+}
+
+function getHeaderBlock(): string {
+  return buildLeafHeaderBlock({
+    title: state.title,
+    actor: state.actor,
+    dateIso: state.compiled?.dateIso ?? localTodayIso(),
+  });
+}
+
+function getActiveVaultFragment(): string {
+  if (state.rawLeafOverride !== null) {
+    return state.rawValidation?.fragmentForVault ?? stripLeadingLeafHeader(state.rawLeafOverride).trim();
+  }
+  return state.compiled?.leafFragment.trim() ?? "";
+}
+
+function autoSizeTextarea(ta: HTMLTextAreaElement): void {
+  ta.style.height = "auto";
+  ta.style.height = `${Math.max(24, ta.scrollHeight)}px`;
+}
+
+function sizeRefInput(inp: HTMLInputElement): void {
+  inp.style.width = `${Math.max(7, inp.value.length + 1)}ch`;
+}
+
+function syncPrecisionButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-precision]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.precision === state.precision));
+  });
+}
+
 async function recompileAndRender(): Promise<void> {
   if (!state.engine || state.spans.length === 0) return;
+  state.rawLeafOverride = null;
+  state.rawValidation = null;
   const chapterHint = el<HTMLInputElement>("chapter-hint").value.trim() || null;
   const compiled = await compileAndVerifyCapture(state.spans, state.plan, state.engine, {
+    dateIso: localTodayIso(),
     mode: state.provenance,
     precision: state.precision,
     chapterHint,
@@ -168,6 +283,11 @@ const SPARKLE_ICON_PATH =
   '<path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9L12 3z" />';
 const LOGOUT_ICON_PATH =
   '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />';
+const CLOSE_ICON_PATH = '<line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />';
+const OPEN_EXT_ICON_PATH =
+  '<line x1="7" y1="17" x2="17" y2="7" /><polyline points="7 7 17 7 17 17" />';
+const ARROW_RIGHT_ICON_PATH =
+  '<line x1="5" y1="12" x2="19" y2="12" /><polyline points="13 6 19 12 13 18" />';
 
 function flashIconOk(btn: HTMLButtonElement): void {
   const original = btn.innerHTML;
@@ -179,12 +299,405 @@ function flashIconOk(btn: HTMLButtonElement): void {
   }, 1200);
 }
 
+function syncSumiEditorDisplay(source: string, validation: EditableLeafValidation | null): void {
+  const editor = el<HTMLTextAreaElement>("leaf-editor");
+  if (editor.value !== source) {
+    editor.value = source;
+  }
+  const hlSource = source.endsWith("\n") ? `${source} ` : source;
+  renderHighlightedLeaf(el("leaf-code"), hlSource, state.engine);
+
+  const headerBtn = el<HTMLButtonElement>("header-toggle-btn");
+  headerBtn.setAttribute("aria-pressed", String(state.includeHeader));
+
+  const isEdited = state.rawLeafOverride !== null || state.userEditedSpans;
+  el<HTMLButtonElement>("reset-leaf-btn").hidden = !isEdited;
+
+  const diagEl = el<HTMLDivElement>("leaf-diagnostics");
+  const errors = validation?.errors ?? [];
+  if (errors.length > 0) {
+    diagEl.hidden = false;
+    diagEl.textContent = errors
+      .slice(0, 3)
+      .map((e) => `L${e.line} · ${e.code}: ${e.message}`)
+      .join("\n");
+  } else {
+    diagEl.hidden = true;
+    diagEl.textContent = "";
+  }
+
+  const sumiTag = document.querySelector<HTMLSpanElement>(".ic-sumi-tag");
+  if (sumiTag) {
+    if (errors.length > 0) {
+      sumiTag.textContent = `.leaf · ${errors.length} error${errors.length === 1 ? "" : "s"}`;
+    } else if (isEdited) {
+      sumiTag.textContent = ".leaf · edited";
+    } else {
+      sumiTag.textContent = state.provenance === "pending" ? ".leaf · proposed" : ".leaf";
+    }
+  }
+
+  const pushBtn = el<HTMLButtonElement>("push-vault-btn");
+  const frag = getActiveVaultFragment();
+  pushBtn.hidden = !(state.signedIn && state.vaultAvailable && frag.length > 0);
+  pushBtn.disabled = errors.length > 0;
+  if (pushBtn.textContent === "Saved") {
+    pushBtn.textContent = "Save";
+  }
+}
+
+function buildEditableRefHead(options: {
+  ref: string;
+  label: string;
+  inferred?: boolean;
+  onCommitRef: (canonicalRef: string) => void | Promise<void>;
+}): HTMLDivElement {
+  const head = document.createElement("div");
+  head.className = "ic-card-head";
+
+  const left = document.createElement("div");
+  left.className = "ic-card-head-left";
+
+  const refInput = document.createElement("input");
+  refInput.type = "text";
+  refInput.className = "ic-ref-edit";
+  refInput.value = `@${options.ref}`;
+  refInput.setAttribute("aria-label", `Edit reference ${options.ref}`);
+  refInput.title = "Edit passage reference";
+  refInput.autocomplete = "off";
+  refInput.spellcheck = false;
+  sizeRefInput(refInput);
+
+  refInput.addEventListener("input", () => {
+    delete refInput.dataset.invalid;
+    sizeRefInput(refInput);
+  });
+  refInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      refInput.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      refInput.value = `@${options.ref}`;
+      delete refInput.dataset.invalid;
+      sizeRefInput(refInput);
+      refInput.blur();
+    }
+  });
+  refInput.addEventListener("blur", () => {
+    if (!state.engine) return;
+    const raw = refInput.value.trim().replace(/^@/, "");
+    if (!raw || raw === options.ref) {
+      refInput.value = `@${options.ref}`;
+      delete refInput.dataset.invalid;
+      sizeRefInput(refInput);
+      return;
+    }
+    const parsed = state.engine.parseRef(raw);
+    if (!parsed) {
+      refInput.dataset.invalid = "true";
+      setError(`Unknown ref: "${raw}"`);
+      refInput.value = `@${options.ref}`;
+      sizeRefInput(refInput);
+      return;
+    }
+    setError(null);
+    void options.onCommitRef(parsed.canonical);
+  });
+
+  const lblSpan = document.createElement("span");
+  lblSpan.className = "ic-ref-label";
+  lblSpan.textContent = options.label;
+
+  left.appendChild(refInput);
+  left.appendChild(lblSpan);
+  head.appendChild(left);
+
+  const right = document.createElement("div");
+  right.className = "ic-card-head-right";
+
+  if (options.inferred) {
+    const badge = document.createElement("span");
+    badge.className = "ic-inferred-ico";
+    badge.title = "Inferred reference";
+    badge.setAttribute("aria-label", "Inferred reference");
+    badge.appendChild(makeSvgIcon(SPARKLE_ICON_PATH, 13));
+    right.appendChild(badge);
+  }
+
+  const openLink = document.createElement("a");
+  openLink.className = "ic-card-open";
+  openLink.href = interleafReaderUrl(options.ref);
+  openLink.target = "_blank";
+  openLink.rel = "noopener";
+  openLink.title = `Open ${options.label} in Interleaf Reader`;
+  openLink.setAttribute("aria-label", `Open ${options.label} in Interleaf Reader`);
+  openLink.appendChild(makeSvgIcon(OPEN_EXT_ICON_PATH, 13));
+  right.appendChild(openLink);
+
+  head.appendChild(right);
+  return head;
+}
+
+function buildRemoveButton(title: string, onClick: () => void | Promise<void>): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ic-row-remove";
+  btn.title = title;
+  btn.setAttribute("aria-label", title);
+  btn.appendChild(makeSvgIcon(CLOSE_ICON_PATH, 13));
+  btn.addEventListener("click", () => {
+    void onClick();
+  });
+  return btn;
+}
+
+function buildXrefRow(
+  toRef: string,
+  rel: string,
+  onRemove: () => void | Promise<void>,
+): HTMLDivElement {
+  const xrRow = document.createElement("div");
+  xrRow.className = "ic-xref";
+
+  const main = document.createElement("span");
+  main.className = "ic-xref-main";
+  main.appendChild(document.createTextNode("xref"));
+  main.appendChild(makeSvgIcon(ARROW_RIGHT_ICON_PATH, 12));
+  const xrLink = document.createElement("a");
+  xrLink.className = "ic-xref-link";
+  xrLink.href = interleafReaderUrl(toRef);
+  xrLink.target = "_blank";
+  xrLink.rel = "noopener";
+  xrLink.title = `Open ${toRef} in Interleaf Reader`;
+  xrLink.textContent = toRef;
+  main.appendChild(xrLink);
+  if (rel !== "see") {
+    main.appendChild(document.createTextNode(`(${rel})`));
+  }
+  xrRow.appendChild(main);
+  xrRow.appendChild(buildRemoveButton("Remove cross-reference", onRemove));
+  return xrRow;
+}
+
+function replaceBlockAnchorRef(source: string, firstArtifactLine: number, oldRef: string, newRef: string): string {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const target = `@${oldRef}`;
+  const startIdx = Math.min(lines.length - 1, Math.max(0, firstArtifactLine - 1));
+  for (let i = startIdx; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (trimmed === target) {
+      lines[i] = lines[i].replace(target, `@${newRef}`);
+      return lines.join("\n");
+    }
+    if (trimmed.startsWith("@")) break;
+  }
+  return source;
+}
+
+function renderRawEditedCards(validation: EditableLeafValidation): void {
+  const engine = state.engine;
+  if (!engine) return;
+  const blocksEl = el<HTMLDivElement>("blocks-container");
+  blocksEl.innerHTML = "";
+
+  const order: string[] = [];
+  const groups = new Map<
+    string,
+    {
+      firstLine: number;
+      notes: NoteArtifact[];
+      xrefs: XrefArtifact[];
+      marks: MarkArtifact[];
+      reads: ReadArtifact[];
+    }
+  >();
+
+  const ensure = (ref: string, line: number) => {
+    let g = groups.get(ref);
+    if (!g) {
+      g = { firstLine: line, notes: [], xrefs: [], marks: [], reads: [] };
+      groups.set(ref, g);
+      order.push(ref);
+    } else if (line < g.firstLine) {
+      g.firstLine = line;
+    }
+    return g;
+  };
+
+  for (const art of validation.parsed.artifacts) {
+    if (art.kind === "note") ensure(art.ref, art.line).notes.push(art);
+    else if (art.kind === "xref") ensure(art.from, art.line).xrefs.push(art);
+    else if (art.kind === "mark") ensure(art.ref, art.line).marks.push(art);
+    else if (art.kind === "read") ensure(art.ref, art.line).reads.push(art);
+  }
+
+  for (const ref of order) {
+    const g = groups.get(ref)!;
+    const card = document.createElement("article");
+    card.className = "ic-card";
+
+    card.appendChild(
+      buildEditableRefHead({
+        ref,
+        label: engine.humanRefLabel(ref),
+        onCommitRef: (nextRef) => {
+          if (state.rawLeafOverride === null) return;
+          const updated = replaceBlockAnchorRef(state.rawLeafOverride, g.firstLine, ref, nextRef);
+          applyRawLeafEdit(updated);
+        },
+      }),
+    );
+
+    for (const xr of g.xrefs) {
+      card.appendChild(
+        buildXrefRow(xr.to, xr.rel, () => {
+          if (state.rawLeafOverride === null || !state.engine) return;
+          const updated = applyLeafMutationPreservingHeader(
+            state.rawLeafOverride,
+            state.actor,
+            (probe, off) =>
+              state.engine!.applyMutation({
+                op: "deleteLines",
+                source: probe,
+                startLine: xr.line + off,
+                endLine: xr.endLine + off,
+              }),
+          );
+          applyRawLeafEdit(updated);
+        }),
+      );
+    }
+
+    for (const mk of g.marks) {
+      const row = document.createElement("div");
+      row.className = "ic-xref";
+      const chip = document.createElement("span");
+      chip.className = "ic-mark-chip";
+      chip.textContent = mk.quote ? `mark ${mk.style} "${mk.quote}"` : `mark ${mk.style}`;
+      row.appendChild(chip);
+      row.appendChild(
+        buildRemoveButton("Remove mark", () => {
+          if (state.rawLeafOverride === null || !state.engine) return;
+          const updated = applyLeafMutationPreservingHeader(
+            state.rawLeafOverride,
+            state.actor,
+            (probe, off) =>
+              state.engine!.applyMutation({
+                op: "deleteLines",
+                source: probe,
+                startLine: mk.line + off,
+                endLine: mk.endLine + off,
+              }),
+          );
+          applyRawLeafEdit(updated);
+        }),
+      );
+      card.appendChild(row);
+    }
+
+    for (const note of g.notes) {
+      const row = document.createElement("div");
+      row.className = "ic-line-row";
+
+      const ta = document.createElement("textarea");
+      ta.className = "ic-line-edit";
+      ta.rows = 1;
+      ta.value = note.text;
+      ta.setAttribute("aria-label", `Edit note for ${ref}`);
+      ta.addEventListener("input", () => autoSizeTextarea(ta));
+      ta.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          ta.value = note.text;
+          autoSizeTextarea(ta);
+          ta.blur();
+        }
+      });
+      ta.addEventListener("blur", () => {
+        if (state.rawLeafOverride === null || !state.engine) return;
+        const nextText = ta.value.trim();
+        if (nextText === note.text.trim()) return;
+        const updated = applyLeafMutationPreservingHeader(
+          state.rawLeafOverride,
+          state.actor,
+          (probe, off) =>
+            nextText
+              ? state.engine!.applyMutation({
+                  op: "updateNoteLines",
+                  source: probe,
+                  startLine: note.line + off,
+                  endLine: note.endLine + off,
+                  nextText,
+                })
+              : state.engine!.applyMutation({
+                  op: "deleteLines",
+                  source: probe,
+                  startLine: note.line + off,
+                  endLine: note.endLine + off,
+                }),
+        );
+        applyRawLeafEdit(updated);
+      });
+
+      row.appendChild(ta);
+      row.appendChild(
+        buildRemoveButton("Remove note", () => {
+          if (state.rawLeafOverride === null || !state.engine) return;
+          const updated = applyLeafMutationPreservingHeader(
+            state.rawLeafOverride,
+            state.actor,
+            (probe, off) =>
+              state.engine!.applyMutation({
+                op: "deleteLines",
+                source: probe,
+                startLine: note.line + off,
+                endLine: note.endLine + off,
+              }),
+          );
+          applyRawLeafEdit(updated);
+        }),
+      );
+      card.appendChild(row);
+      requestAnimationFrame(() => autoSizeTextarea(ta));
+    }
+
+    blocksEl.appendChild(card);
+  }
+}
+
+function applyRawLeafEdit(nextSource: string, opts: { fromEditorInput?: boolean } = {}): void {
+  if (!state.engine) return;
+  state.rawLeafOverride = nextSource;
+  const validation = validateEditableLeaf(nextSource, state.engine, state.actor);
+  state.rawValidation = validation;
+
+  const summaryEl = el("proof-summary");
+  summaryEl.replaceChildren();
+  const artifactCount = validation.parsed.artifacts.length;
+  if (validation.errors.length === 0) {
+    summaryEl.appendChild(makeSvgIcon(CHECK_ICON_PATH, 13));
+    summaryEl.appendChild(document.createTextNode(`${artifactCount} · edited`));
+  } else {
+    summaryEl.textContent = `${validation.errors.length} error${validation.errors.length === 1 ? "" : "s"}`;
+  }
+  el("proof-detail").textContent =
+    validation.errors.length === 0
+      ? `leaf check: 0 errors · ${artifactCount} artifact${artifactCount === 1 ? "" : "s"} · manually edited`
+      : validation.errors.map((e) => `L${e.line} ${e.code}: ${e.message}`).join("; ");
+
+  syncSumiEditorDisplay(nextSource, validation);
+  if (!opts.fromEditorInput || validation.errors.length === 0) {
+    renderRawEditedCards(validation);
+  }
+}
+
 function renderResult(compiled: CompiledCaptureResult): void {
   el("result-section").hidden = false;
 
   const kept = compiled.proof.keptNoteSpans + compiled.proof.keptXrefSpans;
   const usedOffline = !state.usedAi || compiled.fallbackUsed;
-  const modeTag = usedOffline ? "offline" : "AI";
+  const modeTag = state.userEditedSpans ? "edited" : usedOffline ? "offline" : "AI";
   const summaryEl = el("proof-summary");
   summaryEl.replaceChildren();
   if (compiled.proof.passed) {
@@ -194,7 +707,9 @@ function renderResult(compiled: CompiledCaptureResult): void {
     summaryEl.textContent = `${compiled.proof.diagnostics.length} diagnostic(s)`;
   }
   el("proof-detail").textContent =
-    `SHA-256 byte identity: ${compiled.proof.byteIdentityVerified ? "pass" : "fail"} · ` +
+    (state.userEditedSpans
+      ? "manually edited · "
+      : `SHA-256 byte identity: ${compiled.proof.byteIdentityVerified ? "pass" : "fail"} · `) +
     `leaf check: ${compiled.proof.leafCheckPassed ? "0 errors" : compiled.proof.diagnostics.join("; ")} · ` +
     `spans: ${kept} kept, ${compiled.proof.filteredSpans} skipped, ${compiled.proof.headerSpans} headings` +
     (usedOffline
@@ -202,7 +717,8 @@ function renderResult(compiled: CompiledCaptureResult): void {
         ? " · offline WASM + 31k-verse v6-Det"
         : " · offline WASM router"
       : " · AI router") +
-    (state.bsbGrounded ? " · BSB-grounded" : "");
+    (state.bsbGrounded ? " · BSB-grounded" : "") +
+    (compiled.detectedNoteDate ? ` · note date ${compiled.detectedNoteDate}` : "");
   el("result-signin-link").hidden = !(usedOffline && !state.signedIn && state.vaultAvailable);
   const refineBtn = el<HTMLButtonElement>("refine-ai-btn");
   refineBtn.hidden = !(usedOffline && state.signedIn && state.aiAvailable && state.spans.length > 0);
@@ -214,50 +730,65 @@ function renderResult(compiled: CompiledCaptureResult): void {
     const card = document.createElement("article");
     card.className = "ic-card";
 
-    const head = document.createElement("div");
-    head.className = "ic-card-head";
-    const refLink = document.createElement("a");
-    refLink.className = "ic-ref-link";
-    refLink.href = interleafReaderUrl(blk.ref);
-    refLink.target = "_blank";
-    refLink.rel = "noopener";
-    refLink.title = `Open ${blk.label} in Interleaf Reader`;
-    const refSpan = document.createElement("span");
-    refSpan.className = "ic-ref";
-    refSpan.textContent = `@${blk.ref}`;
-    const lblSpan = document.createElement("span");
-    lblSpan.className = "ic-ref-label";
-    lblSpan.textContent = blk.label;
-    refLink.appendChild(refSpan);
-    refLink.appendChild(lblSpan);
-    head.appendChild(refLink);
-
-    if (blk.inferredAnchor) {
-      const badge = document.createElement("span");
-      badge.className = "ic-inferred-ico";
-      badge.title = "Inferred reference";
-      badge.setAttribute("aria-label", "Inferred reference");
-      badge.appendChild(makeSvgIcon(SPARKLE_ICON_PATH, 13));
-      head.appendChild(badge);
-    }
-    card.appendChild(head);
+    card.appendChild(
+      buildEditableRefHead({
+        ref: blk.ref,
+        label: blk.label,
+        inferred: blk.inferredAnchor,
+        onCommitRef: async (canonicalRef) => {
+          const spanIds = new Set<number>([
+            ...blk.noteSpans.map((s) => s.id),
+            ...blk.xrefs.map((x) => x.spanId),
+          ]);
+          for (const id of spanIds) {
+            const key = `s${id}`;
+            const cur = state.plan[key];
+            if (cur) {
+              state.plan[key] = { ...cur, ref: canonicalRef };
+            }
+          }
+          // If the user explicitly typed a verse-level ref while in chapter mode, switch to verse mode
+          if (state.precision === "chapter" && /\.\d+\.\d/.test(canonicalRef)) {
+            state.precision = "verse";
+            syncPrecisionButtons();
+          }
+          state.userEditedSpans = true;
+          await recompileAndRender();
+        },
+      }),
+    );
 
     for (const xr of blk.xrefs) {
-      const xrRow = document.createElement("div");
-      xrRow.className = "ic-xref";
-      xrRow.appendChild(document.createTextNode("xref -> "));
-      const xrLink = document.createElement("a");
-      xrLink.className = "ic-xref-link";
-      xrLink.href = interleafReaderUrl(xr.toRef);
-      xrLink.target = "_blank";
-      xrLink.rel = "noopener";
-      xrLink.title = `Open ${xr.toRef} in Interleaf Reader`;
-      xrLink.textContent = xr.toRef;
-      xrRow.appendChild(xrLink);
-      if (xr.rel !== "see") {
-        xrRow.appendChild(document.createTextNode(` (${xr.rel})`));
-      }
-      card.appendChild(xrRow);
+      card.appendChild(
+        buildXrefRow(xr.toRef, xr.rel, async () => {
+          const key = `s${xr.spanId}`;
+          const cur = state.plan[key];
+          if (cur?.kind === "xref") {
+            state.plan[key] = {
+              kind: "filter",
+              ref: "",
+              to_ref: "",
+              rel: "see",
+              confidence: "high",
+              filter_reason: "non_scripture_clutter",
+            };
+          } else {
+            if (cur && cur.to_ref === xr.toRef) {
+              state.plan[key] = { ...cur, to_ref: "", rel: "see" };
+            }
+            const idx = state.spans.findIndex((s) => s.id === xr.spanId);
+            if (idx >= 0) {
+              const sp = state.spans[idx];
+              state.spans[idx] = {
+                ...sp,
+                detectedRefs: sp.detectedRefs.filter((r) => r !== xr.toRef),
+              };
+            }
+          }
+          state.userEditedSpans = true;
+          await recompileAndRender();
+        }),
+      );
     }
 
     for (const sp of blk.noteSpans) {
@@ -268,10 +799,75 @@ function renderResult(compiled: CompiledCaptureResult): void {
         img.alt = "Original handwriting crop";
         card.appendChild(img);
       }
-      const txt = document.createElement("div");
-      txt.className = "ic-line";
-      txt.textContent = sp.rawText;
-      card.appendChild(txt);
+      const row = document.createElement("div");
+      row.className = "ic-line-row";
+
+      const ta = document.createElement("textarea");
+      ta.className = "ic-line-edit";
+      ta.rows = 1;
+      ta.value = sp.rawText;
+      ta.setAttribute("aria-label", `Edit note line for ${blk.ref}`);
+      ta.addEventListener("input", () => autoSizeTextarea(ta));
+      ta.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          ta.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          ta.value = sp.rawText;
+          autoSizeTextarea(ta);
+          ta.blur();
+        }
+      });
+      ta.addEventListener("blur", async () => {
+        if (!state.engine) return;
+        const nextText = ta.value.replace(/\r?\n+/g, " ").trim();
+        if (nextText === sp.rawText) return;
+        if (!nextText) {
+          state.plan[`s${sp.id}`] = {
+            kind: "filter",
+            ref: "",
+            to_ref: "",
+            rel: "see",
+            confidence: "high",
+            filter_reason: "non_scripture_clutter",
+          };
+          state.userEditedSpans = true;
+          await recompileAndRender();
+          return;
+        }
+        const idx = state.spans.findIndex((s) => s.id === sp.id);
+        if (idx >= 0) {
+          const nextSha = await sha256Hex(nextText);
+          const nextRefs = scanCanonicalRefs(nextText, state.engine);
+          state.spans[idx] = {
+            ...state.spans[idx],
+            rawText: nextText,
+            sha256: nextSha,
+            detectedRefs: nextRefs,
+          };
+          state.userEditedSpans = true;
+          await recompileAndRender();
+        }
+      });
+
+      row.appendChild(ta);
+      row.appendChild(
+        buildRemoveButton("Move line to skipped", async () => {
+          state.plan[`s${sp.id}`] = {
+            kind: "filter",
+            ref: "",
+            to_ref: "",
+            rel: "see",
+            confidence: "high",
+            filter_reason: "non_scripture_clutter",
+          };
+          state.userEditedSpans = true;
+          await recompileAndRender();
+        }),
+      );
+      card.appendChild(row);
+      requestAnimationFrame(() => autoSizeTextarea(ta));
     }
 
     blocksEl.appendChild(card);
@@ -311,9 +907,9 @@ function renderResult(compiled: CompiledCaptureResult): void {
       btn.title = "Keep note";
       btn.setAttribute("aria-label", "Keep note");
       btn.appendChild(makeSvgIcon(CHECK_ICON_PATH, 14));
-      btn.addEventListener("click", async () => {
+      const commitRescue = async () => {
         if (!state.engine) return;
-        const parsed = state.engine.parseRef(refInput.value.trim());
+        const parsed = state.engine.parseRef(refInput.value.trim().replace(/^@/, ""));
         if (!parsed) {
           setError(`Unknown ref: "${refInput.value.trim()}"`);
           return;
@@ -327,7 +923,17 @@ function renderResult(compiled: CompiledCaptureResult): void {
           confidence: "high",
           filter_reason: "none",
         };
+        state.userEditedSpans = true;
         await recompileAndRender();
+      };
+      refInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          void commitRescue();
+        }
+      });
+      btn.addEventListener("click", () => {
+        void commitRescue();
       });
       rescue.appendChild(refInput);
       rescue.appendChild(btn);
@@ -340,16 +946,7 @@ function renderResult(compiled: CompiledCaptureResult): void {
     drawer.hidden = true;
   }
 
-  renderHighlightedLeaf(el("leaf-code"), compiled.leafDocument, state.engine);
-  const sumiTag = document.querySelector<HTMLSpanElement>(".ic-sumi-tag");
-  if (sumiTag) {
-    sumiTag.textContent = state.provenance === "pending" ? ".leaf · proposed" : ".leaf";
-  }
-  el("push-vault-btn").hidden = !(
-    state.signedIn &&
-    state.vaultAvailable &&
-    compiled.leafFragment.length > 0
-  );
+  syncSumiEditorDisplay(getCompiledLeafText(), null);
 }
 
 function needsFullBibleSearch(spans: readonly VerbatimSpan[], plan: ZeroProseSpanPlan): boolean {
@@ -410,6 +1007,7 @@ async function routeOffline(
     }
 
     state.plan = plan;
+    snapshotOriginalCapture();
     await recompileAndRender();
   } finally {
     convertBtn.disabled = false;
@@ -466,6 +1064,7 @@ async function refineWithAi(): Promise<void> {
     state.bsbGrounded = Boolean(data.bsbGrounded);
     state.bsbVerses = [];
     state.plan = { ...data.plan };
+    snapshotOriginalCapture();
     await recompileAndRender();
   } finally {
     refineBtn.disabled = false;
@@ -579,62 +1178,80 @@ async function transcribeInkPages(
   }
   const cappedPages = pages.slice(0, 8);
   const truncatedNote = pages.length > 8 ? ` (first 8 of ${pages.length})` : "";
-
-  if (!state.signedIn || !state.aiAvailable) {
-    renderSourcePages(cappedPages, true);
-    const box = el<HTMLDivElement>("status-line");
-    box.hidden = false;
-    box.replaceChildren(
-      document.createTextNode(
-        `${meta.fileName} · ${cappedPages.length} ink page(s) decoded${truncatedNote} (no embedded text). `,
-      ),
-    );
-    if (state.vaultAvailable) {
-      const a = document.createElement("a");
-      a.className = "ic-inline-signin";
-      a.href = "/auth/login";
-      a.textContent = "Sign in to transcribe with AI";
-      box.appendChild(a);
-    }
-    return;
-  }
+  const useCloudOcr = state.signedIn && state.aiAvailable && !state.preferOfflineOcr;
 
   renderSourcePages(cappedPages, false);
   const convertBtn = el<HTMLButtonElement>("convert-btn");
   convertBtn.disabled = true;
   convertBtn.textContent = `Reading ${cappedPages.length}p…`;
-  setNotice(`${meta.fileName} · reading ${cappedPages.length} handwritten page(s)${truncatedNote}…`);
 
   try {
-    const res = await fetch("/api/capture/ocr", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pages: cappedPages }),
-    });
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      error?: string;
-      text?: string;
-      lines?: string[];
-      linePages?: number[];
-    } | null;
+    let ocrText = "";
+    let ocrLines: readonly string[] = [];
+    let ocrLinePages: readonly number[] = [];
+    let usedOfflineOcr = !useCloudOcr;
 
-    if (!res.ok || !data?.ok || !data.text) {
+    if (useCloudOcr) {
+      setNotice(`${meta.fileName} · reading ${cappedPages.length} handwritten page(s)${truncatedNote}…`);
+      try {
+        const res = await fetch("/api/capture/ocr", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pages: cappedPages }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          text?: string;
+          lines?: string[];
+          linePages?: number[];
+        } | null;
+
+        if (res.ok && data?.ok && data.text) {
+          ocrText = data.text;
+          ocrLines = Array.isArray(data.lines) ? data.lines : [];
+          ocrLinePages = Array.isArray(data.linePages) ? data.linePages : [];
+        } else {
+          usedOfflineOcr = true;
+        }
+      } catch {
+        usedOfflineOcr = true;
+      }
+    }
+
+    if (usedOfflineOcr) {
+      try {
+        const offline = await runBrowserOfflineOcr(cappedPages, {
+          onProgress: (msg) => setNotice(`${meta.fileName} · ${msg}`),
+        });
+        ocrText = offline.text;
+        ocrLines = offline.lines;
+        ocrLinePages = offline.linePages;
+      } catch (err) {
+        renderSourcePages(cappedPages, true);
+        setError(
+          err instanceof Error
+            ? `Offline OCR failed (${err.message}).`
+            : "Could not transcribe handwritten pages offline.",
+        );
+        return;
+      }
+    }
+
+    if (!ocrText.trim()) {
       renderSourcePages(cappedPages, true);
-      setError(data?.error ?? "Could not transcribe handwritten pages.");
+      setError("No handwritten or printed text detected on these pages.");
       return;
     }
 
     const notesInput = el<HTMLTextAreaElement>("notes-input");
-    notesInput.value = data.text;
+    notesInput.value = ocrText;
     el<HTMLButtonElement>("load-sample-btn").hidden = true;
 
-    const segments = splitRawSegmentsWithParagraphs(data.text, "lines");
+    const segments = splitRawSegmentsWithParagraphs(ocrText, "lines");
     const pageByLine = new Map<string, number>();
-    if (Array.isArray(data.lines) && Array.isArray(data.linePages)) {
-      for (let i = 0; i < data.lines.length; i++) {
-        if (!pageByLine.has(data.lines[i])) pageByLine.set(data.lines[i], data.linePages[i] ?? 1);
-      }
+    for (let i = 0; i < ocrLines.length; i++) {
+      if (!pageByLine.has(ocrLines[i])) pageByLine.set(ocrLines[i], ocrLinePages[i] ?? 1);
     }
     const spans = await createVerbatimSpans(
       segments.map((s) => s.text),
@@ -646,17 +1263,23 @@ async function transcribeInkPages(
       })),
     );
 
-    // Progressive preview: immediately render offline v6-Det + BSB .leaf at ~4s while AI refines abstract sermon verses
+    // Progressive preview: immediately render offline v6-Det + BSB .leaf while AI optionally refines verses
     await routeOffline(spans, {
       sourceKind: meta.sourceKind,
       title: meta.title,
       tag: meta.tag,
     });
 
-    setNotice(`${meta.fileName} · transcribed (${spans.length} spans), refining verses with AI…`);
-    await refineWithAi();
-    if (state.usedAi) {
-      setNotice(`${meta.fileName} · ${cappedPages.length} page(s) · ${spans.length} spans`);
+    if (useCloudOcr && !usedOfflineOcr) {
+      setNotice(`${meta.fileName} · transcribed (${spans.length} spans), refining verses with AI…`);
+      await refineWithAi();
+      if (state.usedAi) {
+        setNotice(`${meta.fileName} · ${cappedPages.length} page(s) · ${spans.length} spans`);
+      }
+    } else {
+      setNotice(
+        `${meta.fileName} · ${cappedPages.length} page(s)${truncatedNote} · ${spans.length} spans (offline OCR)`,
+      );
     }
   } finally {
     convertBtn.disabled = false;
@@ -664,24 +1287,54 @@ async function transcribeInkPages(
   }
 }
 
-async function handleFile(file: File): Promise<void> {
+async function handleFiles(
+  fileList: FileList | readonly File[],
+  options: { fromPaste?: boolean } = {},
+): Promise<void> {
   if (!state.engine) return;
+  const partitioned = partitionInputFiles(Array.from(fileList));
+  if (partitioned.kind === "empty") return;
   setError(null);
   setNotice(null);
   renderSourcePages([]);
-  const lower = file.name.toLowerCase();
+
+  if (partitioned.kind === "unsupported") {
+    setError(`Unsupported file (${partitioned.names.join(", ")}) — use ${SUPPORTED_FILE_HINT}.`);
+    return;
+  }
 
   try {
-    if (lower.endsWith(".note") || lower.endsWith(".mark")) {
+    if (partitioned.kind === "image_batch") {
+      const capped = partitioned.files.slice(0, 8);
+      const pages = await Promise.all(
+        capped.map(async (f, idx) => ({ page: idx + 1, dataUrl: await imageFileToDataUrl(f) })),
+      );
+      const firstTitle = deriveFileTitle(
+        capped[0],
+        options.fromPaste ? "Pasted Notes" : "Captured Notes",
+      );
+      await transcribeInkPages(pages, {
+        fileName: `${capped.length} image${capped.length === 1 ? "" : "s"}`,
+        title: firstTitle,
+        sourceKind: "supernote_ink",
+        tag: "#capture",
+      });
+      return;
+    }
+
+    const { file, fileKind } = partitioned;
+    const displayName = file.name || (options.fromPaste ? "Pasted image" : "Captured file");
+
+    if (fileKind === "supernote") {
       const parsed = parseSupernoteBinary(await file.arrayBuffer(), { decodeBitmaps: true });
       const bmpByPage = new Map(parsed.bitmaps.map((b) => [b.page, b]));
-      const cleanTitle = file.name.replace(/\.(note|mark)$/i, "");
+      const cleanTitle = deriveFileTitle(file, "Supernote Notes");
       if (!parsed.hasRecognitionText) {
         const inkPages = parsed.bitmaps
           .filter(bitmapHasInk)
           .map((bm) => ({ page: bm.page, dataUrl: bitmapToPaperDataUrl(bm) }));
         await transcribeInkPages(inkPages, {
-          fileName: file.name,
+          fileName: displayName,
           title: cleanTitle,
           sourceKind: "supernote_ink",
           tag: "#supernote",
@@ -697,7 +1350,7 @@ async function handleFile(file: File): Promise<void> {
         cropDataUrl: sliceBitmapCropDataUrl(bmpByPage.get(e.page), e.bbox),
       }));
       const spans = await createVerbatimSpans(rawLines, "supernote_rtr", state.engine, extras);
-      setNotice(`${file.name} · ${spans.length} lines`);
+      setNotice(`${displayName} · ${spans.length} lines`);
       await routeOffline(spans, {
         sourceKind: "supernote_rtr",
         title: cleanTitle,
@@ -706,24 +1359,25 @@ async function handleFile(file: File): Promise<void> {
       return;
     }
 
-    if (/\.(png|jpe?g|webp)$/i.test(lower)) {
+    if (fileKind === "image") {
       const dataUrl = await imageFileToDataUrl(file);
       await transcribeInkPages([{ page: 1, dataUrl }], {
-        fileName: file.name,
-        title: file.name.replace(/\.(png|jpe?g|webp)$/i, ""),
+        fileName: displayName,
+        title: deriveFileTitle(file, options.fromPaste ? "Pasted Note" : "Captured Image"),
         sourceKind: "supernote_ink",
         tag: "#capture",
       });
       return;
     }
 
-    if (lower.endsWith(".rmdoc")) {
-      const rm = await parseRemarkableRmdoc(await file.arrayBuffer(), file.name);
+    if (fileKind === "remarkable_rmdoc") {
+      const rm = await parseRemarkableRmdoc(await file.arrayBuffer(), file.name || "notebook.rmdoc");
       if (rm.lines.length === 0) {
         setNotice(`${rm.title}: ${rm.pageCount} raw stroke page(s) — export text from reMarkable first.`);
         return;
       }
       el<HTMLTextAreaElement>("notes-input").value = rm.lines.join("\n");
+      el<HTMLButtonElement>("load-sample-btn").hidden = true;
       const spans = await createVerbatimSpans(rm.lines, "remarkable_rmdoc", state.engine);
       setNotice(`${rm.title} · ${spans.length} lines`);
       await routeOffline(spans, {
@@ -734,10 +1388,14 @@ async function handleFile(file: File): Promise<void> {
       return;
     }
 
-    const rm = parseRemarkableText(await file.text(), file.name.replace(/\.(txt|md)$/i, ""));
+    const rm = parseRemarkableText(
+      await file.text(),
+      deriveFileTitle(file, options.fromPaste ? "Pasted Notes" : "Study Notes"),
+    );
     el<HTMLTextAreaElement>("notes-input").value = rm.lines.join("\n");
+    el<HTMLButtonElement>("load-sample-btn").hidden = true;
     const spans = await createVerbatimSpans(rm.lines, "remarkable_text", state.engine);
-    setNotice(`${file.name} · ${spans.length} lines`);
+    setNotice(`${displayName} · ${spans.length} lines`);
     await routeOffline(spans, {
       sourceKind: "remarkable_text",
       title: rm.title,
@@ -951,35 +1609,67 @@ async function boot(): Promise<void> {
     }
   });
 
-  // File picker + full-box drag & drop
+  // File picker + full-page drag & drop + first-class clipboard file paste
   const fileInput = el<HTMLInputElement>("file-input");
   const dropzone = el<HTMLElement>("dropzone");
   fileInput.addEventListener("change", () => {
-    const f = fileInput.files?.[0];
+    const files = fileInput.files ? Array.from(fileInput.files) : [];
     fileInput.value = "";
-    if (f) void handleFile(f);
+    if (files.length > 0) void handleFiles(files);
   });
-  dropzone.addEventListener("dragover", (e) => {
+
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    dropzone.dataset.drag = "true";
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
     dropzone.dataset.drag = "true";
   });
-  dropzone.addEventListener("dragleave", () => {
-    dropzone.dataset.drag = "false";
+  window.addEventListener("dragleave", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropzone.dataset.drag = "false";
   });
-  dropzone.addEventListener("drop", (e) => {
+  window.addEventListener("drop", (e) => {
+    const files = extractTransferFiles(e.dataTransfer);
+    if (files.length === 0) return;
     e.preventDefault();
+    dragDepth = 0;
     dropzone.dataset.drag = "false";
-    const f = e.dataTransfer?.files?.[0];
-    if (f) void handleFile(f);
+    void handleFiles(files);
+  });
+
+  window.addEventListener("paste", (e) => {
+    const active = document.activeElement;
+    const isEditable =
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLElement && active.isContentEditable);
+    const files = extractTransferFiles(e.clipboardData);
+    const plain = e.clipboardData?.getData("text/plain") ?? "";
+    if (shouldTreatPasteAsFile(files, plain, isEditable)) {
+      e.preventDefault();
+      void handleFiles(files, { fromPaste: true });
+      return;
+    }
+    if (!isEditable && plain.trim()) {
+      e.preventDefault();
+      notesInput.value = plain;
+      syncSampleVisibility();
+      notesInput.focus();
+    }
   });
 
   // Precision toggle
   document.querySelectorAll<HTMLButtonElement>("[data-precision]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.precision = btn.dataset.precision === "chapter" ? "chapter" : "verse";
-      document.querySelectorAll<HTMLButtonElement>("[data-precision]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.precision === state.precision));
-      });
+      syncPrecisionButtons();
       await recompileAndRender();
     });
   });
@@ -1000,24 +1690,83 @@ async function boot(): Promise<void> {
     await recompileAndRender();
   });
 
+  // Quiet hidden option: force 100% on-device offline OCR even when signed in
+  const offlineOcrToggle = el<HTMLInputElement>("offline-ocr-toggle");
+  offlineOcrToggle.checked = state.preferOfflineOcr;
+  offlineOcrToggle.addEventListener("change", () => {
+    state.preferOfflineOcr = offlineOcrToggle.checked;
+    persistStoredBool(OFFLINE_OCR_STORAGE_KEY, state.preferOfflineOcr);
+  });
+
+  // Standalone .leaf header toggle (default OFF so captured notes paste cleanly into an existing .leaf)
+  const headerToggleBtn = el<HTMLButtonElement>("header-toggle-btn");
+  headerToggleBtn.setAttribute("aria-pressed", String(state.includeHeader));
+  headerToggleBtn.addEventListener("click", () => {
+    state.includeHeader = !state.includeHeader;
+    persistStoredBool(HEADER_STORAGE_KEY, state.includeHeader);
+    headerToggleBtn.setAttribute("aria-pressed", String(state.includeHeader));
+    if (state.rawLeafOverride !== null) {
+      const toggled = toggleLeafHeader(state.rawLeafOverride, state.includeHeader, getHeaderBlock());
+      applyRawLeafEdit(toggled);
+    } else if (state.compiled) {
+      syncSumiEditorDisplay(getCompiledLeafText(), null);
+    }
+  });
+
+  // Direct live `.leaf` editor inside Matte Sumi Ink pane
+  const leafEditor = el<HTMLTextAreaElement>("leaf-editor");
+  leafEditor.addEventListener("input", () => {
+    applyRawLeafEdit(leafEditor.value, { fromEditorInput: true });
+  });
+  leafEditor.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const start = leafEditor.selectionStart;
+      const end = leafEditor.selectionEnd;
+      const nextVal = `${leafEditor.value.slice(0, start)}  ${leafEditor.value.slice(end)}`;
+      leafEditor.value = nextVal;
+      leafEditor.selectionStart = leafEditor.selectionEnd = start + 2;
+      applyRawLeafEdit(nextVal, { fromEditorInput: true });
+    }
+  });
+
+  // Reset manual edits back to the untouched compiled capture
+  el<HTMLButtonElement>("reset-leaf-btn").addEventListener("click", async () => {
+    if (state.originalSpans.length === 0) return;
+    state.spans = state.originalSpans.map((s) => ({ ...s, detectedRefs: [...s.detectedRefs] }));
+    state.plan = clonePlan(state.originalPlan);
+    state.userEditedSpans = false;
+    state.rawLeafOverride = null;
+    state.rawValidation = null;
+    setError(null);
+    await recompileAndRender();
+  });
+
   // Actions
   const copyLeafBtn = el<HTMLButtonElement>("copy-leaf-btn");
   copyLeafBtn.addEventListener("click", async () => {
-    if (!state.compiled) return;
-    await navigator.clipboard.writeText(state.compiled.leafDocument);
+    const active = getActiveLeafText();
+    if (!active) return;
+    await navigator.clipboard.writeText(active);
     flashIconOk(copyLeafBtn);
   });
 
   const copyShareBtn = el<HTMLButtonElement>("copy-share-btn");
   copyShareBtn.addEventListener("click", async () => {
-    if (!state.compiled) return;
-    await navigator.clipboard.writeText(state.compiled.shareText || state.compiled.leafFragment);
+    if (!state.engine) return;
+    const share =
+      state.rawLeafOverride !== null && state.rawValidation
+        ? formatShareTextFromParsed(state.rawValidation.parsed, state.engine) || state.rawLeafOverride
+        : state.compiled?.shareText || getActiveLeafText();
+    if (!share) return;
+    await navigator.clipboard.writeText(share);
     flashIconOk(copyShareBtn);
   });
 
   el("download-leaf-btn").addEventListener("click", () => {
-    if (!state.compiled) return;
-    const blob = new Blob([state.compiled.leafDocument], { type: "text/plain; charset=utf-8" });
+    const active = getActiveLeafText();
+    if (!active) return;
+    const blob = new Blob([active], { type: "text/plain; charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1027,7 +1776,12 @@ async function boot(): Promise<void> {
   });
 
   el("push-vault-btn").addEventListener("click", async () => {
-    if (!state.compiled?.leafFragment) return;
+    const frag = getActiveVaultFragment();
+    if (!frag) return;
+    if (state.rawValidation && state.rawValidation.errors.length > 0) {
+      setError("Fix .leaf syntax errors before saving.");
+      return;
+    }
     const btn = el<HTMLButtonElement>("push-vault-btn");
     btn.disabled = true;
     btn.textContent = "Saving…";
@@ -1035,7 +1789,7 @@ async function boot(): Promise<void> {
       const res = await fetch("/api/capture/push", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ leafFragment: state.compiled.leafFragment }),
+        body: JSON.stringify({ leafFragment: frag }),
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null;

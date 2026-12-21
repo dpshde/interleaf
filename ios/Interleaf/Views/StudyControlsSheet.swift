@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import VisionKit
 
 /// Study Controls Sheet (`Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
 struct StudyControlsSheet: View {
@@ -75,6 +77,8 @@ struct StudyControlsSheet: View {
     @State private var youVersionOAuthEnabled = false
     @State private var mergeSheetConfig: ReaderStore.LeafMergeConfig?
     @State private var exportSharePayload: ExportSharePayload?
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var documentScannerPresented = false
     @FocusState private var pasteFocused: Bool
 
     var body: some View {
@@ -106,6 +110,21 @@ struct StudyControlsSheet: View {
                     }
                     .padding(14)
                     .background(p.accentSoft)
+                }
+
+                if let busy = store.ocrBusyMessage {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(p.accent)
+                        Text(busy)
+                            .font(InterleafFonts.ui(13, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(p.subtle)
                 }
 
                 if pasteOpen {
@@ -196,6 +215,39 @@ struct StudyControlsSheet: View {
                 cleanupExportShare()
             }
             .presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(isPresented: $documentScannerPresented) {
+            DocumentScannerSheet(
+                onScanned: { pages in
+                    documentScannerPresented = false
+                    let name = pages.count == 1 ? "scanned-page.jpg" : "\(pages.count) scanned pages"
+                    store.importScannedImages(pages, filename: name, preferConvertPreview: store.viewMode == .raw)
+                },
+                onCancel: {
+                    documentScannerPresented = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotoItems = []
+            Task { @MainActor in
+                var datas: [Data] = []
+                for item in picked {
+                    if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                        datas.append(data)
+                    }
+                }
+                guard !datas.isEmpty else {
+                    store.importError = "Could not load selected photo."
+                    InterleafHaptics.warning()
+                    return
+                }
+                let name = datas.count == 1 ? "photo-note.png" : "\(datas.count) photos"
+                store.importScannedImages(datas, filename: name, preferConvertPreview: store.viewMode == .raw)
+            }
         }
     }
 
@@ -493,6 +545,52 @@ struct StudyControlsSheet: View {
                             )
                         }
                         .buttonStyle(.plain)
+                    }
+                    HStack(spacing: 8) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 8,
+                            matching: .images
+                        ) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 13))
+                                Text("Scan photo")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        if VNDocumentCameraViewController.isSupported {
+                            Button {
+                                InterleafHaptics.tap()
+                                documentScannerPresented = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "doc.viewfinder")
+                                        .font(.system(size: 13))
+                                    Text("Scan page")
+                                        .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                }
+                                .foregroundStyle(p.ink)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .stroke(p.cardBorder, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     Button {
                         InterleafHaptics.tap()
@@ -1413,6 +1511,57 @@ struct StudyControlsSheet: View {
             youVersionOAuthEnabled = decoded.enabled
         } catch {
             // Keep hidden quietly when offline or unavailable.
+        }
+    }
+}
+
+/// Native iOS VisionKit multi-page document camera for offline on-device handwriting/Bible page capture.
+private struct DocumentScannerSheet: UIViewControllerRepresentable {
+    let onScanned: ([Data]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onScanned: onScanned, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let vc = VNDocumentCameraViewController()
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let onScanned: ([Data]) -> Void
+        let onCancel: () -> Void
+
+        init(onScanned: @escaping ([Data]) -> Void, onCancel: @escaping () -> Void) {
+            self.onScanned = onScanned
+            self.onCancel = onCancel
+        }
+
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            onCancel()
+        }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            onCancel()
+        }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            var pages: [Data] = []
+            for idx in 0..<scan.pageCount {
+                let img = scan.imageOfPage(at: idx)
+                if let jpeg = img.jpegData(compressionQuality: 0.9) {
+                    pages.append(jpeg)
+                }
+            }
+            if pages.isEmpty {
+                onCancel()
+            } else {
+                onScanned(pages)
+            }
         }
     }
 }

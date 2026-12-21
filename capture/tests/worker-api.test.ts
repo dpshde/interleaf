@@ -520,4 +520,54 @@ describe("Cloudflare Worker API (/api/capture/*)", () => {
     expect(foRes.headers.get("x-frame-options")).toBe("DENY");
     expect(foRes.headers.get("x-content-type-options")).toBe("nosniff");
   });
+
+  test("POST /api/capture/route stamps the note's written date into header, brackets, and API response", async () => {
+    const vault = mockVault("human:dylan");
+    const env: CaptureEnv = {
+      VAULT: vault.fetcher,
+      AI: mockAi({
+        s: [
+          [0, "h", "LUK.24"],
+          [1, "f", "m"],
+          [2, "n", "LUK.24.12"],
+          [3, "n", "LUK.24.16"],
+        ],
+      }),
+    };
+
+    const req = new Request("https://capture.interleaf.bible/api/capture/route", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer sv2.dylan.secret",
+      },
+      body: JSON.stringify({
+        title: "HV 12-20",
+        lines: [
+          "Highview - Luke 24",
+          "12/20/2026",
+          "- Peter's shame -> Faith at the tomb",
+          "He shut their eyes to get to their hearts",
+        ],
+      }),
+    });
+    const res = await handleCaptureFetch(req, env, engine);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      ok: boolean;
+      dateIso: string;
+      detectedNoteDate: string | null;
+      leafPending: string;
+      leafDocumentPending: string;
+      proof: { passed: boolean; byteIdentityVerified: boolean };
+    };
+    expect(data.ok).toBe(true);
+    expect(data.proof.passed).toBe(true);
+    expect(data.proof.byteIdentityVerified).toBe(true);
+    expect(data.dateIso).toBe("2026-12-20");
+    expect(data.detectedNoteDate).toBe("2026-12-20");
+    expect(data.leafDocumentPending).toContain("\ndate 2026-12-20\n");
+    expect(data.leafPending).toContain("[by human:dylan, via ai:cf-gemma-4-26b, date 2026-12-20]");
+    expect(data.leafDocumentPending).not.toContain("12/20/2026");
+  });
 });

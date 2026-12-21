@@ -230,7 +230,7 @@ export async function runVisionHandwritingOcr(
     "Perform strict literal OCR transcription of this handwritten notebook page.",
     "RULES:",
     "- Transcribe every visible handwritten line/thought verbatim in reading order.",
-    "- Join wrapped visual lines that clearly belong to the same sentence onto one line, while keeping headings, bullet items (`- ...`), and distinct paragraphs on separate lines (use a blank line between distinct sections).",
+    "- Join wrapped visual lines that clearly belong to the same sentence onto one line, while keeping headings, dates, bullet items (`- ...`), and distinct paragraphs on separate lines (use a blank line between distinct sections).",
     "- Preserve exact wording, spelling, punctuation, capitalization, symbols (like ≠, +, ->, ?), and bullet dashes (`- `).",
     "- NEVER rephrase, summarize, fix grammar, or invent words.",
     "- Ignore tiny UI link icons or blank margins.",

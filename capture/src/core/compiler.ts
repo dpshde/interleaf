@@ -1,4 +1,10 @@
 import type { InterleafEngine, XrefRel } from "../../../packages/interleaf/index.js";
+import {
+  extractLeadingDatePrefixIso,
+  extractNoteDateIso,
+  isStandaloneMetadataDateLine,
+} from "./date.js";
+import { stripLeadingLeafHeader } from "./leaf-edit.js";
 import type {
   CapturePrecision,
   CompiledBlock,
@@ -13,7 +19,12 @@ import type {
   VerbatimSpan,
   ZeroProseSpanPlan,
 } from "./types.js";
-import { buildDeterministicFallbackPlan, inferXrefRel, sha256Hex } from "./verbatim.js";
+import {
+  buildDeterministicFallbackPlan,
+  inferXrefRel,
+  maskCanonicalRefs,
+  sha256Hex,
+} from "./verbatim.js";
 
 const VALID_RELS = new Set<XrefRel>([
   "see",
@@ -94,7 +105,8 @@ function isSameOrParentScope(childRef: string, candidateRef: string): boolean {
 
 function buildMetaBracket(
   opts: CompileOptions,
-  dateIso: string,
+  noteDateIso: string,
+  verifyDateIso: string,
   rel?: XrefRel,
 ): string {
   const viaActor = sanitizeActor(opts.aiActor, "tool:capture");
@@ -103,11 +115,11 @@ function buildMetaBracket(
   if (rel && rel !== "see") parts.push(`rel ${rel}`);
   parts.push(`by ${humanActor}`);
   if (opts.mode === "verified") {
-    parts.push(`via ${viaActor}`, `verified ${humanActor} ${dateIso}`);
+    parts.push(`via ${viaActor}`, `verified ${humanActor} ${verifyDateIso}`);
   } else if (opts.mode === "pending") {
     parts.push(`via ${viaActor}`);
   }
-  parts.push(`date ${dateIso}`);
+  parts.push(`date ${noteDateIso}`);
   return `[${parts.join(", ")}]`;
 }
 
@@ -168,26 +180,45 @@ function projectBlocksToPrecision(
 function formatBlocksAsLeafFragment(
   blocks: readonly CompiledBlock[],
   opts: CompileOptions,
-  dateIso: string,
+  defaultNoteDateIso: string,
+  verifyDateIso: string,
+  spanDateById: ReadonlyMap<number, string>,
 ): string {
   const tagPart =
     opts.tag === null || opts.tag === ""
       ? ""
       : ` ${opts.tag?.startsWith("#") ? opts.tag : `#${opts.tag ?? "capture"}`}`;
-  const noteMeta = buildMetaBracket(opts, dateIso);
 
   const chunks: string[] = [];
   for (const blk of blocks) {
     if (blk.noteSpans.length === 0 && blk.xrefs.length === 0) continue;
     const lines: string[] = [`@${blk.ref}`];
     for (const xr of blk.xrefs) {
-      lines.push(`  xref -> ${xr.toRef} ${buildMetaBracket(opts, dateIso, xr.rel)}`);
+      const xrDate = xr.dateIso ?? spanDateById.get(xr.spanId) ?? defaultNoteDateIso;
+      lines.push(`  xref -> ${xr.toRef} ${buildMetaBracket(opts, xrDate, verifyDateIso, xr.rel)}`);
     }
     if (blk.noteSpans.length > 0) {
-      lines.push(`  note:${tagPart} ${noteMeta}`);
+      // Group note spans by their resolved date (single `note:` in the 99% single-date case;
+      // separate `note:` entries if a multi-day notebook annotates the same ref on different dates).
+      const dateOrder: string[] = [];
+      const byDate = new Map<string, VerbatimSpan[]>();
       for (const sp of blk.noteSpans) {
-        // Verbatim untouched span bytes — never modified!
-        lines.push(`    ${sp.rawText}`);
+        const d = spanDateById.get(sp.id) ?? defaultNoteDateIso;
+        let list = byDate.get(d);
+        if (!list) {
+          list = [];
+          byDate.set(d, list);
+          dateOrder.push(d);
+        }
+        list.push(sp);
+      }
+      for (const d of dateOrder) {
+        const noteMeta = buildMetaBracket(opts, d, verifyDateIso);
+        lines.push(`  note:${tagPart} ${noteMeta}`);
+        for (const sp of byDate.get(d)!) {
+          // Verbatim untouched span bytes — never modified!
+          lines.push(`    ${sp.rawText}`);
+        }
       }
     }
     chunks.push(lines.join("\n"));
@@ -253,7 +284,7 @@ export async function compileAndVerifyCapture(
   engine: InterleafEngine,
   options: CompileOptions,
 ): Promise<CompiledCaptureResult> {
-  const dateIso =
+  const captureDateIso =
     options.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(options.dateIso)
       ? options.dateIso
       : new Date().toISOString().slice(0, 10);
@@ -268,6 +299,69 @@ export async function compileAndVerifyCapture(
     plan = buildDeterministicFallbackPlan(spans, engine, options.chapterHint, options.bsbVerses ?? []);
   } else {
     plan = rawPlan;
+  }
+
+  // 1b. Deterministically extract note date(s) from header/metadata spans (never mid-prose historical dates)
+  // with filename/title fallback, while keeping `captureDateIso` for fallback and `verified` stamps.
+  const maskRefs = (t: string) => maskCanonicalRefs(t, engine);
+  const detectedSpanDates = new Map<number, string>();
+  for (let i = 0; i < spans.length; i++) {
+    const sp = spans[i];
+    const decision = plan[`s${sp.id}`];
+    if (!decision) continue;
+    let found: string | null = null;
+    if (decision.kind === "header") {
+      found = extractNoteDateIso(sp.rawText, {
+        referenceDateIso: captureDateIso,
+        maskRefs,
+        allowYearlessSlash: true,
+      });
+    } else if (decision.kind === "filter") {
+      const isDateMeta =
+        decision.filter_reason === "metadata_date_title" ||
+        isStandaloneMetadataDateLine(sp.rawText, { referenceDateIso: captureDateIso, maskRefs });
+      if (isDateMeta) {
+        found = extractNoteDateIso(sp.rawText, {
+          referenceDateIso: captureDateIso,
+          maskRefs,
+          allowYearlessSlash: true,
+          allowYearlessHyphen: /^\d{1,2}-\d{1,2}$/.test(sp.rawText.trim()),
+        });
+      }
+    } else if (i === 0 && decision.kind === "note") {
+      found = extractLeadingDatePrefixIso(sp.rawText, {
+        referenceDateIso: captureDateIso,
+        maskRefs,
+      });
+    }
+    if (found) detectedSpanDates.set(sp.id, found);
+  }
+
+  const orderedDetectedDates = Array.from(detectedSpanDates.values());
+  const titleDateIso =
+    orderedDetectedDates.length === 0 && options.title
+      ? extractNoteDateIso(options.title, {
+          referenceDateIso: captureDateIso,
+          maskRefs,
+          allowYearlessSlash: true,
+          allowYearlessHyphen: true,
+          allowCompactYmd: true,
+        })
+      : null;
+
+  const detectedNoteDate =
+    orderedDetectedDates.length > 0
+      ? orderedDetectedDates[orderedDetectedDates.length - 1]
+      : titleDateIso;
+  const headerDateIso = detectedNoteDate ?? captureDateIso;
+
+  const spanDateById = new Map<number, string>();
+  let activeNoteDate =
+    orderedDetectedDates.length > 0 ? orderedDetectedDates[0] : headerDateIso;
+  for (const sp of spans) {
+    const explicit = detectedSpanDates.get(sp.id);
+    if (explicit) activeNoteDate = explicit;
+    spanDateById.set(sp.id, activeNoteDate);
   }
 
   // 2. Partition every span 0..N-1 cleanly into headers / notes / xrefs / filtered
@@ -414,6 +508,7 @@ export async function compileAndVerifyCapture(
           toRef: targetRef,
           rel,
           rawText: sp.rawText,
+          dateIso: spanDateById.get(sp.id) ?? headerDateIso,
         });
       }
       keptXrefCount++;
@@ -447,6 +542,7 @@ export async function compileAndVerifyCapture(
         toRef: targetRef,
         rel,
         rawText: sp.rawText,
+        dateIso: spanDateById.get(sp.id) ?? headerDateIso,
       });
     }
   }
@@ -472,14 +568,20 @@ export async function compileAndVerifyCapture(
   const blocks = projectBlocksToPrecision(verseBlocks, precision, primaryChapter, engine);
 
   // 3. Emit canonical `.leaf` fragment and standalone headered `.leaf` document
-  const leafFragment = formatBlocksAsLeafFragment(blocks, options, dateIso);
+  const leafFragment = formatBlocksAsLeafFragment(
+    blocks,
+    options,
+    headerDateIso,
+    captureDateIso,
+    spanDateById,
+  );
   const headerAuthor = sanitizeActor(options.humanActor, "human:reader");
   const titleSafe = (options.title ?? "Captured Study Notes").replace(/"/g, "'");
   const rawDoc = [
     `title "${titleSafe}"`,
     "v11n eng",
     `by ${headerAuthor}`,
-    `date ${dateIso}`,
+    `date ${headerDateIso}`,
     ...(leafFragment ? ["", leafFragment.trimEnd()] : []),
     "",
   ].join("\n");
@@ -492,6 +594,7 @@ export async function compileAndVerifyCapture(
   const formatted1 = engine.format(rawDoc);
   const formatted2 = engine.format(formatted1);
   const fmtIdempotent = formatted1 === formatted2;
+  const formattedFragment = leafFragment ? stripLeadingLeafHeader(formatted1) : "";
 
   // Cryptographic 0-byte mutation proof on EVERY emitted note line post-format
   const expectedDigests = blocks.flatMap((b) => b.noteSpans.map((s) => s.sha256)).sort();
@@ -528,11 +631,13 @@ export async function compileAndVerifyCapture(
   return {
     chapter: primaryChapter,
     precision,
+    dateIso: headerDateIso,
+    detectedNoteDate,
     blocks,
     verseBlocks,
     filtered,
     headerSpanIds,
-    leafFragment,
+    leafFragment: formattedFragment,
     leafDocument: formatted1,
     shareText: formatShareText(blocks),
     proof,

@@ -36,6 +36,9 @@ function assertCaptureWorkerBundle(): Plugin {
 export default defineConfig({
   root: CAPTURE_DIR,
   plugins: [assertCaptureWorkerBundle(), cloudflare()],
+  optimizeDeps: {
+    exclude: ["onnxruntime-web"],
+  },
   server: {
     host: "0.0.0.0",
     port: 4182,

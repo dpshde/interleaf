@@ -3280,4 +3280,79 @@ by human:dylan
         XCTAssertTrue(store.applyPendingConvert())
         XCTAssertFalse(store.source.contains(":::"), "All-scope Convert should convert remaining Genesis draft")
     }
+
+    @MainActor
+    func testOfflineVisionOCRLayoutDateAndRecognition() async throws {
+        // 1. Layout reconstruction: Vision bottom-left coords -> reading order, corner date lifted, wrapped bullets joined
+        let cal = Calendar(identifier: .gregorian)
+        let refDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 21))!
+        let boxes: [VisionOcrBox] = [
+            VisionOcrBox(text: "Highview - Luke 24", boundingBox: CGRect(x: 0.048, y: 0.897, width: 0.40, height: 0.04), confidence: 1.0),
+            VisionOcrBox(text: "12/20/2026", boundingBox: CGRect(x: 0.746, y: 0.909, width: 0.22, height: 0.035), confidence: 1.0),
+            VisionOcrBox(text: "-Peter's shame → Faith at the tomb", boundingBox: CGRect(x: 0.006, y: 0.820, width: 0.72, height: 0.035), confidence: 1.0),
+            VisionOcrBox(text: "Remember", boundingBox: CGRect(x: 0.043, y: 0.734, width: 0.18, height: 0.035), confidence: 1.0),
+            VisionOcrBox(text: "Understand Experience", boundingBox: CGRect(x: 0.331, y: 0.743, width: 0.46, height: 0.035), confidence: 1.0),
+            VisionOcrBox(text: "-The Lord is the initiator and stirrer of hearts.", boundingBox: CGRect(x: 0.006, y: 0.541, width: 0.88, height: 0.035), confidence: 1.0),
+            VisionOcrBox(text: "All understanding is a gift from God", boundingBox: CGRect(x: 0.051, y: 0.485, width: 0.70, height: 0.035), confidence: 1.0),
+        ]
+
+        let layout = OfflineVisionOCR.reconstructLayout(boxes: boxes, referenceDate: refDate)
+        XCTAssertEqual(layout.detectedDateISO, "2026-12-20")
+        XCTAssertEqual(layout.lines.first, "Highview - Luke 24")
+        XCTAssertTrue(layout.lines.contains("12/20/2026"))
+        XCTAssertFalse(layout.text.contains("12/20/2026"), "Bare corner date line should be lifted out of convert draft body")
+        XCTAssertTrue(layout.text.contains("- Peter's shame → Faith at the tomb"))
+        XCTAssertTrue(layout.text.contains("Remember Understand Experience"))
+        XCTAssertTrue(layout.text.contains("- The Lord is the initiator and stirrer of hearts. All understanding is a gift from God"))
+
+        // 2. Date extraction guards (formats, invalid leap year, prose rejection)
+        XCTAssertEqual(OfflineVisionOCR.extractNoteDateISO(from: ["Oct 19, 2026 - Morning study"], referenceDate: refDate), "2026-10-19")
+        XCTAssertEqual(OfflineVisionOCR.extractNoteDateISO(from: ["2026-12-20"], referenceDate: refDate), "2026-12-20")
+        XCTAssertEqual(OfflineVisionOCR.extractNoteDateISO(from: ["20 Dec 2026"], referenceDate: refDate), "2026-12-20")
+        XCTAssertNil(OfflineVisionOCR.extractNoteDateISO(from: ["2026-02-29"], referenceDate: refDate))
+        XCTAssertNil(
+            OfflineVisionOCR.extractNoteDateISO(
+                from: ["Romans 1:17", "In Oct 31, 1999 we remembered justification by faith alone in Christ Jesus."],
+                referenceDate: refDate
+            )
+        )
+
+        // 3. End-to-end Apple Vision recognition on a rendered CoreGraphics image (100% offline on Simulator)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 320))
+        let img = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 900, height: 320))
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 34),
+                .foregroundColor: UIColor.black,
+            ]
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 30),
+                .foregroundColor: UIColor.black,
+            ]
+            ("Romans 8:1" as NSString).draw(at: CGPoint(x: 40, y: 36), withAttributes: titleAttrs)
+            ("12/20/2026" as NSString).draw(at: CGPoint(x: 660, y: 38), withAttributes: titleAttrs)
+            ("No condemnation in Christ Jesus." as NSString).draw(at: CGPoint(x: 40, y: 140), withAttributes: bodyAttrs)
+        }
+        let pngData = try XCTUnwrap(img.pngData())
+        XCTAssertTrue(OfflineVisionOCR.isSupportedImageData(pngData))
+        let ocr = try await OfflineVisionOCR.recognize(imageData: pngData, referenceDate: refDate)
+        XCTAssertEqual(ocr.detectedDateISO, "2026-12-20")
+        XCTAssertTrue(ocr.text.contains("Romans 8:1"), "Expected Vision OCR to read 'Romans 8:1', got:\n\(ocr.text)")
+        XCTAssertTrue(ocr.text.contains("condemnation"), "Expected Vision OCR to read body text, got:\n\(ocr.text)")
+
+        // 4. Wiring into ReaderStore.prepareImport stamps detected note date on converted artifacts
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        store.prepareImport(
+            content: ocr.text,
+            filename: "HV 12-20.png",
+            preferConvertPreview: true,
+            noteDateISO: ocr.detectedDateISO,
+            fromOfflineOCR: true
+        )
+        let pending = try XCTUnwrap(store.pendingConvert)
+        XCTAssertEqual(pending.noteDateISO, "2026-12-20")
+        XCTAssertTrue(pending.preview.contains("date 2026-12-20"), "Expected note date stamped in preview:\n\(pending.preview)")
+        XCTAssertTrue(pending.preview.contains("@ROM.8.1"), "Expected @ROM.8.1 in preview:\n\(pending.preview)")
+    }
 }

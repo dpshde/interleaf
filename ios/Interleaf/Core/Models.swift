@@ -530,4 +530,5 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var changed: Bool
     var hasElidedProse: Bool
     var scopedTarget: PendingConvertScope? = nil
+    var noteDateISO: String? = nil
 }

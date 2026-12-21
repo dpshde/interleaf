@@ -41,6 +41,7 @@ APP_SOURCES = [
     ("Interleaf/Core/Presets.swift", "Presets.swift"),
     ("Interleaf/Core/RouteBibleAccount.swift", "RouteBibleAccount.swift"),
     ("Interleaf/Core/PngLeafMeta.swift", "PngLeafMeta.swift"),
+    ("Interleaf/Core/OfflineVisionOCR.swift", "OfflineVisionOCR.swift"),
     ("Interleaf/Core/NoteEngraver.swift", "NoteEngraver.swift"),
     ("Interleaf/Core/LeafLibrary.swift", "LeafLibrary.swift"),
     ("Interleaf/Core/ReaderStore.swift", "ReaderStore.swift"),
