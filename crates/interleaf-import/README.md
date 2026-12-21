@@ -7,6 +7,7 @@ Zero-external-dependency importers and exporters for **Interleaf** (`.leaf`) Bib
 Converts existing study exports into valid Part I `.leaf` documents (`import_to_leaf` with auto-detection or explicit format):
 
 - `route-bible` — Selah Vault v2 `.jsonl` and `/v2/bootstrap` JSON
+- `bible-rs` — `michaelshimeles/bible` (`bible-rs` / Simply My Bible) JSON (format v1 & v2) and Markdown exports (highlights, notes, bookmarks, reading history, and reading plans)
 - `markdown` / `obsidian` — Markdown notes and Obsidian vaults with `[[wikilinks]]`
 - `html` / `logos` — Logos and AndBible HTML/text exports
 - `csv` / `tsv` — Olive Tree, Readwise, and tabular exports

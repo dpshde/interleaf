@@ -1188,7 +1188,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             },
     },
     {
-      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
+      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "bible-rs", "simplymybible", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
       entry: {
         id: "a:import",
         kind: "action",
@@ -1197,7 +1197,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         ctaLabel: "Import",
         section: "Actions",
         title: "Import study file",
-        subtitle: "route.bible, .leaf, Obsidian/MD, HTML, Olive Tree/Readwise CSV, Logos, YouVersion, TSK, JSON",
+        subtitle: "route.bible, bible-rs, .leaf, Obsidian/MD, HTML, Olive Tree/Readwise CSV, Logos, YouVersion, TSK, JSON",
         action: Msg.ImportLeaf(),
       },
     },

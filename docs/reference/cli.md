@@ -38,7 +38,7 @@ Target resolution order: `-f` / positional `.leaf` / `INTERLEAF_FILE` → `--rem
 | `interleaf convert [path...]` | `-w` / `--write`, `--scope <REF>`, `--hint <text>`, `--keep-note` | Offline `v6-Det` conversion of closed `::: ... :::` blocks into `[via tool:convert]` proposals (supports scoped view, fallback passage/`#tag` hint, and preserving elided prose) |
 | `interleaf query [path...] "<expr>"` | `-q` / `--query`, `--json`, `--count` | Run Part II queries across one file, multiple files, or a directory |
 | `interleaf merge <path...>` | `--by`, `--title`, `--date`, `--tag`, `--tag-from-file`, `--no-dedupe`, `--order`, `-o` / `--out` | Deduplicate and merge multiple `.leaf` files or folders |
-| `interleaf import <path... \| ->` | `-f` / `--from`, `--by`, `--title`, `--style`, `--tr`, `--tag`, `--tag-from-file`, `--min-votes`, `--into`, `-o` / `--out` | Convert `route-bible`, `youversion`, `obsidian`, `markdown`, `logos`, `html`, `olive-tree`, `readwise`, `csv`, `tsk`, `json`, `leaf` |
+| `interleaf import <path... \| ->` | `-f` / `--from`, `--by`, `--title`, `--style`, `--tr`, `--tag`, `--tag-from-file`, `--min-votes`, `--into`, `-o` / `--out` | Convert `route-bible`, `bible-rs`, `youversion`, `obsidian`, `markdown`, `logos`, `html`, `olive-tree`, `readwise`, `csv`, `tsk`, `json`, `leaf` |
 | `interleaf export [path...]` | `-f` / `--format` (`markdown`, `obsidian`, `html`, `csv`, `json`), `--obsidian`, `--wikilinks`, `--no-frontmatter`, `-o` / `--out` | Export `.leaf` while preserving human–AI provenance |
 | `interleaf sync <file.leaf> <dir>` | — | Two-way sync between `<file.leaf>` and an Obsidian / Markdown vault folder |
 | `interleaf bench` | — | Parse a synthetic 20,000-annotation (~1.2 MB) 50-year study archive via WASM |

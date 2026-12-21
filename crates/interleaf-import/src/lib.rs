@@ -3,6 +3,7 @@
 pub mod bridge;
 pub mod export;
 mod andcross;
+mod bible_rs;
 mod commentary;
 mod thml;
 
@@ -24,7 +25,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic | thml | andcross
+    pub format: Option<String>, // auto | leaf | route-bible | bible-rs | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic | thml | andcross
     pub filename: Option<String>,
     pub by: Option<String>,
     pub title: Option<String>,
@@ -355,7 +356,7 @@ pub fn normalize_date(raw: Option<&str>) -> Option<String> {
     None
 }
 
-fn normalize_tr_code(raw: Option<&str>) -> Option<String> {
+pub(crate) fn normalize_tr_code(raw: Option<&str>) -> Option<String> {
     let s: String = raw?
         .trim()
         .chars()
@@ -493,7 +494,7 @@ fn parse_tags_str(raw: &str) -> Vec<String> {
     out
 }
 
-fn extract_inline_tags(text: &str) -> Vec<String> {
+pub(crate) fn extract_inline_tags(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for tok in text.split_whitespace() {
         let clean = tok.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'));
@@ -573,6 +574,9 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
     }
 
     if ext == "json" || trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if bible_rs::looks_like_bible_rs_json(content) {
+            return "bible-rs".into();
+        }
         if (head.contains("\"highlights\"") || head.contains("\"blocks\"") || head.contains("\"passages\""))
             && (head.contains("\"seq\"") || head.contains("\"library\"") || head.contains("\"completedByPlan\""))
         {
@@ -678,6 +682,10 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
         && (low_head.contains("highlight:") || low_head.contains("notebook:") || low_head.contains("created:"))
     {
         return "logos".into();
+    }
+
+    if bible_rs::looks_like_bible_rs_markdown(&head) {
+        return "bible-rs".into();
     }
 
     "markdown".into()
@@ -3621,7 +3629,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + doe as i64 - 719468
 }
 
-fn iso_date_from_ms(ms: i64) -> Option<String> {
+pub(crate) fn iso_date_from_ms(ms: i64) -> Option<String> {
     if ms <= 0 {
         return None;
     }
@@ -3634,7 +3642,20 @@ fn iso_date_from_ms(ms: i64) -> Option<String> {
     }
 }
 
-fn add_days_iso(start_iso: &str, delta_days: i64) -> Option<String> {
+pub(crate) fn iso_date_from_secs(secs: i64) -> Option<String> {
+    if secs <= 0 {
+        return None;
+    }
+    let days = secs.div_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    if (1000..=9999).contains(&y) {
+        Some(format!("{y:04}-{m:02}-{d:02}"))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn add_days_iso(start_iso: &str, delta_days: i64) -> Option<String> {
     if start_iso.len() < 10 {
         return None;
     }
@@ -4634,6 +4655,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         Some("htm") => "html".into(),
         Some("yv") => "youversion".into(),
         Some("route.bible") | Some("routebible") | Some("selah-vault") | Some("vault") | Some("jsonl") => "route-bible".into(),
+        Some("bible-rs") | Some("biblers") | Some("simplymybible") | Some("bible.rasmic.xyz") => "bible-rs".into(),
         Some("readwise") | Some("olive-tree") | Some("olivetree") => "csv".into(),
         Some("openbible") | Some("xrefs") => "tsk".into(),
         Some("free-use-bible") | Some("helloao-commentary") => "helloao".into(),
@@ -4770,6 +4792,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
             detected_title = t;
             (e, s)
         }
+        "bible-rs" => bible_rs::import_bible_rs(content, default_style, default_tr.as_deref(), &mut warnings),
         "csv" | "tsv" => import_csv(content, default_style, default_tr.as_deref(), &mut warnings),
         "tsk" => import_tsk(content, opts.min_votes, &mut warnings),
         "helloao" => {

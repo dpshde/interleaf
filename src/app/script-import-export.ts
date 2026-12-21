@@ -711,7 +711,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
           error: pending.error ?? `Could not import "${pending.filename}".`,
           hint:
             pending.hint ??
-            "Supported formats: .leaf, route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.",
+            "Supported formats: .leaf, route.bible (.leaf, .jsonl), bible-rs (.json, .md), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.",
           warnings: [...pending.warnings],
         },
         openPanel: "script",
@@ -1269,7 +1269,7 @@ export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
         )
       : null,
     h.div.class("import-error-formats").children(
-      "Supported: .leaf · route.bible (.leaf, .jsonl) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
+      "Supported: .leaf · route.bible (.leaf, .jsonl) · bible-rs (.json, .md) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
     ),
     h.div.class("import-bar-controls").children(
       isYvOAuth

@@ -2014,3 +2014,412 @@ See Ruth
     );
     assert_clean_idempotent_leaf(&res.source, "plain-text-shorthand-xrefs");
 }
+
+#[test]
+fn importer_bible_rs_json_v2_and_v1() {
+    let json_v2 = r#"{
+  "app": "bible-rs",
+  "format": 2,
+  "exported_at": "2026-12-21T15:00:00Z",
+  "translation": "KJV",
+  "highlights": [
+    {
+      "reference": "John 3:16",
+      "book": "JHN",
+      "chapter": 3,
+      "verse": 16,
+      "text": "For God so loved the world, that he gave his only begotten Son.",
+      "color": "yellow",
+      "created": "2026-11-01T10:00:00Z",
+      "updated_ms": 1793527200000,
+      "device": "0123456789abcdef"
+    },
+    {
+      "reference": "John 3:17",
+      "book": "JHN",
+      "chapter": 3,
+      "verse": 17,
+      "text": "For God sent not his Son into the world to condemn the world.",
+      "color": "yellow",
+      "created": "2026-11-01T10:05:00Z",
+      "updated_ms": 1793527500000,
+      "device": "0123456789abcdef"
+    },
+    {
+      "reference": "Romans 8:1",
+      "book": "ROM",
+      "chapter": 8,
+      "verse": 1,
+      "text": "There is therefore now no condemnation to them which are in Christ Jesus.",
+      "color": "blue",
+      "created": "2026-11-02T08:00:00Z",
+      "start": 23,
+      "end": 38,
+      "quote": "no condemnation",
+      "edited": "2026-11-04T09:00:00Z",
+      "updated_ms": 1793782800000,
+      "device": "0123456789abcdef"
+    },
+    {
+      "reference": "Psalm 23:1",
+      "book": "PSA",
+      "chapter": 23,
+      "verse": 1,
+      "text": "The LORD is my shepherd; I shall not want.",
+      "color": "green",
+      "created": "2026-11-03T08:00:00Z",
+      "start": 4,
+      "end": 23
+    }
+  ],
+  "notes": [
+    {
+      "reference": "John 3:16",
+      "book": "JHN",
+      "chapter": 3,
+      "verse": 16,
+      "text": "For God so loved the world, that he gave his only begotten Son.",
+      "note": "Heart of the gospel #grace\n\nSecond paragraph.",
+      "created": "2026-11-01T10:00:00Z",
+      "updated": "2026-11-03T12:00:00Z",
+      "updated_ms": 1793707200000,
+      "device": "0123456789abcdef",
+      "conflicts": [
+        {
+          "body": "Earlier phone draft before sync.",
+          "updated_ms": 1793620800000,
+          "device": "fedcba9876543210",
+          "found": 1793707201
+        }
+      ]
+    }
+  ],
+  "bookmarks": [
+    {
+      "reference": "John 3:16",
+      "book": "JHN",
+      "chapter": 3,
+      "verse": 16,
+      "text": "For God so loved the world, that he gave his only begotten Son.",
+      "label": "",
+      "created": "2026-11-01T10:00:00Z"
+    },
+    {
+      "reference": "Romans 8:28",
+      "book": "ROM",
+      "chapter": 8,
+      "verse": 28,
+      "text": "And we know that all things work together for good.",
+      "label": "Memory verse #providence",
+      "created": "2026-11-05T10:00:00Z"
+    }
+  ],
+  "history": [
+    {
+      "started": "2026-11-05T07:00:00Z",
+      "book": "ROM",
+      "chapter": 8,
+      "translation": "bsb",
+      "seconds": 320,
+      "furthest": 39,
+      "verses": 39
+    },
+    {
+      "started": "2026-11-06T07:00:00Z",
+      "book": "JHN",
+      "chapter": 3,
+      "translation": "kjv",
+      "seconds": 95,
+      "furthest": 12,
+      "verses": 36
+    }
+  ],
+  "plans": [
+    {
+      "id": "sermon-mount",
+      "started": "2026-11-01T00:00:00Z",
+      "read": [[1, 0]],
+      "reads": [
+        {"day": 1, "passage": 0, "at": 1793527200, "updated_ms": 1793527200000, "device": "0123456789abcdef"}
+      ]
+    },
+    {
+      "id": "psalms-proverbs",
+      "started": "2026-11-01T00:00:00Z",
+      "read": [[1, 5]]
+    },
+    {
+      "id": "custom-romans",
+      "started": "2026-11-10T00:00:00Z",
+      "read": [[1, 0]]
+    }
+  ],
+  "custom_plans": [
+    {
+      "id": "custom-romans",
+      "title": "Romans Slow Walk",
+      "description": "One passage per day",
+      "created": "2026-11-10T00:00:00Z",
+      "days": [
+        [{"book": "ROM", "chapter": 8, "verses": [1, 16]}]
+      ]
+    }
+  ],
+  "deleted": {
+    "highlights": [
+      {"book": "GEN", "chapter": 1, "verse": 1, "updated_ms": 1793527200000, "device": "0123456789abcdef", "deleted": true}
+    ]
+  }
+}"#;
+
+    assert_eq!(detect_import_format(json_v2, Some("bible-backup.json")), "bible-rs");
+    let res = import_to_leaf(
+        json_v2,
+        &ImportOptions {
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.format, "bible-rs");
+    assert_eq!(res.skipped, 0, "warnings: {:?}", res.warnings);
+    assert!(
+        res.warnings.iter().any(|w| w.contains("#conflict")),
+        "expected sync conflict warning: {:?}",
+        res.warnings
+    );
+
+    // Whole-verse highlights collapsed cleanly (yellow -> gold), without copying verse text
+    assert!(
+        res.source.contains("@JHN.3.16-17\n  mark gold [date 2026-11-01]"),
+        "contiguous yellow highlights should collapse:\n{}",
+        res.source
+    );
+    // Partial highlights preserve quote + edited date + char-range recovery from `text`
+    assert!(
+        res.source.contains("@ROM.8.1\n  mark blue \"no condemnation\" [date 2026-11-04, tr KJV]"),
+        "phrase highlight with edited date:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@PSA.23.1\n  mark green \"LORD is my shepherd\" [date 2026-11-03, tr KJV]"),
+        "char-offset highlight recovered from text:\n{}",
+        res.source
+    );
+    // Notes strictly read `note`, never verse `text`, and keep conflict copies tagged #conflict
+    assert!(
+        res.source.contains("Heart of the gospel #grace") && res.source.contains("Second paragraph."),
+        "multiline note body:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("#conflict") && res.source.contains("Earlier phone draft before sync."),
+        "sync conflict copy preserved:\n{}",
+        res.source
+    );
+    assert!(
+        !res.source.contains("For God so loved the world"),
+        "embedded verse text must never leak into notes or whole-verse marks:\n{}",
+        res.source
+    );
+    assert!(
+        !res.source.contains("And we know that all things work together"),
+        "bookmark verse text must never become a spurious note:\n{}",
+        res.source
+    );
+    // Bookmarks: empty-label emits mark underline #bookmark; labeled emits mark + #bookmark note
+    assert!(
+        res.source.contains("mark underline #bookmark [date 2026-11-01]"),
+        "empty-label bookmark:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@ROM.8.28")
+            && res.source.contains("mark underline #bookmark [date 2026-11-05]")
+            && res.source.contains("Memory verse #providence"),
+        "labeled bookmark:\n{}",
+        res.source
+    );
+    // Reading history + built-in & custom plans
+    assert!(
+        res.source.contains("@ROM.8\n  read 2026-11-05 [tr BSB]"),
+        "finished chapter history:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@JHN.3.1-12\n  read 2026-11-06 [tr KJV]"),
+        "partial chapter history:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@MAT.5.1-16\n  read 2026-11-01 [plan \"Sermon on the Mount\"]"),
+        "built-in sermon-mount plan:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@PRO.1\n  read 2026-11-01 [plan \"Psalms & Proverbs\"]"),
+        "built-in psalms-proverbs v1 fallback:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@ROM.8.1-16\n  read 2026-11-10 [plan \"Romans Slow Walk\"]"),
+        "custom plan progress:\n{}",
+        res.source
+    );
+    // Tombstones ignored
+    assert!(
+        !res.source.contains("@GEN.1.1"),
+        "deleted tombstone must be ignored:\n{}",
+        res.source
+    );
+    assert_clean_idempotent_leaf(&res.source, "bible-rs-json-v2");
+
+    // Non-bible-rs JSON that mentions "bible-rs" inside nested text must NOT false-trigger detection
+    let nested_mention = r#"{"items":[{"ref":"ROM.8.1","note":"Compared with \"app\": \"bible-rs\" export"}]}"#;
+    assert_eq!(detect_import_format(nested_mention, Some("notes.json")), "json");
+
+    // All 6 colors, Unicode char offsets, remaining 5 built-in plans, unknown plan warning, and explicit aliases
+    let edge_json = r#"{
+  "app": "bible-rs",
+  "format": 1,
+  "exported_at": "2026-12-21T15:00:00Z",
+  "translation": "WEB",
+  "highlights": [
+    {"reference":"Romans 8:1","book":"ROM","chapter":8,"verse":1,"color":"pink","created":"2026-11-01T00:00:00Z"},
+    {"reference":"Romans 8:2","book":"ROM","chapter":8,"verse":2,"color":"purple","created":"2026-11-01T00:00:00Z"},
+    {"reference":"Romans 8:3","book":"ROM","chapter":8,"verse":3,"color":"orange","created":"2026-11-01T00:00:00Z"},
+    {"reference":"John 1:1","book":"JHN","chapter":1,"verse":1,"text":"“In the beginning” was the Word.","color":"yellow","created":"2026-11-01T00:00:00Z","start":1,"end":17}
+  ],
+  "plans": [
+    {"id":"gospels-30","started":"2026-11-01T00:00:00Z","read":[[30,2]]},
+    {"id":"year-streams","started":"2026-11-01T00:00:00Z","read":[[1,0],[1,2],[2,3]]},
+    {"id":"nt-90","started":"2026-11-01T00:00:00Z","read":[[90,2]]},
+    {"id":"bible-year","started":"2026-11-01T00:00:00Z","read":[[365,3]]},
+    {"id":"john-21","started":"2026-11-01T00:00:00Z","read":[[21,0]]},
+    {"id":"future-unknown-plan","started":"2026-11-01T00:00:00Z","read":[[1,0]]}
+  ]
+}"#;
+    let edge = import_to_leaf(
+        edge_json,
+        &ImportOptions {
+            format: Some("simplymybible".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(edge.format, "bible-rs");
+    assert_eq!(edge.skipped, 1, "unknown plan ticked passage counted as skipped");
+    assert!(edge.warnings.iter().any(|w| w.contains("future-unknown-plan")));
+    assert!(edge.source.contains("@ROM.8.1\n  mark pink"));
+    assert!(edge.source.contains("@ROM.8.2\n  mark purple"));
+    assert!(edge.source.contains("@ROM.8.3\n  mark orange"));
+    assert!(
+        edge.source.contains("@JHN.1.1\n  mark gold \"In the beginning\" [date 2026-11-01, tr WEB]"),
+        "Unicode scalar char offset slicing:\n{}",
+        edge.source
+    );
+    assert!(edge.source.contains(
+        "@JHN.21\n  read 2026-11-21 [plan \"Gospel of John\"]\n  read 2026-11-30 [plan \"Gospels in 30 Days\"]"
+    ), "grouped JHN.21 plan reads:\n{}", edge.source);
+    assert!(edge.source.contains("@GEN.1\n  read 2026-11-01 [plan \"Through the Bible in a Year\"]"));
+    assert!(edge.source.contains("@MAT.1\n  read 2026-11-01 [plan \"Through the Bible in a Year\"]"));
+    assert!(edge.source.contains("@PSA.1\n  read 2026-11-02 [plan \"Through the Bible in a Year\"]"));
+    assert!(edge.source.contains(
+        "@REV.22\n  read 2027-01-29 [plan \"New Testament in 90 Days\"]\n  read 2027-10-31 [plan \"Bible in a Year\"]"
+    ), "grouped REV.22 plan reads:\n{}", edge.source);
+    assert_clean_idempotent_leaf(&edge.source, "bible-rs-edge-cases");
+}
+
+#[test]
+fn importer_bible_rs_markdown() {
+    let md = "\
+# Bible study notes
+
+Exported from Bible on 2026-12-21 · verse text: KJV
+
+## Bookmarks
+
+- **John 3:16**
+- **Romans 8:28** — Memory verse #hope
+
+## Reading plans
+
+### Romans Slow Walk
+
+One chapter a day
+
+- Day 1: Romans 1
+
+## Highlights
+
+### John
+
+- **John 3:16** (yellow) For God so loved the world, that he gave his only begotten Son.
+- **John 3:17** (yellow) For God sent not his Son into the world to condemn the world.
+- **John 3:18** (purple) …is not condemned…
+
+## Notes
+
+### John 3:16
+
+> For God so loved the world, that he gave his only begotten Son.
+
+> \"God's love is giving love.\"
+
+Notice how verse 16 flows into verse 17 #gospel.
+
+## Reading history
+
+- 2026-12-20 — Romans 8 (bsb), 4 min, finished
+- 2026-12-21 — John 3 (KJV), 2 min, 50 %
+";
+
+    assert_eq!(detect_import_format(md, Some("bible-notes.md")), "bible-rs");
+    let res = import_to_leaf(
+        md,
+        &ImportOptions {
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.format, "bible-rs");
+    assert_eq!(res.skipped, 0);
+    assert!(
+        res.source.contains("@JHN.3.16-17\n  mark gold"),
+        "whole-verse highlights collapsed without verse text:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@JHN.3.18\n  mark purple \"is not condemned\" [tr KJV]"),
+        "partial excerpt quote preserved:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("mark underline #bookmark")
+            && res.source.contains("Memory verse #hope"),
+        "bookmarks imported:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("> \"God's love is giving love.\"")
+            && res.source.contains("Notice how verse 16 flows into verse 17 #gospel."),
+        "user blockquote and note text preserved:\n{}",
+        res.source
+    );
+    assert!(
+        !res.source.contains("For God so loved the world"),
+        "embedded Scripture blockquote and full verse highlight text must not leak:\n{}",
+        res.source
+    );
+    assert!(
+        res.source.contains("@ROM.8\n  read 2026-12-20 [tr BSB]")
+            && res.source.contains("@JHN.3\n  read 2026-12-21 [tr KJV]"),
+        "reading history with lowercase & uppercase translation codes:\n{}",
+        res.source
+    );
+    assert!(
+        !res.source.contains("@ROM.1"),
+        "unread Reading plans section must not fabricate reads:\n{}",
+        res.source
+    );
+    assert_clean_idempotent_leaf(&res.source, "bible-rs-markdown");
+}

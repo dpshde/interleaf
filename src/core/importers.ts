@@ -10,6 +10,7 @@ export type ImportFormat =
   | "auto"
   | "leaf"
   | "route-bible"
+  | "bible-rs"
   | "markdown"
   | "obsidian"
   | "html"

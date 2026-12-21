@@ -1,6 +1,6 @@
 ---
 title: "Importing Studies"
-description: "Import from YouVersion, Logos, Obsidian, route.bible, Olive Tree, Readwise, HTML, CSV, TSK, and JSON—and export anywhere."
+description: "Import from YouVersion, Logos, Obsidian, route.bible, bible-rs, Olive Tree, Readwise, HTML, CSV, TSK, and JSON—and export anywhere."
 section: "Workflows"
 order: 11
 ---
@@ -14,6 +14,7 @@ Both `interleaf` and the Web/iOS Readers share the Rust `interleaf-import` crate
 | `--from` | Input | Imported Artifacts |
 | --- | --- | --- |
 | `route-bible` | `.jsonl`, `.json` | Highlights (contiguous verses merged), notes, reading logs |
+| `bible-rs` | `.json`, `.md` | Highlights (6 colors + phrase quotes), notes, `#bookmark` labels, history, plans |
 | `youversion` | OAuth sync, `.json`, `.txt`, clipboard | Highlights, bookmarks, notes, colors, `[tr <CODE>]` |
 | `markdown` / `obsidian` | `.md`, folder, clipboard | Headings, quotes, `#tags`, `[[wikilinks]]`, outlines |
 | `logos` / `html` | `.html`, `.txt`, `.csv`, `.json` | Logos `Print/Export -> Web Page`, AndBible Study Pads, `ref.ly` anchors |

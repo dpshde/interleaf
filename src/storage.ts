@@ -1103,8 +1103,8 @@ function importSupportHint(filename: string, format: string): string {
   if (ext === "html" || ext === "htm" || format === "html") {
     return "For HTML files (Logos Print/Export Web Page or AndBible Study Pads), include recognizable Bible references beside your highlights or notes.";
   }
-  if (ext === "json" || ext === "jsonl" || ext === "ndjson" || format === "json" || format === "route-bible") {
-    return "For JSON/JSONL files, export from route.bible, YouVersion, Logos, or include objects with verse references and note/highlight fields.";
+  if (ext === "json" || ext === "jsonl" || ext === "ndjson" || format === "json" || format === "route-bible" || format === "bible-rs") {
+    return "For JSON/JSONL files, export from route.bible, bible-rs, YouVersion, Logos, or include objects with verse references and note/highlight fields.";
   }
   if (ext === "md" || ext === "markdown" || format === "markdown" || format === "obsidian") {
     return "For Markdown/Obsidian files, include recognizable Bible references (e.g. Romans 8:1, [[ROM.8.1]], or @ROM.8.1) beside your notes.";
@@ -1112,7 +1112,7 @@ function importSupportHint(filename: string, format: string): string {
   if (ext === "leaf" || format === "leaf") {
     return "In .leaf files, start each block with a canonical anchor like @ROM.8.1 followed by indented mark, note, xref, or read lines.";
   }
-  return "Supported formats: Interleaf (.leaf), route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.";
+  return "Supported formats: Interleaf (.leaf), route.bible (.leaf, .jsonl), bible-rs (.json, .md), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.";
 }
 
 export const ImportWithWasm = Command.make(

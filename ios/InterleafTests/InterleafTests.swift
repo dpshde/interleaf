@@ -218,6 +218,23 @@ No condemnation in Christ Jesus.
         XCTAssertTrue(exportedMd.contains("Romans 8"))
         let exportedJson = InterleafFFI.exportJSON(DebugPreviewFixtures.romans8.source)
         XCTAssertTrue(exportedJson.contains("\"ROM.8.1-2\""))
+
+        let bibleRsJson = """
+        {
+          "app": "bible-rs",
+          "format": 2,
+          "exported_at": "2026-12-21T12:00:00Z",
+          "translation": "KJV",
+          "highlights": [{"reference": "John 3:16", "book": "JHN", "chapter": 3, "verse": 16, "color": "yellow", "created": "2026-11-01T10:00:00Z"}],
+          "bookmarks": [{"reference": "John 3:16", "book": "JHN", "chapter": 3, "verse": 16, "text": "For God so loved the world", "label": "Memory verse", "created": "2026-11-01T10:00:00Z"}]
+        }
+        """
+        let bibleRs = InterleafFFI.importToLeaf(content: bibleRsJson, filename: "bible-export.json", by: "human:dylan")
+        XCTAssertEqual(bibleRs.format, "bible-rs")
+        XCTAssertTrue(bibleRs.source.contains("mark gold [date 2026-11-01]"))
+        XCTAssertTrue(bibleRs.source.contains("mark underline #bookmark [date 2026-11-01]"))
+        XCTAssertTrue(bibleRs.source.contains("Memory verse"))
+        XCTAssertFalse(bibleRs.source.contains("For God so loved the world"))
     }
 
     func testCorePhraseSpanMatching() {

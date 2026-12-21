@@ -404,6 +404,67 @@ assert(rbRes.source.includes("@GEN.4-7") && rbRes.source.includes('read 2026-01-
 assert(!rbRes.source.includes("@GEN.1-3"), "unchecked schedule day excluded");
 assert(parseDocument(rbRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "route-bible import valid .leaf");
 
+// 8b. bible-rs (michaelshimeles/bible) JSON v2 & Markdown export auto-detection + full fidelity import
+const bibleRsJson = JSON.stringify({
+  app: "bible-rs",
+  format: 2,
+  exported_at: "2026-12-21T15:00:00Z",
+  translation: "KJV",
+  highlights: [
+    { reference: "John 3:16", book: "JHN", chapter: 3, verse: 16, text: "For God so loved the world", color: "yellow", created: "2026-11-01T10:00:00Z" },
+    { reference: "John 3:17", book: "JHN", chapter: 3, verse: 17, text: "For God sent not his Son", color: "yellow", created: "2026-11-01T10:05:00Z" },
+    { reference: "Romans 8:1", book: "ROM", chapter: 8, verse: 1, text: "There is therefore now no condemnation", color: "blue", created: "2026-11-02T08:00:00Z", start: 23, end: 38, quote: "no condemnation" },
+  ],
+  notes: [
+    { reference: "John 3:16", book: "JHN", chapter: 3, verse: 16, text: "For God so loved the world", note: "Heart of the gospel #grace", created: "2026-11-01T10:00:00Z", updated: "2026-11-03T12:00:00Z" },
+  ],
+  bookmarks: [
+    { reference: "Romans 8:28", book: "ROM", chapter: 8, verse: 28, text: "And we know that all things work together", label: "Memory verse", created: "2026-11-05T10:00:00Z" },
+  ],
+  history: [
+    { started: "2026-11-05T07:00:00Z", book: "ROM", chapter: 8, translation: "bsb", seconds: 320, furthest: 39, verses: 39 },
+  ],
+  plans: [
+    { id: "sermon-mount", started: "2026-11-01T00:00:00Z", read: [[1, 0]] },
+  ],
+  deleted: {
+    highlights: [{ book: "GEN", chapter: 1, verse: 1, updated_ms: 1793527200000, device: "dev1", deleted: true }],
+  },
+});
+const brRes = importToLeaf(bibleRsJson, { filename: "bible-backup.json", by: "human:dylan" });
+assert(brRes.format === "bible-rs", `bible-rs JSON format detected (${brRes.format})`);
+assert(brRes.source.includes("@JHN.3.16-17") && brRes.source.includes("mark gold [date 2026-11-01]"), "bible-rs contiguous yellow highlights collapsed");
+assert(brRes.source.includes('mark blue "no condemnation" [date 2026-11-02, tr KJV]'), "bible-rs phrase highlight preserved");
+assert(brRes.source.includes("Heart of the gospel #grace") && !brRes.source.includes("For God so loved"), "bible-rs note preserved without verse text leak");
+assert(brRes.source.includes("mark underline #bookmark [date 2026-11-05]") && brRes.source.includes("Memory verse") && !brRes.source.includes("all things work together"), "bible-rs bookmark preserved without verse text leak");
+assert(brRes.source.includes("@ROM.8\n  read 2026-11-05 [tr BSB]"), "bible-rs reading history mapped");
+assert(brRes.source.includes('@MAT.5.1-16\n  read 2026-11-01 [plan "Sermon on the Mount"]'), "bible-rs built-in plan mapped");
+assert(!brRes.source.includes("@GEN.1.1"), "bible-rs deleted tombstone excluded");
+assert(parseDocument(brRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "bible-rs JSON import valid .leaf");
+
+const bibleRsMd = [
+  "# Bible study notes",
+  "",
+  "Exported from Bible on 2026-12-21 · verse text: KJV",
+  "",
+  "## Highlights",
+  "",
+  "### John",
+  "",
+  "- **John 3:16** (yellow) For God so loved the world.",
+  "- **John 3:18** (purple) …is not condemned…",
+  "",
+  "## Reading history",
+  "",
+  "- 2026-12-20 — Romans 8 (bsb), 4 min, finished",
+].join("\n");
+const brMdRes = importToLeaf(bibleRsMd, { filename: "bible-notes.md", by: "human:dylan" });
+assert(brMdRes.format === "bible-rs", `bible-rs Markdown format detected (${brMdRes.format})`);
+assert(brMdRes.source.includes("@JHN.3.16\n  mark gold") && !brMdRes.source.includes("For God so loved"), "bible-rs Markdown whole highlight imported cleanly");
+assert(brMdRes.source.includes('@JHN.3.18\n  mark purple "is not condemned" [tr KJV]'), "bible-rs Markdown excerpt highlight imported");
+assert(brMdRes.source.includes("@ROM.8\n  read 2026-12-20 [tr BSB]"), "bible-rs Markdown reading history imported");
+assert(parseDocument(brMdRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "bible-rs Markdown import valid .leaf");
+
 // 9. Zero-dependency Git v2 bundle export (with Rosetta SPEC.md blob deduplication) verified against real `git clone` & `git fsck --full`
 const specMd = fs.readFileSync(path.resolve(import.meta.dir, "../SPEC.md"), "utf8");
 const bundle = await buildGitBundle([
