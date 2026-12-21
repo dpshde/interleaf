@@ -152,6 +152,11 @@ description = "Build, compress (Brotli-11 text + Gzip-9), verify, and incrementa
 depends = ["wasm"]
 run = "bun run scripts/publish-library-r2.ts"
 
+[tasks."pipe:sync-mirrors"]
+description = "Sync live R2 Open .leaf Library (single source of truth) to GitHub (dpshde/interleaf-library) and Hugging Face (dpshade22/open-bible-commentaries) with 3-way parity verification (supports --dry-run, --check, --github-only, --hf-only, --tag=vYYYY.MM.N)"
+depends = ["wasm"]
+run = "bun run scripts/sync-library-mirrors.ts"
+
 [tasks."check:v11n"]
 description = "Verify single-source-of-truth Rust core (no duplicated v11n, canon, ref, query, or mutation engines in TS/Swift; CLI WASM synced)"
 depends = ["wasm"]
@@ -188,7 +193,7 @@ depends = ["sync:packages", "check:v11n", "check:editors", "check:pkg", "check:e
 run = 'echo "Zero drift verified across all local manifests, mirrors, editors, packages, and docs."'
 
 [tasks."check:registries"]
-description = "Verify live version & asset parity across GitHub Releases, SwiftPM, npm, PyPI, crates.io, Maven Central, and PUBLISH_* repo vars (supports `-- [version] [--strict] [--json]`)"
+description = "Verify live version & mirror parity across GitHub Releases, SwiftPM, Go, npm, PyPI, crates.io, Maven Central, Official MCP Registry, Open .leaf Library (R2/GitHub/HF), Starter Template, Context7, and PUBLISH_* vars (supports `-- [version] [--strict] [--json]`)"
 run = "bun run scripts/verify-registries.ts"
 
 [tasks."check:capture"]

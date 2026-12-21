@@ -62,7 +62,39 @@ for (const slug of ["about", "contact", "privacy"]) {
 
 // 2. Core agent discovery files present & non-empty
 const llms = readDist("llms.txt");
-assert(llms.includes("# Interleaf") && llms.includes("/SPEC.md") && llms.includes("/openapi.json") && llms.includes("/mcp"), "llms.txt incomplete");
+assert(
+  llms.includes("# Interleaf") &&
+    llms.includes("/SPEC.md") &&
+    llms.includes("/openapi.json") &&
+    llms.includes("/mcp") &&
+    llms.includes("dpshde/interleaf-library") &&
+    llms.includes("dpshade22/open-bible-commentaries") &&
+    llms.includes("server.json"),
+  "llms.txt incomplete (must link SPEC, OpenAPI, MCP, server.json, and Open .leaf Library datasets)",
+);
+
+// 2b. Validate Official MCP Registry manifest (server.json) and Context7 config (context7.json)
+const rootPkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
+const mcpServer = JSON.parse(fs.readFileSync(path.join(process.cwd(), "server.json"), "utf8"));
+assert(mcpServer.name === "io.github.dpshde/interleaf", "server.json name must be io.github.dpshde/interleaf");
+assert(mcpServer.version === rootPkg.version, `server.json version (${mcpServer.version}) != package.json (${rootPkg.version})`);
+assert(
+  typeof mcpServer.description === "string" && mcpServer.description.length > 0 && mcpServer.description.length <= 100,
+  `server.json description must be 1..100 chars (got ${mcpServer.description?.length ?? 0})`,
+);
+assert(
+  Array.isArray(mcpServer.remotes) &&
+    mcpServer.remotes.some((r) => r?.type === "streamable-http" && typeof r.url === "string" && r.url.startsWith("https://")),
+  "server.json must declare a streamable-http https remote",
+);
+
+const context7 = JSON.parse(fs.readFileSync(path.join(process.cwd(), "context7.json"), "utf8"));
+assert(typeof context7.projectTitle === "string" && context7.projectTitle.length > 0 && context7.projectTitle.length <= 100, "context7.json projectTitle invalid");
+assert(typeof context7.description === "string" && context7.description.length >= 10 && context7.description.length <= 500, "context7.json description invalid");
+assert(Array.isArray(context7.rules) && context7.rules.length > 0, "context7.json must declare rules");
+for (const rule of context7.rules) {
+  assert(typeof rule === "string" && rule.length > 0 && rule.length <= 255, `context7.json rule exceeds 255 chars (${rule?.length ?? 0})`);
+}
 
 const robots = readDist("robots.txt");
 assert(robots.includes("Allow: /") && robots.includes("Sitemap:"), "robots.txt incomplete");

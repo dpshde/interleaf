@@ -246,6 +246,131 @@ async function checkGoModuleTag(expected: string): Promise<ChannelCheck> {
   };
 }
 
+async function checkMcpRegistry(expected: string): Promise<ChannelCheck> {
+  const res = await fetchJson(
+    "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.dpshde/interleaf",
+  );
+  if (!res.ok || !res.data || typeof res.data !== "object") {
+    return { channel: "MCP Registry", target: "io.github.dpshde/interleaf", status: "drift", detail: `HTTP ${res.status}` };
+  }
+  const servers = ((res.data as { servers?: Array<{ server?: { name?: string; version?: string } }> }).servers ?? [])
+    .filter((s) => s.server?.name === "io.github.dpshde/interleaf");
+  const exact = servers.find((s) => s.server?.version === expected);
+  if (exact) {
+    return { channel: "MCP Registry", target: "io.github.dpshde/interleaf", status: "ok", detail: `v${expected} live` };
+  }
+  const found = servers.map((s) => s.server?.version).filter(Boolean).join(", ") || "not found";
+  return {
+    channel: "MCP Registry",
+    target: "io.github.dpshde/interleaf",
+    status: "drift",
+    detail: `live=${found}, expected=${expected}`,
+  };
+}
+
+interface MirrorTotals {
+  readonly packs?: number;
+  readonly notes?: number;
+  readonly xrefs?: number;
+  readonly chains?: number;
+}
+
+async function checkLibraryMirrors(): Promise<ChannelCheck> {
+  const [r2, gh, hf] = await Promise.all([
+    fetchJson("https://interleaf.bible/library/catalog.json"),
+    fetchJson("https://raw.githubusercontent.com/dpshde/interleaf-library/main/catalog.json"),
+    fetchJson("https://huggingface.co/datasets/dpshade22/open-bible-commentaries/raw/main/catalog.json"),
+  ]);
+  const extract = (res: { ok: boolean; status: number; data: unknown }, label: string): string | MirrorTotals => {
+    if (!res.ok || !res.data || typeof res.data !== "object") return `${label}=HTTP ${res.status}`;
+    const t = (res.data as { totals?: MirrorTotals }).totals;
+    if (!t || typeof t.packs !== "number") return `${label}=missing totals`;
+    return t;
+  };
+  const r2t = extract(r2, "R2");
+  const ght = extract(gh, "GH");
+  const hft = extract(hf, "HF");
+  if (typeof r2t === "string" || typeof ght === "string" || typeof hft === "string") {
+    const errs = [r2t, ght, hft].filter((x): x is string => typeof x === "string").join(", ");
+    return { channel: "Library Mirrors", target: "R2 <-> GitHub <-> HF", status: "drift", detail: errs };
+  }
+  const sig = (t: MirrorTotals): string => `${t.packs}p/${t.notes}n/${t.xrefs}x/${t.chains}c`;
+  const [sR2, sGh, sHf] = [sig(r2t), sig(ght), sig(hft)];
+
+  // Also check local publish-library-r2.ts LIBRARY_SPECS count matches live R2
+  let localSpecCount: number | null = null;
+  const pubPath = path.join(ROOT, "scripts/publish-library-r2.ts");
+  if (fs.existsSync(pubPath)) {
+    const src = fs.readFileSync(pubPath, "utf8");
+    const m = /const\s+LIBRARY_SPECS[\s\S]*?=\s*\[([\s\S]*?)\n\];/.exec(src);
+    if (m) localSpecCount = (m[1].match(/\bmanifestKey:\s*"/g) ?? []).length;
+  }
+
+  const mirrorsMatch = sR2 === sGh && sR2 === sHf;
+  const localMatch = localSpecCount === null || localSpecCount === r2t.packs;
+  if (mirrorsMatch && localMatch) {
+    return {
+      channel: "Library Mirrors",
+      target: "R2 <-> GitHub <-> HF",
+      status: "ok",
+      detail: `${r2t.packs} packs · ${r2t.notes} notes · ${r2t.xrefs} xrefs · ${r2t.chains} chains synced`,
+    };
+  }
+  return {
+    channel: "Library Mirrors",
+    target: "R2 <-> GitHub <-> HF",
+    status: "drift",
+    detail: `R2=${sR2}, GH=${sGh}, HF=${sHf}${!localMatch ? `, localSpecs=${localSpecCount}` : ""}`,
+  };
+}
+
+function semverMajorMinorCompatible(rangeSpec: string, expected: string): boolean {
+  const cleanRange = rangeSpec.trim().replace(/^[\^~]/, "");
+  const r = /^(\d+)\.(\d+)\.(\d+)/.exec(cleanRange);
+  const e = /^(\d+)\.(\d+)\.(\d+)/.exec(expected);
+  if (!r || !e) return cleanRange === expected;
+  const [rMaj, rMin, rPat] = [Number(r[1]), Number(r[2]), Number(r[3])];
+  const [eMaj, eMin, ePat] = [Number(e[1]), Number(e[2]), Number(e[3])];
+  if (eMaj === 0) return rMaj === 0 && rMin === eMin && rPat <= ePat;
+  return rMaj === eMaj && (rMin < eMin || (rMin === eMin && rPat <= ePat));
+}
+
+async function checkStarterTemplate(expected: string): Promise<ChannelCheck> {
+  const res = await fetchJson("https://raw.githubusercontent.com/dpshde/bible-app-starter/main/package.json");
+  if (!res.ok || !res.data || typeof res.data !== "object") {
+    return { channel: "Starter Template", target: "dpshde/bible-app-starter", status: "drift", detail: `HTTP ${res.status}` };
+  }
+  const dep = String((res.data as { dependencies?: { interleaf?: string } }).dependencies?.interleaf ?? "");
+  const ok = Boolean(dep) && semverMajorMinorCompatible(dep, expected);
+  return {
+    channel: "Starter Template",
+    target: "dpshde/bible-app-starter",
+    status: ok ? "ok" : "drift",
+    detail: ok ? `interleaf ${dep} (compatible with v${expected})` : `interleaf=${dep || "missing"}, expected compatible with v${expected}`,
+  };
+}
+
+async function checkContext7(): Promise<ChannelCheck> {
+  const res = await fetchJson("https://context7.com/api/v2/libs/search?libraryName=dpshde/interleaf");
+  if (!res.ok || !res.data || typeof res.data !== "object") {
+    return { channel: "Context7", target: "/dpshde/interleaf*", status: "pending", detail: `HTTP ${res.status}` };
+  }
+  const rows = ((res.data as { results?: Array<{ id?: string; state?: string }> }).results ?? [])
+    .filter((r) => typeof r.id === "string" && r.id.toLowerCase().startsWith("/dpshde/"));
+  const ids = rows.map((r) => r.id!);
+  const hasLib = ids.includes("/dpshde/interleaf-library");
+  const hasCore = ids.includes("/dpshde/interleaf");
+  if (hasLib && hasCore) {
+    return { channel: "Context7", target: "/dpshde/interleaf*", status: "ok", detail: ids.join(", ") };
+  }
+  return {
+    channel: "Context7",
+    target: "/dpshde/interleaf*",
+    status: "pending",
+    detail: `indexed=[${ids.join(", ") || "none"}] (add missing at context7.com/add-library)`,
+  };
+}
+
 function checkGitHubVars(): ChannelCheck {
   try {
     const out = execFileSync("gh", ["variable", "list", "-R", REPO, "--json", "name,value"], {
@@ -274,16 +399,21 @@ function checkGitHubVars(): ChannelCheck {
 
 async function main(): Promise<void> {
   const { version, strict, json } = parseArgs(process.argv.slice(2));
-  const [ghAndSwift, goModTag, npmCore, npmEmbed, pypi, crateCore, crateImport, maven] = await Promise.all([
-    checkGitHubReleaseAndSwift(version),
-    checkGoModuleTag(version),
-    checkNpm("interleaf", version),
-    checkNpm("interleaf-embed", version),
-    checkPyPi("interleaf-core", version),
-    checkCrate("interleaf-core", version),
-    checkCrate("interleaf-import", version),
-    checkMaven(version, strict),
-  ]);
+  const [ghAndSwift, goModTag, npmCore, npmEmbed, pypi, crateCore, crateImport, maven, mcpReg, libMirrors, starter, c7] =
+    await Promise.all([
+      checkGitHubReleaseAndSwift(version),
+      checkGoModuleTag(version),
+      checkNpm("interleaf", version),
+      checkNpm("interleaf-embed", version),
+      checkPyPi("interleaf-core", version),
+      checkCrate("interleaf-core", version),
+      checkCrate("interleaf-import", version),
+      checkMaven(version, strict),
+      checkMcpRegistry(version),
+      checkLibraryMirrors(),
+      checkStarterTemplate(version),
+      checkContext7(),
+    ]);
   const varsCheck = checkGitHubVars();
   const results: ChannelCheck[] = [
     ...ghAndSwift,
@@ -294,6 +424,10 @@ async function main(): Promise<void> {
     crateCore,
     crateImport,
     maven,
+    mcpReg,
+    libMirrors,
+    starter,
+    c7,
     varsCheck,
   ];
 
