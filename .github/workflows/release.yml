@@ -76,7 +76,7 @@ jobs:
         env:
           LEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
         run: |
-          LEAF_VERSION="${LEAF_VERSION#v}" mise run check:web ::: check:capture ::: check:api ::: tui:test ::: check:android-jni ::: check:crates ::: tui:cross
+          LEAF_VERSION="${LEAF_VERSION#v}" mise run check:web ::: check:capture ::: check:api ::: tui:test ::: check:android-jni ::: check:editors ::: check:crates ::: tui:cross
           cat cli/dist/checksums.txt
 
       - name: Upload verified npm WASM artifact
