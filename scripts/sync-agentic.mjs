@@ -80,7 +80,7 @@ const agentSkillsIndex = {
       name: "interleaf",
       type: "skill-md",
       description:
-        "Author, validate, format, and query plain-text Bible study files (.leaf) using the Interleaf v0.1 format. Covers strict human/AI blame, cross-chapter refs, multi-line note: outlines, read logs, Strong's rules, and declarative queries.",
+        "Author, validate, format, and query plain-text Bible study files (.leaf) using Interleaf (Part I v1.0-rc1). Covers strict human/AI/via provenance, 85-book v11n:eng refs, multi-line note: outlines, read logs, Strong's rules, and declarative queries.",
       url: "/.well-known/agent-skills/interleaf/SKILL.md",
       digest,
     },
@@ -150,12 +150,12 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Documentation & Spec
 
 - [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
-- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` WASM/Rust/FFI/Go), Remote Sync (\`/v1/leaf\`, OAuth 2.1 + PKCE, JSON \`ops\`, \`If-Match\` / \`412\` 3-way merge, \`interleaf-poke-v1\` WS), and \`.leaf\` Git repos
+- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` npm/WASM, SwiftPM \`InterleafCore\`, Python \`interleaf-core\`, Android \`interleaf-android.aar\`, Go \`cli/leaf\`, Rust \`interleaf-core\`), \`.leaf\` Git repos, and the optional reference Remote Sync API (\`/v1/leaf\`)
 - [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
-- [Formal Specification v0.1](/SPEC.md): Complete grammar, canonical refs (1,189-chapter v11n:eng), strict blame rules, queries, and diagnostic codes (E001-E019)
+- [Formal Specification (Part I v1.0-rc1)](/SPEC.md): Complete Part I core grammar (85-book \`v11n: eng\`, strict \`by\`/\`via\`/\`verified\` provenance, \`W004\` forward-compatibility), Part II optional rules/queries/drafts, and all 25 diagnostic codes (\`E001\`–\`E019\`, \`W001\`–\`W007\`)
 - [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json): Machine-readable schema for \`/v1/leaf\`, Streamable HTTP \`/mcp\`, PATs, and stateless OAuth 2.1 discovery
 - [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md): Ready-to-install agent skill for authoring and validating .leaf files
 - [Agent Skills Discovery Index](/.well-known/agent-skills/index.json): Machine-readable skills index (agentskills.io 0.2.0) with SHA-256 digest
@@ -364,7 +364,7 @@ Readers and pastors pour decades into Bible highlights, margin notes, cross-refe
 
 - **Plain text that outlives every app:** Highlights (\`mark\`), cross-references (\`xref\`), multi-line outlines (\`note:\`), completed reading logs (\`read\`), chains (\`chain\`), and declarative Strong's rules (\`rule\`) remain legible in any text editor decades from now.
 - **Structurally strict human–AI blame:** Every file requires a \`by <actor>\` header. AI-authored artifacts (\`ai:*\`) are always \`proposed\` until a human explicitly stamps \`verified human:<id> YYYY-MM-DD\`, preserving original provenance forever.
-- **Multi-client conformance:** Any reader, CLI, Obsidian plugin, or MCP server (with \`route.bible\` as Consumer #1) can implement the v0.1 specification and verify parity against \`/vectors/v0.1.json\`.
+- **Multi-client conformance:** Any reader, mobile app, CLI, Obsidian plugin, or MCP server can implement Part I (\`v1.0-rc1\`) of \`SPEC.md\` and verify parity against \`/vectors/v0.1.json\`.
 - **Zero-dependency core:** The Rust library (\`interleaf-core\`) and WASM/FFI bridges embed the canonical 85-book \`v11n: eng\` verse-bound table with zero external crate dependencies.
 
 ## Maintainer & License
@@ -379,7 +379,7 @@ Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Ken
       <ul>
         <li><strong>Plain text that outlives every app:</strong> Highlights (<code>mark</code>), cross-references (<code>xref</code>), multi-line outlines (<code>note:</code>), completed reading logs (<code>read</code>), ordered chains (<code>chain</code>), and declarative Strong's rules (<code>rule</code>) remain legible in any plain-text viewer decades from now.</li>
         <li><strong>Structurally strict human–AI blame:</strong> Every file requires a top-level <code>by &lt;actor&gt;</code> header. AI-authored items (<code>ai:*</code>) are always <code>proposed</code> until a human stamps <code>verified human:&lt;id&gt; YYYY-MM-DD</code>, preserving original provenance forever.</li>
-        <li><strong>Multi-client conformance:</strong> Any Bible reader, CLI, Obsidian plugin, or MCP server (with <a href="https://route.bible">route.bible</a> as Consumer #1) can implement <a href="/SPEC.md">SPEC.md</a> and verify exact parity against <a href="/vectors/v0.1.json">vectors/v0.1.json</a>.</li>
+        <li><strong>Multi-client conformance:</strong> Any Bible reader, mobile app, CLI, Obsidian plugin, or MCP server can implement <a href="/SPEC.md">SPEC.md</a> (Part I <code>v1.0-rc1</code>) and verify exact parity against <a href="/vectors/v0.1.json">vectors/v0.1.json</a>.</li>
         <li><strong>Zero-dependency core:</strong> The Rust library (<code>interleaf-core</code>) and WASM/FFI bridges embed the canonical 85-book <code>v11n: eng</code> verse-bound table with zero third-party crate dependencies.</li>
       </ul>
       <h2>Maintainer &amp; Open-Source License</h2>
@@ -398,13 +398,13 @@ Interleaf is an open-source project maintained by Dylan Shade at DPS Labs (Louis
 
 - **Email:** dpshde@gmail.com (general inquiries, integration questions, and security reports)
 - **GitHub Issues:** https://github.com/dpshde/interleaf/issues (bug reports, parser edge cases, and diagnostic feedback)
-- **GitHub Repository:** https://github.com/dpshde/interleaf (source code, pull requests, and v0.1 spec discussions)
+- **GitHub Repository:** https://github.com/dpshde/interleaf (source code, pull requests, and Part I \`v1.0-rc1\` spec discussions)
 
-## Contributing to the Interleaf v0.1 Specification
+## Contributing to the Interleaf Specification
 
 If you are building a client, editor extension, or importer for \`.leaf\` files:
 
-1. Review the formal v0.1 grammar and diagnostic codes at \`/SPEC.md\`.
+1. Review the formal Part I (\`v1.0-rc1\`) grammar and diagnostic codes at \`/SPEC.md\`.
 2. Run your implementation against \`/vectors/v0.1.json\` to verify canonical reference normalization, cross-chapter pericopes, multi-line \`note:\` blocks, strict blame enforcement, and query semantics.
 3. Open a GitHub issue or email \`dpshde@gmail.com\` with any ambiguous edge case—we add confirmed edge cases directly to \`vectors/v0.1.json\` so all clients stay in sync.
 

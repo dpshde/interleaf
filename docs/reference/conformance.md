@@ -11,7 +11,7 @@ order: 18
 
 | Path | Role | External Deps |
 | --- | --- | --- |
-| [`/SPEC.md`](/SPEC.md) · [`/vectors/v0.1.json`](/vectors/v0.1.json) | Normative v0.1 grammar & self-contained multi-client test vectors | None |
+| [`/SPEC.md`](/SPEC.md) · [`/vectors/v0.1.json`](/vectors/v0.1.json) | Normative Part I (`v1.0-rc1`) + Part II grammar & self-contained multi-client test vectors (all 25 diagnostics pinned) | None |
 | `crates/interleaf-core/` | Single-source Rust engine: 85-book `v11n: eng`, parser, provenance, formatter, 3-way merge, mutators, queries | `0` (`std`-only) |
 | `crates/interleaf-import/` | Third-party importers & Markdown/Obsidian/HTML/CSV/JSON exporters | `interleaf-core` |
 | `crates/interleaf-wasm/` · `crates/interleaf-ffi/` | Thin WASM and C ABI (`include/interleaf_ffi.h`) bridges | `interleaf-core`, `interleaf-import` |

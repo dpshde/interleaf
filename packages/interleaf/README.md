@@ -94,7 +94,7 @@ const res = leaf.convertDraftBlocks(source, { today: "2026-12-21", hint: "", kee
 
 ## Specification & Conformance
 
-- Formal v0.1 specification: [`SPEC.md`](https://github.com/dpshde/interleaf/blob/main/SPEC.md)
+- Formal specification (Part I `v1.0-rc1` + Part II): [`SPEC.md`](https://github.com/dpshde/interleaf/blob/main/SPEC.md)
 - Language-agnostic conformance vectors: [`vectors/v0.1.json`](https://github.com/dpshde/interleaf/blob/main/vectors/v0.1.json)
 - Rust crates: [`interleaf-core`](https://crates.io/crates/interleaf-core), [`interleaf-import`](https://crates.io/crates/interleaf-import)
 
