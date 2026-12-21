@@ -19,8 +19,9 @@ order: 18
 | `packages/interleaf-embed/` | `<interleaf-passage>` custom element over `interleaf` + `@faith-tools/bible-sdk` | Peers only |
 | `cli/` | Zero-CGo Go CLI, TUI, MCP (`leaf`), and library (`github.com/dpshde/interleaf/cli/leaf`) via `wazero` | Pure Go |
 | `worker/` · `capture/` | Cloudflare Workers (`UserLeafDO` `/v1/leaf` + `/mcp`, and stateless Capture Worker) | `interleaf-wasm` |
-| `src/` · `ios/` | Replaceable Web (Effect UI) and native SwiftUI iOS readers | Effect / SwiftUI |
+| `src/` · `ios/` | Replaceable Web and native SwiftUI iOS readers | TypeScript / SwiftUI |
 | [`/editors/interleaf.tmLanguage.json`](/editors/interleaf.tmLanguage.json) | TextMate grammar for VS Code, Shiki, and Obsidian | None |
+| `THIRD_PARTY_NOTICES.md` · `.env.example` | License separation for optional bundled datasets/OFL fonts & standalone deployment config template | None |
 
 ## Verification & Client Parity
 

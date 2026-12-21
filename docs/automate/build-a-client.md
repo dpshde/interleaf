@@ -25,7 +25,7 @@ Never hand-roll 85-book `v11n: eng` tables, reference parsers, or line mutatorsâ
 | **JS / TS** | `npm i interleaf` (`loadInterleaf()`, or sync `createInterleafSync(wasm)` with `interleaf/wasm`) |
 | **Python** | `pip install interleaf-core` (zero-dep universal `ctypes` wheels for macOS / Linux / Windows; or `.whl` on GitHub Releases) |
 | **Swift / Apple** | SwiftPM `.package(url: "https://github.com/dpshde/interleaf", from: "...")` (`InterleafCore` XCFramework â€” iOS + macOS, no Cargo needed) |
-| **Android / Kotlin** | `interleaf-android-<ver>.aar` from GitHub Releases (`bible.interleaf.InterleafCore`, 16 KB-aligned `arm64-v8a`/`armeabi-v7a`/`x86_64`) |
+| **Android / Kotlin** | `bible.interleaf:interleaf-android` on Maven Central (or `.aar` on GitHub Releases; 16 KB-aligned `arm64-v8a`/`armeabi-v7a`/`x86_64`) |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` (`wazero`, `CGO_ENABLED=0`) |
 | **Rust / C** | `interleaf-core` (`std`-only; Part I core by default, `features = ["full"]` for queries/mutators/search) + `interleaf-import`, or `crates/interleaf-ffi` (`include/interleaf_ffi.h`) |
 
