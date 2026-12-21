@@ -217,6 +217,7 @@ function commitMultiCursorTextEdit(
     readonly prevCursors?: readonly CursorRange[];
     readonly skipHistory?: boolean;
     readonly ensureVisible?: boolean;
+    readonly openAutoComplete?: boolean;
     readonly extraCmds?: readonly AppCmd[];
   } = {},
 ) {
@@ -272,7 +273,7 @@ function commitMultiCursorTextEdit(
       editorCursor: primary.head,
       editorCursors: activeCursors,
       editorFocused: true,
-      editorCompleteOpen: false,
+      editorCompleteOpen: Boolean(opts.openAutoComplete) && activeCursors.length === 0,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
       rawRefHover: null,
@@ -774,17 +775,40 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       const edited = applyMultiEnter(activeText, prevCursors);
       return commitMultiCursorTextEdit($, edited.text, edited.cursors, { prevCursors });
     }
-    // Single collapsed caret: preserve auto-stamping `[date YYYY-MM-DD]` on finished statement lines
-    // AND inherit the line's leading indentation onto the new line.
+    // Single collapsed caret: preserve auto-stamping `[date YYYY-MM-DD]` on finished statement lines,
+    // inherit leading indentation, and smart-indent +2 spaces after block openers (`@REF`, `note:`, `rule`, `chain`).
     const prevNl = activeText.lastIndexOf("\n", s - 1);
     const lineStart = prevNl < 0 ? 0 : prevNl + 1;
-    const indent = /^[ \t]*/.exec(activeText.slice(lineStart, s))?.[0] ?? "";
+    const lineEndRaw = activeText.indexOf("\n", s);
+    const lineEnd = lineEndRaw < 0 ? activeText.length : lineEndRaw;
+    const lineBefore = activeText.slice(lineStart, s);
+    const lineAfter = activeText.slice(s, lineEnd);
+    const baseIndent = /^[ \t]*/.exec(lineBefore)?.[0] ?? "";
+    const trimmedBefore = lineBefore.trim();
+    const atEol = lineAfter.trim().length === 0;
+    const opensRefBlock =
+      atEol && baseIndent.length === 0 && trimmedBefore.startsWith("@") && trimmedBefore.length > 1;
+    const opensRuleBlock =
+      atEol &&
+      baseIndent.length === 0 &&
+      /^rule(?:\s|$)/.test(trimmedBefore) &&
+      !trimmedBefore.includes("->");
+    const opensChainBlock =
+      atEol && baseIndent.length === 0 && /^chain(?:\s|$)/.test(trimmedBefore);
+    const opensNoteBlock = atEol && /^note:(?:\s|$)/.test(trimmedBefore);
+    const indent =
+      opensRefBlock || opensRuleBlock || opensChainBlock || opensNoteBlock
+        ? `${baseIndent}  `
+        : baseIndent;
     const withNewline = `${activeText.slice(0, s)}\n${activeText.slice(s)}`;
     const stamped = stampLineBeforeNewlineIfEligible(withNewline, activeText, s);
     const insertAt = s + stamped.delta + 1;
     const nextText = `${stamped.text.slice(0, insertAt)}${indent}${stamped.text.slice(insertAt)}`;
     const nextPos = insertAt + indent.length;
-    return commitMultiCursorTextEdit($, nextText, [{ anchor: nextPos, head: nextPos }], { prevCursors });
+    return commitMultiCursorTextEdit($, nextText, [{ anchor: nextPos, head: nextPos }], {
+      prevCursors,
+      openAutoComplete: opensRefBlock || opensRuleBlock || opensChainBlock,
+    });
   },
   EditorSelectAll: ($) => {
     resetRawEscape();

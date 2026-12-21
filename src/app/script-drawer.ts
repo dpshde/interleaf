@@ -407,14 +407,48 @@ function getCachedGuidedDiagnostics(
   return cachedGuideVal;
 }
 
+/**
+ * Returns true when `cursor` sits on a blank/whitespace-only line immediately beneath
+ * an `@REF`, `rule`, or `chain` header whose block has no statements yet.
+ */
+function isEmptyBlockBodyLine(text: string, cursor: number): boolean {
+  const c = Math.max(0, Math.min(cursor, text.length));
+  const lineStart = c === 0 ? 0 : text.lastIndexOf("\n", c - 1) + 1;
+  if (lineStart === 0) return false;
+  const lineEndRaw = text.indexOf("\n", c);
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+  if (text.slice(lineStart, lineEnd).trim().length > 0) return false;
+
+  const prevEnd = lineStart - 1;
+  const prevStart = prevEnd === 0 ? 0 : text.lastIndexOf("\n", prevEnd - 1) + 1;
+  const prevTrimmed = text.slice(prevStart, prevEnd).trim();
+  const isRefHeader = prevTrimmed.startsWith("@") && prevTrimmed.length > 1;
+  const isRuleHeader = /^rule(?:\s|$)/.test(prevTrimmed) && !prevTrimmed.includes("->");
+  const isChainHeader = /^chain(?:\s|$)/.test(prevTrimmed);
+  if (!isRefHeader && !isRuleHeader && !isChainHeader) return false;
+
+  let scan = lineEnd + 1;
+  while (scan < text.length) {
+    const nextEndRaw = text.indexOf("\n", scan);
+    const nextEnd = nextEndRaw < 0 ? text.length : nextEndRaw;
+    const nextLine = text.slice(scan, nextEnd);
+    if (nextLine.trim().length > 0) {
+      return !/^[ \t]/.test(nextLine);
+    }
+    scan = nextEnd + 1;
+  }
+  return true;
+}
+
 function buildScriptCompleteContext(
   source: string,
   layers: readonly OverlayLayer[],
   translation: Translation,
   currentChapter: string,
   activeActor: string,
+  primaryEnabled = true,
 ): ScriptCompleteContext {
-  const ws = getDerivedWorkspace(source, layers, translation, true, [currentChapter]);
+  const ws = getDerivedWorkspace(source, layers, translation, primaryEnabled, [currentChapter]);
   return { currentChapter, tags: ws.allTags, plans: ws.allPlans, activeActor };
 }
 
@@ -1208,24 +1242,80 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev), ...extraCmds);
   },
-  EditorCursorMoved: ($, { cursor }) =>
-    cursor === $.model.editorCursor
-      ? $.model
-      : $.evolve({
-          editorCursor: cursor,
-          editorCompleteOpen: false,
-          editorCompleteManual: false,
-          editorCompleteIndex: 0,
-        }),
-  EditorFocusChanged: ($, { focused }) =>
-    focused
-      ? $.evolve({ editorFocused: true })
-      : $.evolve({
-          editorFocused: false,
-          editorCompleteOpen: false,
-          editorCompleteManual: false,
-          editorCompleteIndex: 0,
-        }),
+  EditorCursorMoved: ($, { cursor }) => {
+    if (cursor === $.model.editorCursor) return $.model;
+    let openComplete = false;
+    if (isPrimarySoloRaw($.model)) {
+      const activeText = getActiveEditorText($.model);
+      if (isEmptyBlockBodyLine(activeText, cursor)) {
+        const scriptCtx = buildScriptCompleteContext(
+          $.model.source,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor($.model),
+          $.model.primaryEnabled,
+        );
+        const { items } = computeEditorIntelliSense(
+          activeText,
+          cursor,
+          $.model.translation,
+          scriptCtx,
+          intelliSenseScope($.model.scriptScope),
+          todayIsoDate(),
+          getStudyTools(),
+          false,
+        );
+        openComplete = items.length > 0;
+      }
+    }
+    return $.evolve({
+      editorCursor: cursor,
+      editorCompleteOpen: openComplete,
+      editorCompleteManual: false,
+      editorCompleteIndex: 0,
+    });
+  },
+  EditorFocusChanged: ($, { focused }) => {
+    if (!focused) {
+      return $.evolve({
+        editorFocused: false,
+        editorCompleteOpen: false,
+        editorCompleteManual: false,
+        editorCompleteIndex: 0,
+      });
+    }
+    let openComplete = $.model.editorCompleteOpen;
+    if (!$.model.editorFocused && !openComplete && isPrimarySoloRaw($.model)) {
+      const activeText = getActiveEditorText($.model);
+      if (isEmptyBlockBodyLine(activeText, $.model.editorCursor)) {
+        const scriptCtx = buildScriptCompleteContext(
+          $.model.source,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor($.model),
+          $.model.primaryEnabled,
+        );
+        const { items } = computeEditorIntelliSense(
+          activeText,
+          $.model.editorCursor,
+          $.model.translation,
+          scriptCtx,
+          intelliSenseScope($.model.scriptScope),
+          todayIsoDate(),
+          getStudyTools(),
+          false,
+        );
+        openComplete = items.length > 0;
+      }
+    }
+    return $.evolve({
+      editorFocused: true,
+      editorCompleteOpen: openComplete,
+      editorCompleteIndex: openComplete ? $.model.editorCompleteIndex : 0,
+    });
+  },
   EditorBlur: ($) =>
     $.evolve({
       editorFocused: false,

@@ -154,6 +154,18 @@ fn convert_block_item(
     .with_chain(false)
 }
 
+/// Returns the trimmed line immediately preceding the current line (`""` if at BOF
+/// or separated by a blank line).
+fn immediate_prev_trimmed(before_line: &str) -> &str {
+    if before_line.is_empty() {
+        return "";
+    }
+    let without_nl = before_line.strip_suffix('\n').unwrap_or(before_line);
+    let without_cr = without_nl.strip_suffix('\r').unwrap_or(without_nl);
+    let prev_start = without_cr.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    without_cr[prev_start..].trim()
+}
+
 pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
     let source = &req.text;
     let doc_for_collect = req.source.as_deref().unwrap_or(source.as_str());
@@ -189,6 +201,21 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     let ends_with_space = line_prefix.ends_with(' ') || line_prefix.ends_with('\t');
     let trimmed = line_prefix.trim_start();
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let prev_line_trimmed = immediate_prev_trimmed(before_line);
+    let immediately_under_ref = line_prefix.is_empty()
+        && line_suffix.trim().is_empty()
+        && blk.active_anchor.is_some()
+        && prev_line_trimmed.starts_with('@')
+        && prev_line_trimmed.len() > 1;
+    let immediately_under_rule = line_prefix.is_empty()
+        && line_suffix.trim().is_empty()
+        && blk.in_rule_block
+        && !prev_line_trimmed.contains("->")
+        && (prev_line_trimmed.starts_with("rule ") || prev_line_trimmed == "rule");
+    let immediately_under_chain = line_prefix.is_empty()
+        && line_suffix.trim().is_empty()
+        && blk.in_chain_block
+        && (prev_line_trimmed.starts_with("chain ") || prev_line_trimmed == "chain");
 
     // 1. Inside `//` comment
     if trimmed.starts_with("//") {
@@ -704,7 +731,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     }
 
     // 10. Chain hop completion (`GEN.3.15 -> ...`)
-    if blk.in_chain_block && is_indented {
+    if blk.in_chain_block && (is_indented || immediately_under_chain) {
         let after_arrow = if let Some(pos) = line_prefix.rfind("->") {
             &line_prefix[pos + 2..]
         } else {
@@ -712,7 +739,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         };
         let q = after_arrow.trim_start();
         let rep_start = cursor_u16 - q.encode_utf16().count();
-        let items = suggest_refs(
+        let mut items = suggest_refs(
             q,
             rep_start,
             cursor_u16,
@@ -722,6 +749,12 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             false,
             line_suffix,
         );
+        if immediately_under_chain {
+            for item in &mut items {
+                item.insert_text = format!("  {}", item.insert_text);
+                item.caret_offset = item.caret_offset.saturating_add(2);
+            }
+        }
         if !items.is_empty() {
             return IntelliSenseResult {
                 context: "chain_hop",
@@ -847,12 +880,13 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     let first_tok = tokens.first().copied().unwrap_or("");
     let lead = if ends_with_space || line_prefix.is_empty() { "" } else { " " };
 
-    if (is_indented || matches!(first_tok, "where" | "mark" | "tag"))
+    if (is_indented || matches!(first_tok, "where" | "mark" | "tag") || immediately_under_rule)
         && blk.in_rule_block
         && (tokens.is_empty() || (tokens.len() == 1 && !ends_with_space))
     {
         let q = if ends_with_space { "" } else { partial_word };
         let st = if ends_with_space { cursor_u16 } else { word_start_u16 };
+        let pad = if immediately_under_rule { "  " } else { "" };
         let items: Vec<IntelliSenseItem> = [
             ("where", "where ", "filter verses, notes, or marks (supports strongs = )", true),
             ("mark gold #", "mark gold #", "highlight matching verses with style + #tag", true),
@@ -861,7 +895,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         .iter()
         .filter(|(k, _, _, _)| matches_prefix(k, q))
         .map(|(k, ins, d, chain)| {
-            IntelliSenseItem::new(*k, *ins, *d, "keyword", st, cursor_u16).with_chain(*chain)
+            IntelliSenseItem::new(*k, format!("{}{}", pad, ins), *d, "keyword", st, cursor_u16).with_chain(*chain)
         })
         .collect();
         return IntelliSenseResult {
@@ -871,26 +905,30 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         };
     }
 
-    if is_indented || matches!(first_tok, "mark" | "note" | "note:" | "xref" | "read") {
+    if is_indented
+        || matches!(first_tok, "mark" | "note" | "note:" | "xref" | "read")
+        || immediately_under_ref
+    {
         // 13a. Statement keyword position
         if tokens.is_empty() || (tokens.len() == 1 && !ends_with_space) {
             if blk.active_anchor.is_some() || is_indented {
                 let q = if ends_with_space { "" } else { partial_word };
                 let st = if ends_with_space { cursor_u16 } else { word_start_u16 };
+                let pad = if immediately_under_ref { "  " } else { "" };
                 let top_xref_hint = req.provider.xrefs.first().map(|x| {
                     format!("directed cross-reference (e.g. {} · {})", x.ref_str, human_ref_label(&x.ref_str))
                 });
-                let read_ins = format!("read {} ", today);
+                let read_ins = format!("{}read {} ", pad, today);
                 let candidates: [(&str, String, String, bool); 5] = [
-                    ("mark", "mark ".to_string(), "mark <style> [\"phrase\"] [#tag]".to_string(), true),
+                    ("mark", format!("{}mark ", pad), "mark <style> [\"phrase\"] [#tag]".to_string(), true),
                     (
                         "xref ->",
-                        "xref -> ".to_string(),
+                        format!("{}xref -> ", pad),
                         top_xref_hint.unwrap_or_else(|| "directed cross-reference".to_string()),
                         true,
                     ),
-                    ("xref <->", "xref <-> ".to_string(), "bidirectional cross-reference".to_string(), true),
-                    ("note:", format!("note: [date {}]\n    ", today), "study note (prose or - outline)".to_string(), false),
+                    ("xref <->", format!("{}xref <-> ", pad), "bidirectional cross-reference".to_string(), true),
+                    ("note:", format!("{}note: [date {}]\n    ", pad, today), "study note (prose or - outline)".to_string(), false),
                     ("read", read_ins, "log date you read this passage".to_string(), false),
                 ];
                 let mut items: Vec<IntelliSenseItem> = candidates

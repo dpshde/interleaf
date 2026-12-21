@@ -3558,5 +3558,19 @@ by human:dylan
         // 4. Targetless IntelliSense completion works via FFI
         let tlComp = InterleafFFI.completeLeaf(mode: "query", text: "ref in ", cursor: 7)
         XCTAssertTrue(tlComp.items.contains(where: { $0.label == "OT" && $0.replaceStart == 7 }))
+
+        // 5. Empty @REF block auto-recommends auto-indented statements even at column 0 with manual=false
+        let emptyRefComp = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: "@HAG.1.1\n",
+            cursor: 9,
+            manual: false,
+            currentChapter: "HAG.1",
+            todayIso: "2026-12-21"
+        )
+        XCTAssertEqual(emptyRefComp.context, "statement")
+        XCTAssertEqual(emptyRefComp.label, "Inside @HAG.1.1")
+        XCTAssertTrue(emptyRefComp.items.contains(where: { $0.label == "mark" && $0.insertText == "  mark " }))
+        XCTAssertTrue(emptyRefComp.items.contains(where: { $0.label == "note:" && $0.insertText.hasPrefix("  note: [date 2026-12-21]") }))
     }
 }

@@ -579,6 +579,36 @@ assert(
   "Accepting grab-bcv rec swaps `Haggai 1` inline to `@HAG.1\\n  ` and chains into statement IntelliSense",
 );
 
+// Pressing Enter after typing `@HAG.1.1` smart-indents 2 spaces AND opens statement IntelliSense immediately
+isModel = step(isModel, { _tag: "EditorInput", value: "@HAG.1.1", cursor: 8 }).model;
+isModel = step(isModel, { _tag: "EditorNewline", selStart: 8, selEnd: 8 }).model;
+assert(
+  isModel.source === "@HAG.1.1\n  " &&
+    isModel.editorCursor === 11 &&
+    isModel.editorCompleteOpen &&
+    JSON.stringify(App.view(isModel, {})).includes("Inside @HAG.1.1"),
+  "Pressing Enter after an empty @REF smart-indents and opens Inside @REF IntelliSense recommendations",
+);
+
+// Even at column 0 directly beneath an empty `@HAG.1.1\n|` (e.g. after backspacing or clicking), IntelliSense opens & auto-indents
+isModel = step(isModel, { _tag: "EditorInput", value: "@HAG.1.1\n", cursor: 9 }).model;
+assert(
+  isModel.editorCompleteOpen && JSON.stringify(App.view(isModel, {})).includes("Inside @HAG.1.1"),
+  "Empty column-0 line directly beneath @REF auto-opens statement IntelliSense",
+);
+isModel = step(isModel, { _tag: "EditorCursorMoved", cursor: 4 }).model;
+assert(!isModel.editorCompleteOpen, "Moving cursor onto @REF header line closes body IntelliSense");
+isModel = step(isModel, { _tag: "EditorCursorMoved", cursor: 9 }).model;
+assert(
+  isModel.editorCompleteOpen,
+  "Moving cursor onto the empty line beneath an empty @REF opens statement IntelliSense",
+);
+isModel = step(isModel, { _tag: "EditorCompleteAccept", index: 0 }).model;
+assert(
+  isModel.source === "@HAG.1.1\n  mark " && isModel.editorCompleteOpen,
+  "Accepting statement IntelliSense on col-0 empty @REF auto-indents `  mark ` and chains to highlight styles",
+);
+
 isModel = step(isModel, { _tag: "EditorInput", value: "@ROM.8.1\n  ma", cursor: 13 }).model;
 assert(isModel.editorCompleteOpen && !isModel.editorCompleteManual, "Typing `ma` inside @REF block auto-opens IntelliSense");
 

@@ -4160,7 +4160,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let prefixBeforeCaret = ns.substring(to: range.location)
             let lineNum = prefixBeforeCaret.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
             var stampedChunk: String? = nil
-            var nextIndent = indent
+            let opensBlockIndent = trailing.isEmpty && (
+                (indent.isEmpty && finishedTrimmed.hasPrefix("@") && finishedTrimmed.count > 1) ||
+                (indent.isEmpty && (finishedTrimmed == "rule" || finishedTrimmed.hasPrefix("rule ")) && !finishedTrimmed.contains("->")) ||
+                (indent.isEmpty && (finishedTrimmed == "chain" || finishedTrimmed.hasPrefix("chain "))) ||
+                (finishedTrimmed == "note:" || finishedTrimmed.hasPrefix("note: "))
+            )
+            var nextIndent = opensBlockIndent ? (indent + "  ") : indent
             if trailing.isEmpty && !finishedTrimmed.isEmpty && !userClearedDateLines.contains("\(lineNum):\(finishedTrimmed)") {
                 let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
                 if stampedSource != raw {
@@ -4172,6 +4178,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                     if startIdx >= 0, endIdx < stampedLines.count {
                         stampedChunk = stampedLines[startIdx...endIdx].joined(separator: "\n")
                         nextIndent = LeafLineEditor.leadingIndent(of: stampedLines[endIdx])
+                        if opensBlockIndent {
+                            nextIndent += "  "
+                        }
                     }
                 }
             }

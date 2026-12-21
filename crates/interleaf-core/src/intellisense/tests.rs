@@ -917,3 +917,64 @@ fn recommends_convert_draft_block_at_top_level_in_ref_blocks_and_after_note_body
     });
     assert!(res_inside.items.is_empty(), "must remain silent inside ::: draft block");
 }
+
+#[test]
+fn empty_ref_and_rule_blocks_auto_recommend_indented_statements_on_blank_line() {
+    let apply = |src: &str, item: &IntelliSenseItem| -> (String, usize) {
+        let u16s: Vec<u16> = src.encode_utf16().collect();
+        let mut out = String::from_utf16(&u16s[..item.replace_start]).unwrap();
+        out.push_str(&item.insert_text);
+        out.push_str(&String::from_utf16(&u16s[item.replace_end..]).unwrap());
+        (out, item.caret_offset)
+    };
+
+    // 1. Empty `@HAG.1.1\n|` at column 0 auto-recommends statement keywords with 2-space auto-indent
+    let empty_ref = "@HAG.1.1\n";
+    let res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: empty_ref.into(),
+        cursor_utf16: empty_ref.encode_utf16().count(),
+        manual: false,
+        current_chapter: Some("HAG.1".into()),
+        today_iso: "2026-12-21".into(),
+        ..Default::default()
+    });
+    assert_eq!(res.context, "statement");
+    assert_eq!(res.label, "Inside @HAG.1.1");
+    let mark_item = res.items.iter().find(|i| i.label == "mark").expect("expected mark");
+    let (after_mark, caret_mark) = apply(empty_ref, mark_item);
+    assert_eq!(after_mark, "@HAG.1.1\n  mark ");
+    assert_eq!(caret_mark, after_mark.encode_utf16().count());
+    assert!(mark_item.chain);
+    let note_item = res.items.iter().find(|i| i.label == "note:").expect("expected note:");
+    let (after_note, _) = apply(empty_ref, note_item);
+    assert_eq!(after_note, "@HAG.1.1\n  note: [date 2026-12-21]\n    ");
+    assert!(res.items.iter().any(|i| i.label == "xref ->" && i.insert_text == "  xref -> "));
+    assert!(res.items.iter().any(|i| i.label == "read" && i.insert_text == "  read 2026-12-21 "));
+    assert!(res.items.iter().any(|i| i.label == "::: convert" && i.insert_text == "  :::\n  \n  :::"));
+
+    // 2. Empty `rule "Grace"\n|` at column 0 auto-recommends indented rule body clauses
+    let empty_rule = "rule \"Grace\"\n";
+    let rule_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: empty_rule.into(),
+        cursor_utf16: empty_rule.encode_utf16().count(),
+        manual: false,
+        ..Default::default()
+    });
+    assert_eq!(rule_res.context, "rule_body");
+    let (after_where, _) = apply(empty_rule, &rule_res.items[0]);
+    assert_eq!(after_where, "rule \"Grace\"\n  where ");
+
+    // 3. Separated blank line (`@HAG.1.1\n\n|`) and col-0 after a statement (`@HAG.1.1\n  mark gold\n|`) stay quiet on auto-trigger
+    for quiet in ["@HAG.1.1\n\n", "@HAG.1.1\n  mark gold\n"] {
+        let q_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: quiet.into(),
+            cursor_utf16: quiet.encode_utf16().count(),
+            manual: false,
+            ..Default::default()
+        });
+        assert!(q_res.items.is_empty(), "expected auto-trigger silence for {quiet:?}, got {:?}", q_res.items);
+    }
+}
