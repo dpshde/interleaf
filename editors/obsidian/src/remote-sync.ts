@@ -1,47 +1,31 @@
-import { Notice, TFile, normalizePath, type App } from "obsidian";
+import {
+  Notice,
+  TFile,
+  normalizePath,
+  requestUrl,
+  type App,
+  type RequestUrlResponse,
+} from "obsidian";
 import type { InterleafEngine } from "../../../packages/interleaf/index.js";
 import {
-  DEFAULT_REMOTE_ORIGIN,
-  DEFAULT_REMOTE_SYNC_CONFIG,
   OBSIDIAN_OAUTH_CLIENT_ID,
   OBSIDIAN_OAUTH_REDIRECT_URI,
-  OBSIDIAN_OAUTH_SCOPES,
   buildObsidianAuthorizeUrl,
   normalizeLineEndings,
   normalizeRemoteOrigin,
-  normalizeRemoteSyncConfig,
   normalizeSyncedVaultPath,
+  parseEtagRev,
   reconcileRemoteLeafText,
   type ReconcileLeafDecision,
   type RemoteSyncConfig,
   type RemoteSyncMode,
   type RemoteSyncStateSnapshot,
-  type RemoteSyncStatus,
+  type SyncPhase,
 } from "./remote-sync-core.js";
-
-export {
-  DEFAULT_REMOTE_ORIGIN,
-  DEFAULT_REMOTE_SYNC_CONFIG,
-  OBSIDIAN_OAUTH_CLIENT_ID,
-  OBSIDIAN_OAUTH_REDIRECT_URI,
-  OBSIDIAN_OAUTH_SCOPES,
-  buildObsidianAuthorizeUrl,
-  normalizeLineEndings,
-  normalizeRemoteOrigin,
-  normalizeRemoteSyncConfig,
-  normalizeSyncedVaultPath,
-  reconcileRemoteLeafText,
-  type ReconcileLeafDecision,
-  type RemoteSyncConfig,
-  type RemoteSyncMode,
-  type RemoteSyncStateSnapshot,
-  type RemoteSyncStatus,
-};
 
 const PKCE_STORAGE_KEY = "interleaf.obsidian.pkce.v1";
 const PKCE_TTL_MS = 15 * 60_000;
-const EDIT_DEBOUNCE_MS = 500;
-const WS_MAX_EDIT_CHARS = 512_000;
+const EDIT_DEBOUNCE_MS = 650;
 
 interface PendingPkce {
   readonly verifier: string;
@@ -50,18 +34,30 @@ interface PendingPkce {
   readonly createdAt: number;
 }
 
-interface ServerSnapshot {
-  readonly rev?: number;
-  readonly leafSource?: string;
-  readonly library?: { readonly id?: string; readonly name?: string };
-}
-
 export interface RemoteSyncHost {
   readonly app: App;
+  getPluginDir(): string;
   getRemoteSyncConfig(): RemoteSyncConfig;
   updateRemoteSyncConfig(patch: Partial<RemoteSyncConfig>): Promise<void>;
   ensureEngine(): Promise<InterleafEngine>;
   ensureParentFolders(filePath: string): Promise<void>;
+}
+
+interface SyncRuntime {
+  phase: SyncPhase;
+  lastError: string | null;
+  lastSyncedAt: number | null;
+  ws: WebSocket | null;
+  backoffMs: number;
+  reconnectTimer: number | null;
+  pushTimer: number | null;
+  pendingPush: string | null;
+  pendingPokeRev: number;
+  lastWrittenNorm: string | null;
+  baseCache: string | null | undefined;
+  pendingPkce: PendingPkce | null;
+  refreshing: boolean;
+  destroyed: boolean;
 }
 
 function b64uEncode(bytes: Uint8Array): string {
@@ -81,33 +77,62 @@ async function sha256B64u(input: string): Promise<string> {
   return b64uEncode(new Uint8Array(digest));
 }
 
-function toWsUrl(origin: string, clientId: string): string {
-  const u = new URL("/api/me/ws", normalizeRemoteOrigin(origin));
+function toPokeWsUrl(origin: string, clientId: string): string {
+  const u = new URL("/v1/leaf", normalizeRemoteOrigin(origin));
   u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
   u.searchParams.set("clientId", clientId);
   return u.toString();
 }
 
+function getHeader(headers: Record<string, string>, name: string): string | null {
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return null;
+}
+
+function parseJsonBody<T>(res: RequestUrlResponse): T {
+  try {
+    return (res.text ? JSON.parse(res.text) : {}) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+function isOkStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+/**
+ * Explicit phase-driven client for Interleaf `UserLeafDO`:
+ * - Pull: `GET /v1/leaf` (`Accept: text/plain`, `If-None-Match` → `304`)
+ * - Live wakeups: `wss://<origin>/v1/leaf` (`interleaf-poke-v1`, 11-byte `{"rev": N}` pokes)
+ * - Push: `PUT /v1/leaf` (`If-Match` + `Idempotency-Key`, fast-forward never calls `vault.modify`)
+ */
 export class RemoteSyncManager {
   private readonly host: RemoteSyncHost;
   private readonly clientId = `il-obs-${Math.random().toString(36).slice(2, 10)}`;
   private readonly listeners = new Set<(snap: RemoteSyncStateSnapshot) => void>();
-
-  private ws: WebSocket | null = null;
-  private status: RemoteSyncStatus = "disconnected";
-  private lastError: string | null = null;
-  private lastSyncedAt: number | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pushTimer: ReturnType<typeof setTimeout> | null = null;
-  private backoffMs = 1000;
   private opSeq = 0;
-  private refreshing = false;
-  private destroyed = false;
+  private queue: Promise<void> = Promise.resolve();
 
-  private pendingPkce: PendingPkce | null = null;
-  private pendingPushSource: string | null = null;
-  private lastWrittenNorm: string | null = null;
-  private reconcileQueue: Promise<void> = Promise.resolve();
+  private readonly rt: SyncRuntime = {
+    phase: "disconnected",
+    lastError: null,
+    lastSyncedAt: null,
+    ws: null,
+    backoffMs: 1000,
+    reconnectTimer: null,
+    pushTimer: null,
+    pendingPush: null,
+    pendingPokeRev: 0,
+    lastWrittenNorm: null,
+    baseCache: undefined,
+    pendingPkce: null,
+    refreshing: false,
+    destroyed: false,
+  };
 
   constructor(host: RemoteSyncHost) {
     this.host = host;
@@ -121,15 +146,15 @@ export class RemoteSyncManager {
   getState(): RemoteSyncStateSnapshot {
     const cfg = this.host.getRemoteSyncConfig();
     return {
-      status: this.status,
+      phase: this.rt.phase,
       connected: Boolean(cfg.accessToken),
       mode: cfg.mode,
       userName: cfg.userName || (cfg.userId ? "Personal" : ""),
       rev: cfg.lastRev,
       vaultPath: cfg.vaultPath,
       origin: cfg.origin,
-      lastError: this.lastError,
-      lastSyncedAt: this.lastSyncedAt,
+      lastError: this.rt.lastError,
+      lastSyncedAt: this.rt.lastSyncedAt,
     };
   }
 
@@ -144,110 +169,141 @@ export class RemoteSyncManager {
     }
   }
 
-  private setStatus(status: RemoteSyncStatus, error: string | null = null): void {
-    this.status = status;
-    this.lastError = error;
+  private transition(phase: SyncPhase, error: string | null = null): void {
+    if (this.rt.phase === phase && this.rt.lastError === error) return;
+    this.rt.phase = phase;
+    this.rt.lastError = error;
     this.emit();
   }
 
+  private restoreIdlePhase(): void {
+    const cfg = this.host.getRemoteSyncConfig();
+    if (!cfg.accessToken || cfg.mode === "off") this.transition("disconnected");
+    else this.transition("live");
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private baseCachePath(): string {
+    return normalizePath(`${this.host.getPluginDir()}/sync-base.leaf`);
+  }
+
+  private async readBase(): Promise<string | null> {
+    if (this.rt.baseCache !== undefined) return this.rt.baseCache;
+    try {
+      const p = this.baseCachePath();
+      if (await this.host.app.vault.adapter.exists(p)) {
+        const txt = await this.host.app.vault.adapter.read(p);
+        this.rt.baseCache = txt;
+        return txt;
+      }
+    } catch {
+      // Ignore missing cache
+    }
+    this.rt.baseCache = null;
+    return null;
+  }
+
+  private async writeBase(source: string | null): Promise<void> {
+    this.rt.baseCache = source;
+    try {
+      await this.host.app.vault.adapter.write(this.baseCachePath(), source ?? "");
+    } catch {
+      // Non-fatal: in-memory cache still tracks this session
+    }
+  }
+
+  async clearBaseSource(): Promise<void> {
+    await this.writeBase(null);
+  }
+
   start(): void {
-    if (this.destroyed) return;
+    if (this.rt.destroyed) return;
     const cfg = this.host.getRemoteSyncConfig();
     if (!cfg.accessToken || cfg.mode === "off") {
-      this.disconnectSocket(true);
+      this.closeSocket(true);
       return;
     }
-    this.openSocket();
+    this.openPokeSocket();
   }
 
   restart(): void {
-    this.disconnectSocket(false);
+    this.closeSocket(false);
     this.start();
   }
 
   destroy(): void {
-    this.destroyed = true;
-    this.disconnectSocket(false);
+    this.rt.destroyed = true;
+    this.closeSocket(false);
     this.listeners.clear();
   }
 
-  private disconnectSocket(resetStatus: boolean): void {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+  private closeSocket(resetPhase: boolean): void {
+    if (this.rt.reconnectTimer !== null) {
+      window.clearTimeout(this.rt.reconnectTimer);
+      this.rt.reconnectTimer = null;
     }
-    if (this.pushTimer !== null) {
-      clearTimeout(this.pushTimer);
-      this.pushTimer = null;
+    if (this.rt.pushTimer !== null) {
+      window.clearTimeout(this.rt.pushTimer);
+      this.rt.pushTimer = null;
     }
-    this.pendingPushSource = null;
-    if (this.ws) {
-      const sock = this.ws;
-      this.ws = null;
+    this.rt.pendingPush = null;
+    if (this.rt.ws) {
+      const sock = this.rt.ws;
+      this.rt.ws = null;
       try {
         sock.close(1000, "disconnect");
       } catch {
         // Ignore close errors
       }
     }
-    if (resetStatus) {
-      this.setStatus("disconnected", null);
-    }
+    if (resetPhase) this.transition("disconnected");
   }
 
-  private savePendingPkce(pkce: PendingPkce | null): void {
-    this.pendingPkce = pkce;
+  private savePkce(pkce: PendingPkce | null): void {
+    this.rt.pendingPkce = pkce;
     try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        if (pkce) {
-          window.localStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify(pkce));
-        } else {
-          window.localStorage.removeItem(PKCE_STORAGE_KEY);
-        }
-      }
+      this.host.app.saveLocalStorage?.(PKCE_STORAGE_KEY, pkce);
     } catch {
       // Ignore restricted storage
     }
   }
 
-  private loadPendingPkce(): PendingPkce | null {
-    if (this.pendingPkce) return this.pendingPkce;
+  private loadPkce(): PendingPkce | null {
+    if (this.rt.pendingPkce) return this.rt.pendingPkce;
     try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        const raw = window.localStorage.getItem(PKCE_STORAGE_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as Partial<PendingPkce>;
-        if (
-          typeof parsed.verifier === "string" &&
-          typeof parsed.state === "string" &&
-          typeof parsed.origin === "string" &&
-          typeof parsed.createdAt === "number"
-        ) {
-          return {
-            verifier: parsed.verifier,
-            state: parsed.state,
-            origin: parsed.origin,
-            createdAt: parsed.createdAt,
-          };
-        }
+      const raw = this.host.app.loadLocalStorage?.(PKCE_STORAGE_KEY);
+      const p = (typeof raw === "string" ? JSON.parse(raw) : raw) as Partial<PendingPkce> | null;
+      if (
+        p &&
+        typeof p.verifier === "string" &&
+        typeof p.state === "string" &&
+        typeof p.origin === "string" &&
+        typeof p.createdAt === "number"
+      ) {
+        return { verifier: p.verifier, state: p.state, origin: p.origin, createdAt: p.createdAt };
       }
     } catch {
-      // Ignore parse failures
+      // Ignore parse error
     }
     return null;
   }
 
   async startOAuthSignIn(): Promise<void> {
-    const cfg = this.host.getRemoteSyncConfig();
-    const origin = normalizeRemoteOrigin(cfg.origin);
+    const origin = normalizeRemoteOrigin(this.host.getRemoteSyncConfig().origin);
     const verifier = randomB64u(32);
     const challenge = await sha256B64u(verifier);
     const state = `obs_${randomB64u(16)}`;
-    this.savePendingPkce({ verifier, state, origin, createdAt: Date.now() });
-
-    const authUrl = buildObsidianAuthorizeUrl(origin, challenge, state);
+    this.savePkce({ verifier, state, origin, createdAt: Date.now() });
     if (typeof window !== "undefined") {
-      window.open(authUrl);
+      window.open(buildObsidianAuthorizeUrl(origin, challenge, state), "_blank", "noopener,noreferrer");
     }
     new Notice("Finish signing in with route.bible in your browser to link Obsidian.");
   }
@@ -255,34 +311,29 @@ export class RemoteSyncManager {
   async handleOAuthCallback(params: Record<string, string>): Promise<void> {
     if (params.error) {
       const msg = params.error_description || params.error;
-      this.setStatus("error", msg);
+      this.transition("error", msg);
       new Notice(`route.bible sign-in failed: ${msg}`);
       return;
     }
 
     const code = (params.code ?? "").trim();
     const state = (params.state ?? "").trim();
-    const pending = this.loadPendingPkce();
-    this.savePendingPkce(null);
-
-    if (!code || !pending || Date.now() - pending.createdAt > PKCE_TTL_MS) {
-      const msg = "Sign-in session expired. Try signing in again from Interleaf settings.";
-      this.setStatus("error", msg);
-      new Notice(msg);
-      return;
-    }
-    if (state && pending.state !== state) {
-      const msg = "Sign-in state mismatch. Try signing in again from Interleaf settings.";
-      this.setStatus("error", msg);
+    const pending = this.loadPkce();
+    this.savePkce(null);
+    if (!code || !pending || Date.now() - pending.createdAt > PKCE_TTL_MS || (state && pending.state !== state)) {
+      const msg = "Sign-in session expired or mismatched. Try signing in again from Interleaf settings.";
+      this.transition("error", msg);
       new Notice(msg);
       return;
     }
 
-    this.setStatus("connecting", null);
+    this.transition("connecting");
     try {
-      const res = await fetch(`${pending.origin}/oauth/token`, {
+      const res = await requestUrl({
+        url: `${pending.origin}/oauth/token`,
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        contentType: "application/json",
+        headers: { Accept: "application/json" },
         body: JSON.stringify({
           grant_type: "authorization_code",
           code,
@@ -290,26 +341,26 @@ export class RemoteSyncManager {
           client_id: OBSIDIAN_OAUTH_CLIENT_ID,
           code_verifier: pending.verifier,
         }),
+        throw: false,
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const data = parseJsonBody<{
         access_token?: string;
         refresh_token?: string;
         expires_in?: number;
         user?: { id?: string; name?: string };
         error?: string;
         error_description?: string;
-      };
-      if (!res.ok || !data.access_token || !data.user?.id) {
+      }>(res);
+      if (!isOkStatus(res.status) || !data.access_token || !data.user?.id) {
         const msg = data.error_description || data.error || `Sign-in failed (${res.status}).`;
-        this.setStatus("error", msg);
+        this.transition("error", msg);
         new Notice(`route.bible sign-in failed: ${msg}`);
         return;
       }
 
       const prev = this.host.getRemoteSyncConfig();
-      const nextMode: RemoteSyncMode = prev.mode === "off" ? "two-way" : prev.mode;
       await this.host.updateRemoteSyncConfig({
-        mode: nextMode,
+        mode: prev.mode === "off" ? "two-way" : prev.mode,
         origin: pending.origin,
         accessToken: data.access_token,
         refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : "",
@@ -317,90 +368,94 @@ export class RemoteSyncManager {
         userId: data.user.id,
         userName: data.user.name?.trim() || "Personal",
         authKind: "oauth",
+        lastRev: 0,
       });
+      await this.writeBase(null);
 
-      this.restart();
       const pulled = await this.pullNow(true);
-      new Notice(
-        `Connected to route.bible as ${data.user.name?.trim() || "Personal"} → ${pulled.vaultPath}`,
-      );
+      this.restart();
+      new Notice(`Connected to route.bible as ${data.user.name?.trim() || "Personal"} → ${pulled.vaultPath}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not reach route.bible account server.";
-      this.setStatus("error", msg);
+      this.transition("error", msg);
       new Notice(`route.bible sign-in failed: ${msg}`);
     }
   }
 
   async connectWithToken(rawToken: string): Promise<{ ok: boolean; error?: string }> {
     const token = rawToken.trim();
-    if (!token) {
-      return { ok: false, error: "Paste a Personal Access Token (sv2.*) first." };
-    }
+    if (!token) return { ok: false, error: "Paste a Personal Access Token (sv2.*) first." };
     const cfg = this.host.getRemoteSyncConfig();
     const origin = normalizeRemoteOrigin(cfg.origin);
-    this.setStatus("connecting", null);
+    this.transition("connecting");
 
     try {
-      const res = await fetch(`${origin}/api/me/snapshot`, {
+      const res = await requestUrl({
+        url: `${origin}/v1/leaf`,
         method: "GET",
-        cache: "no-store",
         headers: {
-          Accept: "application/json",
+          Accept: "text/plain",
           Authorization: `Bearer ${token}`,
+          "Cache-Control": "no-cache",
         },
+        throw: false,
       });
       if (res.status === 401 || res.status === 403) {
         const msg = "Token rejected (expired or missing read scope).";
-        this.setStatus("error", msg);
+        this.transition("error", msg);
         return { ok: false, error: msg };
       }
-      if (!res.ok) {
+      if (!isOkStatus(res.status)) {
         const msg = `Could not reach sync server (HTTP ${res.status}).`;
-        this.setStatus("error", msg);
+        this.transition("error", msg);
         return { ok: false, error: msg };
       }
-      const snap = (await res.json().catch(() => null)) as ServerSnapshot | null;
-      if (!snap || typeof snap.leafSource !== "string") {
-        const msg = "Sync server returned an invalid snapshot response.";
-        this.setStatus("error", msg);
-        return { ok: false, error: msg };
-      }
-
-      const userName = (await this.fetchProfileName(origin, token)) || snap.library?.name?.trim() || "Personal";
-      const userId = snap.library?.id?.trim() || "personal";
-      const nextMode: RemoteSyncMode = cfg.mode === "off" ? "two-way" : cfg.mode;
+      const remoteSource = res.text;
+      const rev = parseEtagRev(getHeader(res.headers, "etag"));
+      const profile = await this.fetchProfile(origin, token);
 
       await this.host.updateRemoteSyncConfig({
-        mode: nextMode,
+        mode: cfg.mode === "off" ? "two-way" : cfg.mode,
         origin,
         accessToken: token,
         refreshToken: "",
         expiresAt: null,
-        userId,
-        userName,
+        userId: profile?.id || "personal",
+        userName: profile?.name || "Personal",
         authKind: "pat",
+        lastRev: 0,
       });
-
-      await this.enqueueReconcile(snap.leafSource, snap.rev ?? 0, false);
+      await this.writeBase(null);
+      await this.enqueue(() => this.reconcileAndMaybePush(remoteSource, rev));
       this.restart();
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error connecting to sync server.";
-      this.setStatus("error", msg);
+      this.transition("error", msg);
       return { ok: false, error: msg };
     }
   }
 
-  private async fetchProfileName(origin: string, accessToken: string): Promise<string | null> {
+  private async fetchProfile(
+    origin: string,
+    token: string,
+  ): Promise<{ id: string; name: string } | null> {
     try {
-      const res = await fetch(`${origin}/auth/me?profile=1`, {
+      const res = await requestUrl({
+        url: `${origin}/auth/me?profile=1`,
         method: "GET",
-        cache: "no-store",
-        headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Cache-Control": "no-cache",
+        },
+        throw: false,
       });
-      if (!res.ok) return null;
-      const data = (await res.json().catch(() => null)) as { user?: { name?: string | null } } | null;
-      return typeof data?.user?.name === "string" && data.user.name.trim() ? data.user.name.trim() : null;
+      if (!isOkStatus(res.status)) return null;
+      const data = parseJsonBody<{ user?: { id?: string; name?: string | null } }>(res);
+      const id = data?.user?.id?.trim() || "";
+      const name = data?.user?.name?.trim() || "";
+      return id || name ? { id: id || "personal", name: name || "Personal" } : null;
     } catch {
       return null;
     }
@@ -408,20 +463,20 @@ export class RemoteSyncManager {
 
   async signOut(): Promise<void> {
     const cfg = this.host.getRemoteSyncConfig();
-    this.disconnectSocket(true);
-
-    // Revoke OAuth grants on sign-out, but preserve user-managed PATs shared with CLI/other tools.
+    this.closeSocket(true);
     if (cfg.accessToken && cfg.authKind === "oauth") {
       try {
-        await fetch(`${normalizeRemoteOrigin(cfg.origin)}/api/me/grants/self`, {
+        await requestUrl({
+          url: `${normalizeRemoteOrigin(cfg.origin)}/api/me/grants/self`,
           method: "DELETE",
           headers: { Authorization: `Bearer ${cfg.accessToken}` },
+          throw: false,
         });
       } catch {
         // Best-effort revoke
       }
     }
-
+    await this.writeBase(null);
     await this.host.updateRemoteSyncConfig({
       mode: "off",
       accessToken: "",
@@ -430,14 +485,43 @@ export class RemoteSyncManager {
       userId: "",
       userName: "",
       authKind: "",
-      lastBaseSource: null,
       lastRev: 0,
     });
-    this.lastSyncedAt = null;
-    this.setStatus("disconnected", null);
+    this.rt.lastSyncedAt = null;
+    this.transition("disconnected");
   }
 
-  async pullNow(silent = false): Promise<{ ok: boolean; rev: number; vaultPath: string; error?: string }> {
+  private async authedRequest(
+    path: string,
+    opts: { method: string; headers?: Record<string, string>; contentType?: string; body?: string },
+  ): Promise<RequestUrlResponse> {
+    const run = (token: string) =>
+      requestUrl({
+        url: `${normalizeRemoteOrigin(this.host.getRemoteSyncConfig().origin)}${path}`,
+        method: opts.method,
+        contentType: opts.contentType,
+        body: opts.body,
+        headers: { ...(opts.headers ?? {}), Authorization: `Bearer ${token}` },
+        throw: false,
+      });
+    const res = await run(this.host.getRemoteSyncConfig().accessToken);
+    if (res.status === 401 && (await this.tryRefreshToken())) {
+      return run(this.host.getRemoteSyncConfig().accessToken);
+    }
+    return res;
+  }
+
+  async pullNow(
+    silent = false,
+    useIfNoneMatch = false,
+  ): Promise<{ ok: boolean; rev: number; vaultPath: string; error?: string }> {
+    return this.enqueue(() => this.pullInternal(silent, useIfNoneMatch));
+  }
+
+  private async pullInternal(
+    silent: boolean,
+    useIfNoneMatch: boolean,
+  ): Promise<{ ok: boolean; rev: number; vaultPath: string; error?: string }> {
     const cfg = this.host.getRemoteSyncConfig();
     if (!cfg.accessToken) {
       const msg = "Not signed in to route.bible. Open Interleaf settings to connect.";
@@ -445,245 +529,214 @@ export class RemoteSyncManager {
       return { ok: false, rev: cfg.lastRev, vaultPath: cfg.vaultPath, error: msg };
     }
 
-    this.setStatus("syncing", null);
+    this.transition("pulling");
     try {
-      let res = await fetch(`${normalizeRemoteOrigin(cfg.origin)}/api/me/snapshot`, {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${cfg.accessToken}`,
-        },
-      });
-      if (res.status === 401) {
-        const refreshed = await this.tryRefreshToken();
-        if (refreshed) {
-          const nextCfg = this.host.getRemoteSyncConfig();
-          res = await fetch(`${normalizeRemoteOrigin(nextCfg.origin)}/api/me/snapshot`, {
-            method: "GET",
-            cache: "no-store",
-            headers: {
-              Accept: "application/json",
-              Authorization: `Bearer ${nextCfg.accessToken}`,
-            },
-          });
-        }
+      const headers: Record<string, string> = {
+        Accept: "text/plain",
+        "Cache-Control": "no-cache",
+      };
+      if (useIfNoneMatch && cfg.lastRev > 0) headers["If-None-Match"] = `"${cfg.lastRev}"`;
+      const res = await this.authedRequest("/v1/leaf", { method: "GET", headers });
+
+      if (res.status === 304) {
+        this.rt.lastSyncedAt = Date.now();
+        this.restoreIdlePhase();
+        return { ok: true, rev: cfg.lastRev, vaultPath: cfg.vaultPath };
       }
-      if (!res.ok) {
+      if (!isOkStatus(res.status)) {
         const msg =
           res.status === 401
             ? "route.bible session expired. Sign in again from Interleaf settings."
             : `Pull failed (HTTP ${res.status}).`;
-        this.setStatus("error", msg);
+        this.transition("error", msg);
         if (!silent) new Notice(msg);
         return { ok: false, rev: cfg.lastRev, vaultPath: cfg.vaultPath, error: msg };
       }
 
-      const snap = (await res.json().catch(() => null)) as ServerSnapshot | null;
-      if (!snap || typeof snap.leafSource !== "string") {
-        const msg = "Invalid snapshot response from sync server.";
-        this.setStatus("error", msg);
-        if (!silent) new Notice(msg);
-        return { ok: false, rev: cfg.lastRev, vaultPath: cfg.vaultPath, error: msg };
-      }
-
-      const rev = snap.rev ?? 0;
-      await this.enqueueReconcile(snap.leafSource, rev, false);
-      const nextCfg = this.host.getRemoteSyncConfig();
-      this.setStatus(
-        this.ws && this.ws.readyState === WebSocket.OPEN ? "live" : nextCfg.mode === "off" ? "disconnected" : "live",
-        null,
+      const remoteSource = res.text;
+      const pushedOk = await this.reconcileAndMaybePush(
+        remoteSource,
+        parseEtagRev(getHeader(res.headers, "etag")),
       );
-      if (!silent) {
-        new Notice(`Pulled rev #${rev} from route.bible → ${nextCfg.vaultPath}`);
+      if (!pushedOk) {
+        return {
+          ok: false,
+          rev: this.host.getRemoteSyncConfig().lastRev,
+          vaultPath: cfg.vaultPath,
+          error: this.rt.lastError ?? "Push failed.",
+        };
       }
-      return { ok: true, rev, vaultPath: nextCfg.vaultPath };
+      this.restoreIdlePhase();
+      const next = this.host.getRemoteSyncConfig();
+      if (!silent) new Notice(`Pulled rev #${next.lastRev} from route.bible → ${next.vaultPath}`);
+      return { ok: true, rev: next.lastRev, vaultPath: next.vaultPath };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not reach route.bible sync server.";
-      this.setStatus("error", msg);
+      this.transition("error", msg);
       if (!silent) new Notice(`Pull failed: ${msg}`);
       return { ok: false, rev: cfg.lastRev, vaultPath: cfg.vaultPath, error: msg };
     }
   }
 
-  async syncNow(silent = false): Promise<{ ok: boolean; rev: number; vaultPath: string; error?: string }> {
-    const cfg = this.host.getRemoteSyncConfig();
-    if (cfg.mode !== "two-way") {
-      return this.pullNow(silent);
-    }
-    const pulled = await this.pullNow(true);
-    if (!pulled.ok) {
-      if (!silent && pulled.error) new Notice(pulled.error);
-      return pulled;
-    }
-    const after = this.host.getRemoteSyncConfig();
-    const localFile = this.host.app.vault.getAbstractFileByPath(after.vaultPath);
-    if (localFile instanceof TFile) {
-      const localText = await this.host.app.vault.read(localFile);
-      if (
-        after.lastBaseSource === null ||
-        normalizeLineEndings(localText) !== normalizeLineEndings(after.lastBaseSource)
-      ) {
-        await this.pushLocalSourceHttp(localText, after.lastBaseSource);
+  async syncNow(
+    silent = false,
+  ): Promise<{ ok: boolean; rev: number; vaultPath: string; error?: string }> {
+    return this.enqueue(async () => {
+      if (this.host.getRemoteSyncConfig().mode !== "two-way") {
+        return this.pullInternal(silent, false);
       }
-    }
-    const finalCfg = this.host.getRemoteSyncConfig();
-    if (!silent) {
-      new Notice(`Synced ${finalCfg.vaultPath} with route.bible (rev #${finalCfg.lastRev})`);
-    }
-    return { ok: true, rev: finalCfg.lastRev, vaultPath: finalCfg.vaultPath };
+      const pulled = await this.pullInternal(true, false);
+      if (!pulled.ok) {
+        if (!silent && pulled.error) new Notice(pulled.error);
+        return pulled;
+      }
+      const cfg = this.host.getRemoteSyncConfig();
+      const file = this.host.app.vault.getAbstractFileByPath(normalizeSyncedVaultPath(cfg.vaultPath));
+      if (file instanceof TFile) {
+        const local = await this.host.app.vault.read(file);
+        const base = await this.readBase();
+        if (base === null || normalizeLineEndings(local) !== normalizeLineEndings(base)) {
+          const pushed = await this.pushInternal(local, base);
+          if (!pushed) {
+            return {
+              ok: false,
+              rev: this.host.getRemoteSyncConfig().lastRev,
+              vaultPath: cfg.vaultPath,
+              error: this.rt.lastError ?? "Push failed.",
+            };
+          }
+        }
+      }
+      this.restoreIdlePhase();
+      const final = this.host.getRemoteSyncConfig();
+      if (!silent) new Notice(`Synced ${final.vaultPath} with route.bible (rev #${final.lastRev})`);
+      return { ok: true, rev: final.lastRev, vaultPath: final.vaultPath };
+    });
   }
 
   handleVaultFileModified(file: TFile): void {
-    if (this.destroyed) return;
+    if (this.rt.destroyed) return;
     const cfg = this.host.getRemoteSyncConfig();
     if (!cfg.accessToken || cfg.mode !== "two-way") return;
     if (normalizePath(file.path) !== normalizeSyncedVaultPath(cfg.vaultPath)) return;
 
-    void this.host.app.vault.read(file).then((text) => {
-      const curCfg = this.host.getRemoteSyncConfig();
-      if (curCfg.mode !== "two-way" || !curCfg.accessToken) return;
+    void this.host.app.vault.read(file).then(async (text) => {
+      const cur = this.host.getRemoteSyncConfig();
+      if (cur.mode !== "two-way" || !cur.accessToken) return;
       const norm = normalizeLineEndings(text);
-      if (this.lastWrittenNorm !== null && norm === this.lastWrittenNorm) return;
-      if (curCfg.lastBaseSource !== null && norm === normalizeLineEndings(curCfg.lastBaseSource)) {
-        return;
-      }
-      this.schedulePush(text);
+      if (this.rt.lastWrittenNorm !== null && norm === this.rt.lastWrittenNorm) return;
+      const base = await this.readBase();
+      if (base !== null && norm === normalizeLineEndings(base)) return;
+      this.rt.pendingPush = text;
+      if (this.rt.pushTimer !== null) window.clearTimeout(this.rt.pushTimer);
+      this.rt.pushTimer = window.setTimeout(() => {
+        this.rt.pushTimer = null;
+        const next = this.rt.pendingPush;
+        this.rt.pendingPush = null;
+        if (next !== null) {
+          void this.enqueue(async () => {
+            await this.pushInternal(next, await this.readBase());
+          });
+        }
+      }, EDIT_DEBOUNCE_MS);
     });
   }
 
-  private schedulePush(source: string): void {
-    this.pendingPushSource = source;
-    if (this.pushTimer !== null) {
-      clearTimeout(this.pushTimer);
-    }
-    this.pushTimer = setTimeout(() => {
-      this.pushTimer = null;
-      const next = this.pendingPushSource;
-      this.pendingPushSource = null;
-      if (next !== null) {
-        void this.pushLocalSource(next);
-      }
-    }, EDIT_DEBOUNCE_MS);
-  }
-
-  private openSocket(): void {
-    if (this.destroyed || typeof WebSocket === "undefined") return;
+  private openPokeSocket(): void {
+    if (this.rt.destroyed || typeof WebSocket === "undefined") return;
     const cfg = this.host.getRemoteSyncConfig();
     if (!cfg.accessToken || cfg.mode === "off") return;
 
-    const url = toWsUrl(cfg.origin, this.clientId);
-    this.setStatus("connecting", null);
-
-    const ws = new WebSocket(url, ["interleaf-v1", `token.${cfg.accessToken}`]);
-    this.ws = ws;
+    this.transition("connecting");
+    const ws = new WebSocket(toPokeWsUrl(cfg.origin, this.clientId), [
+      "interleaf-poke-v1",
+      `token.${cfg.accessToken}`,
+    ]);
+    this.rt.ws = ws;
 
     ws.onopen = () => {
-      if (this.ws !== ws) return;
-      this.backoffMs = 1000;
-      this.setStatus("live", null);
+      if (this.rt.ws !== ws) return;
+      this.rt.backoffMs = 1000;
+      this.transition("live");
     };
 
     ws.onmessage = (event) => {
-      if (this.ws !== ws) return;
+      if (this.rt.ws !== ws) return;
       try {
-        const msg = JSON.parse(String(event.data)) as {
-          type?: string;
-          rev?: number;
-          originClientId?: string | null;
-          snapshot?: ServerSnapshot;
-          error?: string;
-        };
-        if (msg.type === "snapshot" && typeof msg.snapshot?.leafSource === "string") {
-          void this.enqueueReconcile(
-            msg.snapshot.leafSource,
-            msg.rev ?? msg.snapshot.rev ?? 0,
-            false,
-          );
-        } else if (msg.type === "sync_update" && typeof msg.snapshot?.leafSource === "string") {
-          const self = Boolean(msg.originClientId && msg.originClientId === this.clientId);
-          void this.enqueueReconcile(
-            msg.snapshot.leafSource,
-            msg.rev ?? msg.snapshot.rev ?? 0,
-            self,
-          );
-        } else if (msg.type === "ack" && typeof msg.snapshot?.leafSource === "string") {
-          void this.enqueueReconcile(
-            msg.snapshot.leafSource,
-            msg.rev ?? msg.snapshot.rev ?? 0,
-            true,
-          );
-        } else if (msg.type === "poke") {
-          void this.pullNow(true);
-        } else if (msg.type === "error") {
-          const errMsg = msg.error || "route.bible sync error.";
-          this.setStatus("error", errMsg);
-          new Notice(`Interleaf sync: ${errMsg}`);
+        const msg = JSON.parse(String(event.data)) as { type?: string; rev?: number };
+        if (msg.type === "pong") return;
+        const rev = typeof msg.rev === "number" ? msg.rev : 0;
+        if (this.rt.phase === "pushing") {
+          if (rev > this.rt.pendingPokeRev) this.rt.pendingPokeRev = rev;
+          return;
+        }
+        if (rev === 0 || rev > this.host.getRemoteSyncConfig().lastRev) {
+          void this.pullNow(true, true);
         }
       } catch {
-        // Ignore malformed WS frames
+        // Ignore malformed poke frames
       }
     };
 
     ws.onclose = (ev) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
+      if (this.rt.ws !== ws) return;
+      this.rt.ws = null;
       const cur = this.host.getRemoteSyncConfig();
-      if (this.destroyed || !cur.accessToken || cur.mode === "off") return;
-
+      if (this.rt.destroyed || !cur.accessToken || cur.mode === "off") return;
       if (ev.code === 4001) {
         void this.handleUnauthorized();
         return;
       }
-
-      this.setStatus("reconnecting", null);
-      const delay = this.backoffMs;
-      this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this.openSocket();
+      this.transition("reconnecting");
+      const delay = this.rt.backoffMs;
+      this.rt.backoffMs = Math.min(this.rt.backoffMs * 2, 15_000);
+      this.rt.reconnectTimer = window.setTimeout(() => {
+        this.rt.reconnectTimer = null;
+        this.openPokeSocket();
       }, delay);
     };
 
     ws.onerror = () => {
-      // onclose handles reconnect / refresh cleanly
+      // onclose handles reconnect / refresh
     };
   }
 
   private async handleUnauthorized(): Promise<void> {
-    const refreshed = await this.tryRefreshToken();
-    if (refreshed) {
-      this.backoffMs = 1000;
-      this.openSocket();
+    if (await this.tryRefreshToken()) {
+      this.rt.backoffMs = 1000;
+      this.openPokeSocket();
       return;
     }
-    this.disconnectSocket(false);
+    this.closeSocket(false);
     const msg = "route.bible session expired. Sign in again from Interleaf settings.";
-    this.setStatus("error", msg);
+    this.transition("error", msg);
     new Notice(msg);
   }
 
   private async tryRefreshToken(): Promise<boolean> {
     const cfg = this.host.getRemoteSyncConfig();
-    if (!cfg.refreshToken || this.refreshing) return false;
-    this.refreshing = true;
+    if (!cfg.refreshToken || this.rt.refreshing) return false;
+    this.rt.refreshing = true;
     try {
-      const res = await fetch(`${normalizeRemoteOrigin(cfg.origin)}/oauth/token`, {
+      const res = await requestUrl({
+        url: `${normalizeRemoteOrigin(cfg.origin)}/oauth/token`,
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        contentType: "application/json",
+        headers: { Accept: "application/json" },
         body: JSON.stringify({
           grant_type: "refresh_token",
           refresh_token: cfg.refreshToken,
           client_id: OBSIDIAN_OAUTH_CLIENT_ID,
         }),
+        throw: false,
       });
-      if (!res.ok) return false;
-      const data = (await res.json().catch(() => ({}))) as {
+      if (!isOkStatus(res.status)) return false;
+      const data = parseJsonBody<{
         access_token?: string;
         refresh_token?: string;
         expires_in?: number;
         user?: { id?: string; name?: string };
-      };
+      }>(res);
       if (!data.access_token) return false;
       await this.host.updateRemoteSyncConfig({
         accessToken: data.access_token,
@@ -696,64 +749,55 @@ export class RemoteSyncManager {
     } catch {
       return false;
     } finally {
-      this.refreshing = false;
+      this.rt.refreshing = false;
     }
   }
 
-  private enqueueReconcile(remoteSource: string, rev: number, fromSelf: boolean): Promise<void> {
-    this.reconcileQueue = this.reconcileQueue
-      .then(() => this.applyRemoteSnapshot(remoteSource, rev, fromSelf))
-      .catch(() => {
-        // Keep queue alive after transient errors
-      });
-    return this.reconcileQueue;
-  }
-
-  private async applyRemoteSnapshot(
-    remoteSource: string,
-    rev: number,
-    fromSelf: boolean,
-  ): Promise<void> {
+  private async reconcileAndMaybePush(remoteSource: string, rev: number): Promise<boolean> {
     const cfg = this.host.getRemoteSyncConfig();
     const vaultPath = normalizeSyncedVaultPath(cfg.vaultPath);
-    const engine = await this.host.ensureEngine();
     const existing = this.host.app.vault.getAbstractFileByPath(vaultPath);
     const localSource = existing instanceof TFile ? await this.host.app.vault.read(existing) : null;
+    const baseSource = await this.readBase();
 
-    const decision = fromSelf
-      ? {
-          nextLocal: remoteSource,
-          writeLocal:
-            localSource === null ||
-            normalizeLineEndings(localSource) !== normalizeLineEndings(remoteSource),
-          pushRemote: false,
-          nextBase: remoteSource,
-        }
-      : reconcileRemoteLeafText(engine, {
-          mode: cfg.mode === "off" ? "pull" : cfg.mode,
+    const mode: RemoteSyncMode = cfg.mode === "off" ? "pull" : cfg.mode;
+    const localNorm = localSource !== null ? normalizeLineEndings(localSource) : "";
+    const remoteNorm = normalizeLineEndings(remoteSource);
+    const needsMerge =
+      mode === "two-way" &&
+      localSource !== null &&
+      localNorm.length > 0 &&
+      localNorm !== remoteNorm &&
+      (baseSource === null || localNorm !== normalizeLineEndings(baseSource));
+
+    const decision: ReconcileLeafDecision = needsMerge
+      ? reconcileRemoteLeafText(await this.host.ensureEngine(), {
+          mode,
           localSource,
           remoteSource,
-          baseSource: cfg.lastBaseSource,
-        });
+          baseSource,
+        })
+      : {
+          nextLocal: remoteSource,
+          writeLocal: localSource === null || localNorm !== remoteNorm,
+          pushRemote: false,
+          nextBase: remoteSource,
+        };
 
-    if (decision.writeLocal) {
-      await this.writeVaultFile(vaultPath, decision.nextLocal);
-    }
-
-    await this.host.updateRemoteSyncConfig({
-      lastBaseSource: decision.nextBase,
-      lastRev: Math.max(rev, 0),
-    });
-    this.lastSyncedAt = Date.now();
+    if (decision.writeLocal) await this.writeVaultFile(vaultPath, decision.nextLocal);
+    await this.writeBase(decision.nextBase);
+    await this.host.updateRemoteSyncConfig({ lastRev: Math.max(rev, 0) });
+    this.rt.lastSyncedAt = Date.now();
     this.emit();
 
     if (decision.pushRemote && cfg.mode === "two-way") {
-      await this.pushLocalSource(decision.nextLocal, remoteSource);
+      return this.pushInternal(decision.nextLocal, remoteSource);
     }
+    return true;
   }
 
   private async writeVaultFile(vaultPath: string, content: string): Promise<void> {
-    this.lastWrittenNorm = normalizeLineEndings(content);
+    this.rt.lastWrittenNorm = normalizeLineEndings(content);
     const existing = this.host.app.vault.getAbstractFileByPath(vaultPath);
     if (existing instanceof TFile) {
       await this.host.app.vault.modify(existing, content);
@@ -763,86 +807,101 @@ export class RemoteSyncManager {
     }
   }
 
-  private async pushLocalSource(source: string, explicitBase?: string | null): Promise<void> {
-    const cfg = this.host.getRemoteSyncConfig();
-    if (!cfg.accessToken || cfg.mode !== "two-way") return;
-    const baseSource = explicitBase !== undefined ? explicitBase : cfg.lastBaseSource;
-    if (baseSource !== null && normalizeLineEndings(source) === normalizeLineEndings(baseSource)) {
-      return;
-    }
-
-    const opId = `${this.clientId}-${Date.now()}-${++this.opSeq}`;
-    const frame = JSON.stringify({
-      type: "sync",
-      opId,
-      source,
-      baseSource,
-    });
-
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && frame.length <= WS_MAX_EDIT_CHARS) {
-      try {
-        this.ws.send(frame);
-        return;
-      } catch {
-        // Fall through to HTTP /api/me/sync
-      }
-    }
-
-    await this.pushLocalSourceHttp(source, baseSource, opId);
-  }
-
-  private async pushLocalSourceHttp(
+  private async pushInternal(
     source: string,
     baseSource: string | null,
-    opId = `${this.clientId}-${Date.now()}-${++this.opSeq}`,
-  ): Promise<void> {
+    allowRetry412 = true,
+  ): Promise<boolean> {
     const cfg = this.host.getRemoteSyncConfig();
-    if (!cfg.accessToken || cfg.mode !== "two-way") return;
+    if (!cfg.accessToken || cfg.mode !== "two-way" || !source.trim()) return true;
+    if (baseSource !== null && normalizeLineEndings(source) === normalizeLineEndings(baseSource)) {
+      return true;
+    }
+    if (cfg.lastRev <= 0) {
+      const pulled = await this.pullInternal(true, false);
+      if (!pulled.ok) return false;
+    }
 
-    this.setStatus("syncing", null);
+    const active = this.host.getRemoteSyncConfig();
+    const opId = `${this.clientId}-${Date.now()}-${++this.opSeq}`;
+    this.rt.pendingPokeRev = 0;
+    this.transition("pushing");
+    let pullAfter = false;
+    let ok = false;
+
     try {
-      const doPost = (token: string) =>
-        fetch(`${normalizeRemoteOrigin(cfg.origin)}/api/me/sync`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            opId,
-            source,
-            baseSource,
-            clientId: this.clientId,
-          }),
-        });
+      const res = await this.authedRequest("/v1/leaf", {
+        method: "PUT",
+        contentType: "text/plain; charset=utf-8",
+        headers: {
+          Accept: "application/json",
+          "If-Match": `"${Math.max(0, active.lastRev)}"`,
+          "Idempotency-Key": opId,
+        },
+        body: source,
+      });
 
-      let res = await doPost(cfg.accessToken);
-      if (res.status === 401 && (await this.tryRefreshToken())) {
-        res = await doPost(this.host.getRemoteSyncConfig().accessToken);
+      // Mid-typing syntax error during auto-save: stay quiet until the next valid edit.
+      if (res.status === 422) {
+        this.restoreIdlePhase();
+        return true;
       }
 
-      const data = (await res.json().catch(() => ({}))) as {
+      if (res.status === 412 && allowRetry412) {
+        const remoteBody = res.text;
+        const remoteRev = parseEtagRev(getHeader(res.headers, "etag"));
+        const engine = await this.host.ensureEngine();
+        const merged = engine.mergeForSync(source, remoteBody, baseSource).merged;
+        await this.writeBase(remoteBody);
+        await this.host.updateRemoteSyncConfig({ lastRev: Math.max(remoteRev, 0) });
+        if (normalizeLineEndings(merged) !== normalizeLineEndings(source)) {
+          await this.writeVaultFile(normalizeSyncedVaultPath(active.vaultPath), merged);
+        }
+        return this.pushInternal(merged, remoteBody, false);
+      }
+
+      const data = parseJsonBody<{
         ok?: boolean;
         rev?: number;
-        snapshot?: ServerSnapshot;
+        merged?: boolean;
+        source?: string;
         error?: string;
-      };
-      if (data.ok && typeof data.snapshot?.leafSource === "string") {
-        await this.enqueueReconcile(
-          data.snapshot.leafSource,
-          data.rev ?? data.snapshot.rev ?? 0,
-          true,
-        );
-        this.setStatus(this.ws && this.ws.readyState === WebSocket.OPEN ? "live" : "live", null);
+      }>(res);
+      if (isOkStatus(res.status) && data.ok) {
+        const nextRev =
+          typeof data.rev === "number"
+            ? data.rev
+            : parseEtagRev(getHeader(res.headers, "etag")) || active.lastRev;
+
+        if (data.merged && typeof data.source === "string") {
+          const vaultPath = normalizeSyncedVaultPath(active.vaultPath);
+          const existing = this.host.app.vault.getAbstractFileByPath(vaultPath);
+          const curLocal = existing instanceof TFile ? await this.host.app.vault.read(existing) : null;
+          if (curLocal === null || normalizeLineEndings(curLocal) !== normalizeLineEndings(data.source)) {
+            await this.writeVaultFile(vaultPath, data.source);
+          }
+          await this.writeBase(data.source);
+        } else {
+          await this.writeBase(source);
+        }
+
+        await this.host.updateRemoteSyncConfig({ lastRev: Math.max(nextRev, 0) });
+        this.rt.lastSyncedAt = Date.now();
+        pullAfter = this.rt.pendingPokeRev > nextRev;
+        this.restoreIdlePhase();
+        ok = true;
       } else {
         const msg = data.error || `Push failed (HTTP ${res.status}).`;
-        this.setStatus("error", msg);
+        this.transition("error", msg);
         new Notice(`Interleaf sync: ${msg}`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not reach sync server.";
-      this.setStatus("error", msg);
+      this.transition("error", err instanceof Error ? err.message : "Could not reach sync server.");
+    } finally {
+      this.rt.pendingPokeRev = 0;
     }
+
+    if (pullAfter) await this.pullInternal(true, true);
+    return ok;
   }
 }

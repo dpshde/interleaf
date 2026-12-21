@@ -36,6 +36,11 @@ jobs:
               exit 1
             fi
           done
+          OBS_VER_MIN="$(node -p "const m = JSON.parse(require('fs').readFileSync('editors/obsidian/manifest.json','utf8')); const v = JSON.parse(require('fs').readFileSync('editors/obsidian/versions.json','utf8')); v[m.version] === m.minAppVersion ? m.version : ''")"
+          if [ "$TAG_VER" != "$OBS_VER_MIN" ]; then
+            echo "Tag v${TAG_VER} missing matching entry in editors/obsidian/versions.json" >&2
+            exit 1
+          fi
           CLI_VER="$(node -p "const m = /^var\\s+version\\s*=\\s*\"([^\"]+)\"/m.exec(require('fs').readFileSync('cli/cmd/leaf/main.go','utf8')); m ? m[1] : ''")"
           if [ "$TAG_VER" != "$CLI_VER" ]; then
             echo "Tag v${TAG_VER} does not match cli/cmd/leaf/main.go version ${CLI_VER}" >&2
@@ -88,6 +93,17 @@ jobs:
         with:
           name: interleaf-npm-wasm
           path: packages/interleaf/interleaf_wasm.wasm
+          retention-days: 1
+
+      - name: Upload verified Obsidian plugin bundle
+        if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_OBSIDIAN == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: interleaf-obsidian-dist
+          path: |
+            editors/obsidian/dist/main.js
+            editors/obsidian/dist/manifest.json
+            editors/obsidian/dist/styles.css
           retention-days: 1
 
       - name: Smoke-test linux/amd64 release binary
@@ -573,3 +589,37 @@ jobs:
           "${TMP_DIR}/mcp-publisher" validate server.json
           "${TMP_DIR}/mcp-publisher" login github-oidc
           "${TMP_DIR}/mcp-publisher" publish server.json
+
+  publish-obsidian:
+    name: Sync & publish dpshde/obsidian-interleaf release
+    needs: [release, publish-npm]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_OBSIDIAN == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Download verified Obsidian plugin bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: interleaf-obsidian-dist
+          path: obsidian-dist
+
+      - name: Publish standalone Obsidian mirror & bare semver release
+        env:
+          GH_TOKEN: ${{ secrets.OBSIDIAN_MIRROR_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "ERROR: PUBLISH_OBSIDIAN=true requires secret OBSIDIAN_MIRROR_TOKEN with contents:write on dpshde/obsidian-interleaf." >&2
+            exit 1
+          fi
+          node scripts/sync-obsidian-repo.mjs --publish --repo dpshde/obsidian-interleaf --assets-dir obsidian-dist

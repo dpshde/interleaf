@@ -408,49 +408,14 @@ function getCachedGuidedDiagnostics(
 }
 
 /**
- * Returns true when `cursor` sits on an indented whitespace-only line (e.g. `  |` inside a
- * `@REF`, `rule`, or `chain` block where sibling statements can be recommended).
+ * Returns true when `cursor` sits on a blank/whitespace-only line; single-source Rust
+ * `completeLeaf(..., manual: false)` decides whether to suggest statements or stay silent.
  */
-function isBlankIndentedLine(text: string, cursor: number): boolean {
+function isWhitespaceOnlyLine(text: string, cursor: number): boolean {
   const c = Math.max(0, Math.min(cursor, text.length));
   const lineStart = c === 0 ? 0 : text.lastIndexOf("\n", c - 1) + 1;
   const lineEndRaw = text.indexOf("\n", c);
-  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
-  const line = text.slice(lineStart, lineEnd);
-  return line.length > 0 && line.trim().length === 0 && c > lineStart;
-}
-
-/**
- * Returns true when `cursor` sits on a blank/whitespace-only line immediately beneath
- * an `@REF`, `rule`, or `chain` header whose block has no statements yet.
- */
-function isEmptyBlockBodyLine(text: string, cursor: number): boolean {
-  const c = Math.max(0, Math.min(cursor, text.length));
-  const lineStart = c === 0 ? 0 : text.lastIndexOf("\n", c - 1) + 1;
-  if (lineStart === 0) return false;
-  const lineEndRaw = text.indexOf("\n", c);
-  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
-  if (text.slice(lineStart, lineEnd).trim().length > 0) return false;
-
-  const prevEnd = lineStart - 1;
-  const prevStart = prevEnd === 0 ? 0 : text.lastIndexOf("\n", prevEnd - 1) + 1;
-  const prevTrimmed = text.slice(prevStart, prevEnd).trim();
-  const isRefHeader = prevTrimmed.startsWith("@") && prevTrimmed.length > 1;
-  const isRuleHeader = /^rule(?:\s|$)/.test(prevTrimmed) && !prevTrimmed.includes("->");
-  const isChainHeader = /^chain(?:\s|$)/.test(prevTrimmed);
-  if (!isRefHeader && !isRuleHeader && !isChainHeader) return false;
-
-  let scan = lineEnd + 1;
-  while (scan < text.length) {
-    const nextEndRaw = text.indexOf("\n", scan);
-    const nextEnd = nextEndRaw < 0 ? text.length : nextEndRaw;
-    const nextLine = text.slice(scan, nextEnd);
-    if (nextLine.trim().length > 0) {
-      return !/^[ \t]/.test(nextLine);
-    }
-    scan = nextEnd + 1;
-  }
-  return true;
+  return text.slice(lineStart, lineEndRaw < 0 ? text.length : lineEndRaw).trim().length === 0;
 }
 
 function buildScriptCompleteContext(
@@ -1260,7 +1225,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let openComplete = false;
     if (isPrimarySoloRaw($.model)) {
       const activeText = getActiveEditorText($.model);
-      if (isEmptyBlockBodyLine(activeText, cursor) || isBlankIndentedLine(activeText, cursor)) {
+      if (isWhitespaceOnlyLine(activeText, cursor)) {
         const scriptCtx = buildScriptCompleteContext(
           $.model.source,
           $.model.layers,
@@ -1301,10 +1266,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let openComplete = $.model.editorCompleteOpen;
     if (!$.model.editorFocused && !openComplete && isPrimarySoloRaw($.model)) {
       const activeText = getActiveEditorText($.model);
-      if (
-        isEmptyBlockBodyLine(activeText, $.model.editorCursor) ||
-        isBlankIndentedLine(activeText, $.model.editorCursor)
-      ) {
+      if (isWhitespaceOnlyLine(activeText, $.model.editorCursor)) {
         const scriptCtx = buildScriptCompleteContext(
           $.model.source,
           $.model.layers,

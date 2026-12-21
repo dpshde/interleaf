@@ -11,7 +11,7 @@ import type {
   RuleDef,
   XrefArtifact,
 } from "../../../packages/interleaf/index.js";
-import { displayActor, isAiProposed, type StudyDraft } from "./engine.js";
+import { STRONGS_CODE_RE, displayActor, isAiProposed, strongsDefinitionUrl } from "./engine.js";
 
 export type CanonScope =
   | { readonly kind: "all" }
@@ -25,7 +25,10 @@ export interface CanonNavState {
   gridOpen: boolean;
   gridTestament: "OT" | "NT" | "DC";
   initialized: boolean;
+  verseLimit: number;
 }
+
+const DEFAULT_VERSE_PAGE = 120;
 
 export function createInitialNavState(): CanonNavState {
   return {
@@ -33,12 +36,16 @@ export function createInitialNavState(): CanonNavState {
     gridOpen: false,
     gridTestament: "NT",
     initialized: false,
+    verseLimit: DEFAULT_VERSE_PAGE,
   };
 }
 
 interface VerseBucket {
   readonly ref: string;
   readonly label: string;
+  readonly verseStart: number;
+  readonly verseEnd: number;
+  readonly endChapter: number;
   readonly marks: MarkArtifact[];
   readonly notes: NoteArtifact[];
   readonly xrefs: XrefArtifact[];
@@ -74,9 +81,9 @@ export interface RenderCanonPreviewOptions {
   readonly component: Component;
   readonly navState: CanonNavState;
   readonly embedded?: boolean;
+  readonly isStale?: () => boolean;
   readonly onStateChange?: () => void;
   readonly onVerifyLine?: (line: number) => void;
-  readonly onAddAtRef?: (ref: string, kind?: StudyDraft["kind"]) => void;
   readonly onSwitchToSource?: () => void;
 }
 
@@ -90,38 +97,31 @@ function openObsidianTagSearch(app: App, tag: string): void {
   anyApp.internalPlugins?.getPluginById?.("global-search")?.instance?.openGlobalSearch?.(query);
 }
 
-function strongsDefinitionUrl(code: string): string | null {
-  const m = /^([GH])0*(\d{1,5})$/i.exec(code.trim());
-  if (!m) return null;
-  const lang = m[1].toUpperCase() === "G" ? "greek" : "hebrew";
-  const num = Number.parseInt(m[2], 10);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return `https://biblehub.com/${lang}/${num}.htm`;
-}
-
 function createStrongsLink(code: string): HTMLAnchorElement {
   const upper = code.toUpperCase();
-  const a = document.createElement("a");
-  a.className = "il-strongs";
-  a.textContent = upper;
-  a.href = strongsDefinitionUrl(upper) ?? "#";
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  a.setAttribute("aria-label", `Strong's ${upper} definition`);
-  a.title = `Open Strong's ${upper} definition`;
-  return a;
+  return createEl("a", {
+    cls: "il-strongs",
+    text: upper,
+    attr: {
+      href: strongsDefinitionUrl(upper) ?? "#",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "aria-label": `Strong's ${upper} definition`,
+      title: `Open Strong's ${upper} definition`,
+    },
+  });
 }
 
-function appendTextWithStrongsLinks(parent: HTMLElement, text: string): void {
-  const re = /\b([GH]\d{1,5})\b/g;
+function appendTextWithStrongsLinks(parent: ParentNode, text: string): void {
+  const re = new RegExp(STRONGS_CODE_RE.source, "g");
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    if (m.index > last) parent.append(activeDocument.createTextNode(text.slice(last, m.index)));
     parent.append(createStrongsLink(m[1]));
     last = m.index + m[0].length;
   }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  if (last < text.length) parent.append(activeDocument.createTextNode(text.slice(last)));
 }
 
 function shortBookLabel(meta: BookMeta): string {
@@ -198,12 +198,21 @@ function indexDocumentByCanon(engine: InterleafEngine, doc: ParsedDocument): {
   };
 
   const verseLookup = new Map<string, VerseBucket>();
-  const ensureVerse = (ch: ChapterBucket, canonRef: string): VerseBucket => {
+  const ensureVerse = (
+    ch: ChapterBucket,
+    canonRef: string,
+    verseStart: number,
+    verseEnd: number,
+    endChapter: number,
+  ): VerseBucket => {
     let v = verseLookup.get(canonRef);
     if (!v) {
       v = {
         ref: canonRef,
         label: formatCompactVerseLabel(engine, canonRef, ch.chapter),
+        verseStart,
+        verseEnd,
+        endChapter,
         marks: [],
         notes: [],
         xrefs: [],
@@ -244,7 +253,13 @@ function indexDocumentByCanon(engine: InterleafEngine, doc: ParsedDocument): {
       continue;
     }
 
-    const vb = ensureVerse(ch, parsed.canonical);
+    const vb = ensureVerse(
+      ch,
+      parsed.canonical,
+      parsed.verseStart ?? 0,
+      parsed.verseEnd ?? parsed.verseStart ?? 0,
+      parsed.endChapter ?? parsed.chapter,
+    );
     if (a.kind === "mark") vb.marks.push(a);
     else if (a.kind === "note") vb.notes.push(a);
     else if (a.kind === "xref") vb.xrefs.push(a);
@@ -256,7 +271,12 @@ function indexDocumentByCanon(engine: InterleafEngine, doc: ParsedDocument): {
     const sortedCh = [...b.chapters.entries()].sort((x, y) => x[0] - y[0]);
     b.chapters.clear();
     for (const [num, ch] of sortedCh) {
-      ch.verses.sort((v1, v2) => engine.compareRefs(v1.ref, v2.ref));
+      ch.verses.sort(
+        (v1, v2) =>
+          v1.verseStart - v2.verseStart ||
+          v1.endChapter - v2.endChapter ||
+          v1.verseEnd - v2.verseEnd,
+      );
       b.chapters.set(num, ch);
     }
   }
@@ -362,9 +382,9 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
     component,
     navState,
     embedded = false,
+    isStale,
     onStateChange,
     onVerifyLine,
-    onAddAtRef,
     onSwitchToSource,
   } = opts;
 
@@ -384,7 +404,13 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
     if (books.length >= 6 || totalBlocks > 40) {
       navState.gridOpen = true;
       if (totalBlocks > 40 && books.length > 0) {
-        navState.scope = { kind: "book", book: books[0].meta.code };
+        const firstBook = books[0];
+        const firstCh = firstBook.chapters.keys().next().value;
+        if (firstBook.totalAnnotations > 60 && typeof firstCh === "number") {
+          navState.scope = { kind: "chapter", book: firstBook.meta.code, chapter: firstCh };
+        } else {
+          navState.scope = { kind: "book", book: firstBook.meta.code };
+        }
       }
     }
   }
@@ -423,16 +449,8 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
   if (totalItems === 0 && !embedded) {
     const p = root.createEl("p", { cls: "interleaf-empty-note" });
     p.append("No annotations yet. ");
-    if (onAddAtRef) {
-      const addLink = p.createEl("a", { text: "Add an annotation", attr: { href: "#" } });
-      addLink.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        onAddAtRef("", "note");
-      });
-      p.append(" or ");
-    }
     if (onSwitchToSource) {
-      const editLink = p.createEl("a", { text: "edit source", attr: { href: "#" } });
+      const editLink = p.createEl("a", { text: "Edit source", attr: { href: "#" } });
       editLink.addEventListener("click", (ev) => {
         ev.preventDefault();
         onSwitchToSource();
@@ -444,6 +462,7 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
 
   const navigateToScope = (next: CanonScope, keepGrid?: boolean) => {
     navState.scope = next;
+    navState.verseLimit = DEFAULT_VERSE_PAGE;
     if (keepGrid !== undefined) navState.gridOpen = keepGrid;
     if (next.kind === "book" || next.kind === "chapter") {
       const m = indexed.bookMap.get(next.book);
@@ -667,18 +686,19 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
 
   // 3. Calm Editorial Study Body (Zero Color Soup, Clear Signal Hierarchy)
   const bodyEl = root.createDiv({ cls: "il-canon-body" });
-  const mdJobs: Array<Promise<void>> = [];
+  const mdTasks: Array<() => Promise<void>> = [];
+  const verseBudget = embedded
+    ? 200
+    : Math.max(DEFAULT_VERSE_PAGE, navState.verseLimit || DEFAULT_VERSE_PAGE);
+  let renderedVerses = 0;
+  let skippedVerses = 0;
 
   const renderMarkdownNote = (targetEl: HTMLElement, noteText: string) => {
-    const job = MarkdownRenderer.render(
-      app,
-      noteText,
-      targetEl,
-      sourcePath,
-      component,
-    ).then(() => {
-      for (const a of Array.from(targetEl.querySelectorAll("a"))) {
-        const link = a as HTMLAnchorElement;
+    mdTasks.push(async () => {
+      if (isStale?.() || !targetEl.isConnected) return;
+      await MarkdownRenderer.render(app, noteText, targetEl, sourcePath, component);
+      if (isStale?.() || !targetEl.isConnected) return;
+      for (const link of Array.from(targetEl.querySelectorAll("a"))) {
         if (link.classList.contains("tag")) {
           link.classList.remove("tag");
           link.classList.add("il-quiet-tag");
@@ -704,13 +724,13 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
       }
 
       // Turn Strong's numbers (G2631 / H2617) into clean hyperlinks to their definitions
-      const walker = document.createTreeWalker(targetEl, NodeFilter.SHOW_TEXT);
+      const walker = activeDocument.createTreeWalker(targetEl, NodeFilter.SHOW_TEXT);
       const textNodes: Text[] = [];
       let cur = walker.nextNode();
       while (cur) {
         if (
           cur.nodeValue &&
-          /\b[GH]\d{1,5}\b/.test(cur.nodeValue) &&
+          new RegExp(STRONGS_CODE_RE.source).test(cur.nodeValue) &&
           !cur.parentElement?.closest("code, pre, a")
         ) {
           textNodes.push(cur as Text);
@@ -718,21 +738,11 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
         cur = walker.nextNode();
       }
       for (const tn of textNodes) {
-        const raw = tn.nodeValue ?? "";
-        const frag = document.createDocumentFragment();
-        const re = /\b([GH]\d{1,5})\b/g;
-        let last = 0;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(raw)) !== null) {
-          if (m.index > last) frag.append(document.createTextNode(raw.slice(last, m.index)));
-          frag.append(createStrongsLink(m[1]));
-          last = m.index + m[0].length;
-        }
-        if (last < raw.length) frag.append(document.createTextNode(raw.slice(last)));
+        const frag = createFragment();
+        appendTextWithStrongsLinks(frag, tn.nodeValue ?? "");
         tn.parentNode?.replaceChild(frag, tn);
       }
     });
-    mdJobs.push(job);
   };
 
   const renderAnnotationsStack = (
@@ -914,18 +924,6 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
         ch.reads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join("\n"),
       );
     }
-    if (onAddAtRef && !embedded) {
-      const addChBtn = chRight.createEl("button", {
-        cls: "il-subtle-add",
-        type: "button",
-        attr: {
-          "aria-label": `Add annotation to ${bookMeta.name} ${ch.chapter}`,
-          title: `Add to ${bookMeta.name} ${ch.chapter}`,
-        },
-      });
-      setIcon(addChBtn, "plus");
-      addChBtn.addEventListener("click", () => onAddAtRef(`${bookMeta.code}.${ch.chapter}`, "note"));
-    }
 
     // Chapter overview (`@ROM.8`) — calm muted prose directly under chapter title (no noisy left bar)
     if (
@@ -949,17 +947,18 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
     if (ch.verses.length > 0) {
       const ledger = chEl.createDiv({ cls: "il-verse-ledger" });
       for (const v of ch.verses) {
+        if (renderedVerses >= verseBudget) {
+          skippedVerses += 1;
+          continue;
+        }
+        renderedVerses += 1;
         const entry = ledger.createDiv({ cls: "il-verse-entry" });
         const rail = entry.createDiv({ cls: "il-verse-rail" });
-        const refChip = rail.createEl("button", {
+        rail.createSpan({
           cls: "il-verse-num",
-          type: "button",
           text: v.label,
-          attr: { title: `${engine.humanRefLabel(v.ref)} (${v.ref}) — click to add annotation` },
+          attr: { title: `${engine.humanRefLabel(v.ref)} (${v.ref})` },
         });
-        if (onAddAtRef && !embedded) {
-          refChip.addEventListener("click", () => onAddAtRef(v.ref, "note"));
-        }
 
         const vBody = entry.createDiv({ cls: "il-verse-body" });
         renderAnnotationsStack(vBody, {
@@ -992,16 +991,6 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
       text: book.meta.section,
     });
 
-    if (onAddAtRef && !embedded) {
-      const addBookBtn = head.createEl("button", {
-        cls: "il-subtle-add",
-        type: "button",
-        attr: { "aria-label": `Add annotation to ${book.meta.name}`, title: `Add to ${book.meta.name}` },
-      });
-      setIcon(addBookBtn, "plus");
-      addBookBtn.addEventListener("click", () => onAddAtRef(book.meta.code, "note"));
-    }
-
     // Book-level intro (`@ROM`) — calm unboxed prose right below Book heading (no grey card!)
     if (
       onlyChapter === undefined &&
@@ -1030,14 +1019,11 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
       } else {
         const emptyCh = bookEl.createDiv({ cls: "il-empty-scope" });
         emptyCh.createSpan({ text: `No annotations in ${book.meta.name} ${onlyChapter} yet.` });
-        if (onAddAtRef) {
-          const addBtn = emptyCh.createEl("a", {
-            text: `Add to ${book.meta.name} ${onlyChapter}`,
-            attr: { href: "#" },
-          });
-          addBtn.addEventListener("click", (ev) => {
+        if (onSwitchToSource) {
+          const editLink = emptyCh.createEl("a", { text: "Edit source", attr: { href: "#" } });
+          editLink.addEventListener("click", (ev) => {
             ev.preventDefault();
-            onAddAtRef(`${book.meta.code}.${onlyChapter}`, "note");
+            onSwitchToSource();
           });
         }
       }
@@ -1045,6 +1031,10 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
     }
 
     for (const ch of book.chapters.values()) {
+      if (renderedVerses >= verseBudget) {
+        skippedVerses += ch.verses.length;
+        continue;
+      }
       renderChapterGroup(bookEl, book.meta, ch);
     }
   };
@@ -1107,9 +1097,17 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
 
   const scope = navState.scope;
   if (scope.kind === "all" || embedded) {
-    for (const b of books) renderBookGroup(b);
-    renderChainsSection(doc.chains);
-    renderRulesSection(doc.rules);
+    for (const b of books) {
+      if (renderedVerses >= verseBudget) {
+        for (const ch of b.chapters.values()) skippedVerses += ch.verses.length;
+        continue;
+      }
+      renderBookGroup(b);
+    }
+    if (renderedVerses < verseBudget) {
+      renderChainsSection(doc.chains);
+      renderRulesSection(doc.rules);
+    }
   } else if (scope.kind === "book") {
     const b = booksByCode.get(scope.book);
     if (b) {
@@ -1118,14 +1116,11 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
       const meta = indexed.bookMap.get(scope.book);
       const emptyBook = bodyEl.createDiv({ cls: "il-empty-scope" });
       emptyBook.createSpan({ text: `No annotations in ${meta?.name ?? scope.book} yet.` });
-      if (onAddAtRef) {
-        const addBtn = emptyBook.createEl("a", {
-          text: `Add to ${meta?.name ?? scope.book}`,
-          attr: { href: "#" },
-        });
-        addBtn.addEventListener("click", (ev) => {
+      if (onSwitchToSource) {
+        const editLink = emptyBook.createEl("a", { text: "Edit source", attr: { href: "#" } });
+        editLink.addEventListener("click", (ev) => {
           ev.preventDefault();
-          onAddAtRef(scope.book, "note");
+          onSwitchToSource();
         });
       }
     }
@@ -1139,14 +1134,11 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
       emptyCh.createSpan({
         text: `No annotations in ${meta?.name ?? scope.book} ${scope.chapter} yet.`,
       });
-      if (onAddAtRef) {
-        const addBtn = emptyCh.createEl("a", {
-          text: `Add to ${meta?.name ?? scope.book} ${scope.chapter}`,
-          attr: { href: "#" },
-        });
-        addBtn.addEventListener("click", (ev) => {
+      if (onSwitchToSource) {
+        const editLink = emptyCh.createEl("a", { text: "Edit source", attr: { href: "#" } });
+        editLink.addEventListener("click", (ev) => {
           ev.preventDefault();
-          onAddAtRef(`${scope.book}.${scope.chapter}`, "note");
+          onSwitchToSource();
         });
       }
     }
@@ -1156,7 +1148,28 @@ export async function renderCanonPreview(opts: RenderCanonPreviewOptions): Promi
     renderRulesSection(doc.rules);
   }
 
-  await Promise.all(mdJobs);
+  if (skippedVerses > 0 && !embedded) {
+    const moreWrap = bodyEl.createDiv({ cls: "il-empty-scope" });
+    moreWrap.createSpan({
+      text: `Showing first ${renderedVerses} passages (${skippedVerses} more in this view). Use Canon above to jump to any book or chapter, or `,
+    });
+    const moreLink = moreWrap.createEl("a", {
+      text: `show ${Math.min(DEFAULT_VERSE_PAGE, skippedVerses)} more`,
+      attr: { href: "#" },
+    });
+    moreLink.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      navState.verseLimit = renderedVerses + DEFAULT_VERSE_PAGE;
+      onStateChange?.();
+    });
+  }
+
+  // Render Markdown notes in small batches so huge synced `.leaf` files stay responsive
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < mdTasks.length; i += BATCH_SIZE) {
+    if (isStale?.()) return;
+    await Promise.all(mdTasks.slice(i, i + BATCH_SIZE).map((fn) => fn()));
+  }
   if (embedded && totalItems === 0) {
     new Notice("Empty .leaf block.");
   }

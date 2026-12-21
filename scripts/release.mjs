@@ -42,6 +42,7 @@ const ALLOWED_RELEASE_PATHS = [
   "cli/internal/bible/search-pack.json.gz",
   "editors/vscode/package.json",
   "editors/obsidian/manifest.json",
+  "editors/obsidian/versions.json",
   "editors/obsidian/package.json",
   "README.md",
   "packages/swift/README.md",

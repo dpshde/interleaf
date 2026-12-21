@@ -10,25 +10,19 @@ import {
   type RemoteSyncConfig,
   type RemoteSyncMode,
   type RemoteSyncStateSnapshot,
-} from "./remote-sync.js";
+} from "./remote-sync-core.js";
 
 export type LeafViewMode = "reading" | "source";
 
 export interface InterleafSettings {
   actor: string;
-  defaultVersion: string;
-  defaultLeafFile: string;
   defaultViewMode: LeafViewMode;
-  formatOnSave: boolean;
   remoteSync: RemoteSyncConfig;
 }
 
 export const DEFAULT_SETTINGS: InterleafSettings = {
   actor: "human:reader",
-  defaultVersion: "BSB",
-  defaultLeafFile: "",
   defaultViewMode: "reading",
-  formatOnSave: false,
   remoteSync: { ...DEFAULT_REMOTE_SYNC_CONFIG },
 };
 
@@ -45,26 +39,18 @@ export interface InterleafSettingsHost extends Plugin {
   syncRemoteLeaf(): Promise<void>;
   openSyncedLeafFile(): Promise<void>;
   restartRemoteSync(): void;
+  clearRemoteSyncBase(): Promise<void>;
 }
 
 export function mergeSettings(raw: unknown): InterleafSettings {
   if (!raw || typeof raw !== "object") {
-    return {
-      ...DEFAULT_SETTINGS,
-      remoteSync: { ...DEFAULT_REMOTE_SYNC_CONFIG },
-    };
+    return { ...DEFAULT_SETTINGS, remoteSync: { ...DEFAULT_REMOTE_SYNC_CONFIG } };
   }
   const rec = raw as Record<string, unknown>;
   const mode = rec.defaultViewMode;
   return {
     actor: typeof rec.actor === "string" && rec.actor.trim() ? rec.actor.trim() : DEFAULT_SETTINGS.actor,
-    defaultVersion:
-      typeof rec.defaultVersion === "string" && rec.defaultVersion.trim()
-        ? rec.defaultVersion.trim().toUpperCase()
-        : DEFAULT_SETTINGS.defaultVersion,
-    defaultLeafFile: typeof rec.defaultLeafFile === "string" ? rec.defaultLeafFile.trim() : "",
     defaultViewMode: mode === "source" || mode === "raw" ? "source" : "reading",
-    formatOnSave: Boolean(rec.formatOnSave),
     remoteSync: normalizeRemoteSyncConfig(rec.remoteSync),
   };
 }
@@ -73,15 +59,15 @@ function formatSyncStatusLine(snap: RemoteSyncStateSnapshot): string {
   const modeLabel =
     snap.mode === "two-way" ? "Two-way" : snap.mode === "pull" ? "Pull only" : "Paused";
   const statusLabel =
-    snap.status === "live"
+    snap.phase === "live"
       ? "Live"
-      : snap.status === "syncing"
+      : snap.phase === "pulling" || snap.phase === "pushing"
         ? "Syncing…"
-        : snap.status === "connecting"
+        : snap.phase === "connecting"
           ? "Connecting…"
-          : snap.status === "reconnecting"
+          : snap.phase === "reconnecting"
             ? "Reconnecting…"
-            : snap.status === "error"
+            : snap.phase === "error"
               ? `Error: ${snap.lastError || "sync failed"}`
               : "Disconnected";
   const revPart = snap.rev > 0 ? ` · rev #${snap.rev}` : "";
@@ -92,6 +78,9 @@ export class InterleafSettingTab extends PluginSettingTab {
   private readonly host: InterleafSettingsHost;
   private unsubscribeSync: (() => void) | null = null;
   private patDraft = "";
+  private renderedConnected: boolean | null = null;
+  private accountStatusDescEl: HTMLElement | null = null;
+  private redisplayTimer: number | null = null;
 
   constructor(app: App, plugin: InterleafSettingsHost) {
     super(app, plugin);
@@ -101,24 +90,50 @@ export class InterleafSettingTab extends PluginSettingTab {
   hide(): void {
     this.unsubscribeSync?.();
     this.unsubscribeSync = null;
+    if (this.redisplayTimer !== null) {
+      window.clearTimeout(this.redisplayTimer);
+      this.redisplayTimer = null;
+    }
+    this.accountStatusDescEl = null;
+    this.renderedConnected = null;
     this.patDraft = "";
   }
 
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    this.accountStatusDescEl = null;
+
+    const syncSnap = this.host.getRemoteSyncState();
+    const rs = this.host.settings.remoteSync;
+    this.renderedConnected = syncSnap.connected;
 
     this.unsubscribeSync?.();
-    this.unsubscribeSync = this.host.subscribeRemoteSync(() => {
-      // Refresh live status text without disturbing typed inputs if still connected
-      if (this.containerEl.isConnected && !this.patDraft) {
-        this.display();
+    this.unsubscribeSync = this.host.subscribeRemoteSync((snap) => {
+      if (!this.containerEl.isConnected) return;
+      if (snap.connected !== this.renderedConnected) {
+        if (this.redisplayTimer === null) {
+          this.redisplayTimer = window.setTimeout(() => {
+            this.redisplayTimer = null;
+            if (this.containerEl.isConnected) this.display();
+          }, 0);
+        }
+        return;
+      }
+      if (this.accountStatusDescEl) {
+        this.accountStatusDescEl.setText(
+          snap.connected
+            ? formatSyncStatusLine(snap)
+            : snap.lastError
+              ? `Last error: ${snap.lastError}`
+              : "Sync your personal .leaf Durable Object with route.bible, Interleaf web, and iOS.",
+        );
       }
     });
 
     new Setting(containerEl)
       .setName("Author")
-      .setDesc("Default `by` provenance stamped on new .leaf files, annotations, and verifications.")
+      .setDesc("Default `by` provenance stamped on new .leaf files and AI verifications.")
       .addText((text) =>
         text
           .setPlaceholder("human:dylan")
@@ -130,32 +145,6 @@ export class InterleafSettingTab extends PluginSettingTab {
             } catch {
               this.host.settings.actor = value.trim() || DEFAULT_SETTINGS.actor;
             }
-            await this.host.saveSettings();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Default translation tag")
-      .setDesc("Optional `[tr ...]` code stamped on new quoted highlights (e.g. BSB, ESV, KJV).")
-      .addText((text) =>
-        text
-          .setPlaceholder("BSB")
-          .setValue(this.host.settings.defaultVersion)
-          .onChange(async (value) => {
-            this.host.settings.defaultVersion = value.trim().toUpperCase() || DEFAULT_SETTINGS.defaultVersion;
-            await this.host.saveSettings();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Default .leaf file")
-      .setDesc("Vault path used when adding an annotation from a Markdown note (e.g. study.leaf).")
-      .addText((text) =>
-        text
-          .setPlaceholder("study.leaf")
-          .setValue(this.host.settings.defaultLeafFile)
-          .onChange(async (value) => {
-            this.host.settings.defaultLeafFile = value.trim();
             await this.host.saveSettings();
           }),
       );
@@ -174,24 +163,10 @@ export class InterleafSettingTab extends PluginSettingTab {
           }),
       );
 
-    new Setting(containerEl)
-      .setName("Format on save")
-      .setDesc("Canonically format valid .leaf files when saving from Source mode.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.host.settings.formatOnSave).onChange(async (value) => {
-          this.host.settings.formatOnSave = value;
-          await this.host.saveSettings();
-        }),
-      );
-
-    // --- Remote sync (route.bible / Interleaf UserLeafDO) ---
     new Setting(containerEl).setName("Remote sync (route.bible)").setHeading();
 
-    const syncSnap = this.host.getRemoteSyncState();
-    const rs = this.host.settings.remoteSync;
-
     if (syncSnap.connected) {
-      new Setting(containerEl)
+      const acctSetting = new Setting(containerEl)
         .setName("Account")
         .setDesc(formatSyncStatusLine(syncSnap))
         .addButton((btn) =>
@@ -201,14 +176,10 @@ export class InterleafSettingTab extends PluginSettingTab {
             .onClick(async () => {
               btn.setDisabled(true);
               try {
-                if (rs.mode === "two-way") {
-                  await this.host.syncRemoteLeaf();
-                } else {
-                  await this.host.pullRemoteLeaf();
-                }
+                if (rs.mode === "two-way") await this.host.syncRemoteLeaf();
+                else await this.host.pullRemoteLeaf();
               } finally {
                 btn.setDisabled(false);
-                this.display();
               }
             }),
         )
@@ -219,11 +190,11 @@ export class InterleafSettingTab extends PluginSettingTab {
             .onClick(async () => {
               await this.host.signOutRemote();
               new Notice("Disconnected from route.bible remote sync. Local .leaf file kept.");
-              this.display();
             }),
         );
+      this.accountStatusDescEl = acctSetting.descEl;
     } else {
-      new Setting(containerEl)
+      const signInSetting = new Setting(containerEl)
         .setName("Sign in with route.bible")
         .setDesc(
           syncSnap.lastError
@@ -236,10 +207,11 @@ export class InterleafSettingTab extends PluginSettingTab {
             .setCta()
             .onClick(() => void this.host.startRemoteOAuthSignIn()),
         );
+      this.accountStatusDescEl = signInSetting.descEl;
 
       new Setting(containerEl)
-        .setName("Or connect with Personal Access Token")
-        .setDesc("Paste an `sv2.*` token from your account page (same token used by `leaf login --token`).")
+        .setName("Personal access token")
+        .setDesc("Optional `sv2.*` token (same token used by `leaf login --token`).")
         .addText((text) => {
           text.inputEl.type = "password";
           text
@@ -261,7 +233,6 @@ export class InterleafSettingTab extends PluginSettingTab {
               if (res.ok) {
                 this.patDraft = "";
                 new Notice(`Connected to ${this.host.settings.remoteSync.origin}`);
-                this.display();
               } else {
                 new Notice(res.error || "Could not connect with token.");
               }
@@ -287,7 +258,6 @@ export class InterleafSettingTab extends PluginSettingTab {
             this.host.settings.remoteSync.mode = nextMode;
             await this.host.saveSettings();
             this.host.restartRemoteSync();
-            this.display();
           }),
       );
 
@@ -302,7 +272,8 @@ export class InterleafSettingTab extends PluginSettingTab {
             const nextPath = normalizeSyncedVaultPath(value);
             if (nextPath !== this.host.settings.remoteSync.vaultPath) {
               this.host.settings.remoteSync.vaultPath = nextPath;
-              this.host.settings.remoteSync.lastBaseSource = null;
+              this.host.settings.remoteSync.lastRev = 0;
+              await this.host.clearRemoteSyncBase();
               await this.host.saveSettings();
             }
           }),

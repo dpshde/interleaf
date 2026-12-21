@@ -9,22 +9,15 @@ import {
   type WorkspaceLeaf,
 } from "obsidian";
 import type { InterleafEngine } from "../../../packages/interleaf/index.js";
-import {
-  applyStudyDraft,
-  createNewLeafSource,
-  loadSharedEngine,
-  normalizeActorSetting,
-  todayIso,
-} from "./engine.js";
-import { LEAF_VIEW_TYPE, LeafFileView, type LeafViewHost } from "./leaf-view.js";
+import { createNewLeafSource, loadSharedEngine } from "./engine.js";
 import { createInitialNavState, renderCanonPreview } from "./canon-preview.js";
-import { AddArtifactModal, CreateLeafModal } from "./modals.js";
+import { LEAF_VIEW_TYPE, LeafFileView, type LeafViewHost } from "./leaf-view.js";
+import { RemoteSyncManager } from "./remote-sync.js";
 import {
-  RemoteSyncManager,
   normalizeSyncedVaultPath,
   type RemoteSyncConfig,
   type RemoteSyncStateSnapshot,
-} from "./remote-sync.js";
+} from "./remote-sync-core.js";
 import {
   DEFAULT_SETTINGS,
   InterleafSettingTab,
@@ -40,7 +33,7 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
 
   ensureEngine(): Promise<InterleafEngine> {
     if (!this.enginePromise) {
-      this.enginePromise = loadSharedEngine(this).catch((err) => {
+      this.enginePromise = loadSharedEngine().catch((err) => {
         this.enginePromise = null;
         throw err;
       });
@@ -56,6 +49,8 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     this.settings = mergeSettings(await this.loadData());
     this.remoteSync = new RemoteSyncManager({
       app: this.app,
+      getPluginDir: () =>
+        this.manifest.dir || `${this.app.vault.configDir}/plugins/${this.manifest.id}`,
       getRemoteSyncConfig: () => this.settings.remoteSync,
       updateRemoteSyncConfig: async (patch: Partial<RemoteSyncConfig>) => {
         this.settings.remoteSync = { ...this.settings.remoteSync, ...patch };
@@ -66,7 +61,6 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     });
 
     this.addSettingTab(new InterleafSettingTab(this.app, this));
-
     this.registerView(LEAF_VIEW_TYPE, (leaf: WorkspaceLeaf) => new LeafFileView(leaf, this));
     this.registerExtensions(["leaf"], LEAF_VIEW_TYPE);
 
@@ -79,9 +73,7 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     if (typeof this.addStatusBarItem === "function") {
       this.statusBarEl = this.addStatusBarItem();
       this.statusBarEl.addClass("interleaf-sync-status");
-      this.statusBarEl.addEventListener("click", () => {
-        void this.syncRemoteLeaf();
-      });
+      this.statusBarEl.addEventListener("click", () => void this.syncRemoteLeaf());
     }
     this.remoteSync.subscribe((snap) => this.updateStatusBar(snap));
     this.updateStatusBar(this.remoteSync.getState());
@@ -111,11 +103,10 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       try {
         const engine = await this.ensureEngine();
         const host = el.createDiv({ cls: "markdown-rendered interleaf-embed" });
-        const doc = engine.parse(source);
         await renderCanonPreview({
           app: this.app,
           engine,
-          doc,
+          doc: engine.parse(source),
           container: host,
           sourcePath: ctx.sourcePath,
           fallbackTitle: "",
@@ -133,12 +124,11 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       }
     };
 
-    this.registerMarkdownCodeBlockProcessor("interleaf", (source, el, ctx) => {
-      void renderCodeBlock(source, el, ctx);
-    });
-    this.registerMarkdownCodeBlockProcessor("leaf", (source, el, ctx) => {
-      void renderCodeBlock(source, el, ctx);
-    });
+    for (const lang of ["interleaf", "leaf"] as const) {
+      this.registerMarkdownCodeBlockProcessor(lang, (source, el, ctx) => {
+        void renderCodeBlock(source, el, ctx);
+      });
+    }
 
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
@@ -147,29 +137,7 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
             item
               .setTitle("New .leaf file")
               .setIcon("book-open")
-              .onClick(() => this.promptCreateLeafFile(file.isRoot() ? "" : file.path)),
-          );
-          return;
-        }
-        if (file instanceof TFile && file.extension === "leaf") {
-          menu.addItem((item) =>
-            item
-              .setTitle("Export .leaf to Obsidian Markdown")
-              .setIcon("folder-output")
-              .onClick(async () => {
-                const source = await this.app.vault.read(file);
-                const folder = file.parent && !file.parent.isRoot() ? file.parent.path : "";
-                await this.exportLeafFileToObsidian(source, file.basename, folder);
-              }),
-          );
-          return;
-        }
-        if (file instanceof TFile && file.extension === "md") {
-          menu.addItem((item) =>
-            item
-              .setTitle("Import Markdown note into .leaf")
-              .setIcon("file-input")
-              .onClick(() => void this.importMarkdownFileToLeaf(file)),
+              .onClick(() => void this.createNewLeafFile(file.isRoot() ? "" : file.path)),
           );
         }
       }),
@@ -182,15 +150,8 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       callback: () => {
         const active = this.app.workspace.getActiveFile();
         const folder = active?.parent && !active.parent.isRoot() ? active.parent.path : "";
-        this.promptCreateLeafFile(folder);
+        void this.createNewLeafFile(folder);
       },
-    });
-
-    this.addCommand({
-      id: "add-artifact",
-      name: "Add annotation to .leaf",
-      icon: "plus",
-      callback: () => void this.promptAddArtifact(),
     });
 
     this.addCommand({
@@ -213,35 +174,6 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
         const view = this.app.workspace.getActiveViewOfType(LeafFileView);
         if (!view) return false;
         if (!checking) void view.formatDocument();
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: "import-markdown-to-leaf",
-      name: "Import active Markdown note into .leaf",
-      icon: "file-input",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== "md") return false;
-        if (!checking) void this.importMarkdownFileToLeaf(file);
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: "export-leaf-to-obsidian",
-      name: "Export active .leaf file to Obsidian Markdown",
-      icon: "folder-output",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== "leaf") return false;
-        if (!checking) {
-          void this.app.vault.read(file).then((source) => {
-            const folder = file.parent && !file.parent.isRoot() ? file.parent.path : "";
-            return this.exportLeafFileToObsidian(source, file.basename, folder);
-          });
-        }
         return true;
       },
     });
@@ -297,6 +229,10 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     this.remoteSync.restart();
   }
 
+  async clearRemoteSyncBase(): Promise<void> {
+    await this.remoteSync.clearBaseSource();
+  }
+
   async openSyncedLeafFile(): Promise<void> {
     const targetPath = normalizeSyncedVaultPath(this.settings.remoteSync.vaultPath);
     let existing = this.app.vault.getAbstractFileByPath(targetPath);
@@ -313,6 +249,28 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     await this.app.workspace.getLeaf(false).openFile(existing);
   }
 
+  private async createNewLeafFile(folderPath: string): Promise<void> {
+    try {
+      const engine = await this.ensureEngine();
+      const prefix = folderPath ? `${normalizePath(folderPath)}/` : "";
+      let filePath = normalizePath(`${prefix}Bible Study.leaf`);
+      for (let i = 2; this.app.vault.getAbstractFileByPath(filePath); i++) {
+        filePath = normalizePath(`${prefix}Bible Study ${i}.leaf`);
+      }
+      await this.ensureParentFolders(filePath);
+      const title = filePath.split("/").pop()?.replace(/\.leaf$/i, "") || "Bible Study";
+      const content = createNewLeafSource(engine, { title, actor: this.settings.actor });
+      const created = await this.app.vault.create(filePath, content);
+      const leaf = this.app.workspace.getLeaf(false);
+      await leaf.openFile(created);
+      if (leaf.view instanceof LeafFileView) {
+        leaf.view.setViewMode("source");
+      }
+    } catch (err) {
+      new Notice(`Could not create .leaf file: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private updateStatusBar(snap: RemoteSyncStateSnapshot): void {
     if (!this.statusBarEl) return;
     if (!snap.connected || snap.mode === "off") {
@@ -322,15 +280,15 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     }
     this.statusBarEl.hidden = false;
     const stateText =
-      snap.status === "live"
+      snap.phase === "live"
         ? snap.mode === "pull"
           ? "Pull"
           : "Live"
-        : snap.status === "syncing"
+        : snap.phase === "pulling" || snap.phase === "pushing"
           ? "Syncing…"
-          : snap.status === "connecting" || snap.status === "reconnecting"
+          : snap.phase === "connecting" || snap.phase === "reconnecting"
             ? "Reconnecting…"
-            : snap.status === "error"
+            : snap.phase === "error"
               ? "Sync error"
               : "Paused";
     this.statusBarEl.setText(`Interleaf · ${stateText}`);
@@ -339,193 +297,6 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       : `Interleaf synced with ${snap.origin} (${snap.vaultPath}, rev #${snap.rev}) — click to sync`;
     this.statusBarEl.setAttribute("aria-label", title);
     this.statusBarEl.setAttribute("title", title);
-  }
-
-  private listLeafFiles(): TFile[] {
-    return this.app.vault
-      .getFiles()
-      .filter((f) => f.extension === "leaf")
-      .sort((a, b) => a.path.localeCompare(b.path));
-  }
-
-  private promptCreateLeafFile(folderPath: string): void {
-    new CreateLeafModal({
-      app: this.app,
-      folderPath,
-      onCreate: async (filePath, title) => {
-        const engine = await this.ensureEngine();
-        const existing = this.app.vault.getAbstractFileByPath(filePath);
-        if (existing) {
-          throw new Error(`File already exists: ${filePath}`);
-        }
-        await this.ensureParentFolders(filePath);
-        const content = createNewLeafSource(engine, {
-          title,
-          actor: this.settings.actor,
-        });
-        const created = await this.app.vault.create(filePath, content);
-        await this.app.workspace.getLeaf(false).openFile(created);
-      },
-    }).open();
-  }
-
-  private async promptAddArtifact(): Promise<void> {
-    const activeView = this.app.workspace.getActiveViewOfType(LeafFileView);
-    if (activeView) {
-      activeView.openAddArtifactModal("note");
-      return;
-    }
-
-    const engine = await this.ensureEngine();
-    const leafFiles = this.listLeafFiles();
-    const initialPath =
-      (this.settings.defaultLeafFile && normalizePath(this.settings.defaultLeafFile)) ||
-      leafFiles[0]?.path ||
-      "study.leaf";
-
-    new AddArtifactModal({
-      app: this.app,
-      engine,
-      defaultVersion: this.settings.defaultVersion,
-      targetFiles: leafFiles,
-      initialFilePath: initialPath,
-      onSubmit: async (draft, chosenPath) => {
-        const normPath = normalizePath(
-          chosenPath.toLowerCase().endsWith(".leaf") ? chosenPath : `${chosenPath}.leaf`,
-        );
-        const existing = this.app.vault.getAbstractFileByPath(normPath);
-        if (existing instanceof TFile) {
-          let added = false;
-          await this.app.vault.process(existing, (current) => {
-            const res = applyStudyDraft(engine, current, draft, this.settings.actor);
-            added = res.added;
-            return res.source;
-          });
-          new Notice(
-            added
-              ? `Added ${draft.kind} to ${normPath}`
-              : `That ${draft.kind} already exists in ${normPath}`,
-          );
-          return;
-        }
-
-        await this.ensureParentFolders(normPath);
-        const base = createNewLeafSource(engine, {
-          title: normPath.split("/").pop()?.replace(/\.leaf$/i, "") || "Bible Study",
-          actor: this.settings.actor,
-        });
-        const res = applyStudyDraft(engine, base, draft, this.settings.actor);
-        const created = await this.app.vault.create(normPath, res.source);
-        new Notice(`Created ${created.path}`);
-      },
-    }).open();
-  }
-
-  private async importMarkdownFileToLeaf(mdFile: TFile): Promise<void> {
-    try {
-      const engine = await this.ensureEngine();
-      const markdown = await this.app.vault.read(mdFile);
-      const actor = normalizeActorSetting(engine, this.settings.actor);
-      const imported = engine.importToLeaf(markdown, {
-        format: "obsidian",
-        filename: mdFile.name,
-        by: actor,
-        title: mdFile.basename,
-        defaultTr: this.settings.defaultVersion || "BSB",
-      });
-      const total =
-        imported.importedMarks +
-        imported.importedNotes +
-        imported.importedXrefs +
-        imported.importedReads;
-      if (total === 0) {
-        new Notice(`No Bible references found to import in ${mdFile.name}.`);
-        return;
-      }
-
-      const folder = mdFile.parent && !mdFile.parent.isRoot() ? `${mdFile.parent.path}/` : "";
-      const outPath = normalizePath(`${folder}${mdFile.basename}.leaf`);
-      const existing = this.app.vault.getAbstractFileByPath(outPath);
-
-      if (existing instanceof TFile) {
-        await this.app.vault.process(existing, (current) => {
-          const combined = engine.combine(
-            [
-              { name: existing.name, source: current },
-              { name: mdFile.name, source: imported.source },
-            ],
-            { by: actor, date: todayIso(), dedupe: true },
-          );
-          return combined.source;
-        });
-        await this.app.workspace.getLeaf(false).openFile(existing);
-        new Notice(`Merged ${total} annotations into ${outPath}`);
-        return;
-      }
-
-      const created = await this.app.vault.create(outPath, engine.format(imported.source));
-      await this.app.workspace.getLeaf(false).openFile(created);
-      new Notice(`Imported ${total} annotations into ${created.path}`);
-    } catch (err) {
-      new Notice(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  async exportLeafFileToObsidian(
-    source: string,
-    baseName: string,
-    folderPath: string,
-  ): Promise<void> {
-    try {
-      const engine = await this.ensureEngine();
-      const exported = engine.exportObsidian(source, { wikilinks: true, includeFrontmatter: true });
-      if (exported.files.length === 0) {
-        new Notice("Nothing to export in this .leaf file.");
-        return;
-      }
-      const rootDir = normalizePath(
-        folderPath ? `${folderPath}/${baseName}-obsidian` : `${baseName}-obsidian`,
-      );
-      for (const file of exported.files) {
-        const destPath = normalizePath(`${rootDir}/${file.path}`);
-        await this.ensureParentFolders(destPath);
-        const existing = this.app.vault.getAbstractFileByPath(destPath);
-        if (existing instanceof TFile) {
-          await this.app.vault.modify(existing, file.content);
-        } else {
-          await this.app.vault.create(destPath, file.content);
-        }
-      }
-      new Notice(`Exported ${exported.files.length} notes to ${rootDir}/`);
-    } catch (err) {
-      new Notice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  async exportLeafFileToSingleMarkdown(
-    source: string,
-    baseName: string,
-    folderPath: string,
-  ): Promise<void> {
-    try {
-      const engine = await this.ensureEngine();
-      const md = engine.exportMarkdown(source, { wikilinks: true, includeFrontmatter: true });
-      const destPath = normalizePath(
-        folderPath ? `${folderPath}/${baseName}.md` : `${baseName}.md`,
-      );
-      await this.ensureParentFolders(destPath);
-      const existing = this.app.vault.getAbstractFileByPath(destPath);
-      let file: TFile;
-      if (existing instanceof TFile) {
-        await this.app.vault.modify(existing, md);
-        file = existing;
-      } else {
-        file = await this.app.vault.create(destPath, md);
-      }
-      await this.app.workspace.getLeaf(true).openFile(file);
-    } catch (err) {
-      new Notice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
   }
 
   private async ensureParentFolders(filePath: string): Promise<void> {

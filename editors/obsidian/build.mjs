@@ -9,15 +9,10 @@ const ROOT = path.resolve(PLUGIN_DIR, "../..");
 const DIST_DIR = path.join(PLUGIN_DIR, "dist");
 
 fs.mkdirSync(DIST_DIR, { recursive: true });
+fs.rmSync(path.join(DIST_DIR, "interleaf_wasm.wasm"), { force: true });
 
 const wasmSrcPath = path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm");
-const wasmBytes = fs.readFileSync(wasmSrcPath);
-const wasmGzB64 = zlib.gzipSync(wasmBytes, { level: 9 }).toString("base64");
-
-// Keep WASM binary, manifest, styles, and LICENSE single-sourced alongside built main.js.
-const distWasmPath = path.join(DIST_DIR, "interleaf_wasm.wasm");
-fs.copyFileSync(wasmSrcPath, distWasmPath);
-fs.chmodSync(distWasmPath, 0o644);
+const wasmGzB64 = zlib.gzipSync(fs.readFileSync(wasmSrcPath), { level: 9 }).toString("base64");
 
 for (const [src, dest] of [
   [path.join(PLUGIN_DIR, "manifest.json"), path.join(DIST_DIR, "manifest.json")],
@@ -50,8 +45,6 @@ execFileSync(
   { stdio: "inherit" },
 );
 
-// Guard CJS hosts (Obsidian / Electron) against upstream `import.meta?.env` in bundled deps,
-// and prepend the gzipped WASM fallback constant in CJS module scope (avoids OS argv limits).
 const rawBundle = fs.readFileSync(outFile, "utf8").replace(/\bimport\.meta\?\.\s*env\b/g, "undefined");
 if (/\bimport\.meta\b/.test(rawBundle)) {
   throw new Error(`Unexpected import.meta remaining in CJS bundle ${outFile}`);
@@ -61,5 +54,5 @@ fs.writeFileSync(outFile, finalBundle, "utf8");
 fs.chmodSync(outFile, 0o644);
 
 console.log(
-  `Built Obsidian plugin -> ${DIST_DIR}/{main.js,manifest.json,styles.css,interleaf_wasm.wasm} (main.js ${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. gzipped WASM fallback)`,
+  `Built Obsidian plugin -> ${DIST_DIR}/{main.js,manifest.json,styles.css} (main.js ${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. embedded WASM)`,
 );

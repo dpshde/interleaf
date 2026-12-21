@@ -1,20 +1,9 @@
 import { Component, Menu, Notice, TextFileView, WorkspaceLeaf, setIcon } from "obsidian";
 import type { InterleafEngine, OrderMode } from "../../../packages/interleaf/index.js";
-import {
-  applyStudyDraft,
-  displayActor,
-  normalizeActorSetting,
-  todayIso,
-  type StudyDraft,
-} from "./engine.js";
-import {
-  createInitialNavState,
-  renderCanonPreview,
-  type CanonNavState,
-} from "./canon-preview.js";
-import { AddArtifactModal } from "./modals.js";
+import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
+import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
 import { RawLeafEditor } from "./raw-editor.js";
-import type { RemoteSyncStateSnapshot } from "./remote-sync.js";
+import type { RemoteSyncStateSnapshot } from "./remote-sync-core.js";
 import type { InterleafSettings, LeafViewMode } from "./settings.js";
 
 export const LEAF_VIEW_TYPE = "interleaf-leaf-view";
@@ -22,8 +11,6 @@ export const LEAF_VIEW_TYPE = "interleaf-leaf-view";
 export interface LeafViewHost {
   readonly settings: InterleafSettings;
   ensureEngine(): Promise<InterleafEngine>;
-  exportLeafFileToObsidian(source: string, baseName: string, folderPath: string): Promise<void>;
-  exportLeafFileToSingleMarkdown(source: string, baseName: string, folderPath: string): Promise<void>;
   getRemoteSyncState(): RemoteSyncStateSnapshot;
   pullRemoteLeaf(): Promise<void>;
   syncRemoteLeaf(): Promise<void>;
@@ -67,8 +54,6 @@ export class LeafFileView extends TextFileView {
 
   onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
-    const baseName = this.file?.basename ?? "interleaf-study";
-    const folderPath = this.file?.parent && !this.file.parent.isRoot() ? this.file.parent.path : "";
 
     menu.addSeparator();
     menu.addItem((item) =>
@@ -79,48 +64,23 @@ export class LeafFileView extends TextFileView {
     );
     menu.addItem((item) =>
       item
-        .setTitle("Add annotation…")
-        .setIcon("plus")
-        .onClick(() => this.openAddArtifactModal("note")),
-    );
-    menu.addItem((item) =>
-      item
         .setTitle("Format .leaf")
         .setIcon("wand-2")
         .onClick(() => void this.formatDocument()),
     );
     menu.addSeparator();
-    menu.addItem((item) =>
-      item
-        .setTitle("Order: Canonical (Gen–Rev)")
-        .setIcon("arrow-up-down")
-        .onClick(() => void this.orderDocument("canonical")),
-    );
-    menu.addItem((item) =>
-      item
-        .setTitle("Order: Chronological")
-        .setIcon("calendar")
-        .onClick(() => void this.orderDocument("chronological")),
-    );
-    menu.addItem((item) =>
-      item
-        .setTitle("Order: Recent first")
-        .setIcon("clock")
-        .onClick(() => void this.orderDocument("recent")),
-    );
-    menu.addSeparator();
-    menu.addItem((item) =>
-      item
-        .setTitle("Export to Markdown note")
-        .setIcon("file-text")
-        .onClick(() => void this.host.exportLeafFileToSingleMarkdown(this.getViewData(), baseName, folderPath)),
-    );
-    menu.addItem((item) =>
-      item
-        .setTitle("Export to Obsidian folder")
-        .setIcon("folder-output")
-        .onClick(() => void this.host.exportLeafFileToObsidian(this.getViewData(), baseName, folderPath)),
-    );
+    for (const [label, icon, orderMode] of [
+      ["Order: Canonical (Gen–Rev)", "arrow-up-down", "canonical"],
+      ["Order: Chronological", "calendar", "chronological"],
+      ["Order: Recent first", "clock", "recent"],
+    ] as const) {
+      menu.addItem((item) =>
+        item
+          .setTitle(label)
+          .setIcon(icon)
+          .onClick(() => void this.orderDocument(orderMode)),
+      );
+    }
 
     const remote = this.host.getRemoteSyncState();
     if (remote.connected) {
@@ -146,7 +106,6 @@ export class LeafFileView extends TextFileView {
     await super.onOpen();
     if (!this.actionsAdded) {
       this.actionsAdded = true;
-      this.addAction("plus", "Add annotation", () => this.openAddArtifactModal("note"));
       this.modeActionEl = this.addAction(
         this.mode === "reading" ? "pencil" : "book-open",
         this.mode === "reading" ? "Edit .leaf source" : "Reading view",
@@ -157,8 +116,6 @@ export class LeafFileView extends TextFileView {
     this.contentEl.empty();
     this.contentEl.addClass("interleaf-view");
 
-    // Standard Obsidian Reading View DOM hierarchy so user themes, typography,
-    // callouts, tags, wikilinks, and Readable Line Length apply natively.
     this.readingWrapEl = this.contentEl.createDiv({ cls: "markdown-reading-view" });
     const readable = this.app.vault.getConfig?.("readableLineLength") !== false;
     this.previewViewEl = this.readingWrapEl.createDiv({
@@ -169,7 +126,6 @@ export class LeafFileView extends TextFileView {
     });
 
     this.sourceWrapEl = this.contentEl.createDiv({ cls: "interleaf-source-host" });
-
     this.syncModeChrome();
 
     try {
@@ -194,24 +150,7 @@ export class LeafFileView extends TextFileView {
   }
 
   getViewData(): string {
-    const raw = this.rawEditor ? this.rawEditor.getValue() : this.data;
-    if (this.host.settings.formatOnSave && this.engine && raw.trim().length > 0) {
-      try {
-        const parsed = this.engine.parse(raw);
-        if (!parsed.diagnostics.some((d) => d.severity === "error")) {
-          const formatted = this.engine.format(raw);
-          this.data = formatted;
-          this.lastKnownData = formatted;
-          if (this.rawEditor && this.rawEditor.getValue() !== formatted) {
-            this.rawEditor.setValue(formatted);
-          }
-          return formatted;
-        }
-      } catch {
-        // Never block save
-      }
-    }
-    return raw;
+    return this.rawEditor ? this.rawEditor.getValue() : this.data;
   }
 
   setViewData(data: string, clear: boolean): void {
@@ -228,10 +167,7 @@ export class LeafFileView extends TextFileView {
     }
 
     if (isEcho) return;
-
-    if (this.rawEditor) {
-      this.rawEditor.setValue(normalized);
-    }
+    if (this.rawEditor) this.rawEditor.setValue(normalized);
     this.renderActiveMode();
   }
 
@@ -258,35 +194,7 @@ export class LeafFileView extends TextFileView {
     this.mode = next;
     this.syncModeChrome();
     this.renderActiveMode();
-    if (this.mode === "source") {
-      this.rawEditor?.focus();
-    }
-  }
-
-  openAddArtifactModal(initialKind: StudyDraft["kind"] = "note", initialRef = ""): void {
-    void this.host.ensureEngine().then((engine) => {
-      this.engine = engine;
-      new AddArtifactModal({
-        app: this.app,
-        engine,
-        defaultVersion: this.host.settings.defaultVersion,
-        initialKind,
-        initialRef,
-        onSubmit: async (draft) => {
-          const result = applyStudyDraft(
-            engine,
-            this.getViewData(),
-            draft,
-            this.host.settings.actor,
-          );
-          if (!result.added) {
-            new Notice("That annotation already exists in this .leaf file.");
-            return;
-          }
-          this.commitDocumentMutation(result.source);
-        },
-      }).open();
-    });
+    if (this.mode === "source") this.rawEditor?.focus();
   }
 
   async formatDocument(): Promise<void> {
@@ -327,29 +235,24 @@ export class LeafFileView extends TextFileView {
     if (this.modeActionEl) {
       const isReading = this.mode === "reading";
       setIcon(this.modeActionEl, isReading ? "pencil" : "book-open");
-      const tip = isReading ? "Edit .leaf source" : "Reading view";
-      this.modeActionEl.setAttribute("aria-label", tip);
+      this.modeActionEl.setAttribute("aria-label", isReading ? "Edit .leaf source" : "Reading view");
     }
   }
 
   private commitDocumentMutation(nextSource: string): void {
     this.data = nextSource;
     this.lastKnownData = nextSource;
-    if (this.rawEditor) {
-      this.rawEditor.setValue(nextSource);
-    }
+    if (this.rawEditor) this.rawEditor.setValue(nextSource);
     this.requestSave();
     this.renderActiveMode();
   }
 
   private renderActiveMode(): void {
     if (!this.engine || !this.readingWrapEl) return;
-
     if (this.mode === "source") {
       this.ensureRawEditor();
       return;
     }
-
     if (this.rawEditor) {
       this.rawEditor.destroy();
       this.rawEditor = null;
@@ -363,13 +266,11 @@ export class LeafFileView extends TextFileView {
       return;
     }
     this.sourceWrapEl.empty();
-    const readable = this.app.vault.getConfig?.("readableLineLength") !== false;
-    const showLineNumbers = Boolean(this.app.vault.getConfig?.("showLineNumber"));
     this.rawEditor = new RawLeafEditor({
       container: this.sourceWrapEl,
       initialValue: this.data,
-      readableLineLength: readable,
-      showLineNumbers,
+      readableLineLength: this.app.vault.getConfig?.("readableLineLength") !== false,
+      showLineNumbers: Boolean(this.app.vault.getConfig?.("showLineNumber")),
       getEngine: () => this.engine,
       getActor: () => this.host.settings.actor,
       onChange: (next) => {
@@ -398,19 +299,18 @@ export class LeafFileView extends TextFileView {
     comp.load();
     this.renderComponent = comp;
 
-    const doc = engine.parse(this.data);
     await renderCanonPreview({
       app: this.app,
       engine,
-      doc,
+      doc: engine.parse(this.data),
       container: this.sizerEl,
       sourcePath: this.file?.path ?? "",
       fallbackTitle: this.getDisplayText(),
       component: comp,
       navState: this.navState,
+      isStale: () => seq !== this.renderSeq,
       onStateChange: () => void this.renderReadingView(),
       onVerifyLine: (line) => this.verifyLine(line),
-      onAddAtRef: (ref, kind) => this.openAddArtifactModal(kind ?? "note", ref),
       onSwitchToSource: () => this.setViewMode("source"),
     });
 

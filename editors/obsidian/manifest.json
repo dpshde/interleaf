@@ -3,7 +3,7 @@
   "name": "Interleaf",
   "version": "0.4.1",
   "minAppVersion": "1.4.0",
-  "description": "View, filter, and edit .leaf Bible study annotations (highlights, margin notes, cross-references, chains, rules, and reading logs) offline in Obsidian.",
+  "description": "View, navigate, edit, and optionally sync .leaf Bible study annotations (highlights, margin notes, cross-references, chains, rules, and reading logs).",
   "author": "Dylan Shade",
   "authorUrl": "https://interleaf.bible",
   "isDesktopOnly": false

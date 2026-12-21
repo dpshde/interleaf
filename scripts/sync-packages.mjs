@@ -22,6 +22,7 @@ const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
 const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
 const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
 const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json");
+const OBSIDIAN_VERSIONS_PATH = path.join(ROOT, "editors/obsidian/versions.json");
 const OBSIDIAN_PKG_PATH = path.join(ROOT, "editors/obsidian/package.json");
 const MCP_SERVER_JSON_PATH = path.join(ROOT, "server.json");
 const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
@@ -264,6 +265,13 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(jsonPath, JSON.stringify(pkg, null, 2) + "\n");
   }
 
+  if (fs.existsSync(OBSIDIAN_MANIFEST_PATH) && fs.existsSync(OBSIDIAN_VERSIONS_PATH)) {
+    const obsManifest = JSON.parse(fs.readFileSync(OBSIDIAN_MANIFEST_PATH, "utf8"));
+    const obsVersions = JSON.parse(fs.readFileSync(OBSIDIAN_VERSIONS_PATH, "utf8"));
+    obsVersions[nextVersion] = obsManifest.minAppVersion;
+    fs.writeFileSync(OBSIDIAN_VERSIONS_PATH, JSON.stringify(obsVersions, null, 2) + "\n");
+  }
+
   if (fs.existsSync(CLI_MAIN_GO_PATH)) {
     const cliGo = fs.readFileSync(CLI_MAIN_GO_PATH, "utf8");
     fs.writeFileSync(CLI_MAIN_GO_PATH, replaceCliGoVersion(cliGo, nextVersion));
@@ -349,6 +357,15 @@ const versions = {
     : {}),
   ...(fs.existsSync(OBSIDIAN_MANIFEST_PATH)
     ? { "editors/obsidian/manifest.json": JSON.parse(fs.readFileSync(OBSIDIAN_MANIFEST_PATH, "utf8")).version }
+    : {}),
+  ...(fs.existsSync(OBSIDIAN_MANIFEST_PATH) && fs.existsSync(OBSIDIAN_VERSIONS_PATH)
+    ? (() => {
+        const om = JSON.parse(fs.readFileSync(OBSIDIAN_MANIFEST_PATH, "utf8"));
+        const ov = JSON.parse(fs.readFileSync(OBSIDIAN_VERSIONS_PATH, "utf8"));
+        return {
+          "editors/obsidian/versions.json": ov[om.version] === om.minAppVersion ? om.version : null,
+        };
+      })()
     : {}),
   ...(fs.existsSync(OBSIDIAN_PKG_PATH)
     ? { "editors/obsidian/package.json": JSON.parse(fs.readFileSync(OBSIDIAN_PKG_PATH, "utf8")).version }

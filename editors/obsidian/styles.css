@@ -417,34 +417,6 @@
   font-size: 0.94rem;
 }
 
-.il-canon-root .il-subtle-add {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-s, 4px);
-  color: var(--text-faint);
-  opacity: 0;
-  transition: opacity 110ms ease;
-}
-
-.il-subtle-add svg {
-  width: 13px;
-  height: 13px;
-}
-
-.il-book-head:hover .il-subtle-add,
-.il-chapter-head:hover .il-subtle-add,
-.il-canon-root .il-subtle-add:focus-visible {
-  opacity: 1;
-}
-
-.il-canon-root .il-subtle-add:hover {
-  background-color: var(--background-modifier-hover);
-  color: var(--text-normal);
-}
-
 /* Tier 3: Verse Margin Ledger — crisp right-aligned left rail + calm study column */
 .il-verse-ledger {
   display: flex;
@@ -477,6 +449,7 @@
 }
 
 .il-canon-root .il-verse-num {
+  display: inline-block;
   padding: 0.08rem 0.3rem;
   border-radius: var(--radius-s, 4px);
   font-family: var(--font-monospace);
@@ -485,11 +458,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-normal);
   white-space: nowrap;
-}
-
-.il-canon-root .il-verse-num:hover {
-  background-color: var(--background-modifier-hover);
-  color: var(--interactive-accent);
 }
 
 .il-verse-body {
@@ -657,16 +625,6 @@ mark.il-hl-wash.is-ai-proposed {
 .il-canon-root a.il-ref-link:hover {
   color: var(--interactive-accent);
   text-decoration-color: var(--interactive-accent);
-}
-
-/* Quiet unified footer per entry */
-.il-entry-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding-top: 0.15rem;
-  font-size: 0.8rem;
-  color: var(--text-muted);
 }
 
 .il-xref-list {

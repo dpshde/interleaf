@@ -1,11 +1,12 @@
 import type { InterleafEngine } from "../../../packages/interleaf/index.js";
 
 export type RemoteSyncMode = "off" | "pull" | "two-way";
-export type RemoteSyncStatus =
+export type SyncPhase =
   | "disconnected"
   | "connecting"
   | "live"
-  | "syncing"
+  | "pulling"
+  | "pushing"
   | "reconnecting"
   | "error";
 
@@ -19,12 +20,11 @@ export interface RemoteSyncConfig {
   userId: string;
   userName: string;
   authKind: "oauth" | "pat" | "";
-  lastBaseSource: string | null;
   lastRev: number;
 }
 
 export interface RemoteSyncStateSnapshot {
-  readonly status: RemoteSyncStatus;
+  readonly phase: SyncPhase;
   readonly connected: boolean;
   readonly mode: RemoteSyncMode;
   readonly userName: string;
@@ -57,7 +57,6 @@ export const DEFAULT_REMOTE_SYNC_CONFIG: RemoteSyncConfig = {
   userId: "",
   userName: "",
   authKind: "",
-  lastBaseSource: null,
   lastRev: 0,
 };
 
@@ -68,8 +67,7 @@ export function normalizeLineEndings(text: string): string {
 export function normalizeRemoteOrigin(raw: string | null | undefined): string {
   const trimmed = (raw ?? "").trim().replace(/\/+$/, "");
   if (!trimmed) return DEFAULT_REMOTE_ORIGIN;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 export function normalizeSyncedVaultPath(raw: string | null | undefined): string {
@@ -83,9 +81,7 @@ export function normalizeSyncedVaultPath(raw: string | null | undefined): string
 }
 
 export function normalizeRemoteSyncConfig(raw: unknown): RemoteSyncConfig {
-  if (!raw || typeof raw !== "object") {
-    return { ...DEFAULT_REMOTE_SYNC_CONFIG };
-  }
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_REMOTE_SYNC_CONFIG };
   const rec = raw as Record<string, unknown>;
   const mode: RemoteSyncMode =
     rec.mode === "pull" || rec.mode === "two-way" || rec.mode === "off" ? rec.mode : "off";
@@ -93,25 +89,25 @@ export function normalizeRemoteSyncConfig(raw: unknown): RemoteSyncConfig {
   return {
     mode,
     origin: normalizeRemoteOrigin(typeof rec.origin === "string" ? rec.origin : DEFAULT_REMOTE_ORIGIN),
-    vaultPath: normalizeSyncedVaultPath(
-      typeof rec.vaultPath === "string" ? rec.vaultPath : DEFAULT_REMOTE_SYNC_CONFIG.vaultPath,
-    ),
+    vaultPath: normalizeSyncedVaultPath(typeof rec.vaultPath === "string" ? rec.vaultPath : "study.leaf"),
     accessToken: typeof rec.accessToken === "string" ? rec.accessToken.trim() : "",
     refreshToken: typeof rec.refreshToken === "string" ? rec.refreshToken.trim() : "",
     expiresAt: typeof rec.expiresAt === "number" && Number.isFinite(rec.expiresAt) ? rec.expiresAt : null,
     userId: typeof rec.userId === "string" ? rec.userId.trim() : "",
     userName: typeof rec.userName === "string" ? rec.userName.trim() : "",
     authKind,
-    lastBaseSource: typeof rec.lastBaseSource === "string" ? rec.lastBaseSource : null,
     lastRev: typeof rec.lastRev === "number" && Number.isFinite(rec.lastRev) ? rec.lastRev : 0,
   };
 }
 
-export function buildObsidianAuthorizeUrl(
-  origin: string,
-  challenge: string,
-  state: string,
-): string {
+export function parseEtagRev(etag: string | null): number {
+  if (!etag) return 0;
+  const m = /^(?:W\/)?"?(\d+)"?$/.exec(etag.trim());
+  const n = m ? Number(m[1]) : 0;
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+export function buildObsidianAuthorizeUrl(origin: string, challenge: string, state: string): string {
   const u = new URL("/oauth/authorize", normalizeRemoteOrigin(origin));
   u.searchParams.set("client_id", OBSIDIAN_OAUTH_CLIENT_ID);
   u.searchParams.set("redirect_uri", OBSIDIAN_OAUTH_REDIRECT_URI);
@@ -125,10 +121,8 @@ export function buildObsidianAuthorizeUrl(
 
 /**
  * Pure reconciliation step backed by single-source Rust WASM (`engine.mergeForSync`).
- * - In `"pull"` mode, remote DO state wins cleanly (read-only mirror).
- * - In `"two-way"` mode, local vault edits and remote DO updates are 3-way merged against
- *   `lastBaseSource` so neither side silently loses annotations, and `pushRemote` is set
- *   whenever the merged document contains local edits not yet present on the server.
+ * - `"pull"` mirrors remote DO state without pushing.
+ * - `"two-way"` fast-forwards untouched local files and 3-way merges diverged edits.
  */
 export function reconcileRemoteLeafText(
   engine: InterleafEngine,
@@ -153,37 +147,17 @@ export function reconcileRemoteLeafText(
 
   const localNorm = normalizeLineEndings(localSource);
   if (mode === "pull") {
-    return {
-      nextLocal: remoteSource,
-      writeLocal: localNorm !== remoteNorm,
-      pushRemote: false,
-      nextBase: remoteSource,
-    };
+    return { nextLocal: remoteSource, writeLocal: localNorm !== remoteNorm, pushRemote: false, nextBase: remoteSource };
   }
-
   if (localNorm === remoteNorm) {
-    return {
-      nextLocal: localSource,
-      writeLocal: false,
-      pushRemote: false,
-      nextBase: remoteSource,
-    };
+    return { nextLocal: localSource, writeLocal: false, pushRemote: false, nextBase: remoteSource };
   }
-
-  // If local matches the previous synced base untouched, fast-forward directly to remote.
   if (baseSource !== null && localNorm === normalizeLineEndings(baseSource)) {
-    return {
-      nextLocal: remoteSource,
-      writeLocal: true,
-      pushRemote: false,
-      nextBase: remoteSource,
-    };
+    return { nextLocal: remoteSource, writeLocal: true, pushRemote: false, nextBase: remoteSource };
   }
 
-  const mergedRes = engine.mergeForSync(localSource, remoteSource, baseSource);
-  const mergedText = mergedRes.merged;
+  const mergedText = engine.mergeForSync(localSource, remoteSource, baseSource).merged;
   const mergedNorm = normalizeLineEndings(mergedText);
-
   return {
     nextLocal: mergedText,
     writeLocal: mergedNorm !== localNorm,

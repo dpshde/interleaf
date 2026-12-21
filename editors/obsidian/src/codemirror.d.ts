@@ -34,7 +34,7 @@ declare module "@codemirror/state" {
     scrollIntoView?: boolean;
   }
 
-  export class Annotation<T> {
+  export class Annotation {
     static define<T>(): { of(value: T): unknown };
   }
 
@@ -82,7 +82,7 @@ declare module "@codemirror/view" {
     static line(spec: { class?: string; attributes?: Record<string, string> }): unknown;
   }
 
-  export class ViewPlugin<V> {
+  export class ViewPlugin {
     static fromClass<V>(
       cls: new (view: EditorView) => V,
       spec?: { decorations?: (v: V) => DecorationSet },

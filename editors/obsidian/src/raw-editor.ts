@@ -26,8 +26,6 @@ import {
 import type { InterleafEngine, LeafHighlightToken } from "../../../packages/interleaf/index.js";
 import {
   computeSmartEnterIndent,
-  isBlankIndentedLine,
-  isEmptyBlockBodyLine,
   normalizeActorSetting,
   todayIso,
   tryDiagnosticFix,
@@ -273,74 +271,98 @@ function buildLineSpansFromTokens(
 }
 
 function buildSyntaxPlugin(getEngine: () => InterleafEngine | null): Extension {
-  const buildDecorations = (view: EditorView): DecorationSet => {
-    const engine = getEngine();
-    if (!engine) return Decoration.none;
-
-    const builder = new RangeSetBuilder<unknown>();
-    const doc = view.state.doc;
-    const raw = doc.toString();
-    const noteBodyLines = new Set<number>();
-
-    // Delegate block/note/draft-fence state machine to single-source `engine.tokenizeScript`
-    const tokenLines = engine.tokenizeScript(raw, {
-      tokenizeNoteBodyLine: (ln) => {
-        // Sentinel marks indented note-body lines cleanly so we apply rich Markdown/Strong's spans
-        return [{ kind: "plain", text: `\u0000${ln}` }];
-      },
-    });
-
-    const count = Math.min(tokenLines.length, doc.lines);
-    for (let i = 0; i < count; i++) {
-      const row = tokenLines[i];
-      if (row.length === 1 && row[0].kind === "plain" && row[0].text.startsWith("\u0000")) {
-        noteBodyLines.add(i);
-      }
-    }
-
-    for (let i = 0; i < count; i++) {
-      const line = doc.line(i + 1);
-      const trimmed = line.text.trim();
-      const isNoteBody = noteBodyLines.has(i);
-
-      // Structural line decorations (must precede inline marks on the same line.from)
-      if (isNoteBody) {
-        builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-note" }));
-      } else if (/^@/.test(line.text)) {
-        builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-anchor" }));
-      } else if (/^(?:chain|rule)\b/i.test(line.text)) {
-        builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-decl" }));
-      } else if (/^(?:title|v11n|by|date)\b/i.test(line.text)) {
-        builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-header" }));
-      }
-
-      if (!trimmed) continue;
-
-      const spans = isNoteBody
-        ? tokenizeRichNoteBody(line.text, engine)
-        : buildLineSpansFromTokens(line.text, tokenLines[i], engine);
-
-      for (const sp of spans) {
-        const from = line.from + sp.from;
-        const to = Math.min(line.to, line.from + sp.to);
-        if (to > from) {
-          builder.add(from, to, Decoration.mark({ class: sp.cls }));
-        }
-      }
-    }
-    return builder.finish();
-  };
-
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private cachedRaw: string | null = null;
+      private cachedTokens: readonly (readonly LeafHighlightToken[])[] = [];
+      private cachedNoteLines = new Set<number>();
+
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view);
+        this.decorations = this.buildDecorations(view);
       }
+
       update(update: ViewUpdate) {
-        if (update.docChanged) {
-          this.decorations = buildDecorations(update.view);
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = this.buildDecorations(update.view);
         }
+      }
+
+      private ensureTokens(engine: InterleafEngine, raw: string, lineCount: number): void {
+        if (this.cachedRaw === raw) return;
+        this.cachedRaw = raw;
+        const noteBodyLines = new Set<number>();
+        const tokenLines = engine.tokenizeScript(raw, {
+          tokenizeNoteBodyLine: (ln) => [{ kind: "plain", text: `\u0000${ln}` }],
+        });
+        const count = Math.min(tokenLines.length, lineCount);
+        for (let i = 0; i < count; i++) {
+          const row = tokenLines[i];
+          if (row.length === 1 && row[0].kind === "plain" && row[0].text.startsWith("\u0000")) {
+            noteBodyLines.add(i);
+          }
+        }
+        this.cachedTokens = tokenLines;
+        this.cachedNoteLines = noteBodyLines;
+      }
+
+      private buildDecorations(view: EditorView): DecorationSet {
+        const engine = getEngine();
+        if (!engine) return Decoration.none;
+
+        const doc = view.state.doc;
+        const raw = doc.toString();
+        this.ensureTokens(engine, raw, doc.lines);
+
+        const builder = new RangeSetBuilder<unknown>();
+        const tokenLines = this.cachedTokens;
+        const noteBodyLines = this.cachedNoteLines;
+        const maxLine = Math.min(tokenLines.length, doc.lines);
+        if (maxLine === 0) return Decoration.none;
+
+        // Only emit CM6 marks for visible viewport ranges (+40-line buffer) so large `.leaf` files stay 60fps
+        const ranges =
+          view.visibleRanges && view.visibleRanges.length > 0
+            ? view.visibleRanges
+            : [{ from: 0, to: doc.length }];
+        let lastAddedLine = 0;
+
+        for (const r of ranges) {
+          const startLine = Math.max(lastAddedLine + 1, doc.lineAt(r.from).number - 40);
+          const endLine = Math.min(maxLine, doc.lineAt(Math.min(doc.length, r.to)).number + 40);
+          for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
+            lastAddedLine = lineNum;
+            const i = lineNum - 1;
+            const line = doc.line(lineNum);
+            const trimmed = line.text.trim();
+            const isNoteBody = noteBodyLines.has(i);
+
+            if (isNoteBody) {
+              builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-note" }));
+            } else if (/^@/.test(line.text)) {
+              builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-anchor" }));
+            } else if (/^(?:chain|rule)\b/i.test(line.text)) {
+              builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-decl" }));
+            } else if (/^(?:title|v11n|by|date)\b/i.test(line.text)) {
+              builder.add(line.from, line.from, Decoration.line({ class: "il-cm-line-header" }));
+            }
+
+            if (!trimmed) continue;
+
+            const spans = isNoteBody
+              ? tokenizeRichNoteBody(line.text, engine)
+              : buildLineSpansFromTokens(line.text, tokenLines[i], engine);
+
+            for (const sp of spans) {
+              const from = line.from + sp.from;
+              const to = Math.min(line.to, line.from + sp.to);
+              if (to > from) {
+                builder.add(from, to, Decoration.mark({ class: sp.cls }));
+              }
+            }
+          }
+        }
+        return builder.finish();
       }
     },
     { decorations: (v) => v.decorations },
@@ -419,13 +441,14 @@ function buildLinter(
       const actor = normalizeActorSetting(engine, getActor());
       const out: CmDiagnostic[] = [];
 
-      for (const d of parsed.diagnostics) {
+      const diags = parsed.diagnostics.slice(0, 80);
+      for (const d of diags) {
         const lineNum = Math.max(1, Math.min(view.state.doc.lines, d.line));
         const line = view.state.doc.line(lineNum);
         const leadWs = line.text.length - line.text.trimStart().length;
         const from = Math.min(line.to, line.from + leadWs);
         const to = Math.max(from, line.to);
-        const fixed = tryDiagnosticFix(engine, source, d.code, d.line, actor);
+        const fixed = diags.length <= 16 ? tryDiagnosticFix(engine, source, d.code, d.line, actor) : null;
 
         out.push({
           from,
@@ -515,7 +538,7 @@ export class RawLeafEditor {
             if (sel.from !== sel.to) return false;
             const line = view.state.doc.lineAt(sel.head);
             const col = sel.head - line.from;
-            const { indent } = computeSmartEnterIndent(
+            const indent = computeSmartEnterIndent(
               line.text.slice(0, col),
               line.text.slice(col),
             );
@@ -579,10 +602,9 @@ export class RawLeafEditor {
           // (staying quiet inside `note:` prose, `:::` drafts, and after Escape dismissal).
           if (update.selectionSet && completionStatus(update.state) == null) {
             const sel = update.state.selection.main;
-            const text = update.state.doc.toString();
             if (
               sel.head === sel.anchor &&
-              (isEmptyBlockBodyLine(text, sel.head) || isBlankIndentedLine(text, sel.head))
+              update.state.doc.lineAt(sel.head).text.trim().length === 0
             ) {
               maybeStartCompletion(update.view);
             }
@@ -609,7 +631,7 @@ export class RawLeafEditor {
           } else if (
             isDelete &&
             completionStatus(update.state) == null &&
-            (isBlankIndentedLine(text, sel.head) || isEmptyBlockBodyLine(text, sel.head))
+            update.state.doc.lineAt(sel.head).text.trim().length === 0
           ) {
             maybeStartCompletion(update.view);
           }

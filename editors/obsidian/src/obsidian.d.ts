@@ -7,11 +7,13 @@ declare module "obsidian" {
     readonly dir?: string;
   }
 
-  export interface EventRef {}
+  export interface EventRef {
+    readonly _eventRefBrand?: unique symbol;
+  }
 
   export class Component {
     load(): void;
-    onload(): void;
+    onload(): void | Promise<void>;
     unload(): void;
     onunload(): void;
     addChild<T extends Component>(component: T): T;
@@ -36,9 +38,7 @@ declare module "obsidian" {
   export interface DataAdapter {
     exists(normalizedPath: string): Promise<boolean>;
     read(normalizedPath: string): Promise<string>;
-    readBinary(normalizedPath: string): Promise<ArrayBuffer>;
     write(normalizedPath: string, data: string): Promise<void>;
-    mkdir(normalizedPath: string): Promise<void>;
   }
 
   export abstract class TAbstractFile {
@@ -62,11 +62,9 @@ declare module "obsidian" {
     readonly adapter: DataAdapter;
     readonly configDir: string;
     getConfig?(key: string): unknown;
-    getFiles(): TFile[];
     getAbstractFileByPath(path: string): TAbstractFile | null;
     read(file: TFile): Promise<string>;
     modify(file: TFile, data: string): Promise<void>;
-    process(file: TFile, fn: (data: string) => string): Promise<string>;
     create(path: string, data: string): Promise<TFile>;
     createFolder(path: string): Promise<TFolder>;
     on(name: "modify", callback: (file: TAbstractFile) => unknown): EventRef;
@@ -76,9 +74,7 @@ declare module "obsidian" {
     getLeaf(newLeaf?: boolean | "tab" | "split" | "window"): WorkspaceLeaf;
     getActiveViewOfType<T extends View>(type: new (...args: never[]) => T): T | null;
     getActiveFile(): TFile | null;
-    getLeavesOfType(viewType: string): WorkspaceLeaf[];
     openLinkText(linktext: string, sourcePath: string, newLeaf?: boolean): Promise<void>;
-    on(name: "css-change", callback: () => unknown): EventRef;
     on(
       name: "file-menu",
       callback: (menu: Menu, file: TAbstractFile, source: string, leaf?: WorkspaceLeaf) => unknown,
@@ -88,6 +84,8 @@ declare module "obsidian" {
   export interface App {
     readonly vault: Vault;
     readonly workspace: Workspace;
+    loadLocalStorage?(key: string): unknown;
+    saveLocalStorage?(key: string, data: unknown): void;
   }
 
   export class WorkspaceLeaf {
@@ -102,15 +100,12 @@ declare module "obsidian" {
   export class MenuItem {
     setTitle(title: string): this;
     setIcon(icon: string | null): this;
-    setChecked(checked: boolean | null): this;
     onClick(cb: (evt: MouseEvent | KeyboardEvent) => unknown): this;
   }
 
   export class Menu {
     addItem(cb: (item: MenuItem) => unknown): this;
     addSeparator(): this;
-    showAtMouseEvent(evt: MouseEvent): this;
-    showAtPosition(position: { x: number; y: number }): this;
   }
 
   export interface Command {
@@ -121,6 +116,24 @@ declare module "obsidian" {
     checkCallback?: (checking: boolean) => boolean | void;
   }
 
+  export interface RequestUrlParam {
+    url: string;
+    method?: string;
+    contentType?: string;
+    body?: string | ArrayBuffer;
+    headers?: Record<string, string>;
+    throw?: boolean;
+  }
+
+  export interface RequestUrlResponse {
+    readonly status: number;
+    readonly headers: Record<string, string>;
+    readonly arrayBuffer: ArrayBuffer;
+    readonly json: unknown;
+    readonly text: string;
+  }
+
+  export function requestUrl(request: RequestUrlParam | string): Promise<RequestUrlResponse>;
   export function setIcon(parent: HTMLElement, iconId: string): void;
   export function normalizePath(path: string): string;
 
@@ -142,30 +155,9 @@ declare module "obsidian" {
     data: string;
     file: TFile | null;
     requestSave(): void;
-    save(clear?: boolean): Promise<void>;
     abstract getViewData(): string;
     abstract setViewData(data: string, clear: boolean): void;
     abstract clear(): void;
-  }
-
-  export class MarkdownView extends TextFileView {
-    readonly file: TFile | null;
-    getViewData(): string;
-    setViewData(data: string, clear: boolean): void;
-    clear(): void;
-  }
-
-  export class Modal {
-    readonly app: App;
-    readonly containerEl: HTMLElement;
-    readonly modalEl: HTMLElement;
-    readonly titleEl: HTMLElement;
-    readonly contentEl: HTMLElement;
-    constructor(app: App);
-    open(): void;
-    close(): void;
-    onOpen(): void;
-    onClose(): void;
   }
 
   export class TextComponent {
@@ -175,29 +167,15 @@ declare module "obsidian" {
     onChange(cb: (value: string) => unknown): this;
   }
 
-  export class TextAreaComponent {
-    readonly inputEl: HTMLTextAreaElement;
-    setValue(value: string): this;
-    setPlaceholder(placeholder: string): this;
-    onChange(cb: (value: string) => unknown): this;
-  }
-
   export class DropdownComponent {
-    readonly selectEl: HTMLSelectElement;
     addOption(value: string, display: string): this;
     setValue(value: string): this;
     onChange(cb: (value: string) => unknown): this;
   }
 
-  export class ToggleComponent {
-    setValue(value: boolean): this;
-    onChange(cb: (value: boolean) => unknown): this;
-  }
-
   export class ButtonComponent {
     readonly buttonEl: HTMLButtonElement;
     setButtonText(name: string): this;
-    setIcon(icon: string): this;
     setCta(): this;
     setWarning(): this;
     setDisabled(disabled: boolean): this;
@@ -212,9 +190,7 @@ declare module "obsidian" {
     setDesc(desc: string): this;
     setHeading(): this;
     addText(cb: (text: TextComponent) => unknown): this;
-    addTextArea(cb: (text: TextAreaComponent) => unknown): this;
     addDropdown(cb: (dropdown: DropdownComponent) => unknown): this;
-    addToggle(cb: (toggle: ToggleComponent) => unknown): this;
     addButton(cb: (button: ButtonComponent) => unknown): this;
   }
 
@@ -240,7 +216,6 @@ declare module "obsidian" {
     loadData(): Promise<unknown>;
     saveData(data: unknown): Promise<void>;
     addCommand(command: Command): Command;
-    addRibbonIcon(icon: string, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement;
     addStatusBarItem(): HTMLElement;
     addSettingTab(settingTab: PluginSettingTab): void;
     registerView(type: string, viewCreator: (leaf: WorkspaceLeaf) => View): void;
@@ -259,8 +234,6 @@ declare module "obsidian" {
 interface HTMLElement {
   empty(): void;
   addClass(...classes: string[]): void;
-  removeClass(...classes: string[]): void;
-  toggleClass(cls: string, value: boolean): void;
   setText(text: string): void;
   createDiv(o?: { cls?: string; text?: string; attr?: Record<string, string> }): HTMLDivElement;
   createSpan(o?: { cls?: string; text?: string; attr?: Record<string, string> }): HTMLSpanElement;
@@ -273,3 +246,10 @@ interface HTMLElement {
     o?: { cls?: string; text?: string; attr?: Record<string, string> },
   ): HTMLElement;
 }
+
+declare const activeDocument: Document;
+declare function createFragment(): DocumentFragment;
+declare function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  o?: { cls?: string; text?: string; attr?: Record<string, string>; type?: string; value?: string },
+): HTMLElementTagNameMap[K];

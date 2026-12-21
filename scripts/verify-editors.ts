@@ -1,17 +1,17 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createInterleafSync } from "../packages/interleaf/index.js";
+import { stageStandaloneObsidianRepo } from "./sync-obsidian-repo.mjs";
 import {
-  applyStudyDraft,
   computeSmartEnterIndent,
   createNewLeafSource,
   displayActor,
-  isBlankIndentedLine,
-  isEmptyBlockBodyLine,
   normalizeActorSetting,
-  parseTagList,
+  strongsDefinitionUrl,
   tryDiagnosticFix,
 } from "../editors/obsidian/src/engine.js";
 import {
@@ -20,6 +20,7 @@ import {
   OBSIDIAN_OAUTH_REDIRECT_URI,
   buildObsidianAuthorizeUrl,
   normalizeRemoteOrigin,
+  parseEtagRev,
   reconcileRemoteLeafText,
 } from "../editors/obsidian/src/remote-sync-core.js";
 
@@ -50,10 +51,26 @@ assert(grammar.scopeName === "source.interleaf", "editors/interleaf.tmLanguage.j
 assert(Array.isArray(grammar.fileTypes) && grammar.fileTypes.includes("leaf"), "grammar must register .leaf fileTypes");
 
 const vscodePkg = JSON.parse(fs.readFileSync(path.join(ROOT, "editors/vscode/package.json"), "utf8")) as { version?: string };
-const obsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "editors/obsidian/manifest.json"), "utf8")) as { version?: string };
+const obsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "editors/obsidian/manifest.json"), "utf8")) as {
+  version?: string;
+  minAppVersion?: string;
+  description?: string;
+};
+const obsVersions = JSON.parse(fs.readFileSync(path.join(ROOT, "editors/obsidian/versions.json"), "utf8")) as Record<string, string>;
 const obsPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "editors/obsidian/package.json"), "utf8")) as { version?: string };
 assert(vscodePkg.version === rootVer, `editors/vscode/package.json (${vscodePkg.version}) != root package.json (${rootVer})`);
 assert(obsManifest.version === rootVer, `editors/obsidian/manifest.json (${obsManifest.version}) != root package.json (${rootVer})`);
+assert(
+  obsVersions[rootVer] === obsManifest.minAppVersion,
+  `editors/obsidian/versions.json[${rootVer}] (${obsVersions[rootVer]}) != manifest.minAppVersion (${obsManifest.minAppVersion})`,
+);
+assert(
+  typeof obsManifest.description === "string" &&
+    obsManifest.description.length <= 250 &&
+    obsManifest.description.endsWith(".") &&
+    !/obsidian/i.test(obsManifest.description),
+  "editors/obsidian/manifest.json description must be <=250 chars, end with '.', and omit 'Obsidian'",
+);
 assert(obsPkg.version === rootVer, `editors/obsidian/package.json (${obsPkg.version}) != root package.json (${rootVer})`);
 
 // 2. Single-source anti-drift: no duplicated canon/v11n tables or parser logic inside editor extensions,
@@ -100,22 +117,30 @@ assert(
   "editors/vscode/LICENSE drifted from root LICENSE",
 );
 assert(
-  sha256(path.join(ROOT, "editors/obsidian/dist/interleaf_wasm.wasm")) === canonicalWasmHash,
-  "editors/obsidian/dist/interleaf_wasm.wasm drifted from src/core/interleaf_wasm.wasm",
+  !fs.existsSync(path.join(ROOT, "editors/obsidian/dist/interleaf_wasm.wasm")),
+  "editors/obsidian/dist/interleaf_wasm.wasm must not exist (3-file embedded-WASM bundle only)",
 );
 assert(
   sha256(path.join(ROOT, "editors/obsidian/dist/LICENSE")) === canonicalLicenseHash,
   "editors/obsidian/dist/LICENSE drifted from root LICENSE",
 );
 
-// 5. Verify Obsidian CJS bundle has zero raw import.meta tokens, zero Bible-reader network bloat, & embeds WASM fallback
+// 5. Verify Obsidian CJS bundle has zero raw import.meta tokens, zero Bible-reader network bloat,
+//    and embeds the exact canonical WASM payload (SHA-256 verified after gunzip).
 const obsBundlePath = path.join(ROOT, "editors/obsidian/dist/main.js");
 const obsBundle = fs.readFileSync(obsBundlePath, "utf8");
 assert(!/\bimport\.meta\b/.test(obsBundle), "editors/obsidian/dist/main.js must not contain raw import.meta");
 assert(!obsBundle.includes("bible.helloao.org"), "Obsidian plugin must stay an offline annotation viewer (no Bible-reader API fetches)");
-assert(obsBundle.includes("__INTERLEAF_WASM_GZ_B64__"), "Obsidian bundle must embed gzipped WASM fallback");
+const embeddedWasmMatch = /^const __INTERLEAF_WASM_GZ_B64__="([^"]+)";/.exec(obsBundle);
+assert(embeddedWasmMatch !== null, "Obsidian bundle must embed gzipped WASM payload");
+const embeddedWasmRaw = zlib.gunzipSync(Buffer.from(embeddedWasmMatch![1], "base64"));
+const embeddedWasmHash = crypto.createHash("sha256").update(embeddedWasmRaw).digest("hex");
+assert(
+  embeddedWasmHash === canonicalWasmHash,
+  "Obsidian embedded WASM payload drifted from src/core/interleaf_wasm.wasm",
+);
 
-// 6. Verify Obsidian read/write engine helpers end-to-end against single-source WASM
+// 6. Verify Obsidian engine helpers end-to-end against single-source WASM
 const engine = createInterleafSync(fs.readFileSync(path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm")));
 
 assert(normalizeActorSetting(engine, "Dylan Shade") === "human:Dylan Shade", "actor normalization failed");
@@ -123,109 +148,39 @@ assert(normalizeActorSetting(engine, "ai:claude-sonnet-4") === "ai:claude-sonnet
 assert(displayActor("human:dylan") === "dylan", "human actor UI display must omit human: prefix");
 assert(displayActor('human:"Dylan Shade"') === "Dylan Shade", "quoted human actor UI display must unwrap quotes");
 assert(displayActor("ai:gemini-4-neon") === "ai:gemini-4-neon", "AI actor UI display must keep ai: prefix");
-assert(parseTagList(engine, "grace, #Spirit  #grace").join(",") === "#grace,#spirit", "tag list normalization failed");
+assert(strongsDefinitionUrl("G2631") === "https://biblehub.com/greek/2631.htm", "Greek Strong's URL mismatch");
+assert(strongsDefinitionUrl("H02617") === "https://biblehub.com/hebrew/2617.htm", "Hebrew Strong's URL mismatch");
+assert(strongsDefinitionUrl("bad") === null, "Invalid Strong's code must return null");
 
 const namedActorDoc = createNewLeafSource(engine, { title: "Spaced Author", actor: "Dylan Shade", date: "2026-12-21" });
 assert(engine.parse(namedActorDoc).diagnostics.length === 0, "spaced human actor .leaf template must parse with 0 diagnostics");
 
-let docSrc = createNewLeafSource(engine, { title: "Romans Study", actor: "human:dylan", date: "2026-12-21" });
-assert(engine.parse(docSrc).diagnostics.length === 0, "new .leaf template must parse with 0 diagnostics");
+const newDocSrc = createNewLeafSource(engine, { title: "Romans Study", actor: "human:dylan", date: "2026-12-21" });
+assert(engine.parse(newDocSrc).diagnostics.length === 0, "new .leaf template must parse with 0 diagnostics");
 
-const noteAdd = applyStudyDraft(
-  engine,
-  docSrc,
-  {
-    kind: "note",
-    ref: "Romans 8:1-2",
-    text: "- Forensic acquittal in Christ.\n- Answers [[ROM.5.16]].",
-    tags: ["#justification"],
-  },
-  "human:dylan",
-  "2026-12-21",
-);
-assert(noteAdd.added, "note draft must add artifact");
-docSrc = noteAdd.source;
-
-const markAdd = applyStudyDraft(
-  engine,
-  docSrc,
-  {
-    kind: "mark",
-    ref: "ROM.8.1-2",
-    style: "blue",
-    quote: "no condemnation",
-    tr: "BSB",
-    tags: ["#justification"],
-  },
-  "human:dylan",
-  "2026-12-21",
-);
-assert(markAdd.added, "mark draft must add artifact");
-docSrc = markAdd.source;
-
-const xrefAdd = applyStudyDraft(
-  engine,
-  docSrc,
-  {
-    kind: "xref",
-    ref: "Romans 8:1",
-    targetRef: "John 3:18",
-    bidirectional: true,
-    rel: "parallel",
-  },
-  "human:dylan",
-  "2026-12-21",
-);
-assert(xrefAdd.added, "xref draft must add artifact");
-docSrc = xrefAdd.source;
-
-const readAdd = applyStudyDraft(
-  engine,
-  docSrc,
-  {
-    kind: "read",
-    ref: "Romans 8",
-    date: "2026-12-21",
-    plan: "Church 2026",
-  },
-  "human:dylan",
-  "2026-12-21",
-);
-assert(readAdd.added, "read draft must add artifact");
-docSrc = readAdd.source;
-
+const docSrc = [
+  'title "Romans Study"',
+  "v11n eng",
+  "by human:dylan",
+  "date 2026-12-21",
+  "",
+  "@ROM.8",
+  '  read 2026-12-21 [plan "Church 2026"]',
+  "",
+  "@ROM.8.1-2",
+  '  mark blue "no condemnation" #justification [tr BSB]',
+  "  xref <-> JHN.3.18 [rel parallel]",
+  "  note: #justification",
+  "    - Forensic acquittal in Christ.",
+  "    - Answers [[ROM.5.16]].",
+  "",
+].join("\n");
 const parsedWritten = engine.parse(docSrc);
 assert(
   parsedWritten.diagnostics.length === 0,
-  `written .leaf must parse cleanly, got ${JSON.stringify(parsedWritten.diagnostics)}`,
+  `sample .leaf must parse cleanly, got ${JSON.stringify(parsedWritten.diagnostics)}`,
 );
-assert(parsedWritten.artifacts.length === 4, `expected 4 written artifacts, got ${parsedWritten.artifacts.length}`);
-
-// Duplicate guard on note write
-const dupNote = applyStudyDraft(
-  engine,
-  docSrc,
-  {
-    kind: "note",
-    ref: "ROM.8.1-2",
-    text: "- Forensic acquittal in Christ.\n- Answers [[ROM.5.16]].",
-    tags: ["#justification"],
-  },
-  "human:dylan",
-  "2026-12-21",
-);
-assert(!dupNote.added, "duplicate note draft should be deduplicated");
-
-// Native Markdown pipeline check (`exportMarkdown` feeds Obsidian's `MarkdownRenderer.render`)
-const exportedMd = engine.exportMarkdown(docSrc, {
-  wikilinks: true,
-  includeRules: true,
-  includeFrontmatter: false,
-});
-assert(exportedMd.includes("# Romans Study"), "exportMarkdown must emit H1 title");
-assert(exportedMd.includes("## Romans"), "exportMarkdown must emit H2 book hierarchy");
-assert(exportedMd.includes("Romans 8:1–2"), "exportMarkdown must emit H3 passage hierarchy");
-assert(exportedMd.includes("#justification"), "exportMarkdown must preserve native #tags");
+assert(parsedWritten.artifacts.length === 4, `expected 4 sample artifacts, got ${parsedWritten.artifacts.length}`);
 
 // Diagnostic quick-fix helper
 const missingV11n = 'title "Test"\nby human:dylan\n@ROM.8.1\n  mark gold\n';
@@ -235,27 +190,25 @@ if (missingDiag) {
   assert(fixed === null || engine.parse(fixed).diagnostics.length <= engine.parse(missingV11n).diagnostics.length, "diagnostic fix must not worsen diagnostics");
 }
 
-// Smart Enter after @REF / rule / chain / note: + IntelliSense chaining parity with Web & iOS
-const enterRef = computeSmartEnterIndent("@ROM.8.1", "");
-assert(enterRef.indent === "  " && enterRef.openIntelliSense, "Enter after @ROM.8.1 must smart-indent 2 spaces and open IntelliSense");
-const enterRule = computeSmartEnterIndent('rule "Spirit"', "");
-assert(enterRule.indent === "  " && enterRule.openIntelliSense, "Enter after rule header must smart-indent and open IntelliSense");
-const enterChain = computeSmartEnterIndent('chain "Seed"', "");
-assert(enterChain.indent === "  " && enterChain.openIntelliSense, "Enter after chain header must smart-indent and open IntelliSense");
-const enterNote = computeSmartEnterIndent("  note:", "");
-assert(enterNote.indent === "    " && !enterNote.openIntelliSense, "Enter after indented note: must indent to 4 spaces without hijacking prose");
-const enterMidLine = computeSmartEnterIndent("@ROM.8", ".1");
-assert(enterMidLine.indent === "" && !enterMidLine.openIntelliSense, "Mid-line Enter must not auto-indent block body");
-assert(isEmptyBlockBodyLine("@ROM.8.1\n  ", 11), "Indented empty line directly under @ROM.8.1 must qualify for body IntelliSense");
-assert(isEmptyBlockBodyLine("@ROM.8.1\n", 9), "Column-0 empty line directly under @ROM.8.1 must qualify for body IntelliSense");
-assert(!isEmptyBlockBodyLine("@ROM.8.1\n  mark gold\n", 21), "Line beneath non-empty block must not auto-open body IntelliSense");
+// Smart Enter after @REF / rule / chain / note: + Rust IntelliSense parity with Web & iOS
+assert(computeSmartEnterIndent("@ROM.8.1", "") === "  ", "Enter after @ROM.8.1 must smart-indent 2 spaces");
+assert(computeSmartEnterIndent('rule "Spirit"', "") === "  ", "Enter after rule header must smart-indent 2 spaces");
+assert(computeSmartEnterIndent('chain "Seed"', "") === "  ", "Enter after chain header must smart-indent 2 spaces");
+assert(computeSmartEnterIndent("  note:", "") === "    ", "Enter after indented note: must indent to 4 spaces");
+assert(computeSmartEnterIndent("@ROM.8", ".1") === "", "Mid-line Enter must not auto-indent block body");
+
+const col0EmptyAfterBlock = engine.completeLeaf({
+  mode: "script",
+  text: "@ROM.8.1\n  mark gold\n",
+  source: "@ROM.8.1\n  mark gold\n",
+  cursor: 21,
+  manual: false,
+  activeActor: "human:dylan",
+  todayIso: "2026-12-21",
+});
 assert(
-  isBlankIndentedLine("@HAG.1\n  note: [date 2026-12-21]\n    Testing\n  ", 46),
-  "2-space sibling blank line after note: body must qualify as indented blank slot",
-);
-assert(
-  !isBlankIndentedLine("@HAG.1\n  note: [date 2026-12-21]\n    Testing\n", 44),
-  "Column-0 blank line must not qualify as indented blank slot",
+  col0EmptyAfterBlock.items.length === 0,
+  "Rust completeLeaf(manual: false) must stay quiet on col-0 blank line beneath non-empty block",
 );
 const siblingAfterNote = engine.completeLeaf({
   mode: "script",
@@ -277,6 +230,10 @@ assert(
 assert(
   normalizeRemoteOrigin("account.route.bible/") === DEFAULT_REMOTE_ORIGIN,
   "normalizeRemoteOrigin must default to https and trim trailing slashes",
+);
+assert(
+  parseEtagRev('"42"') === 42 && parseEtagRev('W/"17"') === 17 && parseEtagRev(null) === 0,
+  "parseEtagRev must parse strong and weak /v1/leaf ETag revisions cleanly",
 );
 const authUrl = new URL(buildObsidianAuthorizeUrl(DEFAULT_REMOTE_ORIGIN, "chal_123", "state_456"));
 assert(
@@ -362,9 +319,8 @@ assert(
 );
 
 // 7. Smoke-test built Obsidian CJS bundle in real V8 (`node`) under a mocked Obsidian host,
-//    verifying BOTH 4-file (`interleaf_wasm.wasm`) and 3-file (embedded gzipped WASM fallback) modes!
+//    verifying the 3-file embedded gzipped WASM boot, protocol handler, code blocks, and 5 commands.
 const smokeScript = `
-const fs = require("node:fs");
 const Module = require("node:module");
 const CM_EXTERNALS = new Set([
   "@codemirror/autocomplete",
@@ -436,7 +392,6 @@ require.cache["obsidian"] = {
       loadData() { return Promise.resolve({}); }
       saveData() { return Promise.resolve(); }
       addCommand(c) { registered.commands.push(c.id); return c; }
-      addRibbonIcon() { return {}; }
       addStatusBarItem() {
         return {
           hidden: false,
@@ -453,15 +408,14 @@ require.cache["obsidian"] = {
       registerMarkdownCodeBlockProcessor(lang) { registered.blocks.push(lang); }
     },
     TextFileView: class extends MockComponent {},
-    MarkdownView: class extends MockComponent {},
     WorkspaceLeaf: class {},
-    Modal: class {},
     PluginSettingTab: class {},
     Setting: class {},
     Notice: class {},
     Menu: class {},
     TFile: class {},
     TFolder: class {},
+    requestUrl: async () => ({ status: 200, headers: {}, arrayBuffer: new ArrayBuffer(0), json: {}, text: "" }),
     setIcon() {},
     normalizePath: (p) => p.replace(/\\\\/g, "/").replace(/\\/+/g, "/").replace(/^\\/|\\/$/g, ""),
   },
@@ -471,37 +425,21 @@ if (typeof obsExports.default !== "function") {
   throw new Error("Obsidian dist/main.js must export default Plugin class");
 }
 const sampleDoc = process.argv[2];
-const wasmFile = process.argv[3];
 (async () => {
   const manifest = { id: "interleaf", name: "Interleaf", version: "0.0.0", minAppVersion: "1.4.0", dir: ".obsidian/plugins/interleaf" };
-  // Mode A: 3-file install without interleaf_wasm.wasm (tests embedded gzipped WASM + DecompressionStream)
-  const p3 = new obsExports.default({
+  const p = new obsExports.default({
     vault: {
       configDir: ".obsidian",
       on: (name) => name,
-      adapter: { readBinary: async () => { throw new Error("ENOENT"); } },
+      adapter: { exists: async () => false, read: async () => "", write: async () => {}, remove: async () => {} },
     },
     workspace: { on: (name) => name },
   }, manifest);
-  await p3.onload();
-  const e3 = await p3.ensureEngine();
-  const parsed3 = e3.parse(sampleDoc);
-  if (parsed3.artifacts.length !== 4 || parsed3.diagnostics.length !== 0) {
-    throw new Error("3-file embedded WASM fallback parse mismatch");
-  }
-  // Mode B: 4-file install reading local interleaf_wasm.wasm
-  const p4 = new obsExports.default({
-    vault: {
-      configDir: ".obsidian",
-      on: (name) => name,
-      adapter: { readBinary: async () => fs.readFileSync(wasmFile) },
-    },
-    workspace: { on: (name) => name },
-  }, manifest);
-  const e4 = await p4.ensureEngine();
-  const parsed4 = e4.parse(sampleDoc);
-  if (parsed4.artifacts.length !== 4 || parsed4.diagnostics.length !== 0) {
-    throw new Error("4-file local WASM parse mismatch");
+  await p.onload();
+  const e = await p.ensureEngine();
+  const parsed = e.parse(sampleDoc);
+  if (parsed.artifacts.length !== 4 || parsed.diagnostics.length !== 0) {
+    throw new Error("3-file embedded WASM parse mismatch");
   }
   if (!registered.exts.some(([exts]) => exts.includes("leaf"))) {
     throw new Error("Plugin did not register .leaf extension");
@@ -512,25 +450,34 @@ const wasmFile = process.argv[3];
   if (!registered.protocols.includes("interleaf-auth")) {
     throw new Error("Plugin did not register obsidian://interleaf-auth protocol handler");
   }
+  const expectedCommands = ["new-leaf-file", "toggle-view-mode", "format-leaf", "pull-remote-leaf", "sync-remote-leaf"];
   if (
-    registered.commands.length < 8 ||
-    !registered.commands.includes("pull-remote-leaf") ||
-    !registered.commands.includes("sync-remote-leaf")
+    registered.commands.length !== expectedCommands.length ||
+    !expectedCommands.every((id) => registered.commands.includes(id))
   ) {
-    throw new Error("Expected remote sync commands, got " + JSON.stringify(registered.commands));
+    throw new Error("Expected exact 5 trimmed commands, got " + JSON.stringify(registered.commands));
   }
 })().catch((err) => { console.error(err); process.exit(1); });
 `;
-run("node", [
-  "-e",
-  smokeScript,
-  obsBundlePath,
-  docSrc,
-  path.join(ROOT, "editors/obsidian/dist/interleaf_wasm.wasm"),
-]);
+run("node", ["-e", smokeScript, obsBundlePath, docSrc]);
 checks += 5;
 
-// 8. Verify GitHub Linguist sample .leaf files parse cleanly against single-source WASM
+// 8. Verify standalone Obsidian Community Plugins mirror staging has zero monorepo imports
+const mirrorTmp = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-obs-mirror-check-"));
+try {
+  stageStandaloneObsidianRepo(mirrorTmp);
+  for (const reqFile of ["manifest.json", "versions.json", "styles.css", "README.md", "LICENSE", "package.json", "build.mjs", "src/main.ts"]) {
+    assert(fs.existsSync(path.join(mirrorTmp, reqFile)), `Standalone Obsidian mirror missing ${reqFile}`);
+  }
+  for (const f of fs.readdirSync(path.join(mirrorTmp, "src")).filter((x) => x.endsWith(".ts"))) {
+    const body = fs.readFileSync(path.join(mirrorTmp, "src", f), "utf8");
+    assert(!body.includes("../../../packages/interleaf"), `Standalone mirror src/${f} leaked monorepo relative import`);
+  }
+} finally {
+  fs.rmSync(mirrorTmp, { recursive: true, force: true });
+}
+
+// 9. Verify GitHub Linguist sample .leaf files parse cleanly against single-source WASM
 const romansSample = engine.parse(fs.readFileSync(path.join(ROOT, "editors/linguist/samples/romans-8.leaf"), "utf8"));
 assert(
   romansSample.diagnostics.length === 0,
@@ -543,5 +490,5 @@ assert(
 );
 
 console.log(
-  `ALL EDITOR & LINGUIST CHECKS PASSED (${checks} assertions, v${rootVer}, VS Code + Obsidian read/write + 3-file WASM fallback + SHA-256 synced).`,
+  `ALL EDITOR & LINGUIST CHECKS PASSED (${checks} assertions, v${rootVer}, VS Code + Obsidian 3-file embedded WASM + SHA-256 synced).`,
 );
