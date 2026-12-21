@@ -1880,9 +1880,12 @@ function intelliSenseKindBadge(h: Html.H<Msg>, item: CompletionItem) {
       .class("is-kind-swatch", `is-style-${item.styleName}`)
       .attr("aria-hidden", "true");
   }
-  const isAi = item.kind === "actor" && item.label.startsWith("ai:");
+  const isConvert = item.label.startsWith(":::");
+  const isAi = isConvert || (item.kind === "actor" && item.label.startsWith("ai:"));
   const badgeText =
-    item.label.startsWith("/")
+    isConvert
+      ? ":::"
+      : item.label.startsWith("/")
       ? "/"
       : item.kind === "sigil"
         ? item.label.startsWith("@")

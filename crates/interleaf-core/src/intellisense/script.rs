@@ -96,6 +96,45 @@ pub(super) fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
     )
 }
 
+fn matches_convert_block_prefix(q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let low = q.to_ascii_lowercase();
+    ":::".starts_with(&low)
+        || "::: convert".starts_with(&low)
+        || "convert".starts_with(&low)
+        || "draft".starts_with(&low)
+}
+
+fn convert_block_item(
+    before_line: &str,
+    line_start_u16: usize,
+    cursor_u16: usize,
+    pad_from_prev: bool,
+) -> IntelliSenseItem {
+    let prev_nonempty = before_line
+        .lines()
+        .last()
+        .is_some_and(|l| !l.trim().is_empty());
+    let needs_blank = pad_from_prev && prev_nonempty;
+    let insert_text = if needs_blank {
+        "\n:::\n\n:::"
+    } else {
+        ":::\n\n:::"
+    };
+    IntelliSenseItem::new(
+        "::: convert",
+        insert_text,
+        "Draft rough notes to convert offline into @REF entries",
+        "sigil",
+        line_start_u16,
+        cursor_u16,
+    )
+    .with_caret_back(4)
+    .with_chain(false)
+}
+
 pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
     let source = &req.text;
     let doc_for_collect = req.source.as_deref().unwrap_or(source.as_str());
@@ -213,19 +252,23 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             if !req.manual {
                 return IntelliSenseResult::empty();
             }
+            let mut note_items = vec![IntelliSenseItem::new(
+                "[[…]]",
+                "[[]] ",
+                "Link passage inside note",
+                "sigil",
+                cursor_u16,
+                cursor_u16,
+            )
+            .with_caret_back(3)
+            .with_chain(true)];
+            if trimmed.is_empty() {
+                note_items.push(convert_block_item(before_line, line_start_u16, cursor_u16, true));
+            }
             return IntelliSenseResult {
                 context: "note_body",
                 label: "Note body".to_string(),
-                items: vec![IntelliSenseItem::new(
-                    "[[…]]",
-                    "[[]] ",
-                    "Link passage inside note",
-                    "sigil",
-                    cursor_u16,
-                    cursor_u16,
-                )
-                .with_caret_back(3)
-                .with_chain(true)],
+                items: note_items,
             };
         }
     }
@@ -825,13 +868,16 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     ("note:", format!("note: [date {}]\n    ", today), "study note (prose or - outline)".to_string(), false),
                     ("read", read_ins, "log date you read this passage".to_string(), false),
                 ];
-                let items: Vec<IntelliSenseItem> = candidates
+                let mut items: Vec<IntelliSenseItem> = candidates
                     .into_iter()
                     .filter(|(k, _, _, _)| matches_prefix(k, q))
                     .map(|(k, ins, d, chain)| {
                         IntelliSenseItem::new(k, ins, d, "keyword", st, cursor_u16).with_chain(chain)
                     })
                     .collect();
+                if matches_convert_block_prefix(q) {
+                    items.push(convert_block_item(before_line, line_start_u16, cursor_u16, true));
+                }
                 if !items.is_empty() {
                     let label = match &blk.active_anchor {
                         Some(a) => format!("Inside @{}", a),
@@ -1769,13 +1815,21 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         }
 
         if single_word_alpha || line_prefix.is_empty() {
-            for (lbl, ins, kind, detail, chain) in top_cands {
+            let mut inserted_convert = false;
+            for (idx, (lbl, ins, kind, detail, chain)) in top_cands.into_iter().enumerate() {
                 if matches_prefix(&lbl, q) {
                     items.push(
                         IntelliSenseItem::new(lbl, ins, detail, kind, word_start_u16, word_end_u16)
                             .with_chain(chain),
                     );
                 }
+                if idx == 0 && matches_convert_block_prefix(q) {
+                    items.push(convert_block_item(before_line, line_start_u16, cursor_u16, false));
+                    inserted_convert = true;
+                }
+            }
+            if !inserted_convert && matches_convert_block_prefix(q) {
+                items.push(convert_block_item(before_line, line_start_u16, cursor_u16, false));
             }
         }
 

@@ -404,11 +404,12 @@ struct RawWorkspaceView: View {
                 if !verseTexts.isEmpty {
                     providerPayload["verseTexts"] = verseTexts
                 }
+                let isBlankActiveLine = activeLineText.trimmingCharacters(in: .whitespaces).isEmpty
                 return InterleafFFI.completeLeaf(
                     mode: "script",
                     text: activeText,
                     cursor: cursorUTF16,
-                    manual: false,
+                    manual: isBlankActiveLine,
                     scope: store.rawScope == .view ? "all" : store.rawScope.rawValue,
                     currentChapter: store.currentChapter,
                     todayIso: Self.isoDayFormatter.string(from: Date()),
@@ -2578,6 +2579,7 @@ private struct ScriptKeywordLegendBar: View {
 
                     ForEach(Array(result.items.enumerated()), id: \.element.id) { idx, item in
                         let isToday = item.label == "today"
+                        let isConvertBlock = item.label.hasPrefix(":::")
                         let isQuote = item.kind == "quote"
                         let wash = tokenHighlightFill(for: item)
                         let isUnderlineStyle = item.styleName == "underline" || (item.kind == "style" && item.label == "underline")
@@ -2592,7 +2594,10 @@ private struct ScriptKeywordLegendBar: View {
                             onTapItem(item)
                         } label: {
                             HStack(spacing: 4) {
-                                if isToday {
+                                if isConvertBlock {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                } else if isToday {
                                     Image(systemName: "calendar")
                                         .font(.system(size: 11.5, weight: .semibold))
                                 } else if isQuote {
@@ -2637,6 +2642,9 @@ private struct ScriptKeywordLegendBar: View {
     }
 
     private func tokenHighlightFill(for item: LeafIntelliSenseItem) -> Color? {
+        if item.label.hasPrefix(":::") {
+            return palette.aiSoft
+        }
         if item.label == "today" || item.kind == "value" {
             return palette.okSoft
         }
@@ -2656,6 +2664,7 @@ private struct ScriptKeywordLegendBar: View {
     }
 
     private func chipTint(for item: LeafIntelliSenseItem) -> Color {
+        if item.label.hasPrefix(":::") { return palette.ai }
         if item.label == "today" || item.kind == "value" { return palette.ok }
         switch item.kind {
         case "sigil", "ref", "quote": return palette.accentInk
@@ -2667,6 +2676,7 @@ private struct ScriptKeywordLegendBar: View {
     }
 
     private func pressedFill(for item: LeafIntelliSenseItem) -> Color {
+        if item.label.hasPrefix(":::") { return palette.aiSoft }
         if item.label == "today" || item.kind == "value" { return palette.okSoft }
         if item.kind == "sigil" || item.kind == "ref" || item.kind == "quote" { return palette.accentSoft }
         return palette.hover

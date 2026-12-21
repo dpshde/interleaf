@@ -771,3 +771,91 @@ fn auto_intellisense_suppressed_before_existing_token() {
     });
     assert!(!wl_res.items.is_empty(), "expected auto suggestions before closing ]]");
 }
+
+#[test]
+fn recommends_convert_draft_block_at_top_level_in_ref_blocks_and_after_note_body() {
+    let apply = |src: &str, item: &IntelliSenseItem| -> (String, usize) {
+        let u16s: Vec<u16> = src.encode_utf16().collect();
+        let mut out = String::from_utf16(&u16s[..item.replace_start]).unwrap();
+        out.push_str(&item.insert_text);
+        out.push_str(&String::from_utf16(&u16s[item.replace_end..]).unwrap());
+        (out, item.caret_offset)
+    };
+
+    // 1. Indented blank line inside `@REF` block recommends `::: convert` and dedents to col 0
+    let in_ref = "@HAG.1.14\n  mark gold\n  ";
+    let res_ref = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: in_ref.into(),
+        cursor_utf16: in_ref.encode_utf16().count(),
+        manual: false,
+        current_chapter: Some("HAG.1".into()),
+        ..Default::default()
+    });
+    let conv_ref = res_ref
+        .items
+        .iter()
+        .find(|i| i.label == "::: convert")
+        .expect("expected ::: convert inside @REF block");
+    let (after_ref, caret_ref) = apply(in_ref, conv_ref);
+    assert_eq!(after_ref, "@HAG.1.14\n  mark gold\n\n:::\n\n:::");
+    assert_eq!(caret_ref, "@HAG.1.14\n  mark gold\n\n:::\n".encode_utf16().count());
+    assert!(!conv_ref.chain);
+
+    // 2. Blank line inside `note:` body (iOS keyboard bar passes manual=true on blank lines)
+    let in_note = "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n    ";
+    let res_note = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: in_note.into(),
+        cursor_utf16: in_note.encode_utf16().count(),
+        manual: true,
+        current_chapter: Some("HAG.1".into()),
+        ..Default::default()
+    });
+    let conv_note = res_note
+        .items
+        .iter()
+        .find(|i| i.label == "::: convert")
+        .expect("expected ::: convert on blank line after note: body");
+    let (after_note, caret_note) = apply(in_note, conv_note);
+    assert_eq!(after_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n:::\n\n:::");
+    assert_eq!(caret_note, "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n:::\n".encode_utf16().count());
+
+    // 3. Column-0 blank line (manual) and `:` / `::` / `conv` / `draft` prefixes
+    for (probe, manual) in [
+        ("by human:dylan\n\n", true),
+        ("by human:dylan\n\n:", false),
+        ("by human:dylan\n\n::", false),
+        ("by human:dylan\n\nconv", false),
+        ("by human:dylan\n\ndraft", false),
+    ] {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: probe.into(),
+            cursor_utf16: probe.encode_utf16().count(),
+            manual,
+            current_chapter: Some("HAG.1".into()),
+            ..Default::default()
+        });
+        let item = res
+            .items
+            .iter()
+            .find(|i| i.label == "::: convert")
+            .unwrap_or_else(|| panic!("expected ::: convert for probe {probe:?}, got {:?}", res.items));
+        let (after, caret) = apply(probe, item);
+        assert_eq!(after, "by human:dylan\n\n:::\n\n:::", "probe {probe:?}");
+        assert_eq!(caret, "by human:dylan\n\n:::\n".encode_utf16().count(), "probe {probe:?}");
+    }
+
+    // 4. Inside an open `:::` block, stays 100% silent even with manual=true
+    let inside_draft = "by human:dylan\n\n:::\n";
+    let res_inside = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: inside_draft.into(),
+        cursor_utf16: inside_draft.encode_utf16().count(),
+        manual: true,
+        current_chapter: Some("HAG.1".into()),
+        ..Default::default()
+    });
+    assert!(res_inside.items.is_empty(), "must remain silent inside ::: draft block");
+}

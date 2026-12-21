@@ -6765,6 +6765,7 @@ body.is-dock-dragging * {
   color: var(--ok);
 }
 
+.is-kind-badge.is-ai,
 .is-kind-badge.is-kind-actor.is-ai {
   background: var(--ai-soft);
   color: var(--ai);

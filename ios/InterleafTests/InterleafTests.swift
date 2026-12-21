@@ -1947,6 +1947,16 @@ by human:dylan
         XCTAssertTrue(indentedConv.changed)
         XCTAssertTrue(indentedConv.preview.contains("@HAG.1"))
         XCTAssertTrue(indentedConv.preview.contains("testin"))
+        // Keyboard recommendation bar surfaces `::: convert` on blank lines and inserts col-0 `:::\n|\n:::`
+        let kbdProbe = "@HAG.1.14\n  note: [date 2026-12-18]\n    - Does He do so for us?\n    "
+        let kbdRes = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: kbdProbe,
+            cursor: (kbdProbe as NSString).length,
+            manual: true,
+            currentChapter: "HAG.1"
+        )
+        XCTAssertTrue(kbdRes.items.contains(where: { $0.label == "::: convert" && $0.insertText.contains(":::\n\n:::") }))
 
         // 5. Spaced & named human/source/group actors round-trip across FFI, display, highlighter & heirloom handoff
         XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("  Dylan   Shade  "), "Dylan Shade")

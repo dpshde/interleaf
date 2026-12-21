@@ -702,7 +702,8 @@ pub(super) fn is_word_boundary_before(s: &str, idx: usize) -> bool {
 
 pub(super) fn starts_with_top_level_directive(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with("rule ")
+    t.starts_with(":::")
+        || t.starts_with("rule ")
         || t.starts_with("chain ")
         || t.starts_with("title ")
         || t.starts_with("by ")
