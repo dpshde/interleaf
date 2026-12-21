@@ -7,9 +7,9 @@ order: 1
 
 # Interactive Tour
 
-One plain-text `.leaf` file holds a lifetime of Bible study. Switch presets, edit `.leaf` inside `</>`, or run a live query below—everything runs locally in WASM.
+One plain-text `.leaf` file holds a lifetime of Bible study. Switch examples, open notes or cross-references, or edit `.leaf` inside `</>` below:
 
-```interleaf live workbench
+```interleaf live presets
 by human:dylan
 
 @ROM.8.1-3
@@ -24,14 +24,22 @@ by human:dylan
 
 ## Syntax at a Glance
 
-| Construct | Example | Reference |
+| Construct | Example | Guide |
 | --- | --- | --- |
-| **Header & blame** | `by human:dylan` · `[by ai:claude]` (`proposed` until `verified human:dylan 2026-12-19`) | [Provenance](/docs/language/provenance) |
-| **Passage & pericope** | `@ROM.8.1-3` · `@ISA.52.13-53.12` (85 books, offline `v11n: eng` bounds) | [References](/docs/language/references) |
-| **Annotations** | `mark gold "phrase" #tag [tr BSB]` · `note:` · `xref -> REF [rel fulfills]` · `read 2026-12-19` | [Annotations](/docs/language/annotations) |
-| **Rough draft fence** | `::: Prov 16 #sermon` … `:::` → offline Convert (`[via tool:convert]`) | [Capture & Convert](/docs/workflows/capture) |
-| **Chains & rules** | `chain "Title"` (`A -> B -> C`) · `rule "Chesed"` (`where strongs = H2617` · `mark pink`) | [Rules](/docs/query/rules) |
-| **Queries** | `chapters where ref in ROM and has no read` · `artifacts where trusted = false` | [Query Language](/docs/query/queries) |
+| Header & blame | `by human:dylan` · `[by ai:claude]` | [Provenance](/docs/language/provenance) |
+| Passage & pericope | `@ROM.8.1-3` · `@ISA.52.13-53.12` | [References](/docs/language/references) |
+| Highlights & notes | `mark gold "phrase" #tag [tr BSB]` · `note:` | [Annotations](/docs/language/annotations) |
+| Xrefs & read logs | `xref -> ISA.53.5 [rel fulfills]` · `read 2026-12-19` | [Annotations](/docs/language/annotations) |
+| Draft container | `::: Prov 16 #sermon` → `[via tool:convert]` | [Capture & Convert](/docs/workflows/capture) |
+| Chains & rules | `chain "Title"` · `rule "Chesed"` (`strongs = H2617`) | [Rules](/docs/query/rules) |
+
+## Query Language
+
+Filter notes, highlights, cross-references, unread chapters, or unverified AI drafts across any `.leaf` file in WASM—no database required ([Query Language](/docs/query/queries)):
+
+```query live
+artifacts where trusted = false
+```
 
 ## Pick a Task
 

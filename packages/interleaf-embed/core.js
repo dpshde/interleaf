@@ -23,6 +23,16 @@ const ICON_READ_SVG = `<svg class="il-tab-icon" viewBox="0 0 16 16" fill="none" 
 const ICON_CHAIN_SVG = `<svg class="il-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5M5 7 3.8 8.2a2.4 2.4 0 0 0 3.4 3.4L8.4 10.4M11 9l1.2-1.2a2.4 2.4 0 0 0-3.4-3.4L7.6 5.6"/></svg>`;
 const ICON_RAW_SVG = `<svg class="il-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.25 4.5 2 8l3.25 3.5M10.75 4.5 14 8l-3.25 3.5M9 3.5 7 12.5"/></svg>`;
 
+export const _EMBED_ICONS = {
+  note: ICON_NOTE_SVG,
+  xref: ICON_XREF_SVG,
+  read: ICON_READ_SVG,
+  chain: ICON_CHAIN_SVG,
+  raw: ICON_RAW_SVG,
+  arrowRight: ARROW_RIGHT_SVG,
+  arrowBidir: ARROW_BIDIR_SVG,
+};
+
 const defaults = {
   engine: null,
   provider: aoLabProvider,
@@ -404,6 +414,33 @@ const WIDGET_STYLES = `
   --hl-pink: var(--il-hl-pink, rgba(235, 118, 150, 0.24));
   --hl-purple: var(--il-hl-purple, rgba(176, 136, 236, 0.24));
   --hl-orange: var(--il-hl-orange, rgba(238, 152, 86, 0.24));
+}
+
+@media (prefers-color-scheme: dark) {
+  :host([theme="auto"]) .il-sheet:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: var(--il-bg, transparent);
+    --hover: var(--il-hover, rgba(242, 237, 226, 0.06));
+    --border: var(--il-border, rgba(242, 237, 226, 0.13));
+    --border-strong: var(--il-border-strong, rgba(242, 237, 226, 0.24));
+    --rule-top: var(--il-rule-top, rgba(240, 120, 103, 0.5));
+    --ink: var(--il-ink, #f2ede2);
+    --ink-soft: var(--il-ink-soft, #a8a094);
+    --ink-faint: var(--il-ink-faint, #7d766b);
+    --accent: var(--il-accent, #f07867);
+    --accent-ink: var(--il-accent-ink, #f07867);
+    --ai: var(--il-ai, #c2a0f2);
+    --ai-soft: var(--il-ai-soft, rgba(194, 160, 242, 0.14));
+    --ok: var(--il-ok, #6cd09a);
+    --red-letter: var(--il-red-letter, #f08a7b);
+    --popover-bg: var(--il-popover-bg, #24221f);
+    --hl-gold: var(--il-hl-gold, rgba(224, 178, 76, 0.24));
+    --hl-blue: var(--il-hl-blue, rgba(104, 168, 244, 0.25));
+    --hl-green: var(--il-hl-green, rgba(84, 196, 136, 0.22));
+    --hl-pink: var(--il-hl-pink, rgba(235, 118, 150, 0.24));
+    --hl-purple: var(--il-hl-purple, rgba(176, 136, 236, 0.24));
+    --hl-orange: var(--il-hl-orange, rgba(238, 152, 86, 0.24));
+  }
 }
 
 .il-doc-bar {
@@ -842,7 +879,10 @@ export class InterleafPassageElement extends BaseHTMLElement {
 
   constructor() {
     super();
-    this._shadow = this.attachShadow({ mode: "open" });
+    for (const dsdTpl of this.querySelectorAll("template[shadowrootmode]")) {
+      dsdTpl.remove();
+    }
+    this._shadow = this.shadowRoot || this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = WIDGET_STYLES;
     this._sheet = el("section", "il-sheet");
@@ -853,7 +893,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
     this._rawWrap.setAttribute("part", "panel panel-raw raw");
     this._rawWrap.hidden = true;
     this._sheet.append(this._blocksHost, this._rawWrap);
-    this._shadow.append(style, this._sheet);
+    this._shadow.replaceChildren(style, this._sheet);
 
     this._engine = null;
     this._customProvider = null;
@@ -894,7 +934,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
     if (this._explicitLeafSource !== null) return this._explicitLeafSource;
     const attr = this.getAttribute("source");
     if (attr !== null) return attr;
-    const pre = this.querySelector("pre, script[type='text/interleaf'], template");
+    const pre = this.querySelector("pre, script[type='text/interleaf'], template:not([shadowrootmode])");
     if (typeof HTMLTemplateElement !== "undefined" && pre instanceof HTMLTemplateElement) {
       return dedent(pre.content.textContent ?? "");
     }
@@ -1004,8 +1044,18 @@ export class InterleafPassageElement extends BaseHTMLElement {
     slot.dataset.loaded = "true";
     slot.replaceChildren();
 
-    const segments = splitRefForBibleSdk(engine, canonRef, 2);
     const versionId = this._getVersionId(source);
+    const cached = source.peek?.(canonRef, versionId);
+    if (cached) {
+      const body = el("div", "il-scripture");
+      body.dir = cached.direction;
+      body.innerHTML = cached.html;
+      wirePublisherNotes(body);
+      slot.append(body);
+      return;
+    }
+
+    const segments = splitRefForBibleSdk(engine, canonRef, 2);
     const theme = this._sheet.dataset.theme === "dark" ? "dark" : "light";
 
     if (segments.length === 1) {
@@ -1673,6 +1723,8 @@ export class InterleafPassageElement extends BaseHTMLElement {
     }
   }
 }
+
+export const _INTERLEAF_EMBED_STYLES = WIDGET_STYLES;
 
 export function defineInterleafPassage(options = {}) {
   if (options.engine) defaults.engine = options.engine;

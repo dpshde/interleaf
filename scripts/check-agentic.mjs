@@ -114,14 +114,16 @@ readDist("examples/romans-8-study.leaf");
 const docsHome = readDist("docs/index.html");
 assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css"'), "docs/index.html missing heading or stylesheet");
 assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.html missing markdown alternate link");
-readDist("docs/docs.css");
+const docsCss = readDist("docs/docs.css");
+assert(!/text-decoration:\s*underline/.test(docsCss), "docs/docs.css must not style text links with underline");
+assert(docsCss.includes(".article :where(th, td) code"), "docs/docs.css must keep inline code chips nowrap inside tables");
 readDist("docs/docs.js");
 readDist("docs/docs-embed.js");
 {
   const il = await loadInterleaf();
   for (const relDoc of ["docs/learn-in-y-minutes.md", "docs/automate/embed.md"]) {
     const docMd = fs.readFileSync(path.join(process.cwd(), relDoc), "utf8");
-    const liveMatch = /```interleaf\s+live(?:\s+workbench)?\r?\n([\s\S]*?)\r?\n```/.exec(docMd);
+    const liveMatch = /```interleaf\s+live(?:\s+presets)?\r?\n([\s\S]*?)\r?\n```/.exec(docMd);
     assert(liveMatch !== null, `${relDoc} missing \`\`\`interleaf live block`);
     const liveSrc = `${liveMatch[1]}\n`;
     const parsed = il.parse(liveSrc);
@@ -132,17 +134,22 @@ readDist("docs/docs-embed.js");
     assert(il.format(liveSrc) === liveSrc, `${relDoc} live snippet must be canonically formatted`);
   }
   const wbEntrySrc = fs.readFileSync(path.join(process.cwd(), "scripts/docs-embed-entry.js"), "utf8");
-  const presetLeafMatches = [...wbEntrySrc.matchAll(/leaf:\s*`([\s\S]*?)`/g)];
-  assert(presetLeafMatches.length >= 3, "scripts/docs-embed-entry.js must define >= 3 interactive workbench presets");
+  const presetLeafMatches = [...wbEntrySrc.matchAll(/(?:marks|provenance|chain):\s*`([\s\S]*?)`/g)];
+  assert(presetLeafMatches.length >= 3, "scripts/docs-embed-entry.js must define >= 3 interactive passage presets");
   for (let i = 0; i < presetLeafMatches.length; i++) {
     const pSrc = presetLeafMatches[i][1];
     const parsed = il.parse(pSrc);
     assert(
       parsed.diagnostics.length === 0,
-      `workbench preset #${i + 1} must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
+      `passage preset #${i + 1} must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
     );
-    assert(il.format(pSrc) === pSrc, `workbench preset #${i + 1} must be canonically formatted`);
+    assert(il.format(pSrc) === pSrc, `passage preset #${i + 1} must be canonically formatted`);
   }
+  const { QUERY_SAMPLE_LEAF } = await import("./docs-bsb.mjs");
+  assert(
+    il.parse(QUERY_SAMPLE_LEAF).diagnostics.length === 0 && il.format(QUERY_SAMPLE_LEAF) === QUERY_SAMPLE_LEAF,
+    "QUERY_SAMPLE_LEAF in scripts/docs-bsb.mjs must parse with 0 diagnostics and be canonically formatted",
+  );
 }
 const docsPages = JSON.parse(readDist("docs/pages.json"));
 assert(
@@ -196,7 +203,9 @@ for (const slug of [
     if (!m) continue;
     const lang = m[1].toLowerCase();
     const flags = (m[2] || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const isLive = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
+    const isLive =
+      ((lang === "interleaf" || lang === "leaf") && flags.includes("live")) ||
+      (lang === "query" && flags.includes("live"));
     i++;
     const body = [];
     while (i < srcLines.length && !/^```\s*$/.test(srcLines[i])) {
@@ -239,17 +248,27 @@ for (const slug of [
   const liveIdx = embedDocHtml.indexOf('<figure class="live-demo">');
   const installIdx = embedDocHtml.indexOf('<h2 id="install">');
   assert(
-    liveIdx > 0 && installIdx > liveIdx && embedDocHtml.includes("<interleaf-passage "),
-    "docs/automate/embed must render a framed live <interleaf-passage> sample at the top before Install",
+    liveIdx > 0 &&
+      installIdx > liveIdx &&
+      embedDocHtml.includes("<interleaf-passage ") &&
+      embedDocHtml.includes('<template shadowrootmode="open">') &&
+      embedDocHtml.includes("no condemnation"),
+    "docs/automate/embed must pre-render live <interleaf-passage> with Declarative Shadow DOM and BSB text on byte 1",
   );
   const tourDocHtml = readDist("docs/learn-in-y-minutes/index.html");
   assert(
-    tourDocHtml.includes("data-live-workbench") &&
-      tourDocHtml.includes("data-wb-query") &&
-      tourDocHtml.includes("<interleaf-passage ") &&
-      docsHome.includes("data-live-workbench") &&
+    tourDocHtml.includes("data-live-presets") &&
+      tourDocHtml.includes('<template shadowrootmode="open">') &&
+      tourDocHtml.includes("There is therefore now") === false && // BSB wording: "Therefore, there is now"
+      tourDocHtml.includes("Therefore, there is now") &&
+      tourDocHtml.includes('<figure class="query-demo" data-live-query>') &&
+      tourDocHtml.includes('class="live-query-row"') &&
+      !tourDocHtml.includes("live-query-dock") &&
+      docsHome.includes("data-live-presets") &&
+      docsHome.includes('<template shadowrootmode="open">') &&
+      docsHome.includes('rel="modulepreload" href="/docs/docs-embed.js"') &&
       docsHome.includes('class="nav-group nav-group-collapsible"'),
-    "docs/index.html and docs/learn-in-y-minutes must render the interactive workbench and collapsible reference groups",
+    "docs/index.html and docs/learn-in-y-minutes must pre-render Declarative Shadow DOM Scripture, pre-render standalone Query Runner rows, and separate Query Runner from <interleaf-passage>",
   );
   const captureDocHtml = readDist("docs/workflows/capture/index.html");
   assert(

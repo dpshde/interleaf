@@ -1,7 +1,13 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
+import { loadInterleaf } from "../packages/interleaf/index.js";
 import { DOCS_CSS, DOCS_JS } from "./docs-assets.mjs";
+import {
+  QUERY_SAMPLE_LEAF,
+  renderInterleafPassageDeclarativeShadowHtml,
+  renderQueryResultsSsr,
+} from "./docs-bsb.mjs";
 import {
   escapeHtml,
   highlightCode,
@@ -13,6 +19,41 @@ const ROOT = process.cwd();
 const DOCS_SRC = path.join(ROOT, "docs");
 const DOCS_OUT = path.join(ROOT, "public", "docs");
 const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
+
+const SEEDED_BSB_CHAPTERS = new Set([
+  "ROM.5",
+  "ROM.8",
+  "ISA.52",
+  "ISA.53",
+  "JHN.1",
+  "JHN.3",
+  "PSA.23",
+  "PRO.16",
+  "LEV.4",
+  "GAL.4",
+  "MRK.10",
+  "1PE.2",
+]);
+
+function buildBsbChapterSeed() {
+  const corpusPath = path.join(ROOT, "src", "data", "corpus.json");
+  if (!fs.existsSync(corpusPath)) return {};
+  const corpus = JSON.parse(fs.readFileSync(corpusPath, "utf8"));
+  const out = {};
+  for (const row of corpus.verses || []) {
+    const ref = row[0];
+    const bsbText = row[1];
+    if (!ref || !bsbText) continue;
+    const lastDot = ref.lastIndexOf(".");
+    if (lastDot === -1) continue;
+    const chKey = ref.slice(0, lastDot);
+    if (!SEEDED_BSB_CHAPTERS.has(chKey)) continue;
+    const verseNum = ref.slice(lastDot + 1);
+    if (!out[chKey]) out[chKey] = {};
+    out[chKey][verseNum] = bsbText;
+  }
+  return out;
+}
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -141,7 +182,7 @@ const SEARCH_ICON_SVG =
 const BRAND_ICON_SVG =
   '<svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><rect width="100" height="100" rx="22" fill="#F8F6E7"></rect><g transform="translate(-0.34 0.15) rotate(14 50 50)"><path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"></path><defs><clipPath id="il-docs-nib"><path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"></path></clipPath></defs><g clip-path="url(#il-docs-nib)"><polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"></polygon><polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"></polygon><polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"></polygon><polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"></polyline><g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)"><path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"></path></g><polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"></polygon></g></g><rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="rgba(26,26,26,0.12)" stroke-width="1.5"></rect></svg>';
 
-function parseMarkdown(body, pageSection) {
+function parseMarkdown(body, pageSection, ssrCtx) {
   const lines = body.split(/\r?\n/);
   const blocks = [];
   const headings = []; // { level: 2 | 3, id, text }
@@ -166,8 +207,9 @@ function parseMarkdown(body, pageSection) {
     if (fence) {
       const lang = fence[1].toLowerCase();
       const flags = (fence[2] || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const isLive = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
-      const isWorkbench = isLive && flags.includes("workbench");
+      const isLiveLeaf = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
+      const hasPresets = isLiveLeaf && flags.includes("presets");
+      const isLiveQuery = lang === "query" && flags.includes("live");
       i++;
       const codeLines = [];
       while (i < lines.length && !/^```\s*$/.test(lines[i])) {
@@ -176,37 +218,70 @@ function parseMarkdown(body, pageSection) {
       }
       i++; // skip closing ```
       const rawCode = codeLines.join("\n");
-      if (isWorkbench) {
-        blocks.push(
-          `<figure class="live-demo is-workbench" data-live-workbench>` +
-            `<figcaption class="live-demo-head is-workbench-head">` +
-            `<div class="wb-presets" role="group" aria-label="Interactive .leaf examples">` +
-            `<button type="button" class="wb-preset-btn" data-wb-preset="marks" aria-pressed="true">Marks &amp; Notes</button>` +
-            `<button type="button" class="wb-preset-btn" data-wb-preset="provenance" aria-pressed="false">AI vs. Verified</button>` +
-            `<button type="button" class="wb-preset-btn" data-wb-preset="chain" aria-pressed="false">Pericope &amp; Chain</button>` +
-            `</div>` +
-            `<span class="live-demo-meta">Editable .leaf + WASM</span>` +
-            `</figcaption>` +
-            `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>` +
-            `<div class="live-query-dock">` +
-            `<div class="live-query-bar">` +
-            `<label class="live-query-label" for="docs-wb-query">QL</label>` +
-            `<input id="docs-wb-query" type="text" class="live-query-input" data-wb-query value="notes where tag = #justification" spellcheck="false" autocomplete="off" aria-label="Run a live Interleaf query against the .leaf snippet above" />` +
-            `<span class="live-query-count" data-wb-count>1 match</span>` +
-            `</div>` +
-            `<div class="live-query-chips" role="group" aria-label="Sample queries">` +
-            `<button type="button" class="wb-qchip" data-wb-qchip="notes where tag = #justification" aria-pressed="true">Notes</button>` +
-            `<button type="button" class="wb-qchip" data-wb-qchip="artifacts where trusted = false" aria-pressed="false">Unverified AI</button>` +
-            `<button type="button" class="wb-qchip" data-wb-qchip="xrefs where rel = fulfills" aria-pressed="false">Fulfills</button>` +
-            `<button type="button" class="wb-qchip" data-wb-qchip="artifacts" aria-pressed="false">All</button>` +
-            `</div>` +
-            `<ul class="live-query-results" data-wb-results></ul>` +
-            `</div>` +
-            `</figure>`,
+      if (isLiveLeaf) {
+        const dsdHtml = renderInterleafPassageDeclarativeShadowHtml(
+          ssrCtx.engine,
+          ssrCtx.bsbChapterMap,
+          rawCode,
+          { editable: true, expand: "raw", version: "BSB" },
         );
-      } else if (isLive) {
+        if (hasPresets) {
+          blocks.push(
+            `<figure class="live-demo" data-live-presets>` +
+              `<figcaption class="live-demo-head is-presets-head">` +
+              `<div class="wb-presets" role="group" aria-label="Interactive .leaf examples">` +
+              `<button type="button" class="wb-preset-btn" data-wb-preset="marks" aria-pressed="true">Marks &amp; Notes</button>` +
+              `<button type="button" class="wb-preset-btn" data-wb-preset="provenance" aria-pressed="false">AI vs. Verified</button>` +
+              `<button type="button" class="wb-preset-btn" data-wb-preset="chain" aria-pressed="false">Pericope &amp; Chain</button>` +
+              `</div>` +
+              `<span class="live-demo-tag">&lt;interleaf-passage&gt;</span>` +
+              `</figcaption>` +
+              `<interleaf-passage version="BSB" theme="auto" editable expand="raw">${dsdHtml}<pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>` +
+              `</figure>`,
+          );
+        } else {
+          blocks.push(
+            `<figure class="live-demo">` +
+              `<figcaption class="live-demo-head"><span class="live-demo-tag">&lt;interleaf-passage&gt;</span><span class="live-demo-meta">Live widget</span></figcaption>` +
+              `<interleaf-passage version="BSB" theme="auto" editable expand="raw">${dsdHtml}<pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>` +
+              `</figure>`,
+          );
+        }
+      } else if (isLiveQuery) {
+        const initialQuery = rawCode.trim() || "artifacts where trusted = false";
+        const ssr = renderQueryResultsSsr(ssrCtx.engine, QUERY_SAMPLE_LEAF, initialQuery);
+        const chips = [
+          { label: "Unverified", q: "artifacts where trusted = false" },
+          { label: "#justification notes", q: "notes where tag = #justification" },
+          { label: "Fulfills xrefs", q: "xrefs where rel = fulfills" },
+          { label: "Unread Romans chapters", q: "chapters where ref in ROM and has no read" },
+        ];
+        const chipsHtml = chips
+          .map(
+            (c) =>
+              `<button type="button" class="wb-qchip" data-ql-chip="${escapeHtml(c.q)}" aria-pressed="${c.q === initialQuery ? "true" : "false"}">${escapeHtml(c.label)}</button>`,
+          )
+          .join("");
         blocks.push(
-          `<figure class="live-demo"><figcaption class="live-demo-head"><span class="live-demo-tag">&lt;interleaf-passage&gt;</span><span class="live-demo-meta">Live widget</span></figcaption><interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage></figure>`,
+          `<figure class="query-demo" data-live-query>` +
+            `<figcaption class="query-demo-head">` +
+            `<span class="query-demo-title">Part II Query Runner</span>` +
+            `<span class="live-demo-meta">Offline WASM · 0 DB</span>` +
+            `</figcaption>` +
+            `<div class="query-demo-body">` +
+            `<div class="live-query-bar">` +
+            `<label class="live-query-label" for="docs-ql-input">QL</label>` +
+            `<input id="docs-ql-input" type="text" class="live-query-input" data-ql-input value="${escapeHtml(initialQuery)}" spellcheck="false" autocomplete="off" aria-label="Run a live Interleaf query against sample study.leaf" />` +
+            `<span class="live-query-count" data-ql-count>${escapeHtml(ssr.countText)}</span>` +
+            `</div>` +
+            `<div class="live-query-chips" role="group" aria-label="Sample queries">${chipsHtml}</div>` +
+            `<ul class="live-query-results" data-ql-results>${ssr.rowsHtml}</ul>` +
+            `</div>` +
+            `<details class="query-sample-details">` +
+            `<summary class="query-sample-summary"><span>Inspect sample study.leaf</span>${NAV_GROUP_CHEVRON_SVG}</summary>` +
+            `<pre class="query-sample-pre"><code class="language-interleaf">${highlightCode("interleaf", QUERY_SAMPLE_LEAF.trim())}</code></pre>` +
+            `</details>` +
+            `</figure>`,
         );
       } else {
         const highlighted = highlightCode(lang, rawCode);
@@ -368,7 +443,7 @@ function parseMarkdown(body, pageSection) {
 function renderMarkdownMirror(page) {
   const canonicalUrl = `${SITE_ORIGIN}/docs/${page.slug}`;
   const rewrittenBody = page.body
-    .replace(/^```(interleaf|leaf)\s+live\b.*$/gm, "```$1")
+    .replace(/^```(interleaf|leaf|query)\s+live\b.*$/gm, "```$1")
     .replace(/\]\((\/docs\/[a-z0-9/_-]+)(#[a-z0-9-]+)?\)/gi, (_, p, hash = "") => {
     const clean = p.replace(/\/$/, "");
     const target = clean.endsWith(".md") || clean.endsWith(".txt") || clean.endsWith(".json") ? clean : `${clean}.md`;
@@ -490,6 +565,11 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="describedby" href="/docs/llms-full.txt" type="text/plain" title="Full docs for LLMs" />
     <link rel="service-desc" href="/openapi.json" type="application/openapi+json" title="OpenAPI 3.1 specification" />
     <link rel="preload" href="/fonts/SourceSans3-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    ${
+      page.html.includes("<interleaf-passage") || page.html.includes("data-live-query")
+        ? '<link rel="modulepreload" href="/docs/docs-embed.js" />\n    <link rel="preload" href="/interleaf_wasm.wasm" as="fetch" crossorigin />'
+        : ""
+    }
     <style id="docs-inline-css">${MINIFIED_DOCS_CSS}</style>
     <link rel="prefetch" href="/docs/docs.css" as="style" />
     <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"eager"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
@@ -586,7 +666,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
 `;
 }
 
-export function buildDocs() {
+export async function buildDocs() {
   if (!fs.existsSync(DOCS_SRC)) {
     return { pages: [], slugs: [] };
   }
@@ -595,6 +675,10 @@ export function buildDocs() {
   fs.rmSync(DOCS_OUT, { recursive: true, force: true });
   ensureDir(DOCS_OUT);
 
+  const engine = await loadInterleaf();
+  const bsbChapterMap = buildBsbChapterSeed();
+  const ssrCtx = { engine, bsbChapterMap };
+
   // Load and parse every markdown file in docs/
   const rawFiles = walkMarkdown(DOCS_SRC);
   const pages = rawFiles
@@ -602,7 +686,7 @@ export function buildDocs() {
       const raw = fs.readFileSync(full, "utf8");
       const { meta, body } = parseFrontmatter(raw);
       const section = typeof meta.section === "string" ? meta.section : "";
-      const parsed = parseMarkdown(body, section);
+      const parsed = parseMarkdown(body, section, ssrCtx);
       return {
         slug,
         title: String(meta.title || slug),
@@ -624,22 +708,28 @@ export function buildDocs() {
   fs.writeFileSync(path.join(DOCS_OUT, "docs.css"), DOCS_CSS);
   fs.writeFileSync(path.join(DOCS_OUT, "docs.js"), DOCS_JS);
 
-  // Bundle lazy <interleaf-passage> hydrator for live docs blocks (reuses /interleaf-core.mjs + WASM)
+  // Bundle <interleaf-passage> + query hydrator with seeded offline BSB chapters (0 network waterfall)
   const embedEntry = path.join(ROOT, "scripts", "docs-embed-entry.js");
+  const seedTmpPath = path.join(ROOT, "scripts", ".docs-bsb-seed.json");
   if (fs.existsSync(embedEntry) && fs.existsSync(path.join(ROOT, "packages", "interleaf-embed", "core.js"))) {
-    execFileSync(
-      "bun",
-      [
-        "build",
-        embedEntry,
-        "--outfile",
-        path.join(DOCS_OUT, "docs-embed.js"),
-        "--target=browser",
-        "--format=esm",
-        "--minify",
-      ],
-      { cwd: ROOT, stdio: "inherit" },
-    );
+    fs.writeFileSync(seedTmpPath, JSON.stringify(bsbChapterMap));
+    try {
+      execFileSync(
+        "bun",
+        [
+          "build",
+          embedEntry,
+          "--outfile",
+          path.join(DOCS_OUT, "docs-embed.js"),
+          "--target=browser",
+          "--format=esm",
+          "--minify",
+        ],
+        { cwd: ROOT, stdio: "inherit" },
+      );
+    } finally {
+      fs.rmSync(seedTmpPath, { force: true });
+    }
   }
 
   // Emit HTML + .md mirrors + collect llms-full.txt & search.json
@@ -714,5 +804,5 @@ export function buildDocs() {
 
 // Allow running standalone via `node scripts/build-docs.mjs`
 if (import.meta.url === `file://${process.argv[1]}`) {
-  buildDocs();
+  await buildDocs();
 }

@@ -913,15 +913,30 @@ h1, h2, h3 {
 }
 
 .article a {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-decoration-color: var(--color-faint);
-  text-underline-offset: 0.2em;
-  transition: text-decoration-color var(--dur-instant) var(--ease-out), color var(--dur-instant) var(--ease-out);
+  color: var(--color-accent-ink);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color var(--dur-instant) var(--ease-out), opacity var(--dur-instant) var(--ease-out);
 }
 
 .article a:hover {
-  text-decoration-color: currentColor;
+  color: var(--color-accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  .article a:hover {
+    opacity: 0.84;
+  }
+}
+
+.article a > code {
+  color: var(--color-accent-ink);
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-paper-soft));
+  transition: background-color var(--dur-instant) var(--ease-out);
+}
+
+.article a:hover > code {
+  background: color-mix(in srgb, var(--color-accent) 15%, var(--color-paper-soft));
 }
 
 .article .heading-link {
@@ -1149,8 +1164,8 @@ h1, h2, h3 {
   border-radius: 0;
 }
 
-/* Interactive .leaf + live WASM query workbench (/docs home) */
-.article .live-demo-head.is-workbench-head {
+/* Pure <interleaf-passage> preset switcher & standalone Part II Query Playground */
+.article .live-demo-head.is-presets-head {
   flex-wrap: wrap;
   padding: 0.5rem 1.2rem;
 }
@@ -1215,10 +1230,100 @@ h1, h2, h3 {
   box-shadow: inset 0 0 0 1px var(--color-focus);
 }
 
-.live-query-dock {
-  border-top: 1px solid var(--color-rule);
+.article .query-demo {
+  margin: 1.15rem 0 1.65rem;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-panel);
   background: var(--color-surface);
-  padding: 0.75rem 1.2rem 0.85rem;
+  box-shadow: var(--shadow-surface);
+  overflow: hidden;
+}
+
+.query-demo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 1.2rem;
+  background: var(--color-paper-soft);
+  border-bottom: 1px solid var(--color-rule);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+@media (prefers-color-scheme: dark) {
+  .query-demo-head {
+    background: color-mix(in srgb, var(--color-ink) 5%, var(--color-surface));
+  }
+}
+
+.query-demo-title {
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.query-demo-body {
+  padding: 0.85rem 1.2rem 0.75rem;
+}
+
+.query-sample-details {
+  border-top: 1px solid var(--color-rule);
+}
+
+.query-sample-summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 1.2rem;
+  background: var(--color-paper-soft);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--color-muted);
+  transition: color var(--dur-instant) var(--ease-out);
+}
+
+@media (prefers-color-scheme: dark) {
+  .query-sample-summary {
+    background: color-mix(in srgb, var(--color-ink) 4%, var(--color-surface));
+  }
+}
+
+.query-sample-summary::-webkit-details-marker {
+  display: none;
+}
+
+.query-sample-summary:hover,
+.query-sample-details[open] > .query-sample-summary {
+  color: var(--color-ink);
+}
+
+.query-sample-details[open] > .query-sample-summary .nav-group-chevron {
+  transform: rotate(90deg);
+  color: var(--color-ink);
+}
+
+.article pre.query-sample-pre {
+  margin-top: 0;
+  padding: 0.85rem 1.2rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border-top: 1px solid rgba(242, 237, 226, 0.08);
+  border-radius: 0;
+}
+
+.article pre.query-sample-pre code {
+  background: transparent;
+  padding: 0;
+  color: var(--code-ink);
 }
 
 .live-query-bar {
@@ -1483,14 +1588,18 @@ h1, h2, h3 {
 }
 
 .article :where(th, td) {
-  vertical-align: top;
+  vertical-align: baseline;
   padding: 0.52rem 0.875rem;
   text-align: left;
 }
 
+.article :where(th, td) + :where(th, td) {
+  border-left: 1px solid color-mix(in srgb, var(--color-rule) 45%, transparent);
+}
+
 .article th {
   font-weight: 600;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--color-soft);
@@ -1507,7 +1616,14 @@ h1, h2, h3 {
   color: var(--color-soft);
 }
 
-.article td:first-child code {
+.article td:first-child {
+  white-space: nowrap;
+  color: var(--color-ink);
+  font-weight: 500;
+}
+
+.article :where(th, td) code,
+.article td a {
   white-space: nowrap;
 }
 
@@ -1949,7 +2065,7 @@ export const DOCS_JS = `(() => {
   }
 
   function hydrateEmbeds() {
-    if (!document.querySelector("interleaf-passage")) return;
+    if (!document.querySelector("interleaf-passage, [data-live-query]")) return;
     import("/docs/docs-embed.js")
       .then((mod) => mod && typeof mod.hydrateDocsEmbeds === "function" && mod.hydrateDocsEmbeds())
       .catch(() => {});
@@ -2125,10 +2241,23 @@ export const DOCS_JS = `(() => {
       }
     }
 
-    // Swap article content + swift directional enter
+    // Swap article content + preserve Declarative Shadow DOM on SPA transitions
     if (articleEl) {
       articleEl.className = "article" + (page.reference ? " reference-page " + page.reference : "");
-      articleEl.innerHTML = page.html;
+      if (typeof articleEl.setHTMLUnsafe === "function") {
+        articleEl.setHTMLUnsafe(page.html);
+      } else {
+        articleEl.innerHTML = page.html;
+        articleEl.querySelectorAll("template[shadowrootmode]").forEach((tpl) => {
+          const host = tpl.parentElement;
+          if (host && !host.shadowRoot) {
+            try {
+              host.attachShadow({ mode: "open" }).appendChild(tpl.content);
+            } catch {}
+          }
+          tpl.remove();
+        });
+      }
       if (!prefersReducedMotion()) {
         void articleEl.offsetWidth;
         articleEl.classList.add(animClass);

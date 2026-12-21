@@ -1,10 +1,18 @@
 import { loadInterleaf } from "../packages/interleaf/index.js";
-import { defineInterleafPassage } from "../packages/interleaf-embed/core.js";
+import {
+  createBibleSdkSource,
+  defineInterleafPassage,
+} from "../packages/interleaf-embed/core.js";
+import bsbChapterSeed from "./.docs-bsb-seed.json";
+import {
+  formatQueryBadge,
+  lookupSeededBsbPassage,
+  QUERY_SAMPLE_LEAF,
+  summarizeQueryResultItem,
+} from "./docs-bsb.mjs";
 
-const WORKBENCH_PRESETS = {
-  marks: {
-    query: "notes where tag = #justification",
-    leaf: `by human:dylan
+export const PASSAGE_PRESETS = {
+  marks: `by human:dylan
 
 @ROM.8.1-3
   read 2026-12-19
@@ -15,10 +23,7 @@ const WORKBENCH_PRESETS = {
   note: #justification
     Forensic acquittal answers [[ROM.5.16]].
 `,
-  },
-  provenance: {
-    query: "artifacts where trusted = false",
-    leaf: `by human:dylan
+  provenance: `by human:dylan
 
 @ROM.8.3-4
   mark gold "condemned sin in the flesh" #incarnation [tr BSB]
@@ -28,10 +33,7 @@ const WORKBENCH_PRESETS = {
   note: #sermon [via tool:capture, date 2026-12-20]
     Handwritten margin note awaiting one-click verification.
 `,
-  },
-  chain: {
-    query: "xrefs where rel = fulfills",
-    leaf: `by human:dylan
+  chain: `by human:dylan
 
 @ISA.52.13-53.5
   mark purple "pierced for our transgressions" #atonement [tr BSB]
@@ -42,58 +44,67 @@ const WORKBENCH_PRESETS = {
 chain "Suffering Servant" [rel fulfills]
   ISA.53.5 -> MRK.10.45 -> ROM.8.3
 `,
-  },
 };
 
 let enginePromise = null;
 
-function formatActorBadge(blame) {
-  const actor = String(blame.by || "");
-  const via = blame.via || "";
-  if (blame.status === "proposed") {
-    const label = via && (via.startsWith("ai:") || via.startsWith("tool:")) ? `via ${via}` : actor;
-    return { text: `${label} · proposed`, cls: "is-ai" };
-  }
-  if (blame.verifiedBy && (actor.startsWith("ai:") || actor.startsWith("tool:") || via)) {
-    const origin = via ? `via ${via}` : actor;
-    return { text: `${origin} · verified`, cls: "is-ok" };
-  }
-  if (actor.startsWith("human:")) return { text: actor.slice(6), cls: "" };
-  if (actor.startsWith("source:")) return { text: actor.slice(7), cls: "" };
-  if (actor.startsWith("group:")) return { text: actor.slice(6), cls: "" };
-  return { text: actor, cls: "" };
+function createSeededDocsSource(engine) {
+  const fallback = createBibleSdkSource(engine);
+  return {
+    id: fallback.id,
+    defaultVersionId: "BSB",
+    bibleProvider: fallback.bibleProvider,
+    peek(canonRef, versionId) {
+      const seeded = lookupSeededBsbPassage(engine, bsbChapterSeed, canonRef, versionId);
+      if (seeded) return seeded;
+      return fallback.peek(canonRef, versionId);
+    },
+    async getPassage(canonRef, versionId) {
+      const seeded = lookupSeededBsbPassage(engine, bsbChapterSeed, canonRef, versionId);
+      if (seeded) return seeded;
+      return fallback.getPassage(canonRef, versionId);
+    },
+  };
 }
 
-function summarizeQueryItem(item) {
-  if (item.kind === "xref" && item.toRef) {
-    const rel = item.rel && item.rel !== "see" ? ` (${item.rel})` : "";
-    return `-> ${item.toRef}${rel}`;
-  }
-  return item.snippet || item.title || item.toRef || item.ref || "";
+function bindPassagePresets(container) {
+  if (container.dataset.presetsBound === "1") return;
+  container.dataset.presetsBound = "1";
+
+  const passage = container.querySelector("interleaf-passage");
+  const presetBtns = container.querySelectorAll("[data-wb-preset]");
+  if (!passage || !presetBtns.length) return;
+
+  presetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.getAttribute("data-wb-preset");
+      const leaf = key ? PASSAGE_PRESETS[key] : null;
+      if (!leaf) return;
+      presetBtns.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      passage.leafSource = leaf;
+    });
+  });
 }
 
-function bindWorkbench(wb, engine) {
-  if (wb.dataset.wbBound === "1") return;
-  wb.dataset.wbBound = "1";
+function bindQueryPlayground(box, engine) {
+  if (box.dataset.queryBound === "1") return;
+  box.dataset.queryBound = "1";
 
-  const passage = wb.querySelector("interleaf-passage");
-  const queryInput = wb.querySelector("[data-wb-query]");
-  const countEl = wb.querySelector("[data-wb-count]");
-  const resultsEl = wb.querySelector("[data-wb-results]");
-  const presetBtns = wb.querySelectorAll("[data-wb-preset]");
-  const queryChips = wb.querySelectorAll("[data-wb-qchip]");
-  if (!passage || !queryInput || !countEl || !resultsEl) return;
+  const queryInput = box.querySelector("[data-ql-input]");
+  const countEl = box.querySelector("[data-ql-count]");
+  const resultsEl = box.querySelector("[data-ql-results]");
+  const queryChips = box.querySelectorAll("[data-ql-chip]");
+  if (!queryInput || !countEl || !resultsEl) return;
 
   const syncChipStates = (q) => {
     const trimmed = q.trim();
     queryChips.forEach((chip) => {
-      const match = chip.getAttribute("data-wb-qchip") === trimmed;
+      const match = chip.getAttribute("data-ql-chip") === trimmed;
       chip.setAttribute("aria-pressed", match ? "true" : "false");
     });
   };
 
   const runLiveQuery = () => {
-    const src = passage.leafSource || "";
     const q = queryInput.value.trim();
     syncChipStates(q);
     resultsEl.textContent = "";
@@ -105,7 +116,7 @@ function bindWorkbench(wb, engine) {
 
     let res;
     try {
-      res = engine.query(src, q);
+      res = engine.query(QUERY_SAMPLE_LEAF, q);
     } catch (err) {
       countEl.textContent = "invalid query";
       const li = document.createElement("li");
@@ -131,7 +142,7 @@ function bindWorkbench(wb, engine) {
     if (items.length === 0) {
       const li = document.createElement("li");
       li.className = "live-query-empty";
-      li.textContent = "No matching artifacts in the snippet above.";
+      li.textContent = "No matching items in sample study.leaf.";
       resultsEl.appendChild(li);
       return;
     }
@@ -150,16 +161,16 @@ function bindWorkbench(wb, engine) {
 
       const summary = document.createElement("span");
       summary.className = "live-query-summary";
-      summary.textContent = summarizeQueryItem(item);
+      summary.textContent = summarizeQueryResultItem(item);
 
       li.append(kind, ref, summary);
 
       if (item.blame) {
-        const badgeInfo = formatActorBadge(item.blame);
-        if (badgeInfo.text) {
+        const b = formatQueryBadge(item.blame);
+        if (b.text) {
           const prov = document.createElement("span");
-          prov.className = `live-query-prov${badgeInfo.cls ? ` ${badgeInfo.cls}` : ""}`;
-          prov.textContent = badgeInfo.text;
+          prov.className = `live-query-prov${b.cls ? ` ${b.cls}` : ""}`;
+          prov.textContent = b.text;
           li.appendChild(prov);
         }
       }
@@ -168,39 +179,26 @@ function bindWorkbench(wb, engine) {
     }
   };
 
-  presetBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.getAttribute("data-wb-preset");
-      const preset = key ? WORKBENCH_PRESETS[key] : null;
-      if (!preset) return;
-      presetBtns.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
-      passage.leafSource = preset.leaf;
-      queryInput.value = preset.query;
-      runLiveQuery();
-    });
-  });
-
   queryChips.forEach((chip) => {
     chip.addEventListener("click", () => {
-      const q = chip.getAttribute("data-wb-qchip") || "";
-      queryInput.value = q;
+      queryInput.value = chip.getAttribute("data-ql-chip") || "";
       runLiveQuery();
     });
   });
 
   queryInput.addEventListener("input", runLiveQuery);
-  passage.addEventListener("interleaf-change", runLiveQuery);
-  runLiveQuery();
 }
 
 export function hydrateDocsEmbeds() {
   if (!enginePromise) {
     enginePromise = loadInterleaf("/interleaf_wasm.wasm").then((engine) => {
-      defineInterleafPassage({ engine });
+      const source = createSeededDocsSource(engine);
+      defineInterleafPassage({ engine, source });
       return engine;
     });
   }
   return enginePromise.then((engine) => {
-    document.querySelectorAll("[data-live-workbench]").forEach((wb) => bindWorkbench(wb, engine));
+    document.querySelectorAll("[data-live-presets]").forEach((el) => bindPassagePresets(el));
+    document.querySelectorAll("[data-live-query]").forEach((el) => bindQueryPlayground(el, engine));
   });
 }

@@ -62,7 +62,7 @@ if (fs.existsSync(FONTS_SRC_DIR)) {
 }
 
 // 1b. Build static Interleaf Docs (/docs/*, .md mirrors, llms-full.txt, search.json)
-const builtDocs = buildDocs();
+const builtDocs = await buildDocs();
 
 // 2. Compute exact SHA-256 digest for RFC / agentskills.io discovery 0.2.0
 const digest = `sha256:${crypto.createHash("sha256").update(skillBytes).digest("hex")}`;
@@ -311,7 +311,8 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
       h1 { font-size: 34px; font-weight: 500; margin: 0 0 16px; letter-spacing: -0.02em; }
       h2 { font-size: 20px; font-weight: 600; margin: 28px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       p, li { font-size: 18px; color: #2d2925; }
-      a { color: #c33d29; }
+      a { color: #9d2b1b; text-decoration: none; font-weight: 500; }
+      a:hover { color: #c33d29; }
       code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f4f4f2; padding: 1px 5px; border-radius: 4px; }
       footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid rgba(26,26,26,0.13); font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #5c5851; display: flex; gap: 16px; flex-wrap: wrap; }
     </style>

@@ -11,13 +11,13 @@ Interleaf enforces human vs. AI authorship structurally in the parser—illegal 
 
 ## Actor Namespaces (`by` & `via`)
 
-| Prefix | Example | Default State | Meaning |
+| Prefix | Example | Default | Meaning |
 | --- | --- | --- | --- |
-| `human:` | `human:dylan`, `human:"Dylan Shade"` | Trusted | Person (quote names containing spaces/punctuation) |
-| `source:` | `source:tsk`, `source:"C. S. Lewis"` | Trusted | Reference work, commentary, or curated export |
-| `group:` | `group:men-thursday`, `group:"Men's Study"` | Trusted | Study group or church team |
-| `ai:` | `ai:claude-sonnet-4`, `ai:gemini-4-neon` | **Proposed** | AI model (bare slug) |
-| `tool:` | `tool:capture`, `tool:convert` | **Proposed** | Automated OCR / grounding tool (bare slug) |
+| `human:` | `human:dylan` | Trusted | Person (`human:"Dylan Shade"` when spaced) |
+| `source:` | `source:tsk` | Trusted | Reference work or curated export |
+| `group:` | `group:men-thursday` | Trusted | Study group or church team |
+| `ai:` | `ai:claude-sonnet-4` | **Proposed** | AI model (bare slug) |
+| `tool:` | `tool:capture` | **Proposed** | Automated OCR or grounding tool |
 
 Computed `rule` marks emit `by rule:<slug>`, inheriting the rule's trust state.
 
