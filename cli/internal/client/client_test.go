@@ -126,6 +126,10 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// Pre-warm the embedded wazero WASM engine before starting timed HTTP calls
+	// so cold compilation under parallel CI load never trips Client.Timeout.
+	_ = leaf.Parse(source)
+
 	c := New(srv.URL, "sv2.test")
 	ctx := context.Background()
 
