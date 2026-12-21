@@ -183,6 +183,22 @@ assert(
     scriptToks[2]?.some((t: { kind: string; text: string }) => t.kind === "ref" && t.text === "ROM.8.1"),
   "tokenizeScript must highlight DC anchors, note bodies, and inline [[REF]] links",
 );
+const fenceLineToks = syncLeaf.tokenizeLine("::: Prov 16 #sermon");
+assert(
+  fenceLineToks.some((t: { kind: string; text: string }) => t.kind === "blame-ai" && t.text === ":::") &&
+    fenceLineToks.some((t: { kind: string; text: string }) => t.kind === "tag" && t.text === "#sermon"),
+  "tokenizeLine must highlight ::: draft fence opener and #tags",
+);
+const fenceScriptToks = syncLeaf.tokenizeScript(":::: Prov 16 #sermon\nmark and read are draft prose\n:::\n::::\n");
+assert(
+  fenceScriptToks[0]?.[0]?.kind === "blame-ai" &&
+    fenceScriptToks[0]?.[0]?.text === "::::" &&
+    fenceScriptToks[1]?.every((t: { kind: string }) => t.kind === "plain") &&
+    fenceScriptToks[2]?.every((t: { kind: string }) => t.kind === "plain") &&
+    fenceScriptToks[3]?.[0]?.kind === "blame-ai" &&
+    fenceScriptToks[3]?.[0]?.text === "::::",
+  "tokenizeScript must treat ::: inside :::: as plain draft prose until matching closing fence",
+);
 
 // 5 & 6. Run strict TypeScript consumer checks (NodeNext + Bundler) and `npm pack --dry-run` in parallel
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-pkg-ts-"));

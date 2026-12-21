@@ -11,6 +11,8 @@ Decades of Bible study shouldn't stay locked in older apps. Both the `interleaf`
 
 Importers are intentionally **non-normative** relative to `SPEC.md`: they translate third-party schemas into standard Part I `.leaf` syntax so external app changes never alter the `.leaf` language.
 
+> Looking to turn rough sermon notes (`::: ... :::`), voice recordings, handwritten Bible margins, Supernote `.note`/`.mark`, or reMarkable `.rmdoc` notebooks into `.leaf`? See [Capture & Convert](/docs/workflows/capture).
+
 ## Supported Formats
 
 | Format (`--from`) | File Types | What Gets Imported |

@@ -58,6 +58,10 @@ function splitLeafComment(line) {
  */
 export function tokenizeLeafLine(line, parseRefFn = null) {
   const src = String(line ?? "");
+  const openInfo = draftFenceOpenInfo(src);
+  if (openInfo) {
+    return tokenizeDraftFenceOpenLine(src, openInfo.indent, openInfo.colons);
+  }
   const { code, comment } = splitLeafComment(src);
   const tokens = [];
   const isTopLevel = !/^\s+/.test(src);
@@ -218,10 +222,12 @@ function tokenizeDraftFenceOpenLine(line, indent, colons) {
   const rest = line.slice(indent + colons);
   if (!rest) return tokens;
   let last = 0;
-  for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)/g)) {
+  for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(:{3,})|(\.{3})|(\S+)/g)) {
     const idx = m.index ?? 0;
     if (idx > last) tokens.push({ kind: "plain", text: rest.slice(last, idx) });
     if (m[1]) tokens.push({ kind: "tag", text: m[1] });
+    else if (m[2]) tokens.push({ kind: "blame-ai", text: m[2] });
+    else if (m[3]) tokens.push({ kind: "plain", text: m[3] });
     else tokens.push({ kind: "anchor", text: m[0] });
     last = idx + m[0].length;
   }

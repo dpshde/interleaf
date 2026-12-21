@@ -160,6 +160,7 @@ for (const slug of [
   "query/queries",
   "workflows/single-and-multi-file",
   "workflows/importing",
+  "workflows/capture",
   "workflows/self-hosting",
   "automate/cli",
   "automate/agents",
@@ -232,6 +233,13 @@ for (const slug of [
   assert(
     tourDocHtml.includes('<figure class="live-demo">') && tourDocHtml.includes("<interleaf-passage "),
     "docs/learn-in-y-minutes must render a framed live <interleaf-passage> sample",
+  );
+  const captureDocHtml = readDist("docs/workflows/capture/index.html");
+  assert(
+    captureDocHtml.includes("capture.interleaf.bible") &&
+      /<code class="code-hl"><span class="tok-ai">:::<\/span>/.test(captureDocHtml) &&
+      /<span class="tok-ai">:::<\/span>/.test(captureDocHtml),
+    "docs/workflows/capture must document capture.interleaf.bible and highlight ::: draft containers",
   );
   assert(
     /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),

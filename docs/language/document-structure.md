@@ -61,6 +61,8 @@ cf. Rom 8:28
 - **Offline Convert Preview (`[via tool:convert]`):** When a closed draft block has text inside, the Raw `.leaf` toolbar's Format slot shifts to the violet **Convert** button (or run `leaf convert --write` in the CLI). Clicking **Convert**—or dragging and dropping rough note files (`.txt`, `.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc`) directly onto the Raw `.leaf` editor—runs Interleaf's deterministic `v6-Det` engine 100% offline and opens a **Convert Preview** sheet showing the exact proposed `.leaf` syntax (with an optional passage/`#tag` hint field that re-grounds live) before you click **Apply** (or **Stage in `:::`**). Non-Scripture lines stay safely inside a draft block rather than guessing a verse.
 - **Idempotent formatting & sync:** `leaf fmt` and 3-way sync preserve closed draft blocks verbatim until you convert or delete them.
 
+See [Capture & Convert](/docs/workflows/capture) for the full offline Convert workflow, CLI usage, and [Interleaf Capture](https://capture.interleaf.bible) (voice, handwritten margins, Supernote, and reMarkable).
+
 ## Canonical Formatting
 
 `leaf fmt` normalizes every valid `.leaf` file into canonical form:

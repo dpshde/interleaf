@@ -171,6 +171,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Standalone WASM Engine (interleaf_wasm.wasm)](/interleaf_wasm.wasm): Zero-dependency Rust core compiled to WASM for offline clients
 - [Zero-Dependency JS/TS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (mirrors \`packages/interleaf\`, with TypeScript definitions at [\`/interleaf-core.d.ts\`](/interleaf-core.d.ts)) over \`interleaf_wasm.wasm\`
 - [Embeddable Reading Widget (/docs/automate/embed)](/docs/automate/embed): Thin consumer Web Component (\`packages/interleaf-embed\`, \`<interleaf-passage>\`) pairing \`interleaf\` WASM with \`@faith-tools/bible-sdk\`
+- [Capture & Convert (/docs/workflows/capture)](/docs/workflows/capture): Draft containers (\`::: ... :::\`), offline \`v6-Det\` Convert (\`leaf convert\`), and Interleaf Capture (\`capture.interleaf.bible\`) for voice, handwritten margins, Supernote, and reMarkable with cryptographic 0-byte-mutation proofs
 - [TextMate Syntax Grammar](/editors/interleaf.tmLanguage.json): Syntax highlighting for VS Code, Shiki, and Obsidian
 - [Example: Romans 8 Study](/examples/romans-8-study.leaf): Mixed human, AI-proposed, and TSK annotations with cross-chapter pericope, chain, Strong's rule, and read log
 - [Example: Strong's Chesed Study](/examples/strongs-chesed.leaf): Cross-translation Strong's inductive layers (BSB & KJV)
