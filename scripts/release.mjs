@@ -44,6 +44,7 @@ const ALLOWED_RELEASE_PATHS = [
   "editors/obsidian/manifest.json",
   "editors/obsidian/versions.json",
   "editors/obsidian/package.json",
+  "server.json",
   "README.md",
   "packages/swift/README.md",
   "packages/android/README.md",
