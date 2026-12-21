@@ -1,5 +1,5 @@
 import { createInterleafSync, type InterleafEngine } from "../../../packages/interleaf/index.js";
-import { INTERLEAF_WASM_URL } from "./interleaf-bridge.js";
+import { getInterleafWasmUrl } from "./interleaf-bridge.js";
 import type { SpanRouteDecision, VerbatimSpan, ZeroProseSpanPlan } from "./types.js";
 import { inferXrefRel, isDependentContinuation } from "./verbatim.js";
 
@@ -163,7 +163,7 @@ let browserSearchPromise: Promise<OfflineSearchEngine | null> | null = null;
  * so Capture degrades cleanly to chapter-only BSB grounding.
  */
 export function getBrowserOfflineSearch(
-  wasmUrl = INTERLEAF_WASM_URL,
+  wasmUrl = getInterleafWasmUrl(),
   corpusUrl = DEFAULT_CORPUS_PACK_URL,
   packUrl = DEFAULT_SEARCH_PACK_URL,
 ): Promise<OfflineSearchEngine | null> {

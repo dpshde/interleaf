@@ -7,10 +7,9 @@ import {
 let browserPromise: Promise<InterleafEngine> | null = null;
 let syncEngine: InterleafEngine | null = null;
 
-export const INTERLEAF_WASM_URL = new URL(
-  "../../../packages/interleaf/interleaf_wasm.wasm",
-  import.meta.url,
-).href;
+export function getInterleafWasmUrl(): string {
+  return new URL("../../../packages/interleaf/interleaf_wasm.wasm", import.meta.url).href;
+}
 
 /**
  * Load Interleaf's official zero-dependency Rust WASM engine in the browser.
