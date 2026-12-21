@@ -28,7 +28,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/tui"
 )
 
-var version = "0.6.1"
+var version = "0.7.0"
 
 type globalOpts struct {
 	file   string
