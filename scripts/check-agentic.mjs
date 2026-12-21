@@ -117,6 +117,7 @@ assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.ht
 const docsCss = readDist("docs/docs.css");
 assert(!/text-decoration:\s*underline/.test(docsCss), "docs/docs.css must not style text links with underline");
 assert(docsCss.includes(".article :where(th, td) code"), "docs/docs.css must keep inline code chips nowrap inside tables");
+assert(!/\.table-panel\s*\{[^}]*width:\s*max-content/.test(docsCss), "docs/docs.css must keep all .table-panel blocks aligned to 100% article measure (no ragged max-content widths)");
 readDist("docs/docs.js");
 readDist("docs/docs-embed.js");
 {

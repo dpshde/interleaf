@@ -1568,16 +1568,9 @@ h1, h2, h3 {
 
 /* Tables */
 .article .table-panel {
+  width: 100%;
   margin-bottom: 1.4rem;
   overflow-x: auto;
-}
-
-@media (min-width: 74rem) {
-  .article .table-panel {
-    width: max-content;
-    min-width: 100%;
-    max-width: min(100% + 8rem, 50vw + var(--measure) / 2 - 3.5rem);
-  }
 }
 
 .article table {
