@@ -21,6 +21,7 @@ Use these terms consistently:
 - **Paper** (light theme) and **Ink** (dark theme)
 - **`.leaf` file** (not "project" or "database")
 
-## Microcopy & Errors
+## Microcopy, Docs & Errors
+- **Human `/docs` vs. Agent schemas (Old Growth split):** Keep human `/docs` pages terse (~250–600 words/page), interactive-first, and scannable in one screen—lead with a live widget, code snippet, or compact table, and never narrate in prose what the table or snippet below already shows. Put exhaustive schemas, internal struct/model IDs, and full edge-case catalogs in `/SPEC.md`, `/openapi.json`, `/vectors/v0.1.json`, `/interleaf-core.d.ts`, and `SKILL.md`, linking to them in one line.
 - State what happened and what the user can do next in one plain sentence.
 - Never use decorative emojis in UI chrome, docs, or error messages.

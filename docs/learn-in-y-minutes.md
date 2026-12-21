@@ -1,15 +1,15 @@
 ---
-title: "Interleaf in Y Minutes"
-description: "Learn Interleaf (.leaf) interactively in one minute: edit a live passage with marks, notes, xrefs, reads, and AI provenance, and see what else a plain-text Bible file can do."
+title: "Interactive Tour"
+description: "Learn Interleaf (.leaf) interactively: edit live plain-text Bible annotations, switch presets, run live WASM queries, and jump straight to the reference you need."
 section: ""
-order: 2.5
+order: 1
 ---
 
-# Learn Interleaf in Y Minutes
+# Interactive Tour
 
-Plain-text Bible study in `.leaf`. Edit anything in `</>` below—change `blue` to `green`, edit the note, or switch tabs—to see it live.
+One plain-text `.leaf` file holds a lifetime of Bible study. Switch presets, edit `.leaf` inside `</>`, or run a live query below—everything runs locally in WASM.
 
-```interleaf live
+```interleaf live workbench
 by human:dylan
 
 @ROM.8.1-3
@@ -22,16 +22,23 @@ by human:dylan
     Forensic acquittal answers [[ROM.5.16]].
 ```
 
-## What Else It Can Do
+## Syntax at a Glance
 
-| What you can do | How it looks | Deep dive |
+| Construct | Example | Reference |
 | --- | --- | --- |
-| **Switch translations anytime** | Phrase marks degrade cleanly; Strong's rules match the Greek/Hebrew underneath (`strongs = H2617`) | [References](/docs/language/references) |
-| **Auto-highlight a Hebrew or Greek word everywhere** | `rule "Chesed"` · `where strongs = H2617` · `mark pink #chesed` | [Rules](/docs/query/rules) |
-| **Search decades of notes in milliseconds** | `chapters where ref in ROM and has no read` · `notes where tag = #grace` | [Queries](/docs/query/queries) |
-| **Keep AI drafts separate from human & family notes** | `by ai:...` stays `proposed` until `verified human:dylan 2026-12-19` | [Provenance](/docs/language/provenance) |
-| **Span chapter breaks & trace Bible-wide themes** | `@ISA.52.13-53.12` · `GEN.3.15 -> ISA.53.5 -> ROM.8.3 -> REV.12.9` | [Annotations](/docs/language/annotations) |
-| **Draft rough notes without looking up verses first** | Wrap any text in `::: ... :::` and click **Convert** (offline `v6-Det` → `proposed` `@REF`s) | [Document Structure](/docs/language/document-structure) |
-| **Bring your old notes & never get locked in** | Import from YouVersion, Logos, Obsidian, or `route.bible`; plain UTF-8 forever | [Importing](/docs/workflows/importing) |
+| **Header & blame** | `by human:dylan` · `[by ai:claude]` (`proposed` until `verified human:dylan 2026-12-19`) | [Provenance](/docs/language/provenance) |
+| **Passage & pericope** | `@ROM.8.1-3` · `@ISA.52.13-53.12` (85 books, offline `v11n: eng` bounds) | [References](/docs/language/references) |
+| **Annotations** | `mark gold "phrase" #tag [tr BSB]` · `note:` · `xref -> REF [rel fulfills]` · `read 2026-12-19` | [Annotations](/docs/language/annotations) |
+| **Rough draft fence** | `::: Prov 16 #sermon` … `:::` → offline Convert (`[via tool:convert]`) | [Capture & Convert](/docs/workflows/capture) |
+| **Chains & rules** | `chain "Title"` (`A -> B -> C`) · `rule "Chesed"` (`where strongs = H2617` · `mark pink`) | [Rules](/docs/query/rules) |
+| **Queries** | `chapters where ref in ROM and has no read` · `artifacts where trusted = false` | [Query Language](/docs/query/queries) |
 
-Next: [Quickstart](/docs/quickstart) · [Open Reader](/) · [Embed Widget](/docs/automate/embed) · [SPEC.md](/SPEC.md)
+## Pick a Task
+
+| Goal | Go to |
+| --- | --- |
+| Install the `leaf` CLI / TUI and create your first file | [Quickstart](/docs/quickstart) · [CLI & TUI](/docs/automate/cli) |
+| Import from YouVersion, Logos, Obsidian, voice, or handwriting | [Importing](/docs/workflows/importing) · [Capture & Convert](/docs/workflows/capture) |
+| Embed `<interleaf-passage>` on any website | [Embed Widget](/docs/automate/embed) |
+| Build a `.leaf` app or agent integration (local WASM/FFI, `/v1/leaf`, MCP) | [Build a Client](/docs/automate/build-a-client) · [Agents & MCP](/docs/automate/agents) |
+| Read the formal grammar, OpenAPI 3.1 schema, or test vectors | [`/SPEC.md`](/SPEC.md) · [`/openapi.json`](/openapi.json) · [`/vectors/v0.1.json`](/vectors/v0.1.json) |

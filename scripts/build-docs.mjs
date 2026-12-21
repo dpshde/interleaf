@@ -132,6 +132,9 @@ const COPY_BTN_HTML =
 const CHEVRON_SVG =
   '<svg class="page-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg>';
 
+const NAV_GROUP_CHEVRON_SVG =
+  '<svg class="nav-group-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"></path></svg>';
+
 const SEARCH_ICON_SVG =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="m10.5 10.5 3.25 3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path></svg>';
 
@@ -164,6 +167,7 @@ function parseMarkdown(body, pageSection) {
       const lang = fence[1].toLowerCase();
       const flags = (fence[2] || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
       const isLive = (lang === "interleaf" || lang === "leaf") && flags.includes("live");
+      const isWorkbench = isLive && flags.includes("workbench");
       i++;
       const codeLines = [];
       while (i < lines.length && !/^```\s*$/.test(lines[i])) {
@@ -172,7 +176,35 @@ function parseMarkdown(body, pageSection) {
       }
       i++; // skip closing ```
       const rawCode = codeLines.join("\n");
-      if (isLive) {
+      if (isWorkbench) {
+        blocks.push(
+          `<figure class="live-demo is-workbench" data-live-workbench>` +
+            `<figcaption class="live-demo-head is-workbench-head">` +
+            `<div class="wb-presets" role="group" aria-label="Interactive .leaf examples">` +
+            `<button type="button" class="wb-preset-btn" data-wb-preset="marks" aria-pressed="true">Marks &amp; Notes</button>` +
+            `<button type="button" class="wb-preset-btn" data-wb-preset="provenance" aria-pressed="false">AI vs. Verified</button>` +
+            `<button type="button" class="wb-preset-btn" data-wb-preset="chain" aria-pressed="false">Pericope &amp; Chain</button>` +
+            `</div>` +
+            `<span class="live-demo-meta">Editable .leaf + WASM</span>` +
+            `</figcaption>` +
+            `<interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage>` +
+            `<div class="live-query-dock">` +
+            `<div class="live-query-bar">` +
+            `<label class="live-query-label" for="docs-wb-query">QL</label>` +
+            `<input id="docs-wb-query" type="text" class="live-query-input" data-wb-query value="notes where tag = #justification" spellcheck="false" autocomplete="off" aria-label="Run a live Interleaf query against the .leaf snippet above" />` +
+            `<span class="live-query-count" data-wb-count>1 match</span>` +
+            `</div>` +
+            `<div class="live-query-chips" role="group" aria-label="Sample queries">` +
+            `<button type="button" class="wb-qchip" data-wb-qchip="notes where tag = #justification" aria-pressed="true">Notes</button>` +
+            `<button type="button" class="wb-qchip" data-wb-qchip="artifacts where trusted = false" aria-pressed="false">Unverified AI</button>` +
+            `<button type="button" class="wb-qchip" data-wb-qchip="xrefs where rel = fulfills" aria-pressed="false">Fulfills</button>` +
+            `<button type="button" class="wb-qchip" data-wb-qchip="artifacts" aria-pressed="false">All</button>` +
+            `</div>` +
+            `<ul class="live-query-results" data-wb-results></ul>` +
+            `</div>` +
+            `</figure>`,
+        );
+      } else if (isLive) {
         blocks.push(
           `<figure class="live-demo"><figcaption class="live-demo-head"><span class="live-demo-tag">&lt;interleaf-passage&gt;</span><span class="live-demo-meta">Live widget</span></figcaption><interleaf-passage version="BSB" theme="auto" editable expand="raw"><pre>${highlightCode(lang, rawCode)}</pre></interleaf-passage></figure>`,
         );
@@ -225,13 +257,29 @@ function parseMarkdown(body, pageSection) {
 
     // GFM Table
     if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
-      const splitRow = (r) =>
-        r
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
+      const splitRow = (r) => {
+        const s = r.trim().replace(/^\|/, "").replace(/\|$/, "");
+        const cells = [];
+        let cur = "";
+        let inCode = false;
+        for (let k = 0; k < s.length; k++) {
+          const ch = s[k];
+          if (ch === "\\" && s[k + 1] === "|") {
+            cur += "|";
+            k++;
+          } else if (ch === "`") {
+            inCode = !inCode;
+            cur += ch;
+          } else if (ch === "|" && !inCode) {
+            cells.push(cur.trim());
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        cells.push(cur.trim());
+        return cells;
+      };
       const headers = splitRow(line);
       i += 2; // skip header + separator
       const rows = [];
@@ -369,7 +417,6 @@ function renderBranchHtml(slug, href, headings) {
 function renderSidebarNav(groups, activePage, includeBranches = true) {
   return groups
     .map((group) => {
-      const heading = group.name ? `<h2>${escapeHtml(group.name)}</h2>` : "";
       const items = group.pages
         .map((p) => {
           const isCurrent = p.slug === activePage.slug;
@@ -378,7 +425,11 @@ function renderSidebarNav(groups, activePage, includeBranches = true) {
           return `<li data-nav-slug="${escapeHtml(p.slug)}"><a href="${href}"${isCurrent ? ' aria-current="page"' : ""} class="nav-link">${escapeHtml(p.title)}</a>${branchHtml}</li>`;
         })
         .join("");
-      return `<div class="nav-group">${heading}<ul>${items}</ul></div>`;
+      if (!group.name) {
+        return `<div class="nav-group"><ul>${items}</ul></div>`;
+      }
+      const hasActive = group.pages.some((p) => p.slug === activePage.slug);
+      return `<details class="nav-group nav-group-collapsible" data-nav-section="${escapeHtml(group.name)}"${hasActive ? " open" : ""}><summary class="nav-group-summary"><span>${escapeHtml(group.name)}</span>${NAV_GROUP_CHEVRON_SVG}</summary><ul>${items}</ul></details>`;
     })
     .join("");
 }
@@ -621,8 +672,8 @@ export function buildDocs() {
     }
   }
 
-  // Emit /docs/index.html & /docs/index.md from the landing page ("what-is-interleaf")
-  const landing = pages.find((p) => p.slug === "what-is-interleaf") || pages[0];
+  // Emit /docs/index.html & /docs/index.md from the interactive landing page ("learn-in-y-minutes")
+  const landing = pages.find((p) => p.slug === "learn-in-y-minutes") || pages[0];
   if (landing) {
     fs.writeFileSync(path.join(DOCS_OUT, "index.html"), renderDocPageHtml(landing, pages, groups, true));
     fs.writeFileSync(path.join(DOCS_OUT, "index.md"), renderMarkdownMirror(landing));
@@ -630,7 +681,7 @@ export function buildDocs() {
 
   // Emit /docs/llms-full.txt, /docs/search.json, and /docs/pages.json (instant client router bundle)
   const pagesBundle = {
-    defaultSlug: landing ? landing.slug : pages[0]?.slug || "what-is-interleaf",
+    defaultSlug: landing ? landing.slug : pages[0]?.slug || "learn-in-y-minutes",
     order: pages.map((p) => p.slug),
     pages: Object.fromEntries(
       pages.map((p, i) => [

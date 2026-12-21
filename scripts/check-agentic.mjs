@@ -121,7 +121,7 @@ readDist("docs/docs-embed.js");
   const il = await loadInterleaf();
   for (const relDoc of ["docs/learn-in-y-minutes.md", "docs/automate/embed.md"]) {
     const docMd = fs.readFileSync(path.join(process.cwd(), relDoc), "utf8");
-    const liveMatch = /```interleaf\s+live\r?\n([\s\S]*?)\r?\n```/.exec(docMd);
+    const liveMatch = /```interleaf\s+live(?:\s+workbench)?\r?\n([\s\S]*?)\r?\n```/.exec(docMd);
     assert(liveMatch !== null, `${relDoc} missing \`\`\`interleaf live block`);
     const liveSrc = `${liveMatch[1]}\n`;
     const parsed = il.parse(liveSrc);
@@ -130,6 +130,18 @@ readDist("docs/docs-embed.js");
       `${relDoc} live snippet must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
     );
     assert(il.format(liveSrc) === liveSrc, `${relDoc} live snippet must be canonically formatted`);
+  }
+  const wbEntrySrc = fs.readFileSync(path.join(process.cwd(), "scripts/docs-embed-entry.js"), "utf8");
+  const presetLeafMatches = [...wbEntrySrc.matchAll(/leaf:\s*`([\s\S]*?)`/g)];
+  assert(presetLeafMatches.length >= 3, "scripts/docs-embed-entry.js must define >= 3 interactive workbench presets");
+  for (let i = 0; i < presetLeafMatches.length; i++) {
+    const pSrc = presetLeafMatches[i][1];
+    const parsed = il.parse(pSrc);
+    assert(
+      parsed.diagnostics.length === 0,
+      `workbench preset #${i + 1} must parse with 0 diagnostics (got ${parsed.diagnostics.map((d) => `${d.code}@L${d.line}`).join(", ")})`,
+    );
+    assert(il.format(pSrc) === pSrc, `workbench preset #${i + 1} must be canonically formatted`);
   }
 }
 const docsPages = JSON.parse(readDist("docs/pages.json"));
@@ -232,8 +244,12 @@ for (const slug of [
   );
   const tourDocHtml = readDist("docs/learn-in-y-minutes/index.html");
   assert(
-    tourDocHtml.includes('<figure class="live-demo">') && tourDocHtml.includes("<interleaf-passage "),
-    "docs/learn-in-y-minutes must render a framed live <interleaf-passage> sample",
+    tourDocHtml.includes("data-live-workbench") &&
+      tourDocHtml.includes("data-wb-query") &&
+      tourDocHtml.includes("<interleaf-passage ") &&
+      docsHome.includes("data-live-workbench") &&
+      docsHome.includes('class="nav-group nav-group-collapsible"'),
+    "docs/index.html and docs/learn-in-y-minutes must render the interactive workbench and collapsible reference groups",
   );
   const captureDocHtml = readDist("docs/workflows/capture/index.html");
   assert(
