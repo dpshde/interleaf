@@ -171,13 +171,19 @@ for (const c of vectors.cases) {
   b.cases++;
 
   const t0 = performance.now();
+  const cpu0 = process.cpuUsage();
   const res = convertDraftBlocksWasm(c.source, {
     activeTranslation: c.translation ?? "BSB",
     today: "2026-12-21",
     hint: c.hint ?? "",
     keepProse: Boolean(c.keepProse),
   });
-  const dt = performance.now() - t0;
+  const cpuDelta = process.cpuUsage(cpu0);
+  const wallMs = performance.now() - t0;
+  const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000;
+  // Single-threaded synchronous WASM: min(wall, cpu) measures real execution cost without
+  // false-failing when a parallel 2-vCPU CI runner preempts the process during rustc/esbuild.
+  const dt = Math.min(wallMs, cpuMs);
   b.latencies.push(dt);
   allLatencies.push(dt);
 
