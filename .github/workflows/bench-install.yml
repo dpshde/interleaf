@@ -129,7 +129,7 @@ jobs:
           run_bench "go install (source build)" \
             "CGO_ENABLED=0 GOBIN='$D5/bin' GOPATH='$D5/gopath' GOCACHE='$D5/gocache' GOMODCACHE='$D5/gomodcache' go install github.com/dpshde/interleaf/cli/cmd/leaf@latest && '$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf" \
             "'$D5/bin/leaf' --version && '$D5/bin/leaf' check examples/romans-8-study.leaf"
-          rm -rf "$D5"
+          chmod -R u+w "$D5" && rm -rf "$D5"
 
       - name: Install Nix (Determinate Nix Installer)
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
