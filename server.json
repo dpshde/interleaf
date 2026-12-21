@@ -3,7 +3,7 @@
   "name": "io.github.dpshde/interleaf",
   "title": "Interleaf (.leaf) Bible Study",
   "description": "Read, query, validate, and propose plain-text .leaf Bible study notes with strict human/AI blame.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "websiteUrl": "https://interleaf.bible",
   "repository": {
     "url": "https://github.com/dpshde/interleaf",
@@ -13,12 +13,16 @@
     {
       "src": "https://interleaf.bible/favicon.svg",
       "mimeType": "image/svg+xml",
-      "sizes": ["any"]
+      "sizes": [
+        "any"
+      ]
     },
     {
       "src": "https://interleaf.bible/apple-touch-icon.png",
       "mimeType": "image/png",
-      "sizes": ["180x180"]
+      "sizes": [
+        "180x180"
+      ]
     }
   ],
   "remotes": [
