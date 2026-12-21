@@ -568,17 +568,50 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
 
 function isInsideDraftFenceBefore(text: string, lineStartOffset: number): boolean {
   let openColons = 0;
-  const prefix = text.slice(0, lineStartOffset);
-  for (const rawLine of prefix.split("\n")) {
+  let openMaxIndent = 0;
+  let inNote = false;
+  let noteIndent = 0;
+  const lines = text.slice(0, lineStartOffset).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    let indent = 0;
+    while (indent < line.length && (line.charCodeAt(indent) === 32 || line.charCodeAt(indent) === 9)) {
+      indent++;
+    }
     let colons = 0;
-    while (colons < line.length && line.charCodeAt(colons) === 58) colons++;
+    while (indent + colons < line.length && line.charCodeAt(indent + colons) === 58) colons++;
     if (openColons > 0) {
-      if (colons >= openColons && line.slice(colons).trim().length === 0) {
+      if (indent <= openMaxIndent && colons >= openColons && line.slice(indent + colons).trim().length === 0) {
         openColons = 0;
+        openMaxIndent = 0;
       }
-    } else if (colons >= 3) {
+      continue;
+    }
+    const trimmed = line.trim();
+    if (inNote) {
+      if (trimmed.length === 0) {
+        let nextIndent = 0;
+        for (let k = i + 1; k < lines.length; k++) {
+          const nxt = lines[k].endsWith("\r") ? lines[k].slice(0, -1) : lines[k];
+          if (nxt.trim().length > 0) {
+            nextIndent = nxt.length - nxt.trimStart().length;
+            break;
+          }
+        }
+        if (nextIndent > noteIndent) continue;
+        inNote = false;
+        continue;
+      }
+      if (indent > noteIndent) continue;
+      inNote = false;
+    }
+    if (colons >= 3) {
       openColons = colons;
+      openMaxIndent = indent;
+    } else if (/^note\s*:(?:\s|$)/i.test(trimmed)) {
+      inNote = true;
+      noteIndent = indent;
     }
   }
   return openColons > 0;
@@ -887,12 +920,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       const beforeCaret = value.slice(lineStart, cursor);
       const afterCaret = value.slice(cursor, lineEnd);
       if (
-        beforeCaret === ":::" &&
+        beforeCaret.trim() === ":::" &&
         afterCaret.trim().length === 0 &&
         !isInsideDraftFenceBefore(value, lineStart)
       ) {
-        effectiveValue = `${value.slice(0, cursor)}\n\n:::${value.slice(cursor)}`;
-        effectiveCursor = cursor + 1;
+        const hadIndent = beforeCaret.length > 3;
+        const prevLineStart = lineStart > 1 ? value.lastIndexOf("\n", lineStart - 2) + 1 : 0;
+        const prevLine = lineStart > 0 ? value.slice(prevLineStart, lineStart - 1).trim() : "";
+        const leadingSep = hadIndent && prevLine.length > 0 ? "\n" : "";
+        const replacement = `${leadingSep}:::\n\n:::`;
+        effectiveValue = `${value.slice(0, lineStart)}${replacement}${value.slice(cursor)}`;
+        effectiveCursor = lineStart + (leadingSep ? 5 : 4);
         caretRepositioned = true;
       }
     }
@@ -2479,7 +2517,10 @@ export function renderConvertPreviewModal(
               .attr("type", "text")
               .attr("spellcheck", "false")
               .attr("aria-label", "Optional passage or tag hint")
-              .attr("placeholder", "Optional passage or #tag hint (e.g. Rom 8 #sermon)")
+              .attr(
+                "placeholder",
+                `Optional passage or #tag hint (e.g. ${humanRefLabel(model.currentChapter)} #sermon)`,
+              )
               .value(p.hint)
               .on("input", ({ value }) => Msg.SetConvertHint({ value }))
               .on("keydown", ({ key }) => {

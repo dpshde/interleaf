@@ -3967,31 +3967,43 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 return true
             }
 
-            // Auto-close column-0 `:::` into `:::\n|\n:::` so users can immediately type or paste rough notes.
+            // Auto-dedent & auto-close `:::` (even on auto-indented blank lines after Return)
+            // into `:::\n|\n:::` so users can immediately type or paste rough notes.
             if text == ":", range.length == 0, range.location <= ns.length {
                 let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
                 let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: range.location - lineRange.location))
+                let trimmedBefore = beforeCaret.trimmingCharacters(in: .whitespaces)
                 let afterCaretLen = max(0, (lineRange.location + lineRange.length) - range.location)
                 let trailing = ns.substring(with: NSRange(location: range.location, length: afterCaretLen))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                if beforeCaret == "::",
+                if trimmedBefore == "::",
                    trailing.isEmpty,
                    LeafHighlighter.draftFenceLenBefore(offset: lineRange.location, in: ns) == 0
                 {
-                    let insertion = ":\n\n:::"
+                    let hadIndent = beforeCaret.count > 2
+                    let needsLeadingBlank: Bool = {
+                        guard hadIndent, lineRange.location > 0 else { return false }
+                        let prevRange = ns.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
+                        let prevLine = ns.substring(with: prevRange).trimmingCharacters(in: .whitespacesAndNewlines)
+                        return !prevLine.isEmpty
+                    }()
+                    let replaceRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
+                    let insertion = (needsLeadingBlank ? "\n" : "") + ":::\n\n:::"
                     isUpdating = true
                     let savedOffset = textView.contentOffset
-                    if let startPos = textView.position(from: textView.beginningOfDocument, offset: range.location),
-                       let uiRange = textView.textRange(from: startPos, to: startPos) {
+                    if let startPos = textView.position(from: textView.beginningOfDocument, offset: replaceRange.location),
+                       let endPos = textView.position(from: startPos, offset: replaceRange.length),
+                       let uiRange = textView.textRange(from: startPos, to: endPos) {
                         textView.replace(uiRange, withText: insertion)
                     } else {
-                        textView.textStorage.replaceCharacters(in: range, with: insertion)
+                        textView.textStorage.replaceCharacters(in: replaceRange, with: insertion)
                     }
                     let updatedText = textView.text ?? ""
-                    let newCaret = min(range.location + 2, (updatedText as NSString).length)
+                    let caretOffsetInInsertion = needsLeadingBlank ? 5 : 4
+                    let newCaret = min(lineRange.location + caretOffsetInInsertion, (updatedText as NSString).length)
                     let hlRange = NSRange(
                         location: lineRange.location,
-                        length: min((updatedText as NSString).length - lineRange.location, (beforeCaret as NSString).length + (insertion as NSString).length + 1)
+                        length: min((updatedText as NSString).length - lineRange.location, (insertion as NSString).length + 1)
                     )
                     LeafHighlighter.applyHighlightingInPlace(
                         to: textView.textStorage,
@@ -3999,10 +4011,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                         palette: parent.palette,
                         fontSize: 14.5
                     )
+                    textView.typingAttributes = LeafHighlighter.baseSourceAttributes(
+                        palette: parent.palette,
+                        fontSize: 14.5
+                    )
                     textView.selectedRange = NSRange(location: newCaret, length: 0)
                     textView.setContentOffset(savedOffset, animated: false)
                     lastSyncedText = updatedText
-                    parent.bridge?.lastLocalSource = updatedText
                     isUpdating = false
                     parent.text = updatedText
                     parent.cursorUTF16 = newCaret
@@ -4095,9 +4110,17 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 // Incrementally re-highlight only the edited line(s) in-place on NSTextStorage
                 // (never replaces attributedText -> zero scroll jump, zero cursor jump, preserves Undo!)
                 let caret = min(textView.selectedRange.location, ns.length)
+                let lineRange = ns.lineRange(for: NSRange(location: caret, length: 0))
+                let lineText = ns.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
                 let start = max(0, caret - 1)
-                let len = min(ns.length - start, max(1, textView.selectedRange.length + 2))
-                let target = NSRange(location: start, length: len)
+                let target: NSRange
+                if lineText.hasPrefix(":::") {
+                    let spanLen = min(ns.length - lineRange.location, 4096)
+                    target = NSRange(location: lineRange.location, length: max(1, spanLen))
+                } else {
+                    let len = min(ns.length - start, max(1, textView.selectedRange.length + 2))
+                    target = NSRange(location: start, length: len)
+                }
                 isUpdating = true
                 LeafHighlighter.applyHighlightingInPlace(
                     to: textView.textStorage,
@@ -4189,7 +4212,7 @@ private struct ConvertPreviewSheet: View {
                 .accessibilityLabel("Close convert preview")
             }
 
-            TextField("Optional passage or #tag hint (e.g. Rom 8 #sermon)", text: $hintDraft)
+            TextField("Optional passage or #tag hint (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)) #sermon)", text: $hintDraft)
                 .font(InterleafFonts.ui(14))
                 .foregroundStyle(p.ink)
                 .textInputAutocapitalization(.never)

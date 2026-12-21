@@ -289,16 +289,16 @@ fn extract_doc_comments(source: &str) -> DocComments {
     let mut seen_any_block = false;
     let mut in_note = false;
     let mut note_indent = 0usize;
-    let mut draft_fence_len: Option<usize> = None;
+    let mut draft_fence: Option<(usize, usize)> = None;
     let mut cur_draft_lines: Vec<String> = Vec::new();
 
     for (idx, raw) in lines.iter().enumerate() {
-        if let Some(min_colons) = draft_fence_len {
-            if is_draft_fence_close_with(raw, min_colons) {
-                cur_draft_lines.push(raw.trim_end().to_string());
+        if let Some((open_indent, min_colons)) = draft_fence {
+            if is_draft_fence_close_with(raw, open_indent, min_colons) {
+                cur_draft_lines.push(raw.trim().to_string());
                 out.draft_blocks.push(cur_draft_lines.join("\n"));
                 cur_draft_lines.clear();
-                draft_fence_len = None;
+                draft_fence = None;
             } else {
                 cur_draft_lines.push(raw.trim_end().to_string());
             }
@@ -328,14 +328,14 @@ fn extract_doc_comments(source: &str) -> DocComments {
             in_note = false;
         }
 
-        if let Some((colons, _)) = draft_fence_open(raw) {
+        if let Some((open_indent, colons, _)) = draft_fence_open(raw) {
             seen_any_block = true;
             if !pending.is_empty() {
                 out.trailing.append(&mut pending);
             }
             cur_draft_lines.clear();
-            cur_draft_lines.push(raw.trim_end().to_string());
-            draft_fence_len = Some(colons);
+            cur_draft_lines.push(raw.trim().to_string());
+            draft_fence = Some((open_indent, colons));
             continue;
         }
 

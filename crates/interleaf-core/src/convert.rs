@@ -719,12 +719,12 @@ pub fn convert_draft_blocks_with_hint(
             }
         }
 
-        if let Some((fence_len, raw_hint)) = draft_fence_open(raw) {
-            // Find matching column-0 closing fence (>= opening colon count)
+        if let Some((open_indent, fence_len, raw_hint)) = draft_fence_open(raw) {
+            // Find matching closing fence (indent <= open_indent and >= opening colon count)
             let mut close_idx: Option<usize> = None;
             let mut j = i + 1;
             while j < raw_lines.len() {
-                if is_draft_fence_close_with(raw_lines[j], fence_len) {
+                if is_draft_fence_close_with(raw_lines[j], open_indent, fence_len) {
                     close_idx = Some(j);
                     break;
                 }
@@ -1272,5 +1272,35 @@ fn main() { println!(\"hello\"); }
         assert!(with_hint.preview.contains("#sermon"));
         assert!(!with_hint.preview.contains("@GEN.1.1"), "preview must stay focused on converted drafts");
         assert!(with_hint.source.contains("@GEN.1.1") && with_hint.source.contains("@ROM.8.28"));
+
+        // Accidentally auto-indented `  :::` after a `note:` block (common on mobile Return)
+        // must parse cleanly as W007 (never E015), normalize to column 0 on fmt, and convert.
+        let indented_ios = "\
+by human:dylan
+
+@HAG.1.14
+  mark gold #mens-bstudy
+  note: [date 2026-12-18]
+    - Does He do so for us? How?
+
+  :::
+  testin
+  :::
+";
+        let idoc = parse_document(indented_ios);
+        assert!(idoc.diagnostics.iter().all(|d| d.severity != "error"), "indented ::: must not error: {:?}", idoc.diagnostics);
+        assert!(idoc.diagnostics.iter().any(|d| d.code == "W007"), "indented ::: must emit W007");
+        let ifmt1 = format_document(indented_ios);
+        let ifmt2 = format_document(&ifmt1);
+        assert_eq!(ifmt1, ifmt2, "indented ::: fmt must be idempotent");
+        assert!(ifmt1.contains("\n:::\n  testin\n:::"), "fmt should normalize fence to col 0:\n{ifmt1}");
+        let iconv = convert_draft_blocks_with_hint(indented_ios, None, None, "BSB", "2026-12-20", "Hag 1");
+        assert!(iconv.changed);
+        assert!(iconv.preview.contains("@HAG.1\n  note: [via tool:convert, date 2026-12-20]\n    testin"), "got:\n{}", iconv.preview);
+
+        // Hinted draft fence stays visible in Chapter scope
+        let hinted_chapter = "by human:dylan\n\n@HAG.1.14\n  mark gold\n\n::: Hag 1 #sermon\ntestin\n:::\n";
+        let hslice = crate::mutations::extract_scoped_script(hinted_chapter, "chapter", "HAG.1");
+        assert!(hslice.text.contains("::: Hag 1 #sermon\ntestin\n:::"), "hinted draft should match chapter scope:\n{}", hslice.text);
     }
 }

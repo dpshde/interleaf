@@ -1383,8 +1383,24 @@ pub fn validate_where_expr(expr: &str) -> Result<(), String> {
     validate_query_where_expr(expr)
 }
 
+/// Matches a fenced draft container opening line (`::: [optional ref / #tags]`, or >=3 colons),
+/// allowing leading spaces when the caller has already ruled out an open `note:` body.
+/// Returns `(leading_indent_cols, colon_count, trimmed_hint)`.
 #[inline]
-pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, &str)> {
+pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, usize, &str)> {
+    let indent = leading_indent_cols(raw_line);
+    let s = raw_line.trim_start();
+    let colons = s.bytes().take_while(|&b| b == b':').count();
+    if colons >= 3 {
+        Some((indent, colons, s[colons..].trim()))
+    } else {
+        None
+    }
+}
+
+/// Column-0-only variant for top-level block partitioning (never matches indented lines inside blocks).
+#[inline]
+pub(crate) fn draft_fence_open_col0(raw_line: &str) -> Option<(usize, &str)> {
     let colons = raw_line.bytes().take_while(|&b| b == b':').count();
     if colons >= 3 {
         Some((colons, raw_line[colons..].trim()))
@@ -1394,9 +1410,14 @@ pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, &str)> {
 }
 
 #[inline]
-pub(crate) fn is_draft_fence_close_with(raw_line: &str, min_colons: usize) -> bool {
-    let colons = raw_line.bytes().take_while(|&b| b == b':').count();
-    colons >= min_colons.max(3) && raw_line[colons..].trim().is_empty()
+pub(crate) fn is_draft_fence_close_with(raw_line: &str, max_indent: usize, min_colons: usize) -> bool {
+    let indent = leading_indent_cols(raw_line);
+    if indent > max_indent {
+        return false;
+    }
+    let s = raw_line.trim_start();
+    let colons = s.bytes().take_while(|&b| b == b':').count();
+    colons >= min_colons.max(3) && s[colons..].trim().is_empty()
 }
 
 fn is_shorthand_bullet_line(trimmed: &str) -> bool {
@@ -1459,7 +1480,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_actor_kind = ActorKind::Human;
     let mut block: Option<Block> = None;
     let mut open_note: Option<OpenNote<'_>> = None;
-    let mut open_draft_fence: Option<(usize, usize, bool)> = None;
+    let mut open_draft_fence: Option<(usize, usize, usize, bool)> = None;
 
     let flush_note = |open: &mut Option<OpenNote<'_>>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
@@ -1561,8 +1582,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_status_lines: Vec<(usize, String)> = Vec::new();
     while let Some(raw_line) = lines.next_line() {
         line_num += 1;
-        if let Some((open_line, fence_len, has_content)) = open_draft_fence {
-            if is_draft_fence_close_with(raw_line, fence_len) {
+        if let Some((open_line, open_indent, fence_len, has_content)) = open_draft_fence {
+            if is_draft_fence_close_with(raw_line, open_indent, fence_len) {
                 if has_content {
                     diags.push(Diagnostic::new(
                         open_line,
@@ -1573,7 +1594,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
                 open_draft_fence = None;
             } else if !has_content && !raw_line.trim().is_empty() {
-                open_draft_fence = Some((open_line, fence_len, true));
+                open_draft_fence = Some((open_line, open_indent, fence_len, true));
             }
             continue;
         }
@@ -1618,11 +1639,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             }
         }
 
-        // Column-0 fenced draft block (::: [optional ref / #tags] ... :::, or >=3 colons).
-        // Indented ::: inside an open note: body is consumed above as literal note prose.
-        if let Some((fence_len, _)) = draft_fence_open(raw_line) {
+        // Fenced draft block (::: [optional ref / #tags] ... :::, or >=3 colons).
+        // Indented ::: inside an open note: body is consumed above as literal note prose;
+        // accidentally indented ::: outside a note: body is accepted and normalized to column 0 by fmt.
+        if let Some((open_indent, fence_len, _)) = draft_fence_open(raw_line) {
             flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
-            open_draft_fence = Some((line_num, fence_len, false));
+            open_draft_fence = Some((line_num, open_indent, fence_len, false));
             continue;
         }
 
@@ -2012,7 +2034,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
-    if let Some((open_line, _, _)) = open_draft_fence.take() {
+    if let Some((open_line, _, _, _)) = open_draft_fence.take() {
         diags.push(Diagnostic::new(
             open_line,
             "error",
@@ -2422,14 +2444,14 @@ pub fn format_document(source: &str) -> String {
     let mut in_ref = false;
     let mut in_rule = false;
     let mut in_chain = false;
-    let mut draft_fence_len: Option<usize> = None;
+    let mut draft_fence: Option<(usize, usize)> = None;
 
     while let Some(raw) = lines.next_line() {
-        if let Some(min_colons) = draft_fence_len {
-            if is_draft_fence_close_with(raw, min_colons) {
-                w.buf.push_str(raw.trim_end());
+        if let Some((open_indent, min_colons)) = draft_fence {
+            if is_draft_fence_close_with(raw, open_indent, min_colons) {
+                w.buf.push_str(raw.trim());
                 w.finish_content_line();
-                draft_fence_len = None;
+                draft_fence = None;
             } else {
                 let line_out = raw.trim_end();
                 if line_out.is_empty() {
@@ -2500,14 +2522,14 @@ pub fn format_document(source: &str) -> String {
             note_body_base = None;
         }
 
-        if let Some((colons, _)) = draft_fence_open(raw) {
+        if let Some((open_indent, colons, _)) = draft_fence_open(raw) {
             in_ref = false;
             in_rule = false;
             in_chain = false;
             w.push_blank_if_content();
-            w.buf.push_str(raw.trim_end());
+            w.buf.push_str(raw.trim());
             w.finish_content_line();
-            draft_fence_len = Some(colons);
+            draft_fence = Some((open_indent, colons));
             continue;
         }
 

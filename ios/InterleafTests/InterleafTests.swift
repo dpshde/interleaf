@@ -1938,6 +1938,15 @@ by human:dylan
         XCTAssertTrue(
             RawWorkspaceView.filteredVisibleDiagnostics(unclosedDiags, activeFullLine: 4, isEditing: true, jumpedLine: nil).isEmpty
         )
+        // Auto-indented `  :::` after a `note:` block (mobile Return) must still parse cleanly as W007, never E015
+        let indentedDraft = "by human:dylan\n\n@HAG.1.14\n  mark gold\n  note:\n    - Does He do so for us?\n\n  :::\n  testin\n  :::\n"
+        let indentedParsed = InterleafFFI.parseDocument(indentedDraft)
+        XCTAssertFalse(indentedParsed.diagnostics.contains(where: { $0.severity == "error" }))
+        XCTAssertTrue(indentedParsed.diagnostics.contains(where: { $0.code == "W007" }))
+        let indentedConv = InterleafFFI.convertDraftBlocks(source: indentedDraft, activeTranslation: "BSB", today: "2026-12-20", hint: "Hag 1")
+        XCTAssertTrue(indentedConv.changed)
+        XCTAssertTrue(indentedConv.preview.contains("@HAG.1"))
+        XCTAssertTrue(indentedConv.preview.contains("testin"))
 
         // 5. Spaced & named human/source/group actors round-trip across FFI, display, highlighter & heirloom handoff
         XCTAssertEqual(LeafMutations.sanitizeAuthorSlug("  Dylan   Shade  "), "Dylan Shade")

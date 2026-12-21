@@ -201,15 +201,21 @@ export function tokenizeLeafNoteBodyLine(line, parseRefFn = null) {
   return tokens;
 }
 
-function draftFenceColonLen(line) {
-  let n = 0;
-  while (n < line.length && line.charCodeAt(n) === 58) n++;
-  return n >= 3 ? n : 0;
+function draftFenceOpenInfo(line) {
+  let indent = 0;
+  while (indent < line.length && (line.charCodeAt(indent) === 32 || line.charCodeAt(indent) === 9)) {
+    indent++;
+  }
+  let colons = 0;
+  while (indent + colons < line.length && line.charCodeAt(indent + colons) === 58) colons++;
+  return colons >= 3 ? { indent, colons } : null;
 }
 
-function tokenizeDraftFenceOpenLine(line, colons) {
-  const tokens = [{ kind: "blame-ai", text: line.slice(0, colons) }];
-  const rest = line.slice(colons);
+function tokenizeDraftFenceOpenLine(line, indent, colons) {
+  const tokens = [];
+  if (indent > 0) tokens.push({ kind: "plain", text: line.slice(0, indent) });
+  tokens.push({ kind: "blame-ai", text: line.slice(indent, indent + colons) });
+  const rest = line.slice(indent + colons);
   if (!rest) return tokens;
   let last = 0;
   for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(\S+)/g)) {
@@ -238,6 +244,7 @@ export function tokenizeLeafScript(source, options = {}) {
   let inNote = Boolean(options?.initialNoteState?.inNote);
   let noteIndent = Number(options?.initialNoteState?.noteIndent ?? 0);
   let draftFenceLen = options?.initialNoteState?.inDraftFence ? 3 : 0;
+  let draftFenceMaxIndent = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -245,10 +252,22 @@ export function tokenizeLeafScript(source, options = {}) {
     const indent = line.length - line.trimStart().length;
 
     if (draftFenceLen > 0) {
-      const closeColons = draftFenceColonLen(line);
-      if (closeColons >= draftFenceLen && line.slice(closeColons).trim().length === 0) {
-        result[i] = [{ kind: "blame-ai", text: line }];
+      const closeInfo = draftFenceOpenInfo(line);
+      if (
+        closeInfo &&
+        closeInfo.indent <= draftFenceMaxIndent &&
+        closeInfo.colons >= draftFenceLen &&
+        line.slice(closeInfo.indent + closeInfo.colons).trim().length === 0
+      ) {
+        result[i] =
+          closeInfo.indent > 0
+            ? [
+                { kind: "plain", text: line.slice(0, closeInfo.indent) },
+                { kind: "blame-ai", text: line.slice(closeInfo.indent) },
+              ]
+            : [{ kind: "blame-ai", text: line }];
         draftFenceLen = 0;
+        draftFenceMaxIndent = 0;
       } else {
         result[i] = noteBodyFn(line);
       }
@@ -277,10 +296,11 @@ export function tokenizeLeafScript(source, options = {}) {
       }
     }
 
-    const openColons = draftFenceColonLen(line);
-    if (openColons > 0) {
-      result[i] = tokenizeDraftFenceOpenLine(line, openColons);
-      draftFenceLen = openColons;
+    const openInfo = draftFenceOpenInfo(line);
+    if (openInfo) {
+      result[i] = tokenizeDraftFenceOpenLine(line, openInfo.indent, openInfo.colons);
+      draftFenceLen = openInfo.colons;
+      draftFenceMaxIndent = openInfo.indent;
       continue;
     }
 
