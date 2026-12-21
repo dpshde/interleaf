@@ -3,10 +3,8 @@
 # (WASM compilation, agentic/docs sync, Vite production build, Go binary build)
 # run at most once per invocation with zero redundant rebuilds.
 
-[hooks]
-enter = "node scripts/install-hooks.mjs"
-
 # --- Git hooks & foundational build artifacts ---
+# Opt-in only: run `mise run hooks:install` if you want tracked pre-commit/pre-push guards active.
 
 [tasks."hooks:install"]
 description = "Install tracked .githooks/ (pre-commit, pre-push) via git core.hooksPath"

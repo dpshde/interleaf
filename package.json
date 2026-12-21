@@ -6,7 +6,6 @@
   "description": "Open-source, human-editable plain-text Bible study language (.leaf), Rust core, and calm book-style reader.",
   "license": "MIT",
   "scripts": {
-    "prepare": "node scripts/install-hooks.mjs",
     "sync:agentic": "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs",
     "sync:pwa": "node scripts/sync-pwa.mjs",
     "sync:route-bible": "node scripts/sync-route-bible-suggestions.mjs",

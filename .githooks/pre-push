@@ -32,8 +32,27 @@ if [ -n "$DRIFTED" ]; then
 fi
 
 # Non-blocking background iOS IPA archive + Ad-Hoc sign + Cloudflare R2 upload on push to main (macOS only).
+# Strictly opt-in (set INTERLEAF_ENABLE_IOS_OTA=1 in env or gitignored mise.local.toml) and restricted
+# to pushes targeting dpshde/interleaf so external contributors and forks never trigger Xcode/R2 uploads.
 # Triggers only when the pushed range changes iOS, Rust core, icons, or iOS build scripts.
 # Set INTERLEAF_SKIP_IOS_OTA=1 to skip for a push.
+REMOTE_NAME="${1:-origin}"
+REMOTE_URL="${2:-$(git remote get-url "$REMOTE_NAME" 2>/dev/null || true)}"
+COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+COMMON_ROOT=""
+if [ -n "$COMMON_GIT_DIR" ]; then
+  COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
+fi
+IOS_OTA_ENABLED="${INTERLEAF_ENABLE_IOS_OTA:-0}"
+if [ "$IOS_OTA_ENABLED" != "1" ]; then
+  for local_cfg in "mise.local.toml" "${COMMON_ROOT}/mise.local.toml"; do
+    if [ -f "$local_cfg" ] && grep -Eq '^[[:space:]]*INTERLEAF_ENABLE_IOS_OTA[[:space:]]*=[[:space:]]*"?1"?' "$local_cfg"; then
+      IOS_OTA_ENABLED="1"
+      break
+    fi
+  done
+fi
+
 PUSHED_MAIN_SHA=""
 PUSHED_MAIN_PREV=""
 ZERO_SHA="0000000000000000000000000000000000000000"
@@ -48,7 +67,9 @@ if [ -n "$PUSHED_MAIN_SHA" ] \
   && [ "$(uname -s)" = "Darwin" ] \
   && [ "${CI:-0}" != "1" ] \
   && [ "${CI:-false}" != "true" ] \
+  && [ "$IOS_OTA_ENABLED" = "1" ] \
   && [ "${INTERLEAF_SKIP_IOS_OTA:-0}" != "1" ] \
+  && printf '%s\n' "$REMOTE_URL" | grep -Eq '[:/]dpshde/interleaf(\.git)?$' \
   && [ -x "scripts/ios-ota-bg.sh" ]; then
   SHORT_SHA="$(printf '%s' "$PUSHED_MAIN_SHA" | cut -c1-7)"
   IOS_PATHS_RE='^(ios/|crates/|assets/pwa/|scripts/ios-|scripts/build-ios-|scripts/generate-ios-|scripts/version\.mjs$|package\.json$)'
@@ -58,8 +79,6 @@ if [ -n "$PUSHED_MAIN_SHA" ] \
     CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r "$PUSHED_MAIN_SHA" || true)"
   fi
   if printf '%s\n' "$CHANGED_FILES" | grep -Eq "$IOS_PATHS_RE"; then
-    COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
-    COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
     BG_TMP="/tmp/interleaf-ios-ota-bg.sh"
     git show "${PUSHED_MAIN_SHA}:scripts/ios-ota-bg.sh" > "$BG_TMP"
     chmod +x "$BG_TMP"

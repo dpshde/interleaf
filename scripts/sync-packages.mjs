@@ -27,6 +27,9 @@ const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
 const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
 const IOS_PROJ_GEN_SCRIPT = path.join(ROOT, "scripts/generate-ios-xcodeproj.py");
+const ROOT_README_PATH = path.join(ROOT, "README.md");
+const SWIFT_README_PATH = path.join(ROOT, "packages/swift/README.md");
+const ANDROID_README_PATH = path.join(ROOT, "packages/android/README.md");
 
 function bumpSemver(current, spec) {
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current || "");
@@ -165,6 +168,29 @@ function replaceSwiftPackageChecksum(swiftSrc, checksum) {
   return next;
 }
 
+function readReadmeSwiftVersion(md) {
+  const m = /\.package\(url:\s*"https:\/\/github\.com\/dpshde\/interleaf",\s*from:\s*"([^"]+)"\)/.exec(md);
+  return m ? m[1] : null;
+}
+
+function replaceReadmeSwiftVersion(md, version) {
+  return md.replace(
+    /(\.package\(url:\s*"https:\/\/github\.com\/dpshde\/interleaf",\s*from:\s*")([^"]+)("\))/g,
+    `$1${version}$3`,
+  );
+}
+
+function readReadmeAndroidVersion(md) {
+  const m = /bible\.interleaf:interleaf-android:(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(md);
+  return m ? m[1] : null;
+}
+
+function replaceReadmeAndroidVersion(md, version) {
+  return md
+    .replace(/(bible\.interleaf:interleaf-android:)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g, `$1${version}`)
+    .replace(/(interleaf-android-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(\.aar)/g, `$1${version}$3`);
+}
+
 function syncLicense() {
   const src = fs.readFileSync(ROOT_LICENSE_PATH);
   let updated = false;
@@ -256,6 +282,19 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(SWIFT_PACKAGE_PATH, replaceSwiftPackageVersion(swiftSrc, nextVersion));
   }
 
+  if (fs.existsSync(ROOT_README_PATH)) {
+    const md = fs.readFileSync(ROOT_README_PATH, "utf8");
+    fs.writeFileSync(ROOT_README_PATH, replaceReadmeAndroidVersion(replaceReadmeSwiftVersion(md, nextVersion), nextVersion));
+  }
+  if (fs.existsSync(SWIFT_README_PATH)) {
+    const md = fs.readFileSync(SWIFT_README_PATH, "utf8");
+    fs.writeFileSync(SWIFT_README_PATH, replaceReadmeSwiftVersion(md, nextVersion));
+  }
+  if (fs.existsSync(ANDROID_README_PATH)) {
+    const md = fs.readFileSync(ANDROID_README_PATH, "utf8");
+    fs.writeFileSync(ANDROID_README_PATH, replaceReadmeAndroidVersion(md, nextVersion));
+  }
+
   syncLicense();
   syncCliSearchPack();
 
@@ -314,6 +353,18 @@ const versions = {
     : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
+    : {}),
+  ...(fs.existsSync(ROOT_README_PATH)
+    ? {
+        "README.md (SwiftPM snippet)": readReadmeSwiftVersion(fs.readFileSync(ROOT_README_PATH, "utf8")),
+        "README.md (Android Maven snippet)": readReadmeAndroidVersion(fs.readFileSync(ROOT_README_PATH, "utf8")),
+      }
+    : {}),
+  ...(fs.existsSync(SWIFT_README_PATH)
+    ? { "packages/swift/README.md (SwiftPM snippet)": readReadmeSwiftVersion(fs.readFileSync(SWIFT_README_PATH, "utf8")) }
+    : {}),
+  ...(fs.existsSync(ANDROID_README_PATH)
+    ? { "packages/android/README.md (Android Maven snippet)": readReadmeAndroidVersion(fs.readFileSync(ANDROID_README_PATH, "utf8")) }
     : {}),
 };
 

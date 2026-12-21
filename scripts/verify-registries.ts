@@ -202,6 +202,50 @@ async function checkGitHubReleaseAndSwift(expected: string): Promise<ChannelChec
   return [ghCheck, swiftCheck];
 }
 
+async function checkGoModuleTag(expected: string): Promise<ChannelCheck> {
+  const encVer = encodeURIComponent(expected);
+  const [rootRes, cliRes] = await Promise.all([
+    fetchJson(`https://api.github.com/repos/${REPO}/git/ref/tags/v${encVer}`),
+    fetchJson(`https://api.github.com/repos/${REPO}/git/ref/tags/cli/v${encVer}`),
+  ]);
+  if (!cliRes.ok || !cliRes.data || typeof cliRes.data !== "object") {
+    return {
+      channel: "Go Module",
+      target: `cli/v${expected}`,
+      status: "drift",
+      detail: `tag cli/v${expected} missing on GitHub (HTTP ${cliRes.status})`,
+    };
+  }
+  const resolveCommitSha = async (refObj: { object?: { type?: string; sha?: string; url?: string } }): Promise<string> => {
+    const obj = refObj.object;
+    if (!obj?.sha) return "";
+    if (obj.type !== "tag" || !obj.url) return obj.sha;
+    const tagRes = await fetchJson(obj.url);
+    const tagged = tagRes.ok && tagRes.data && typeof tagRes.data === "object"
+      ? (tagRes.data as { object?: { sha?: string } }).object?.sha ?? obj.sha
+      : obj.sha;
+    return tagged;
+  };
+  const cliSha = await resolveCommitSha(cliRes.data as { object?: { type?: string; sha?: string; url?: string } });
+  const rootSha = rootRes.ok && rootRes.data && typeof rootRes.data === "object"
+    ? await resolveCommitSha(rootRes.data as { object?: { type?: string; sha?: string; url?: string } })
+    : "";
+  if (rootSha && cliSha && rootSha !== cliSha) {
+    return {
+      channel: "Go Module",
+      target: `cli/v${expected}`,
+      status: "drift",
+      detail: `cli/v${expected} (${cliSha.slice(0, 7)}) != v${expected} (${rootSha.slice(0, 7)})`,
+    };
+  }
+  return {
+    channel: "Go Module",
+    target: `cli/v${expected}`,
+    status: "ok",
+    detail: `cli/v${expected}${cliSha ? ` (${cliSha.slice(0, 7)})` : ""} matched`,
+  };
+}
+
 function checkGitHubVars(): ChannelCheck {
   try {
     const out = execFileSync("gh", ["variable", "list", "-R", REPO, "--json", "name,value"], {
@@ -230,8 +274,9 @@ function checkGitHubVars(): ChannelCheck {
 
 async function main(): Promise<void> {
   const { version, strict, json } = parseArgs(process.argv.slice(2));
-  const [ghAndSwift, npmCore, npmEmbed, pypi, crateCore, crateImport, maven] = await Promise.all([
+  const [ghAndSwift, goModTag, npmCore, npmEmbed, pypi, crateCore, crateImport, maven] = await Promise.all([
     checkGitHubReleaseAndSwift(version),
+    checkGoModuleTag(version),
     checkNpm("interleaf", version),
     checkNpm("interleaf-embed", version),
     checkPyPi("interleaf-core", version),
@@ -242,6 +287,7 @@ async function main(): Promise<void> {
   const varsCheck = checkGitHubVars();
   const results: ChannelCheck[] = [
     ...ghAndSwift,
+    goModTag,
     npmCore,
     npmEmbed,
     pypi,

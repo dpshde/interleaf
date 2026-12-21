@@ -31,3 +31,14 @@ Run the built bundle on any Linux/macOS server with open-source [`workerd`](http
 bun run build
 # Entry: .cloudflare/output/v1/workers/default/bundle/index.js
 ```
+
+## Optional: Automatic One-Way GitHub Backup
+
+`UserLeafDO` is the primary source of truth for cross-device live sync. To enable optional automatic one-way GitHub backup on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and configure these Worker secrets:
+
+```bash
+bunx cf workers secrets update GITHUB_CLIENT_ID --worker interleaf --type secret_text --text "<client-id>"
+bunx cf workers secrets update GITHUB_CLIENT_SECRET --worker interleaf --type secret_text --text "<client-secret>"
+bunx cf workers secrets update GITHUB_APP_SLUG --worker interleaf --type secret_text --text "<app-slug>"
+bunx cf workers secrets update BACKUP_ENCRYPTION_KEY --worker interleaf --type secret_text --text "<random-secret>"
+```

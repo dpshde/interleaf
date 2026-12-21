@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -740,6 +741,9 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "cli/cmd/leaf/main.go",
     "cli/leaf/interleaf_wasm.wasm.gz",
     "cli/internal/bible/search-pack.json.gz",
+    "README.md",
+    "packages/swift/README.md",
+    "packages/android/README.md",
   ]) {
     assert(
       releaseMjs.includes(`"${requiredReleasePath}"`),
@@ -788,6 +792,155 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       `vectors/v0.1.json missing conformance vector asserting diagnostic '${code}'`,
     );
   }
+
+  // 5f. Deterministic public-repo hygiene, legal compliance, contributor safety & supply-chain guards.
+  // 5f-1. Contributor hooks must stay strictly opt-in (no silent git core.hooksPath hijack on install/cd,
+  //       and macOS background iOS OTA must require explicit opt-in + dpshde/interleaf origin).
+  const rootPkgJson = JSON.parse(readRepoFile("package.json")) as { scripts?: Record<string, string> };
+  const prepareScript = rootPkgJson.scripts?.prepare ?? "";
+  assert(
+    !prepareScript.includes("install-hooks") && !prepareScript.includes("hooksPath"),
+    "package.json scripts.prepare must not auto-install git hooks or mutate git core.hooksPath for contributors",
+  );
+  const miseToml = readRepoFile("mise.toml");
+  assert(
+    !/\[hooks\][\s\S]*?install-hooks\.mjs/.test(miseToml),
+    "mise.toml must not auto-install git hooks on directory enter; keep `mise run hooks:install` opt-in",
+  );
+  const prePushHook = readRepoFile(".githooks/pre-push");
+  assert(
+    prePushHook.includes("INTERLEAF_ENABLE_IOS_OTA") && prePushHook.includes("dpshde/interleaf"),
+    ".githooks/pre-push must gate background iOS OTA behind explicit INTERLEAF_ENABLE_IOS_OTA opt-in and dpshde/interleaf remote check",
+  );
+  for (const shRel of [".githooks/pre-commit", ".githooks/pre-push", "scripts/install-leaf.sh"]) {
+    execFileSync("sh", ["-n", path.join(ROOT, shRel)], { stdio: "pipe" });
+  }
+
+  // 5f-2. Third-party data & SIL OFL 1.1 font license compliance.
+  const noticesPath = path.join(ROOT, "THIRD_PARTY_NOTICES.md");
+  assert(fs.existsSync(noticesPath), "Missing THIRD_PARTY_NOTICES.md documenting bundled third-party datasets and fonts");
+  const noticesMd = fs.readFileSync(noticesPath, "utf8");
+  for (const requiredNotice of [
+    "CC-BY-SA",
+    "OpenScriptures",
+    "CC-BY",
+    "OpenBible.info",
+    "CC0",
+    "Berean Standard Bible",
+    "SIL Open Font License 1.1",
+  ]) {
+    assert(
+      noticesMd.includes(requiredNotice),
+      `THIRD_PARTY_NOTICES.md missing required attribution/license entry '${requiredNotice}'`,
+    );
+  }
+  const FONT_FAMILY_LABELS: Record<string, string> = {
+    HelixMono: "Helix Mono",
+    Literata: "Literata",
+    Newsreader: "Newsreader",
+    Puritan: "Puritan",
+    SourceSans3: "Source Sans 3",
+  };
+  for (const fontDirRel of ["src/assets/fonts", "ios/Interleaf/Resources/Fonts"]) {
+    const fontDirAbs = path.join(ROOT, fontDirRel);
+    const entries = fs.readdirSync(fontDirAbs);
+    const fontFiles = entries.filter((f) => /\.(woff2|ttf|otf)$/i.test(f));
+    assert(fontFiles.length > 0, `Expected bundled fonts in ${fontDirRel}`);
+    const oflPath = path.join(fontDirAbs, "OFL.txt");
+    assert(fs.existsSync(oflPath), `${fontDirRel}/OFL.txt is required by SIL OFL 1.1 Section 2 for redistributed fonts`);
+    const oflText = fs.readFileSync(oflPath, "utf8");
+    assert(
+      oflText.includes("SIL OPEN FONT LICENSE Version 1.1"),
+      `${fontDirRel}/OFL.txt must contain the verbatim SIL OPEN FONT LICENSE Version 1.1 text`,
+    );
+    const seenPrefixes = new Set(fontFiles.map((f) => f.split("-")[0] ?? f));
+    for (const prefix of seenPrefixes) {
+      const label = FONT_FAMILY_LABELS[prefix] ?? prefix;
+      assert(
+        noticesMd.includes(label),
+        `THIRD_PARTY_NOTICES.md missing font family '${label}' bundled in ${fontDirRel}`,
+      );
+      assert(
+        oflText.includes(label) || (prefix === "SourceSans3" && oflText.includes("Reserved Font Name 'Source'")),
+        `${fontDirRel}/OFL.txt missing copyright/family header for '${label}'`,
+      );
+    }
+  }
+  for (const dataName of fs.readdirSync(path.join(ROOT, "src/data")).filter((f) => f.endsWith(".json"))) {
+    const head = fs.readFileSync(path.join(ROOT, "src/data", dataName), "utf8").slice(0, 512);
+    if (/CC-BY/i.test(head)) {
+      assert(
+        noticesMd.includes(`src/data/${dataName}`),
+        `src/data/${dataName} contains CC-BY/CC-BY-SA content and must be attributed in THIRD_PARTY_NOTICES.md`,
+      );
+    }
+  }
+
+  // 5f-3. Go CLI submodule tagging (`cli/vX.Y.Z`), real release notes, and fail-closed installer checksums.
+  assert(
+    releaseMjs.includes("cli/v${nextVersion}") && releaseMjs.includes("buildReleaseNotes"),
+    "scripts/release.mjs must emit Go submodule cli/vX.Y.Z tags and commit-based release notes",
+  );
+  const verifyRegistriesTs = readRepoFile("scripts/verify-registries.ts");
+  assert(
+    verifyRegistriesTs.includes("tags/cli/v"),
+    "scripts/verify-registries.ts must verify live Go module cli/vX.Y.Z tag parity",
+  );
+  const installLeafSh = readRepoFile("scripts/install-leaf.sh");
+  const verifyFnMatch = /verify_checksum\(\)\s*\{([\s\S]*?)^\}/m.exec(installLeafSh);
+  assert(verifyFnMatch !== null, "scripts/install-leaf.sh missing verify_checksum()");
+  assert(
+    !verifyFnMatch[1].includes("return 0"),
+    "scripts/install-leaf.sh verify_checksum() must fail closed (never silently return 0 when checksums or hash tools are missing)",
+  );
+  assert(
+    installLeafSh.includes("INTERLEAF_ALLOW_UNVERIFIED") && installLeafSh.includes('elif [ "$rc" -eq 1 ]; then'),
+    "scripts/install-leaf.sh must fail closed on missing/mismatched checksums without silently falling back to Go build",
+  );
+
+  // 5f-4. Pin all third-party GitHub Actions to 40-char commit SHAs across workflows and composite actions.
+  const workflowFiles = [
+    ...fs
+      .readdirSync(path.join(ROOT, ".github/workflows"))
+      .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
+      .map((f) => `.github/workflows/${f}`),
+    ".github/actions/setup/action.yml",
+  ];
+  for (const wfRel of workflowFiles) {
+    const wfText = readRepoFile(wfRel);
+    for (const m of wfText.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
+      const target = m[1] ?? "";
+      if (target.startsWith("./")) continue;
+      assert(
+        /@[0-9a-f]{40}$/.test(target),
+        `${wfRel} has unpinned third-party GitHub Action '${target}' (pin to a 40-char commit SHA)`,
+      );
+    }
+  }
+
+  // 5f-5. Public README & index.html storefront hygiene (no stale internal copy, visible live links, notices linked).
+  const rootReadme = readRepoFile("README.md");
+  const readmeHead = rootReadme.split("\n").slice(0, 25).join("\n");
+  assert(
+    readmeHead.includes("https://interleaf.bible") && readmeHead.includes("![Interleaf"),
+    "README.md must link https://interleaf.bible and show a visual preview in the top 25 lines",
+  );
+  assert(
+    rootReadme.includes("THIRD_PARTY_NOTICES.md") && rootReadme.includes("**`ios/`**") && rootReadme.includes("**`capture/`**"),
+    "README.md must reference THIRD_PARTY_NOTICES.md and document ios/ and capture/ in Repository Layout",
+  );
+  for (const forbidden of ["Effect UI", "tentative name", "agent-first", "mise run publish:packages", "cf workers secrets update"]) {
+    assert(
+      !rootReadme.toLowerCase().includes(forbidden.toLowerCase()),
+      `README.md must not contain stale or internal copy '${forbidden}'`,
+    );
+  }
+  const indexHtml = readRepoFile("index.html");
+  assert(!indexHtml.includes("Effect UI"), "index.html must not contain legacy 'Effect UI' copy");
+  assert(
+    !/^translation BSB$/m.test(indexHtml),
+    "index.html fallback .leaf example must use canonical [tr BSB] rather than deprecated top-level `translation BSB`",
+  );
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.

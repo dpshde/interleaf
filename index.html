@@ -10,7 +10,7 @@
     />
     <meta
       name="keywords"
-      content="Interleaf, plain-text Bible study, Bible study language, .leaf format, strict AI blame, Strong's rules, Effect UI, Rust parser"
+      content="Interleaf, plain-text Bible study, Bible study language, .leaf format, strict AI blame, Strong's rules, Rust parser, WASM"
     />
     <meta name="is-agentic-site-type" content="documentation" />
     <meta property="og:title" content="Interleaf — Digital notes you can pass on" />
@@ -113,7 +113,7 @@
         <h1>Interleaf</h1>
         <p>
           An <strong>open-source, human-editable plain-text Bible study language (<code>.leaf</code>)</strong>,
-          zero-dependency Rust core, and calm book-style Effect UI reader. Store a 50-year lifelong Bible study—highlights
+          zero-dependency Rust core, and calm book-style web reader. Store a 50-year lifelong Bible study—highlights
           (<code>mark</code>), cross-references (<code>xref</code>), multi-line outlines (<code>note:</code>), completed
           reading logs (<code>read</code>), ordered chains (<code>chain</code>), and Strong's rules (<code>rule</code>)—in
           one readable UTF-8 text file with strict structural human/AI blame.
@@ -125,7 +125,6 @@
         <h2>Example (.leaf)</h2>
         <pre><code class="language-interleaf">title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -134,7 +133,7 @@ date 2026-12-15
   read 2026-12-15 [plan "Church 2026"]
 
 @ROM.8.1-2
-  mark blue "no condemnation" #justification
+  mark blue "no condemnation" #justification [tr BSB]
   xref -&gt; ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
   xref -&gt; ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
   note: #justification

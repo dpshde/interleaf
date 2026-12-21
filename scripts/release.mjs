@@ -43,6 +43,9 @@ const ALLOWED_RELEASE_PATHS = [
   "editors/vscode/package.json",
   "editors/obsidian/manifest.json",
   "editors/obsidian/package.json",
+  "README.md",
+  "packages/swift/README.md",
+  "packages/android/README.md",
 ];
 
 const PUBLISHED_PREFIXES = [
@@ -381,6 +384,38 @@ function fail(msg) {
   process.exit(1);
 }
 
+function buildReleaseNotes(baseTag, nextVersion) {
+  const tag = `v${nextVersion}`;
+  const range = baseTag ? `${baseTag}..HEAD` : "HEAD";
+  let raw = "";
+  try {
+    raw = capture("git", ["log", range, "--no-merges", "--pretty=format:%h\t%s"]);
+  } catch {
+    raw = "";
+  }
+  const buckets = { feat: [], fix: [], perf: [], other: [] };
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const [sha, ...rest] = line.split("\t");
+    const subject = rest.join("\t").trim();
+    if (!subject || /^chore:\s*release v/i.test(subject)) continue;
+    const entry = `- ${subject} (${sha})`;
+    if (/^feat(?:\(|:)/i.test(subject)) buckets.feat.push(entry);
+    else if (/^fix(?:\(|:)/i.test(subject)) buckets.fix.push(entry);
+    else if (/^perf(?:\(|:)/i.test(subject)) buckets.perf.push(entry);
+    else buckets.other.push(entry);
+  }
+  const sections = [];
+  if (buckets.feat.length) sections.push(`### Features\n${buckets.feat.join("\n")}`);
+  if (buckets.fix.length) sections.push(`### Fixes\n${buckets.fix.join("\n")}`);
+  if (buckets.perf.length) sections.push(`### Performance\n${buckets.perf.join("\n")}`);
+  if (buckets.other.length) sections.push(`### Maintenance\n${buckets.other.join("\n")}`);
+  if (baseTag) {
+    sections.push(`**Full Changelog**: https://github.com/dpshde/interleaf/compare/${baseTag}...${tag}`);
+  }
+  return sections.join("\n\n") + "\n";
+}
+
 function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -440,27 +475,30 @@ if (plan.bump === "none" && !dryRun) {
   console.log(`[release] WARNING: No published package files changed since ${plan.baseTag}; proceeding because '${rawSpec}' was requested explicitly.`);
 }
 const tag = `v${nextVersion}`;
+const cliTag = `cli/v${nextVersion}`;
 
-// 3. Ensure tag does not exist locally or on origin
-console.log(`[release] 2/6 Checking tag ${tag} is unused locally and on origin...`);
-let localTagExists = false;
-try {
-  capture("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`]);
-  localTagExists = true;
-} catch {
-  localTagExists = false;
-}
-if (localTagExists) {
-  fail(`Local tag ${tag} already exists. Choose a newer version instead of reusing tags.`);
-}
-const remoteTag = capture("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}`]);
-if (remoteTag.length > 0) {
-  fail(`Remote tag ${tag} already exists on origin. Choose a newer version instead of force-moving published tags.`);
+// 3. Ensure tags (root v* and Go submodule cli/v*) do not exist locally or on origin
+console.log(`[release] 2/6 Checking tags ${tag} and ${cliTag} are unused locally and on origin...`);
+for (const candidateTag of [tag, cliTag]) {
+  let localTagExists = false;
+  try {
+    capture("git", ["rev-parse", "-q", "--verify", `refs/tags/${candidateTag}`]);
+    localTagExists = true;
+  } catch {
+    localTagExists = false;
+  }
+  if (localTagExists) {
+    fail(`Local tag ${candidateTag} already exists. Choose a newer version instead of reusing tags.`);
+  }
+  const remoteTag = capture("git", ["ls-remote", "--tags", "origin", `refs/tags/${candidateTag}`]);
+  if (remoteTag.length > 0) {
+    fail(`Remote tag ${candidateTag} already exists on origin. Choose a newer version instead of force-moving published tags.`);
+  }
 }
 
 if (dryRun) {
   console.log("");
-  console.log(`[release] DRY RUN OK — ready to release ${currentVersion} -> ${nextVersion} (${tag})`);
+  console.log(`[release] DRY RUN OK — ready to release ${currentVersion} -> ${nextVersion} (${tag}, ${cliTag})`);
   console.log("  Will update lockstep files:");
   for (const rel of ALLOWED_RELEASE_PATHS) {
     if (fs.existsSync(path.join(ROOT, rel))) {
@@ -468,7 +506,7 @@ if (dryRun) {
     }
   }
   console.log("  Will verify: mise run sync:packages ::: check:v11n ::: check:pkg ::: check:embed ::: check:python ::: check:android-jni (+ check:swift on macOS)");
-  console.log(`  Will push:   origin/main, then annotated tag ${tag} (triggers .github/workflows/release.yml -> CLI + npm + Python wheels + SwiftPM XCFramework + Android AAR)`);
+  console.log(`  Will push:   origin/main, then annotated tags ${tag} & ${cliTag} (triggers .github/workflows/release.yml -> CLI + npm + Python wheels + SwiftPM XCFramework + Android AAR)`);
   console.log("");
   process.exit(0);
 }
@@ -587,8 +625,9 @@ try {
 }
 
 run("git", ["tag", "-a", tag, "-m", `Release ${tag}`]);
+run("git", ["tag", "-a", cliTag, "-m", `Release Go CLI module ${cliTag}`]);
 // Tag push does not need pre-push sync:packages (just verified on main push) or duplicate iOS OTA.
-run("git", ["push", "origin", tag], {
+run("git", ["push", "origin", tag, cliTag], {
   env: { ...process.env, SKIP_INTERLEAF_HOOKS: "1" },
 });
 
@@ -602,6 +641,7 @@ try {
 
 if (builtSwiftZip && hasGh) {
   const shaPath = `${builtSwiftZip}.sha256`;
+  const releaseNotes = buildReleaseNotes(plan.baseTag, nextVersion);
   console.log(`[release] Publishing checksum-matched InterleafCore.xcframework.zip to GitHub Release ${tag}...`);
   let releaseExists = false;
   try {
@@ -623,12 +663,13 @@ if (builtSwiftZip && hasGh) {
       "dpshde/interleaf",
       "--title",
       `Interleaf ${tag}`,
-      "--generate-notes",
+      "--notes",
+      releaseNotes,
     ]);
   }
 }
 
-console.log(`[release] 6/6 Pushed main + ${tag}. GitHub Actions (.github/workflows/release.yml) will build CLI, Python wheels, Android AAR, SwiftPM verification, and publish npm/PyPI via OIDC.`);
+console.log(`[release] 6/6 Pushed main + ${tag} + ${cliTag}. GitHub Actions (.github/workflows/release.yml) will build CLI, Python wheels, Android AAR, SwiftPM verification, and publish npm/PyPI via OIDC.`);
 
 if (!watch) {
   process.exit(0);

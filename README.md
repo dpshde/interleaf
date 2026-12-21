@@ -1,6 +1,10 @@
 # Interleaf
 
-**An open-source, human-editable plain-text Bible study language, zero-dependency Rust core, and calm book-style web reader.**
+**Digital notes you can pass on.** An open-source, human-editable plain-text Bible study format (`.leaf`), zero-dependency Rust core, offline CLI/TUI, and book-style web reader.
+
+**[Try Interleaf](https://interleaf.bible)** · **[Documentation](https://interleaf.bible/docs)** · **[Specification](./SPEC.md)** · **[Stability & v1.0 Gate](./STABILITY.md)** · **[Conformance Vectors](./vectors/v0.1.json)**
+
+![Interleaf — Digital notes you can pass on](./assets/pwa/og.png)
 
 An entire 50-year lifelong Bible study—highlights, multi-line outlines, cross-reference webs, topical chains, Strong's inductive layers, and strict provenance separating your own notes from historical sources and AI drafts—fits cleanly in **one readable, git-friendly UTF-8 text file** (~2–3 MB).
 
@@ -38,78 +42,17 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 ---
 
-## Repository Layout
-
-Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
-
-* **`SPEC.md`** — Formal specification split into **Part I (Core Data Format — `v1.0-rc1` freeze candidate)** and **Part II (Optional Rules, Query & Authoring Extensions)**, plus all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`) and conformance rules. See [`STABILITY.md`](./STABILITY.md) for the `v1.0.0` freeze gate and 30-year archival guarantee.
-* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (`refs`, `documents`, `phraseMatches`, `queries`, and `queryFixture` covering every diagnostic code), verified across Rust (`cargo test`), TypeScript (`bun run test:vectors`), npm (`bun run test:pkg`), Go (`bun run test:go`), Python (`mise run check:python`), and SwiftPM (`mise run check:swift`).
-* **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
-  * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 85-book table, canonical refs, parser, strict blame, formatter, canonicalizer, 3-way sync merge, 2-way mutators, and query engine). Zero external crates.
-  * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.
-  * **`crates/interleaf-wasm/`** — Internal WASM bridge running the **single-source-of-truth Rust engine** in the browser, the Cloudflare Worker / SQLite Durable Object, the `interleaf` npm package, and the `leaf` Go CLI/library.
-  * **`crates/interleaf-ffi/`** — C ABI static library (`include/interleaf_ffi.h`) exposing the exact same Rust core to native Swift/iOS/macOS and C FFI hosts.
-* **`packages/interleaf/`** — **Standalone zero-dependency npm/WASM package** (`index.js`, `index.d.ts`, `interleaf_wasm.wasm`, plus `interleaf/wasm` export for Cloudflare Workers and bundlers; also mirrored at `/interleaf-core.mjs` and `/interleaf-core.d.ts`).
-* **`packages/interleaf-embed/`** — **Thin consumer Web Component (`interleaf-embed`)** shipping `<interleaf-passage>` backed by `interleaf` (Rust/WASM) and `@faith-tools/bible-sdk` as peer dependencies—drop plain `.leaf` syntax into any web page with light-DOM fallback, inline marks, lazy cross-reference previews, and opt-in `editable` mode.
-* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
-* **`cli/`** — **The single zero-CGo Interleaf CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go library (`github.com/dpshde/interleaf/cli/leaf`)**, embedding `interleaf_wasm.wasm` via `wazero`. Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp`) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
-* **`editors/`** — Shared TextMate grammar (`interleaf.tmLanguage.json`), thin VS Code extension (`vscode/`), thin Obsidian plugin (`obsidian/`), and GitHub Linguist readiness kit (`linguist/`).
-* **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
-  * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
-  * Traditional inline paper-book highlights & wide-margin Tufte sidenotes
-  * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
-  * Full offline 66-book, 1,189-chapter BSB & KJV corpus with continuous chapter scroll, Strong's lexicon & interlinear alignment, and deterministic `v6-Det` Scripture search
-  * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, 1-click **Highlight as Rule**, and **Save view** to pin any query as a reusable 2-way editable Raw scope
-  * **Zero-account read-only share links (`/s#...`):** Share your full `.leaf` file or any query-filtered subsection (chapter, book, `#tag`, Strong's, or verse text search) via a self-contained compressed URL fragment — zero server storage, zero query clutter for the recipient, and an instant **Pretty / Raw `.leaf`** toggle.
-  * **Zero-account migration wedge:** Drop a Logos, YouVersion, `route.bible` (`.jsonl`), Obsidian/Markdown, CSV, TSK, or `.leaf` file anywhere onto the reader to start reading locally in seconds—no login or DSL syntax required.
-  * **Always-live personal `.leaf` sync (`route.bible` + Interleaf):** Sign in once with `route.bible` (OAuth 2.1 + PKCE) and your personal `.leaf` file in `UserLeafDO` stays live automatically across `route.bible` highlights, notes, reading schedules, and Interleaf over Hibernatable WebSockets—zero rooms to start or join.
-  * Syntax-highlighted raw `.leaf` editor with **Chapter**, **Book**, **All**, and **Saved Query View** 2-way scopes (stored in workspace preferences without mutating `.leaf`), autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, **local-first `IndexedDB` storage** out of the box, **one-click export** (`.leaf`, clean Markdown `.md`, Obsidian `.md` with `[[wikilinks]]`, and portable Git `.bundle`), **zero-account Obsidian / local folder sync** (File System Access API), read-only **history log**, and **automatic one-way GitHub backup**.
-
-### Automatic GitHub Backup (One-Way, Backup-Only)
-
-`UserLeafDO` (via `route.bible`) is the primary source of truth for cross-device live sync. Readers who also want an automatic Git archive in their own GitHub account simply authorize with GitHub OAuth and pick a repository—Interleaf incrementally commits canonical `.leaf` changes in the background via Durable Object alarms, with zero manual sync management, pull buttons, or conflict dialogs. Versions are presented as a read-only history log. To enable GitHub OAuth on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set these Cloudflare Worker secrets:
-
-```bash
-bunx cf workers secrets update GITHUB_CLIENT_ID --worker interleaf --type secret_text --text "<client-id>"
-bunx cf workers secrets update GITHUB_CLIENT_SECRET --worker interleaf --type secret_text --text "<client-secret>"
-bunx cf workers secrets update GITHUB_APP_SLUG --worker interleaf --type secret_text --text "<app-slug>"
-bunx cf workers secrets update BACKUP_ENCRYPTION_KEY --worker interleaf --type secret_text --text "<random-secret>"
-```
-
----
-
-## Libraries & Embedding
-
-Every platform embeds the same zero-dependency Rust core rather than duplicating parser or versification logic:
-
-- **JavaScript / TypeScript (`npm i interleaf`):** Zero-dependency ESM + TypeScript definitions wrapping `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, Obsidian plugins, VS Code extensions, and Cloudflare Workers (`loadInterleaf()` or `createInterleafSync(wasmModule)` via `interleaf/wasm`).
-- **Embeddable Web Component (`npm i interleaf-embed`):** Thin consumer package (`<interleaf-passage>`) rendering plain `.leaf` syntax over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](https://interleaf.bible/docs/automate/embed)).
-- **Swift / Apple (SwiftPM `InterleafCore`):** `.package(url: "https://github.com/dpshde/interleaf", from: "0.2.2")` — prebuilt universal 5-slice Apple XCFramework (`ios-arm64`, fat Simulator, fat macOS) with zero Cargo install.
-- **Python (`interleaf-core`):** Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy) attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
-- **Android / Kotlin (`bible.interleaf:interleaf-android`):** Zero-dependency 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI shim attached to [GitHub Releases](https://github.com/dpshde/interleaf/releases).
-- **Go (`github.com/dpshde/interleaf/cli/leaf`):** Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`, decoupled from the CLI's offline BSB corpus.
-- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates with zero external dependencies (`interleaf-core` ships Part I core by default; opt into `features = ["full"]` for Part II queries, mutators, IntelliSense, and search).
-- **C ABI (`crates/interleaf-ffi`):** Zero-dependency C header (`crates/interleaf-ffi/include/interleaf_ffi.h`) backing SwiftPM, Python, Android JNI, and any custom FFI host.
-
----
-
 ## Install CLI & Bubbletea TUI (`leaf`)
 
-`leaf` works offline with any local `.leaf` file (no account required) and optionally syncs with a remote `/v1/leaf` server.
-
-### With `mise`
+`leaf` works **100% offline** with any local `.leaf` file (zero account required) and optionally syncs with a remote `/v1/leaf` server.
 
 ```bash
+# Prebuilt release binary (macOS / Linux, SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+
+# Or build from source with mise / Go (CGO_ENABLED=0)
 mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
 ```
-
-### With `curl`
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
-```
-
-### Usage (local or remote)
 
 ```bash
 # Open a local .leaf file in the Bubbletea TUI (100% offline, no login needed)
@@ -131,15 +74,32 @@ leaf push study.leaf --patch
 
 ---
 
+## Libraries & Embedding
+
+Every platform embeds the same zero-dependency Rust core rather than duplicating parser or versification logic:
+
+| Platform | Install / Coordinate | Notes |
+| --- | --- | --- |
+| **Rust** | `cargo add interleaf-core` / `interleaf-import` | `std`-only, zero external crates (`interleaf-core` ships Part I core by default; opt into `features = ["full"]` for Part II queries, mutators, IntelliSense, and search). |
+| **JS / TS / WASM** | `npm i interleaf` | Zero-dependency ESM + `.d.ts` over `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, and Cloudflare Workers (`interleaf/wasm`). |
+| **Web Component** | `npm i interleaf-embed` | `<interleaf-passage>` rendering `.leaf` over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](https://interleaf.bible/docs/automate/embed)). |
+| **Python** | `pip install interleaf-core` | Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy). |
+| **Swift / Apple** | `.package(url: "https://github.com/dpshde/interleaf", from: "0.3.2")` | Prebuilt 5-slice Apple XCFramework (`ios-arm64`, Simulator, macOS) — zero Cargo install required. |
+| **Android / Kotlin** | `implementation("bible.interleaf:interleaf-android:0.3.2")` | 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI on Maven Central & [GitHub Releases](https://github.com/dpshde/interleaf/releases). |
+| **Go** | `github.com/dpshde/interleaf/cli/leaf` | Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`. |
+| **C ABI** | `crates/interleaf-ffi/include/interleaf_ffi.h` | Zero-dependency C header backing SwiftPM, Python, Android JNI, and custom FFI hosts. |
+
+---
+
 ## OpenAPI & MCP Access
 
-Interleaf exposes its full study surface over both **OpenAPI 3.1** and the **Model Context Protocol (MCP)**—hosted over Streamable HTTP or 100% offline over stdio:
+Interleaf exposes its study surface over both **OpenAPI 3.1** and the **Model Context Protocol (MCP)**—hosted over Streamable HTTP or 100% offline over stdio:
 
-- **OpenAPI 3.1.0 schema:** `https://account.route.bible/openapi.json` (also served at `/docs/openapi.json`, bound to active origin, CORS `*`)
-- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` (automatic OAuth 2.1 + PKCE discovery via `/.well-known/oauth-protected-resource` and stateless `POST /oauth/register`, or Bearer PAT)
-- **Offline / Local Stdio MCP:** `leaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy your synced `/v1/leaf` study)
+- **OpenAPI 3.1.0 schema:** `https://account.route.bible/openapi.json` (also served at `/docs/openapi.json`)
+- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` (OAuth 2.1 + PKCE discovery via `/.well-known/oauth-protected-resource` or Bearer PAT)
+- **Offline / Local Stdio MCP:** `leaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy synced `/v1/leaf`)
 
-Both MCP transports expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 study prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by source:<id>` attribution and blocks human verification stamps even when authenticated with `leaf:write`.
+Both MCP transports expose 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by source:<id>` attribution and blocks human verification stamps.
 
 ```json
 {
@@ -155,11 +115,7 @@ Both MCP transports expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_
 }
 ```
 
----
-
-## Install Agent Skill
-
-Install the official Interleaf skill into your global `~/.agents/skills/` directory with one command:
+### Install Agent Skill
 
 ```bash
 mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md
@@ -167,59 +123,82 @@ mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.
 
 ---
 
-## Quickstart
+## Repository Layout
+
+Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
+
+* **`SPEC.md` & `STABILITY.md`** — Formal two-part specification (**Part I `v1.0-rc1`** durable format + **Part II** optional rules, query & authoring extensions), all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`), and `v1.0.0` 30-year archival freeze criteria.
+* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite verified across Rust, TypeScript, npm, Go, Python, and SwiftPM.
+* **`crates/`** — Zero-external-crate (`std`-only) Rust workspace: `interleaf-core` (format, canon, parser, formatter, 3-way merge, queries, mutators), `interleaf-import` (importers & exporters), `interleaf-wasm` (WASM bridge), and `interleaf-ffi` (C ABI).
+* **`packages/`** — Published SDK wrappers (`interleaf`, `interleaf-embed`, `python/`, `swift/`, `android/`).
+* **`cli/`** — Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go package (`cli/leaf`).
+* **`editors/`** — Shared TextMate grammar (`interleaf.tmLanguage.json`), VS Code extension (`vscode/`), Obsidian plugin (`obsidian/`), and GitHub Linguist kit (`linguist/`).
+* **`src/`** — Local-first Web Reader (`interleaf.bible`): flowing USFM & verse-by-verse views, inline highlights, wide-margin sidenotes, offline BSB & KJV corpus, Strong's lookup, `⌘K` Omnibox, zero-server `/s#...` share links, raw `.leaf` editor, local folder/Obsidian sync, and optional live sync & GitHub backup.
+* **`ios/`** — Native SwiftUI iOS reader consuming `InterleafCore.xcframework` directly via C-FFI.
+* **`worker/` & `migrations/`** — Cloudflare Worker + SQLite Durable Object (`UserLeafDO`) serving `/v1/leaf`, `/openapi.json`, `/mcp`, OAuth 2.1 + PKCE, and optional one-way GitHub backup (see [`docs/workflows/self-hosting.md`](./docs/workflows/self-hosting.md)).
+* **`capture/`** — Isolated stateless Cloudflare Worker (`capture.interleaf.bible`) converting voice reflections, pasted notes, Supernote `.note`, and reMarkable `.rmdoc` into verbatim `.leaf` proposals.
+* **`docs/`, `examples/`, `adr/`** — Site documentation, sample `.leaf` study files, and Architecture Decision Records.
+
+---
+
+## Development Quickstart
+
+### Prerequisites
+
+- **Rust core only:** Rust `>= 1.85` (Edition 2024)
+- **Web reader & full verification:** Rust `>= 1.85` with `rustup target add wasm32-unknown-unknown`, Bun, Node.js 22+, Go 1.21+, and `gzip` (optional: [`mise`](https://mise.jdx.dev/) for unified task orchestration)
 
 ```bash
-# Install & run the Effect UI reader app
+# Verify only the zero-dependency Rust core & conformance vectors (no JS/WASM/Go needed)
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core --all-features
+
+# Install JS dependencies & run the local web reader (builds WASM first)
 bun install
 bun run dev
 
-# Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)
-cargo test --manifest-path crates/Cargo.toml -p interleaf-core
-
-# Run full verification across Web, Rust, WASM, /v1/leaf API, and Go CLI/TUI
-mise run check:all
-
-# Or individual mise tasks (`mise tasks` to list all)
-mise run check        # TypeScript, conformance vectors, npm package, Rust tests, build, agentic checks
-mise run check:all    # Full gate: Web, Rust, WASM, npm package, /v1/leaf + /mcp API, and Go CLI/library
-mise run check:crates # Rust doctests + crates.io workspace dry-run (interleaf-core & interleaf-import)
-mise run sync         # Keep WASM, packages/interleaf, cli/leaf, LICENSE, versions, /docs, and PWA in sync
-mise run pkg:version -- 0.2.0 # Bump version in lockstep across Cargo, Cargo.lock, npm, and root workspace
-mise run publish:packages     # Publish interleaf-core, interleaf-import (crates.io), and interleaf (npm)
-mise run check:api    # UserLeafDO + /v1/leaf, /openapi.json, /mcp, RFC 9728/7591, PATs, WASM
-mise run tui:test     # Go vet + unit tests for local .leaf engine, /v1/leaf client, MCP, and TUI
-mise run mcp          # Run local/remote stdio MCP server (`mise run mcp -- ../examples/romans-8-study.leaf`)
-mise run tui:install  # Install local `leaf` CLI/TUI binary into ~/.local/bin
-mise run tui:cross    # Cross-compile static darwin/linux release tarballs into cli/dist/
-mise run sync:agentic # Build WASM, /docs, /openapi.json, llms.txt, and standalone /interleaf-core.mjs
-
-# Build & run the single `leaf` CLI (single-file OR multi-file/directory, powered by embedded Rust WASM)
+# Build & run the `leaf` CLI locally
 bun run build:cli
 ./cli/bin/leaf check examples/romans-8-study.leaf
 ./cli/bin/leaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
-# Import from route.bible (.jsonl), Logos (.html/.txt), Olive Tree/Readwise (.csv), YouVersion, Obsidian/Markdown, TSK, JSON, or stdin (-)
-# Merge directly into ONE master file with a #tag:
+# Run the full verification suite across Web, Rust, WASM, API, Go, Python, Android JNI & editors
+mise run check:all
+
+# Preview deterministic SemVer release classification (read-only)
+mise run release -- plan
+```
+
+### Importing & Exporting via `leaf`
+
+```bash
+# Merge external exports directly into one master .leaf file with a #tag
 ./cli/bin/leaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
 ./cli/bin/leaf import logos-notes.html --tag #logos --into study.leaf
 pbpaste | ./cli/bin/leaf import - --tag #youversion --into study.leaf
-# Or emit a standalone overlay layer:
+
+# Or emit a standalone overlay layer / collapse multiple .leaf files
 ./cli/bin/leaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
-# Or collapse multiple .leaf files into one canonical file tagged by filename:
 ./cli/bin/leaf merge examples/ --tag-from-file --out all-in-one.leaf
 
-# Export Markdown (.md), printable heirloom HTML (.html), CSV (.csv), JSON (.json), Obsidian vault, or two-way local sync:
+# Export Markdown, archival HTML, CSV, JSON, Obsidian vault, or two-way local sync
 ./cli/bin/leaf export examples/romans-8-study.leaf --out study.md
 ./cli/bin/leaf export examples/romans-8-study.leaf --format html --out study.html
 ./cli/bin/leaf export examples/romans-8-study.leaf --format csv --out study.csv
 ./cli/bin/leaf export examples/romans-8-study.leaf --format json --out study.json
 ./cli/bin/leaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
 ./cli/bin/leaf sync study.leaf ./obsidian-vault
-
-./cli/bin/leaf bench
 ```
+
+---
+
+## Contributing & Security
+
+- **Format & language rules:** All `.leaf` parsing, `v11n: eng` canon bounds, queries, mutators, and importers live exclusively in `crates/interleaf-core` and `crates/interleaf-import` (enforced by `bun run test:v11n`).
+- **Before opening a PR:** Run `bun run check` (or `cargo test --manifest-path crates/Cargo.toml --all-features` for core-only patches). Tracked git hooks are strictly opt-in (`mise run hooks:install`).
+- **Security reports:** Report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/dpshde/interleaf/security/advisories/new) instead of public issues.
 
 ## License
 
-MIT
+All original Interleaf source code, specifications, crates, SDKs, and CLI are licensed under the **[MIT License](./LICENSE)**.
+
+Optional bundled Scripture study datasets (`src/data/*`, `cli/internal/bible/bsb.dat.gz`) and fonts (`src/assets/fonts/*`, `ios/Interleaf/Resources/Fonts/*`) retain their respective upstream licenses (CC0, CC-BY, CC-BY-SA, and SIL OFL 1.1) — see **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** for full attributions and license texts.

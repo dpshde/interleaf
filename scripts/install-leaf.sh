@@ -47,34 +47,47 @@ verify_checksum() {
   file="$1"
   sums="$2"
   expected="$(awk -v name="$ASSET" '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
-  [ -n "$expected" ] || return 0
+  if [ -z "$expected" ]; then
+    echo "ERROR: No SHA-256 checksum entry found for ${ASSET} in checksums.txt." >&2
+    return 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     actual="$(sha256sum "$file" | awk '{ print $1 }')"
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$file" | awk '{ print $1 }')"
   else
-    return 0
+    echo "ERROR: Neither sha256sum nor shasum is installed; refusing to install unverified binary (set INTERLEAF_ALLOW_UNVERIFIED=1 to override)." >&2
+    return 1
   fi
   if [ "$actual" != "$expected" ]; then
-    echo "Checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}" >&2
+    echo "ERROR: Checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}" >&2
     return 1
   fi
 }
 
+# Returns:
+#   0 -> downloaded, verified, and installed
+#   1 -> checksum verification failed (hard abort; never silently fall back)
+#   2 -> release archive unavailable (caller may fall back to Go source build)
 install_from_release() {
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
-  if curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${ASSET}" 2>/dev/null; then
-    if curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
-      verify_checksum "${TMP_DIR}/${ASSET}" "${TMP_DIR}/checksums.txt" || return 1
-    fi
-    tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
-    if [ -f "${TMP_DIR}/leaf" ]; then
-      install -m 755 "${TMP_DIR}/leaf" "${BIN_DIR}/leaf"
-      return 0
-    fi
+  if ! curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${ASSET}" 2>/dev/null; then
+    return 2
   fi
-  return 1
+  if [ "${INTERLEAF_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+    if ! curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
+      echo "ERROR: Failed to download ${CHECKSUMS_URL}; refusing to install unverified binary (set INTERLEAF_ALLOW_UNVERIFIED=1 to override)." >&2
+      return 1
+    fi
+    verify_checksum "${TMP_DIR}/${ASSET}" "${TMP_DIR}/checksums.txt" || return 1
+  fi
+  tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
+  if [ -f "${TMP_DIR}/leaf" ]; then
+    install -m 755 "${TMP_DIR}/leaf" "${BIN_DIR}/leaf"
+    return 0
+  fi
+  return 2
 }
 
 install_from_go() {
@@ -85,13 +98,24 @@ install_from_go() {
   CGO_ENABLED=0 GOBIN="$BIN_DIR" go install "github.com/${REPO}/cli/cmd/leaf@latest"
 }
 
-if [ "${INTERLEAF_FROM_SOURCE:-0}" != "1" ] && install_from_release; then
-  echo "Installed leaf (${OS}/${ARCH}) to ${BIN_DIR}/leaf"
+if [ "${INTERLEAF_FROM_SOURCE:-0}" != "1" ]; then
+  rc=0
+  install_from_release || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "Installed leaf (${OS}/${ARCH}) to ${BIN_DIR}/leaf"
+  elif [ "$rc" -eq 1 ]; then
+    exit 1
+  elif install_from_go; then
+    echo "Installed leaf from source to ${BIN_DIR}/leaf"
+  else
+    echo "Could not download prebuilt release (${DOWNLOAD_URL}) and Go is not installed." >&2
+    echo "Install Go 1.21+ or mise (mise use -g go:github.com/${REPO}/cli/cmd/leaf@latest) and retry." >&2
+    exit 1
+  fi
 elif install_from_go; then
   echo "Installed leaf from source to ${BIN_DIR}/leaf"
 else
-  echo "Could not download prebuilt release (${DOWNLOAD_URL}) and Go is not installed." >&2
-  echo "Install Go 1.21+ or mise (mise use -g go:github.com/${REPO}/cli/cmd/leaf@latest) and retry." >&2
+  echo "INTERLEAF_FROM_SOURCE=1 requested, but Go is not installed." >&2
   exit 1
 fi
 

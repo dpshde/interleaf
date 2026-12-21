@@ -6,14 +6,15 @@ Bundles 16 KB page-aligned native libraries (`arm64-v8a`, `armeabi-v7a`, `x86_64
 
 ## Install
 
-Download `interleaf-android-<version>.aar` from [GitHub Releases](https://github.com/dpshde/interleaf/releases), place it in `app/libs/`, and add:
+Add the Maven Central dependency in `app/build.gradle.kts`:
 
 ```kotlin
-// app/build.gradle.kts
 dependencies {
-    implementation(files("libs/interleaf-android-0.2.2.aar"))
+    implementation("bible.interleaf:interleaf-android:0.3.2")
 }
 ```
+
+Or download `interleaf-android-0.3.2.aar` directly from [GitHub Releases](https://github.com/dpshde/interleaf/releases), place it in `app/libs/`, and add `implementation(files("libs/interleaf-android-0.3.2.aar"))`.
 
 ## Quickstart
 
