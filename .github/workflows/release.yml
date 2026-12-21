@@ -20,6 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup toolchain
+        id: setup
         uses: ./.github/actions/setup
 
       - name: Verify tag matches package versions
@@ -39,8 +40,30 @@ jobs:
             exit 1
           fi
 
+      - name: Cache shipping fat-LTO WASM artifacts
+        id: release-wasm-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/core/interleaf_wasm.wasm
+            packages/interleaf/interleaf_wasm.wasm
+            cli/leaf/interleaf_wasm.wasm.gz
+          key: release-wasm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**') }}
+
+      - name: Mark cached shipping WASM outputs fresh for mise
+        if: steps.release-wasm-cache.outputs.cache-hit == 'true'
+        run: touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
+
       - name: Verify full suite & crates.io packaging
         run: "mise run check:all ::: check:crates"
+
+      - name: Upload verified npm WASM artifact
+        if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_NPM == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: interleaf-npm-wasm
+          path: packages/interleaf/interleaf_wasm.wasm
+          retention-days: 1
 
       - name: Cross-compile static leaf release tarballs
         env:
@@ -85,14 +108,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup toolchain
-        uses: ./.github/actions/setup
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download verified npm WASM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: interleaf-npm-wasm
+          path: packages/interleaf
+
+      - name: Verify downloaded WASM artifact
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const bytes = fs.readFileSync("packages/interleaf/interleaf_wasm.wasm");
+            const mod = new WebAssembly.Module(bytes);
+            if (WebAssembly.Module.imports(mod).length !== 0) {
+              throw new Error("Expected zero-import WASM module");
+            }
+            console.log(`Verified packages/interleaf/interleaf_wasm.wasm (${bytes.length} bytes, 0 host imports).`);
+          '
 
       - name: Upgrade npm for Trusted Publishing (OIDC)
         run: npm install -g npm@latest
-
-      - name: Build WASM & sync packages
-        run: "mise run sync:packages ::: check:pkg ::: check:embed"
 
       - name: Publish interleaf then interleaf-embed
         env:

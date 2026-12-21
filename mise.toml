@@ -191,7 +191,7 @@ run = "bunx cf deploy"
 
 [tasks."check:crates"]
 description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
-depends = ["sync:packages", "check:rust"]
+depends = ["check:rust"]
 run = "cargo publish --dry-run --allow-dirty --manifest-path crates/Cargo.toml --workspace"
 
 [tasks."publish:crates"]
@@ -216,13 +216,21 @@ description = "Publish Rust crates (crates.io) and JS packages (interleaf + inte
 depends = ["publish:crates", "publish:npm", "publish:embed"]
 run = 'echo "Published interleaf-core, interleaf-import (crates.io), interleaf, and interleaf-embed (npm)."'
 
+[tasks."check:web"]
+description = "Verify TypeScript, WASM conformance, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:convert", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:agentic"]
+
 [tasks.check]
 description = "Verify TypeScript, conformance vectors, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:convert", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
+depends = ["check:web", "check:rust"]
+
+[tasks."check:hosts"]
+description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP) without re-running Rust unit tests"
+depends = ["check:web", "check:capture", "check:api", "tui:test"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
-depends = ["check", "check:capture", "check:api", "tui:test"]
+depends = ["check:hosts", "check:rust"]
 
 # --- Single Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
 
@@ -281,15 +289,24 @@ dir = "cli"
 env = { CGO_ENABLED = "0" }
 shell = "bash -c"
 run = """
+set -euo pipefail
 rm -rf dist && mkdir -p dist
 ver="${LEAF_VERSION:-$(node ../scripts/version.mjs --semver)}"
+pids=()
 for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
-  os="${target%/*}"
-  arch="${target#*/}"
-  out="dist/leaf_${os}_${arch}"
-  GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=${ver}" -o "$out/leaf" ./cmd/leaf
-  tar -czf "dist/leaf_${os}_${arch}.tar.gz" -C "$out" leaf
-  rm -rf "$out"
+  (
+    set -euo pipefail
+    os="${target%/*}"
+    arch="${target#*/}"
+    out="dist/leaf_${os}_${arch}"
+    GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=${ver}" -o "$out/leaf" ./cmd/leaf
+    tar -czf "dist/leaf_${os}_${arch}.tar.gz" -C "$out" leaf
+    rm -rf "$out"
+  ) &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do
+  wait "$pid"
 done
 (
   cd dist
