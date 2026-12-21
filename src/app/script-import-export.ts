@@ -1219,20 +1219,16 @@ export function renderPasteImportBar(h: Html.H<Msg>, model: Model) {
       .on("input", ({ value }) => Msg.PasteImportInput({ value })),
     h.div.class("import-bar-controls").children(
       h.button
-        .class("drop-pill is-active")
+        .class("spaces-form-submit")
         .attr("type", "button")
         .on("click", Msg.SubmitPasteImport())
-        .children("Preview import"),
+        .children("Preview"),
       h.button
-        .class("drop-pill")
+        .class("library-mount-btn")
         .attr("type", "button")
+        .attr("title", "Choose a file from disk")
         .on("click", Msg.ImportLeaf())
-        .children("Choose file…"),
-      h.button
-        .class("drop-pill")
-        .attr("type", "button")
-        .on("click", Msg.ClosePasteImport())
-        .children("Cancel"),
+        .children(icon(h, I.upload, 13), "File"),
     ),
   );
 }
@@ -1278,29 +1274,29 @@ export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
     h.div.class("import-bar-controls").children(
       isYvOAuth
         ? h.button
-            .class("drop-pill is-active")
+            .class("spaces-form-submit")
             .attr("type", "button")
             .on("click", Msg.ImportYouVersion())
-            .children("Retry YouVersion")
+            .children(icon(h, I.refresh, 13), "Retry")
         : h.button
-            .class("drop-pill is-active")
+            .class("spaces-form-submit")
             .attr("type", "button")
             .on("click", Msg.ImportLeaf())
-            .children("Try another file"),
+            .children(icon(h, I.upload, 13), "File"),
       isYvOAuth
         ? h.button
-            .class("drop-pill")
+            .class("library-mount-btn")
             .attr("type", "button")
             .on("click", Msg.ImportLeaf())
-            .children("Choose file…")
+            .children(icon(h, I.upload, 13), "File")
         : null,
       h.button
-        .class("drop-pill")
+        .class("library-mount-btn")
         .attr("type", "button")
         .on("click", Msg.OpenPasteImport())
-        .children("Paste text"),
+        .children("Paste"),
       h.button
-        .class("drop-pill")
+        .class("library-mount-btn")
         .attr("type", "button")
         .on("click", Msg.DismissImportError())
         .children("Dismiss"),
@@ -1580,11 +1576,6 @@ export function renderPendingImportBar(
             ),
             h.div.class("import-ledger-actions").children(
               h.button
-                .class("library-mount-btn")
-                .attr("type", "button")
-                .on("click", Msg.CancelImport())
-                .children("Cancel"),
-              h.button
                 .class("spaces-form-submit")
                 .attr("type", "button")
                 .attr("title", `Open ${p.filename} as its own toggleable .leaf space`)
@@ -1693,11 +1684,6 @@ export function renderPendingImportBar(
                   ),
                   h.div.class("import-ledger-actions").children(
                     h.button
-                      .class("library-mount-btn")
-                      .attr("type", "button")
-                      .on("click", Msg.CancelImport())
-                      .children("Cancel"),
-                    h.button
                       .class("spaces-form-submit")
                       .attr("type", "button")
                       .attr("disabled", selectedCount === 0 ? "true" : undefined)
@@ -1801,25 +1787,26 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
           ),
           h.div.class("spaces-topbar-actions").children(
             h.button
-              .class("spaces-action-btn", model.newSpaceOpen && "is-active")
+              .class("spaces-ico-btn", model.newSpaceOpen && "is-active")
               .attr("type", "button")
+              .attr("aria-label", "New .leaf space")
               .attr("title", "Create a new .leaf space")
               .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
-              .children(icon(h, I.plus, 13), h.span.class("spaces-action-lbl").children("New")),
+              .children(icon(h, I.plus, 15)),
             h.button
-              .class("spaces-action-btn", model.followSpaceOpen && "is-active")
+              .class("spaces-ico-btn", model.followSpaceOpen && "is-active")
               .attr("type", "button")
               .attr("aria-label", "Follow live .leaf URL")
               .attr("title", "Follow a Live Space or .leaf HTTPS URL")
               .on("click", model.followSpaceOpen ? Msg.CloseFollowSpace() : Msg.OpenFollowSpace())
-              .children(icon(h, I.link, 13), h.span.class("spaces-action-lbl is-hide-xs").children("Follow")),
+              .children(icon(h, I.link, 15)),
             h.button
-              .class("spaces-action-btn")
+              .class("spaces-ico-btn")
               .attr("type", "button")
               .attr("aria-label", "Import study file")
               .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
               .on("click", Msg.ImportLeaf())
-              .children(icon(h, I.upload, 13), h.span.class("spaces-action-lbl is-hide-xs").children("Import")),
+              .children(icon(h, I.upload, 15)),
             h.button
               .class("spaces-close-btn")
               .attr("type", "button")
@@ -1852,13 +1839,6 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                 .on("click", Msg.SetLibraryQuery({ query: "" }))
                 .children(icon(h, I.close, 13))
             : null,
-          h.button
-            .class("spaces-esc-btn")
-            .attr("type", "button")
-            .attr("aria-label", "Close spaces")
-            .attr("title", "Close (Esc)")
-            .on("click", Msg.ClosePanels())
-            .children("ESC"),
         ),
 
         model.libraryError || model.followSpaceError

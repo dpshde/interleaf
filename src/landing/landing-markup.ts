@@ -87,6 +87,34 @@ export function renderDownloadIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.25v7M4 6.5L7 9.5l3-3M2.25 11.25h9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
+export function renderCopyIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.75" y="4.75" width="7" height="7" rx="1.25" stroke="currentColor" stroke-width="1.35"/><path d="M9.25 4.75V3.5a1.25 1.25 0 0 0-1.25-1.25H3.5A1.25 1.25 0 0 0 2.25 3.5V8a1.25 1.25 0 0 0 1.25 1.25h1.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function renderCheckIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.75 7.25 5.5 10l5.75-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function renderCodeIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4.5 4.25 1.75 7 4.5 9.75M9.5 4.25 12.25 7 9.5 9.75M7.75 2.75 6.25 11.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function renderArrowUpRightIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4 10 10 4M5.25 4H10v4.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function renderCloseIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 3.5 10.5 10.5M10.5 3.5 3.5 10.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>`;
+}
+
+export function renderResetIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 4.5H5.75V1.75M3.3 4.5A4.75 4.75 0 1 1 2.75 8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function renderArrowUpIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11V3M3.75 6.25 7 3l3.25 3.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
 export function renderYouVersionConnectIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 2.5h5.75A1.75 1.75 0 0 1 10.5 4.25v7.25H4.25A1.25 1.25 0 0 1 3 10.25V2.5Zm0 7.75h7.5M5.25 5.25h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
@@ -352,7 +380,7 @@ export function buildTimelineDetailHtml(fold: DecadeFold, highlightedSnippet: st
             <span>${escapeHtml(formatActorDisplay(fold.actor))}</span>
             <span>${escapeHtml(humanRefLabel(fold.ref))}</span>
           </div>
-          <button type="button" class="il-link-btn" data-action="inspect-fold-top">Open in workbench ↑</button>
+          <button type="button" class="il-link-btn" data-action="inspect-fold-top" title="Open in workbench">Inspect ${renderArrowUpIconSvg()}</button>
         </div>
         <p class="il-timeline-detail-text">${escapeHtml(fold.summary)}</p>
         ${highlightedSnippet ? `<code class="il-timeline-snippet">${highlightedSnippet}</code>` : ""}
@@ -531,7 +559,7 @@ export function buildLibraryListHtml(
                   )
                   .join("")}
               </select>`
-          : `<span class="il-lib-scope">Full work</span>`;
+          : "";
       const isBusy = busyPackId === pack.id;
       const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
       const wireLbl = formatLibraryBytes(sel.brBytes);
@@ -559,20 +587,26 @@ export function buildLibraryListHtml(
               <div class="il-lib-actions">
                 <button
                   type="button"
-                  class="il-link-btn"
+                  class="il-link-btn il-ico-btn"
                   data-lib-preview="${escapeHtml(pack.id)}"
-                  ${isBusy ? "disabled" : ""}
-                >${isBusy ? "Loading…" : "Preview"}</button>
+                  aria-label="Preview ${escapeHtml(sel.label)} .leaf source"
+                  title="${isBusy ? "Loading preview…" : `Preview ${escapeHtml(sel.label)} .leaf source`}"
+                  ${isBusy ? 'disabled aria-busy="true"' : ""}
+                >${renderCodeIconSvg()}</button>
                 <a
-                  class="il-mini-action"
-                  href="${escapeHtml(openHref)}"
-                  data-lib-open="${escapeHtml(pack.id)}"
-                >Open in Reader</a>
-                <a
-                  class="il-mini-action"
+                  class="il-link-btn il-ico-btn"
                   href="${escapeHtml(downloadHref)}"
                   download="${escapeHtml(sel.filename)}"
-                >${renderDownloadIconSvg()}.leaf</a>
+                  aria-label="Download ${escapeHtml(sel.filename)}"
+                  title="Download ${escapeHtml(sel.filename)} (${escapeHtml(wireLbl)} br → ${escapeHtml(rawLbl)} plain .leaf)"
+                >${renderDownloadIconSvg()}</a>
+                <a
+                  class="il-link-btn il-ico-btn il-lib-open-btn"
+                  href="${escapeHtml(openHref)}"
+                  data-lib-open="${escapeHtml(pack.id)}"
+                  aria-label="Open ${escapeHtml(sel.label)} in Reader"
+                  title="Open ${escapeHtml(sel.label)} in Reader"
+                >${renderArrowUpRightIconSvg()}</a>
               </div>
             </div>
           </div>
@@ -692,8 +726,8 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                 <span>Illustrative 60-yr file</span>
               </div>
               <div class="il-script-tools">
-                <button type="button" class="il-script-btn" data-action="copy-leaf">Copy</button>
-                <button type="button" class="il-script-btn" data-action="download-leaf">Download .leaf</button>
+                <button type="button" class="il-script-btn il-ico-btn" data-action="copy-leaf" aria-label="Copy .leaf" title="Copy .leaf">${renderCopyIconSvg()}</button>
+                <button type="button" class="il-script-btn il-ico-btn" data-action="download-leaf" aria-label="Download .leaf" title="Download .leaf">${renderDownloadIconSvg()}</button>
               </div>
             </div>
             <div class="il-script-code" role="region" aria-label="Live .leaf source code" tabindex="0" data-script-code>${slots.scriptCodeHtml ?? ""}</div>
@@ -723,7 +757,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                   value="${escapeHtml(slots.qlInputValue ?? "")}"
                   data-ql-input
                 />
-                <button type="button" class="il-ql-toggle" data-action="reset-ql-editor">Reset</button>
+                <button type="button" class="il-ql-toggle il-ico-btn" data-action="reset-ql-editor" aria-label="Reset query" title="Reset query">${renderResetIconSvg()}</button>
               </div>
             </div>
 
@@ -735,7 +769,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               <div class="il-inline-panel" data-create-guide hidden>
                 <div class="il-inline-panel-head">
                   <span>Start your personal .leaf Bible with route.bible</span>
-                  <button type="button" class="il-link-btn" data-action="close-create-guide">Close</button>
+                  <button type="button" class="il-link-btn il-ico-btn" data-action="close-create-guide" aria-label="Close" title="Close">${renderCloseIconSvg()}</button>
                 </div>
                 <p class="il-inline-panel-copy">
                   On the next screen, choose <strong>New here? Create a passkey</strong> or continue with Email, Apple, or Google. Your personal <code>.leaf</code> file will sync live right here and in Interleaf Reader.
@@ -749,7 +783,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               <form class="il-inline-panel" data-note-composer hidden>
                 <div class="il-inline-panel-head">
                   <span data-composer-title>Add a margin note (saves live to .leaf)</span>
-                  <button type="button" class="il-link-btn" data-action="close-composer">Cancel</button>
+                  <button type="button" class="il-link-btn il-ico-btn" data-action="close-composer" aria-label="Cancel" title="Cancel">${renderCloseIconSvg()}</button>
                 </div>
                 <div class="il-compose-grid">
                   <input
@@ -950,7 +984,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                     hidden
                     data-import-file-input
                   />
-                  <button type="button" class="il-mini-action" data-action="upload-import-file">${renderUploadIconSvg()}Upload file</button>
+                  <button type="button" class="il-mini-action il-ico-btn" data-action="upload-import-file" aria-label="Upload file" title="Upload file">${renderUploadIconSvg()}</button>
                 </div>
               </div>
               <textarea
@@ -961,7 +995,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               >${escapeHtml(slots.importInputText ?? "")}</textarea>
               <div class="il-port-stats">
                 <span data-import-hint>Local in WASM · voice, text, or <a class="il-port-capture-link" href="https://capture.interleaf.bible">Supernote &amp; scans</a></span>
-                <button type="button" class="il-link-btn" data-action="reset-import-sample">Reset</button>
+                <button type="button" class="il-link-btn il-ico-btn" data-action="reset-import-sample" aria-label="Reset sample" title="Reset sample">${renderResetIconSvg()}</button>
               </div>
             </div>
 
@@ -969,8 +1003,8 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               <div class="il-port-col-head">
                 <span class="il-port-filename" data-export-filename>${escapeHtml(slots.exportFilename ?? "converted-study.leaf")}</span>
                 <div class="il-port-head-actions">
-                  <button type="button" class="il-link-btn" data-action="copy-converted">Copy</button>
-                  <button type="button" class="il-mini-action" data-action="download-converted">${renderDownloadIconSvg()}Download</button>
+                  <button type="button" class="il-link-btn il-ico-btn" data-action="copy-converted" aria-label="Copy converted output" title="Copy">${renderCopyIconSvg()}</button>
+                  <button type="button" class="il-mini-action il-ico-btn" data-action="download-converted" aria-label="Download converted file" title="Download">${renderDownloadIconSvg()}</button>
                 </div>
               </div>
               <pre class="il-port-output" data-port-output>${slots.portOutputHtml ?? ""}</pre>
@@ -1012,7 +1046,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
 
           <div class="il-embed-split">
             <div class="il-embed-source">
-              <button type="button" class="il-script-btn il-embed-copy" data-action="copy-embed-snippet">Copy</button>
+              <button type="button" class="il-script-btn il-ico-btn il-embed-copy" data-action="copy-embed-snippet" aria-label="Copy embed HTML" title="Copy HTML">${renderCopyIconSvg()}</button>
               <pre class="il-embed-code" data-embed-snippet>${slots.embedSnippetHtml ?? escapeHtml(slots.embedSnippetText ?? "")}</pre>
               <div class="il-embed-foot">
                 <code>npm i interleaf-embed interleaf @faith-tools/bible-sdk</code>

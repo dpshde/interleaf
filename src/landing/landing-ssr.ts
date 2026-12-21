@@ -20,12 +20,14 @@ import {
   buildTimelineStepsHtml,
   buildVerseStageHtml,
   escapeHtml,
+  renderArrowUpIconSvg,
   renderChevronSvg,
   renderHighlightedEmbedHtmlSnippet,
   renderHighlightedLine,
   renderHighlightedQueryHtml,
   renderHighlightedTokens,
   renderLandingShellHtml,
+  renderResetIconSvg,
   renderResultSummaryHtml,
 } from "./landing-markup";
 import {
@@ -381,7 +383,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
         <div class="il-anatomy-stage">
           <div class="il-anatomy-stage-head">
             <span>.leaf source</span>
-            <button type="button" class="il-link-btn" data-action="reset-anatomy-draft">Reset</button>
+            <button type="button" class="il-link-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
           </div>
           <div class="il-anatomy-stage-body" data-anatomy-input-wrap>${anatomyInputHtml}</div>
         </div>
@@ -429,7 +431,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
         <div class="il-qtab-strip" role="group" aria-label="Live query presets">${buildQueryTabsHtml(activePreset.id)}</div>
         <div class="il-qexpr-bar">
           <code class="il-qexpr-code" data-qpanel-expr>${renderHighlightedQueryHtml(activePreset.query)}</code>
-          <button type="button" class="il-script-btn" data-run-recipe="${escapeHtml(activePreset.query)}" data-qpanel-open>Open in workbench ↑</button>
+          <button type="button" class="il-script-btn" data-run-recipe="${escapeHtml(activePreset.query)}" data-qpanel-open title="Run in workbench">Try ${renderArrowUpIconSvg()}</button>
         </div>
         <div class="il-recipe-preview">
           <div class="il-recipe-caption" data-qpanel-caption>${escapeHtml(activePreset.description)}</div>
@@ -498,8 +500,8 @@ export async function renderLandingSsrHtml(): Promise<string> {
           <span class="il-prov-label il-prov-label--ai">
             Proposed · AI Draft
           </span>
-          <button type="button" class="il-mini-action" data-action="toggle-prov-demo" data-active="false">
-            Verify as dylan
+          <button type="button" class="il-mini-action" data-action="toggle-prov-demo" data-active="false" aria-label="Verify as dylan" title="Verify as dylan">
+            <svg class="il-prov-check" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.25 6.25L4.75 8.75L9.75 3.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Verify
           </button>
         </div>
         <code class="il-prov-code">${provLineHtml}</code>

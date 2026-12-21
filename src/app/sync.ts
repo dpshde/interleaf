@@ -998,7 +998,7 @@ export function renderSyncHistoryTab(
                         .attr("href", "https://route.bible/schedule")
                         .attr("target", "_blank")
                         .attr("rel", "noreferrer")
-                        .children("Schedule ↗"),
+                        .children("Schedule", icon(h, I.arrowUpRight, 11)),
                       h.span.class("sync-sep").children("·"),
                     ]
                   : []),
@@ -1012,7 +1012,7 @@ export function renderSyncHistoryTab(
                   )
                   .attr("target", "_blank")
                   .attr("rel", "noreferrer")
-                  .children("Account ↗"),
+                  .children("Account", icon(h, I.arrowUpRight, 11)),
                 h.span.class("sync-sep").children("·"),
                 h.button
                   .class("sync-link-btn")
@@ -1036,7 +1036,8 @@ export function renderSyncHistoryTab(
                           )
                           .children(
                             icon(h, I.gitBranch, 13),
-                            `${model.coldBackupOwner}/${model.coldBackupRepo} ↗`,
+                            `${model.coldBackupOwner}/${model.coldBackupRepo}`,
+                            icon(h, I.arrowUpRight, 11),
                           ),
                         h.span
                           .class(
@@ -1101,7 +1102,7 @@ export function renderSyncHistoryTab(
                                   .attr("href", "https://github.com/new?name=bible-study&visibility=private")
                                   .attr("target", "_blank")
                                   .attr("rel", "noreferrer")
-                                  .children("New repo ↗"),
+                                  .children("New repo", icon(h, I.arrowUpRight, 11)),
                               ),
                           h.div.class("sync-micro-row").children(
                             model.ghRepos.length > 0
@@ -1118,7 +1119,7 @@ export function renderSyncHistoryTab(
                                   .attr("href", "https://github.com/new?name=bible-study&visibility=private")
                                   .attr("target", "_blank")
                                   .attr("rel", "noreferrer")
-                                  .children("New repo ↗")
+                                  .children("New repo", icon(h, I.arrowUpRight, 11))
                               : null,
                             model.ghRepos.length > 0 ? h.span.class("sync-sep").children("·") : null,
                             h.button
@@ -1185,15 +1186,19 @@ export function renderSyncHistoryTab(
                       ),
                       h.div.class("obs-actions").children(
                         h.button
-                          .class("drop-pill is-active")
+                          .class("space-row-export", model.obsSyncing && "is-spinning")
                           .attr("type", "button")
+                          .attr("aria-label", model.obsSyncing ? "Syncing folder" : "Sync local folder now")
+                          .attr("title", model.obsSyncing ? "Syncing…" : "Sync local folder now")
                           .on("click", Msg.ObsidianSyncNow())
-                          .children(model.obsSyncing ? "Syncing…" : "Sync"),
+                          .children(icon(h, I.refresh, 13)),
                         h.button
-                          .class("sync-link-btn")
+                          .class("space-row-remove")
                           .attr("type", "button")
+                          .attr("aria-label", "Unlink local folder")
+                          .attr("title", "Unlink local folder")
                           .on("click", Msg.ObsidianUnlinkFolder())
-                          .children("Unlink"),
+                          .children(icon(h, I.close, 13)),
                       ),
                     )
                   : canFolderSync

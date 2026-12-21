@@ -1855,21 +1855,14 @@ struct PassageSheetView: View {
             Button {
                 onSend(only.id)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isSent ? "checkmark" : "paperplane")
-                        .font(.system(size: 11, weight: isSent ? .bold : .medium))
-                    if !compact {
-                        Text(isSent ? "Sent to \(only.name)" : "Send to \(only.name)")
-                            .font(InterleafFonts.ui(11.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                }
-                .foregroundStyle(isSent ? p.ok : p.accentInk)
-                .padding(.horizontal, compact ? 4 : 6)
-                .frame(height: 24)
-                .contentShape(Rectangle())
+                Image(systemName: isSent ? "checkmark" : "paperplane")
+                    .font(.system(size: 12, weight: isSent ? .bold : .medium))
+                    .foregroundStyle(isSent ? p.ok : p.accentInk)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(isSent ? "Sent to \(only.name)" : "Send to \(only.name)")
             .accessibilityLabel(isSent ? "Sent to \(only.name)" : "Send to \(only.name)")
         } else if targets.count > 1 {
             let anySent = targets.contains { sentArtifactKeys.contains("\(artifactKey):\($0.id)") }
@@ -1886,20 +1879,13 @@ struct PassageSheetView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: anySent ? "checkmark" : "paperplane")
-                        .font(.system(size: 11, weight: anySent ? .bold : .medium))
-                    if !compact {
-                        Text("Send to…")
-                            .font(InterleafFonts.ui(11.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                }
-                .foregroundStyle(anySent ? p.ok : p.accentInk)
-                .padding(.horizontal, compact ? 4 : 6)
-                .frame(height: 24)
-                .contentShape(Rectangle())
+                Image(systemName: anySent ? "checkmark" : "paperplane")
+                    .font(.system(size: 12, weight: anySent ? .bold : .medium))
+                    .foregroundStyle(anySent ? p.ok : p.accentInk)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
+            .help("Send to another .leaf file")
             .accessibilityLabel("Send to another .leaf file")
         }
     }

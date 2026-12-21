@@ -244,16 +244,11 @@ struct OmniboxView: View {
                     InterleafHaptics.soft()
                     closeOmnibox()
                 } label: {
-                    Text("ESC")
-                        .font(InterleafFonts.mono(10.5, weight: .semibold))
-                        .foregroundStyle(p.inkFaint)
-                        .padding(.horizontal, 6)
-                        .frame(height: 22)
-                        .background(p.subtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(p.border, lineWidth: 1)
-                        )
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.inkSoft)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
@@ -538,20 +533,16 @@ struct OmniboxView: View {
                         saveViewNameDraft = ReaderStore.suggestSavedViewName(for: q)
                         saveViewAlertOpen = true
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "bookmark")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("Save view")
-                                .font(InterleafFonts.ui(12, weight: .semibold))
-                        }
-                        .foregroundStyle(p.ink)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(p.cardBg, in: Capsule())
-                        .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                        Image(systemName: "bookmark")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.ink)
+                            .frame(width: 30, height: 28)
+                            .background(p.cardBg, in: Capsule())
+                            .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .help("Save query as Raw view")
+                    .accessibilityLabel("Save query as Raw view")
                     .padding(.trailing, 16)
                 }
             }
@@ -1204,7 +1195,7 @@ struct OmniboxView: View {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(p.ai)
-                                Text("Triage \(primaryProposals.count) proposed AI")
+                                Text("Triage \(primaryProposals.count)")
                                     .font(InterleafFonts.ui(14, weight: .semibold))
                                     .foregroundStyle(p.ai)
                                 Spacer()

@@ -1980,7 +1980,7 @@ export function renderRawTopPill(
           .children(icon(h, I.search, 14)),
         h.button
           .class(
-            "raw-pill-trigger raw-fmt-btn",
+            "pill-ico-btn raw-fmt-btn",
             canConvert ? "is-convert" : canFormat ? "is-dirty" : "is-clean",
           )
           .attr("type", "button")
@@ -1990,10 +1990,9 @@ export function renderRawTopPill(
           .on("click", canConvert ? Msg.ConvertDraftBlocks() : Msg.FormatSource())
           .children(
             icon(h, canConvert ? I.sparkles : I.format, 14),
-            h.span
-              .class("raw-fmt-lbl")
-              .attr("aria-hidden", canConvert || canFormat ? undefined : "true")
-              .children(canConvert ? "Convert" : "Format"),
+            canConvert
+              ? h.span.class("raw-fmt-lbl").children("Convert")
+              : null,
           ),
       ),
       orderOpen
@@ -2165,26 +2164,34 @@ function renderRawEditorBody(
             .class("raw-window-pager-btn")
             .attr("type", "button")
             .attr("disabled", canPrev ? undefined : "true")
+            .attr("aria-label", "First lines")
+            .attr("title", "First lines")
             .on("click", Msg.SetRawWindowStart({ line: 0 }))
-            .children("First"),
+            .children(icon(h, I.chevFirst, 13)),
           h.button
             .class("raw-window-pager-btn")
             .attr("type", "button")
             .attr("disabled", canPrev ? undefined : "true")
+            .attr("aria-label", "Previous lines")
+            .attr("title", "Previous lines")
             .on("click", Msg.SetRawWindowStart({ line: prevStart }))
-            .children("Prev"),
+            .children(icon(h, I.chevLeft, 13)),
           h.button
             .class("raw-window-pager-btn")
             .attr("type", "button")
             .attr("disabled", canNext ? undefined : "true")
+            .attr("aria-label", "Next lines")
+            .attr("title", "Next lines")
             .on("click", Msg.SetRawWindowStart({ line: nextStart }))
-            .children("Next"),
+            .children(icon(h, I.chevRight, 13)),
           h.button
             .class("raw-window-pager-btn")
             .attr("type", "button")
             .attr("disabled", canNext ? undefined : "true")
+            .attr("aria-label", "Last lines")
+            .attr("title", "Last lines")
             .on("click", Msg.SetRawWindowStart({ line: lastPageStart }))
-            .children("Last"),
+            .children(icon(h, I.chevLast, 13)),
         ),
       );
   };
@@ -2230,17 +2237,19 @@ function renderRawEditorBody(
             `${state.sliceBlockCount} ${state.sliceBlockCount === 1 ? "block" : "blocks"}`,
           ),
           h.button
-            .class("raw-view-banner-btn")
+            .class("raw-view-banner-ico")
             .attr("type", "button")
-            .attr("title", "Open query in search")
+            .attr("aria-label", "Edit query in search")
+            .attr("title", "Edit query in search")
             .on("click", Msg.OmniSetQuery({ query: activeView.query }))
-            .children("Edit"),
+            .children(icon(h, I.search, 12)),
           h.button
-            .class("raw-view-banner-btn")
+            .class("raw-view-banner-ico")
             .attr("type", "button")
-            .attr("title", "Switch back to full .leaf file")
+            .attr("aria-label", "Exit view and show full .leaf file")
+            .attr("title", "Show full .leaf file")
             .on("click", Msg.SetScriptScope({ scope: "all" }))
-            .children("All"),
+            .children(icon(h, I.close, 12)),
         )
       : null,
     hasMultiCursor ? renderMultiCursorBar(h, model, activeEditorText) : null,
@@ -2979,19 +2988,14 @@ export function renderScriptDrawer(
                 ? h.button
                     .class("washi-back-btn")
                     .attr("type", "button")
+                    .attr("aria-label", "Back")
+                    .attr("title", "Back")
                     .on("click", backMsg)
-                    .children(icon(h, I.arrowLeft, 14), "Back")
+                    .children(icon(h, I.arrowLeft, 15))
                 : null,
               h.span.class("washi-title").children(drillTitle),
             ),
             h.div.class("washi-topbar-right").children(
-              h.button
-                .class("spaces-esc-btn")
-                .attr("type", "button")
-                .attr("aria-label", `Close ${drillTitle}`)
-                .attr("title", "Close (Esc)")
-                .on("click", model.pendingImport || model.yvImporting ? Msg.CancelImport() : Msg.ClosePanels())
-                .children("ESC"),
               h.button
                 .class("spaces-close-btn")
                 .attr("type", "button")
@@ -3047,15 +3051,18 @@ export function renderScriptDrawer(
       isExportSub
         ? h.div.class("slip-head").children(
             h.button
-              .class("nav-back-btn")
+              .class("nav-ico-btn nav-back-ico-btn")
               .attr("type", "button")
+              .attr("aria-label", "Back")
+              .attr("title", "Back")
               .on("click", Msg.SetScriptTab({ tab: "source" }))
-              .children(icon(h, I.arrowLeft, 13), "Back"),
+              .children(icon(h, I.arrowLeft, 14)),
             h.span.class("slip-head-title").children(drillTitle),
             h.button
               .class("nav-ico-btn controls-close-btn")
               .attr("type", "button")
               .attr("aria-label", "Close study controls")
+              .attr("title", "Close (Esc)")
               .on("click", Msg.ClosePanels())
               .children(icon(h, I.close, 15)),
           )

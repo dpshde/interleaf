@@ -1979,8 +1979,9 @@ assert(
   assert(
     historyWashiHtml.includes("washi-sheet") &&
       !historyWashiHtml.includes("slip-popover") &&
-      !historyWashiHtml.includes("float-dock"),
-    "Sync & History graduates to full-screen Washi sheet and hides float-dock",
+      !historyWashiHtml.includes("float-dock") &&
+      !historyWashiHtml.includes('"ESC"'),
+    "Sync & History graduates to full-screen Washi sheet, hides float-dock, and omits redundant ESC button beside ×",
   );
 
   const foreignLeaf = [

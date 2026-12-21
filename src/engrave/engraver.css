@@ -560,7 +560,13 @@
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+}
+
+.engrave-slide-mini-btn.is-ico {
+  width: 28px;
+  padding: 0;
 }
 
 .engrave-slide-mini-btn:hover {

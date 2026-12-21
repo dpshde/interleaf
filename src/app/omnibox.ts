@@ -2651,9 +2651,10 @@ export function renderOmniboxModal(
                         ? h.button
                             .class("omni-head-btn omni-triage-btn")
                             .attr("type", "button")
-                            .attr("title", "Open focused Proposal Triage mode (P)")
+                            .attr("aria-label", `Triage ${primaryProposals.length} AI proposals`)
+                            .attr("title", `Triage ${primaryProposals.length} AI proposals (P)`)
                             .on("click", Msg.OpenTriage())
-                            .children(icon(h, I.sparkles, 13), `Triage ${primaryProposals.length}`)
+                            .children(icon(h, I.sparkles, 13), String(primaryProposals.length))
                         : null,
                       h.button
                         .class("omni-head-btn omni-mode-btn", model.filterPickerOpen && "is-active")
@@ -2664,15 +2665,10 @@ export function renderOmniboxModal(
                         .on("click", Msg.OmniToggleFilterPicker())
                         .children(icon(h, I.filter, 15)),
                       h.button
-                        .class("omni-head-btn omni-esc")
-                        .attr("type", "button")
-                        .attr("aria-label", "Close search")
-                        .on("click", Msg.ClosePanels())
-                        .children("ESC"),
-                      h.button
                         .class("omni-head-btn omni-close-btn")
                         .attr("type", "button")
                         .attr("aria-label", "Close search")
+                        .attr("title", "Close (Esc)")
                         .on("click", Msg.ClosePanels())
                         .children(icon(h, I.close, 15)),
                     ),
@@ -2887,7 +2883,7 @@ export function renderOmniboxModal(
                                 .attr("type", "button")
                                 .attr("title", `Open '${existingSavedView.name}' as a 2-way editable Raw view`)
                                 .on("click", Msg.OpenSavedViewInRaw({ id: existingSavedView.id }))
-                                .children(icon(h, I.bookmarkFill, 11), "Open in Raw"),
+                                .children(icon(h, I.bookmarkFill, 11), "Raw"),
                               h.button
                                 .class("qb-unsave-btn")
                                 .attr("type", "button")
@@ -2948,19 +2944,21 @@ export function renderOmniboxModal(
                                   .children("Raw"),
                               )
                             : h.button
-                                .class("qb-save-btn")
+                                .class("qb-save-btn is-ico")
                                 .attr("type", "button")
+                                .attr("aria-label", "Save query as Raw view")
                                 .attr("title", "Save query as a reusable Raw view")
                                 .on("click", Msg.OmniToggleSaveView({ query: saveableQuery }))
-                                .children(icon(h, I.bookmark, 11), "Save view")
+                                .children(icon(h, I.bookmark, 13))
                         : null,
                       model.omniInput.trim().length > 0 && omniData.resultCount > 0
                         ? h.button
-                            .class("qb-share-btn")
+                            .class("qb-share-btn is-ico")
                             .attr("type", "button")
-                            .attr("title", "Share matching study artifacts as a read-only link")
+                            .attr("aria-label", "Share matching study artifacts")
+                            .attr("title", "Share matching study artifacts as a link")
                             .on("click", Msg.OpenShareModal({ scope: "query", query: model.omniInput.trim() }))
-                            .children("Share", icon(h, I.arrowUpRight, 11))
+                            .children(icon(h, I.export, 13))
                         : null,
                     );
                   })(),
@@ -3177,7 +3175,7 @@ export function renderOmniboxModal(
                                             .class("omni-guide-chip is-filter")
                                             .attr("type", "button")
                                             .on("click", Msg.OmniToggleFilterPicker())
-                                            .children("+ Filter builder")
+                                            .children(icon(h, I.filter, 12), "Filter")
                                         : null,
                                     )
                                   : null,

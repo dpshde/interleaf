@@ -782,18 +782,20 @@ export function renderEngraverModal(
                                 h.div.class("engrave-slide-tools").children(
                                   canCopyImg
                                     ? h.button
-                                        .class("engrave-slide-mini-btn")
+                                        .class("engrave-slide-mini-btn is-ico")
                                         .attr("type", "button")
+                                        .attr("aria-label", `Copy card ${sl.index + 1} PNG`)
                                         .attr("title", `Copy card ${sl.index + 1} PNG`)
                                         .on("click", Msg.CopyEngraveImage({ slideIndex: sl.index }))
-                                        .children(icon(h, I.copy, 12), "Copy")
+                                        .children(icon(h, I.copy, 13))
                                     : null,
                                   h.button
-                                    .class("engrave-slide-mini-btn")
+                                    .class("engrave-slide-mini-btn is-ico")
                                     .attr("type", "button")
+                                    .attr("aria-label", `Download card ${sl.index + 1} PNG`)
                                     .attr("title", `Download card ${sl.index + 1} PNG`)
                                     .on("click", Msg.DownloadEngrave({ slideIndex: sl.index }))
-                                    .children(icon(h, I.download, 12), "PNG"),
+                                    .children(icon(h, I.download, 13)),
                                 ),
                               )
                             : null,

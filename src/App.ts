@@ -1114,17 +1114,19 @@ export const App = AppDef.make({
                 .attr("role", "dialog")
                 .attr("aria-label", pickedBook ? `Choose chapter in ${pickedBook.name}` : "Choose book")
                 .children(
-                  pickedBook
-                    ? h.div.class("nav-pop-head").children(
-                        h.button
-                          .class("nav-back-btn")
-                          .attr("type", "button")
-                          .on("click", Msg.PickChapterBook({ book: null }))
-                          .children(icon(h, I.arrowLeft, 13), "Books"),
-                        h.span.class("nav-pop-title").children(pickedBook.name),
-                        h.span.class("nav-pop-count").children(`${pickedBook.chapters.length} ch`),
-                      )
-                    : null,
+                      pickedBook
+                        ? h.div.class("nav-pop-head").children(
+                            h.button
+                              .class("nav-ico-btn nav-back-ico-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", "All books")
+                              .attr("title", "All books")
+                              .on("click", Msg.PickChapterBook({ book: null }))
+                              .children(icon(h, I.arrowLeft, 14)),
+                            h.span.class("nav-pop-title").children(pickedBook.name),
+                            h.span.class("nav-pop-count").children(`${pickedBook.chapters.length} ch`),
+                          )
+                        : null,
                   pickedBook
                     ? h.div.class("nav-pop-list nav-pop-chapters").children(
                         h.div.class("nav-chap-grid").children(
@@ -1312,10 +1314,11 @@ export const App = AppDef.make({
                   h.button
                     .class("disp-sync-btn")
                     .attr("type", "button")
+                    .attr("aria-label", "Customize keyboard shortcuts")
+                    .attr("title", "Customize keyboard shortcuts")
                     .on("click", Msg.TogglePanel({ panel: "shortcuts" }))
                     .children(
-                      icon(h, I.keyboard, 13),
-                      h.span.class("disp-sync-label").children("Customize"),
+                      icon(h, I.keyboard, 14),
                       (() => {
                         const k = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
                         return k ? h.span.class("disp-kbd").children(k) : null;
@@ -1363,11 +1366,12 @@ export const App = AppDef.make({
                       h.div.class("shortcuts-head-actions").children(
                         hasOverrides
                           ? h.button
-                              .class("shortcuts-reset-btn")
+                              .class("ico-pill")
                               .attr("type", "button")
+                              .attr("aria-label", "Reset all shortcuts to defaults")
                               .attr("title", "Reset all shortcuts to defaults")
                               .on("click", Msg.ResetShortcuts())
-                              .children(icon(h, I.history, 13), "Reset")
+                              .children(icon(h, I.history, 14))
                           : null,
                         h.button
                           .class("ico-pill")
@@ -2321,10 +2325,11 @@ export const App = AppDef.make({
                                   .class("share-cta-primary")
                                   .attr("type", "button")
                                   .attr("disabled", model.liveShareBusy ? "true" : undefined)
+                                  .attr("title", "Create a live updating .leaf link")
                                   .on("click", Msg.CreateLiveShareClick())
                                   .children(
                                     icon(h, I.link, 13),
-                                    model.liveShareBusy ? "Creating…" : "Create Live link",
+                                    model.liveShareBusy ? "Creating…" : "Create",
                                   ),
                               ),
                           model.accountUserId && (model.liveSharesLoading || model.liveShares.length > 0)
@@ -2391,11 +2396,13 @@ export const App = AppDef.make({
                               ),
                               model.sharePreviewLeaf
                                 ? h.button
-                                    .class("share-preview-toggle")
+                                    .class("ico-pill share-preview-ico", model.sharePreviewOpen && "is-active")
                                     .attr("type", "button")
                                     .attr("aria-expanded", model.sharePreviewOpen ? "true" : "false")
+                                    .attr("aria-label", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
+                                    .attr("title", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
                                     .on("click", Msg.ToggleSharePreview())
-                                    .children(model.sharePreviewOpen ? "Hide .leaf" : "Inspect .leaf")
+                                    .children(icon(h, I.code, 14))
                                 : null,
                             )
                       : null,
@@ -2427,17 +2434,20 @@ export const App = AppDef.make({
                             .class("share-cta-primary")
                             .attr("type", "button")
                             .attr("disabled", canCopy ? undefined : "true")
+                            .attr("title", "Copy shareable link")
                             .on("click", Msg.CopyShareLink())
                             .children(
                               icon(h, model.shareCopied ? I.check : I.copy, 13),
-                              model.shareCopied ? "Copied" : "Copy link",
+                              model.shareCopied ? "Copied" : "Copy",
                             ),
                           h.button
-                            .class("share-cta-secondary")
+                            .class("share-cta-ico")
                             .attr("type", "button")
                             .attr("disabled", canCopy ? undefined : "true")
+                            .attr("aria-label", "Open link preview")
+                            .attr("title", "Open link preview")
                             .on("click", Msg.OpenSharePreview())
-                            .children("Preview", icon(h, I.arrowUpRight, 13)),
+                            .children(icon(h, I.arrowUpRight, 15)),
                         )
                       : null,
                   ),

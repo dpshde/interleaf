@@ -973,15 +973,12 @@ function renderSendToLeafControl(
     const isSent = model.sentArtifactKeys.includes(sentKey);
     return h.button
       .key(`send:${sentKey}`)
-      .class("send-leaf-btn", opts.compact && "is-compact", isSent && "is-sent")
+      .class("send-leaf-btn is-compact", isSent && "is-sent")
       .attr("type", "button")
       .attr("aria-label", isSent ? `Sent to ${only.name}` : `Send to ${only.name}`)
-      .attr("title", `Send to ${only.name} with author, source, and tags`)
+      .attr("title", isSent ? `Sent to ${only.name}` : `Send to ${only.name} with author, source, and tags`)
       .on("click", opts.buildMsg(only.id))
-      .children(
-        icon(h, isSent ? I.check : I.paperPlane, 11),
-        opts.compact ? null : isSent ? `Sent to ${only.name}` : `Send to ${only.name}`,
-      );
+      .children(icon(h, isSent ? I.check : I.paperPlane, 12));
   }
   const anySent = targets.some((t) => model.sentArtifactKeys.includes(`${opts.artifactKey}:${t.id}`));
   return h.select
@@ -2030,10 +2027,11 @@ export function renderPassageModal(
                                       ),
                                     h.div.class("note-edit-actions").children(
                                       h.button
-                                        .class("drop-pill is-active")
+                                        .class("ico-pill note-edit-save-btn")
                                         .attr("type", "submit")
+                                        .attr("aria-label", "Save note")
                                         .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
-                                        .children(icon(h, I.check, 12), "Save"),
+                                        .children(icon(h, I.check, 13)),
                                       h.button
                                         .class("ico-pill")
                                         .attr("type", "button")

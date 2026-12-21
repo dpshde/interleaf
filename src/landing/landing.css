@@ -964,9 +964,21 @@ body {
 }
 
 .il-btn-ico {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
+}
+
+.il-ico-btn {
+  width: var(--w-btn-h-sm);
+  min-width: var(--w-btn-h-sm);
+  padding: 0;
+  gap: 0;
+}
+
+.il-ico-btn[aria-busy="true"] {
+  opacity: 0.45;
+  cursor: wait;
 }
 
 .il-link-btn {
@@ -3080,8 +3092,10 @@ body {
 }
 
 .il-lib-select {
-  width: 148px;
-  height: 28px;
+  width: auto;
+  min-width: 164px;
+  max-width: 220px;
+  height: var(--w-btn-h-sm);
   padding: 0 24px 0 9px;
   border: 1px solid var(--w-rule-sumi);
   border-radius: var(--w-rad-sm);
@@ -3099,21 +3113,21 @@ body {
   box-shadow: inset 0 0 0 1px var(--w-vermilion);
 }
 
-.il-lib-scope {
-  width: 148px;
-  text-align: right;
-  font-family: var(--w-font-mono);
-  font-size: 11.5px;
-  color: var(--w-fade);
-  padding: 0 4px;
-  white-space: nowrap;
-}
-
 .il-lib-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  margin-left: auto;
   flex-shrink: 0;
+}
+
+.il-lib-open-btn {
+  color: var(--w-sumi);
+}
+
+.il-lib-open-btn:hover {
+  color: var(--w-vermilion-ink);
+  background: rgba(195, 61, 41, 0.08);
 }
 
 .il-lib-actions > * {
@@ -3178,14 +3192,8 @@ body {
 
   .il-lib-select {
     width: auto;
-    min-width: 120px;
-    max-width: 156px;
-  }
-
-  .il-lib-scope {
-    width: auto;
-    text-align: left;
-    padding: 0;
+    min-width: 140px;
+    max-width: 210px;
   }
 }
 

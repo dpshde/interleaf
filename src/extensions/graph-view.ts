@@ -1897,10 +1897,11 @@ export function mountGraphView(root: HTMLElement): void {
     seg.append(mkTab("spaces", "Spaces"), mkTab("library", "Library"));
 
     const headActions = el("div", "gp-spaces-head-actions");
-    const importBtn = el("button", "gp-pill-btn");
+    const importBtn = el("button", "gp-icon-btn");
     importBtn.type = "button";
+    importBtn.setAttribute("aria-label", "Import study file");
     importBtn.title = "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file";
-    importBtn.append(svgIcon("M8 3v10M3 8h10", 12), document.createTextNode("Import"));
+    importBtn.append(svgIcon("M8 2.5v7.5M5 5.5L8 2.5l3 3M2.5 11v2.5h11V11", 13));
     importBtn.onclick = () => fileInput.click();
 
     const closeBtn = el("button", "gp-icon-btn");
@@ -2548,18 +2549,28 @@ export function mountGraphView(root: HTMLElement): void {
       renderSpacesSheet();
     };
 
-    const themeBtn = btn(
-      "gp-pill-btn",
-      state.theme === "paper" ? "Paper" : "Ink",
-      () => {
-        state.theme = state.theme === "paper" ? "ink" : "paper";
-        shell.className = `gp-shell theme-${state.theme}`;
-        atlasController.setTheme(state.theme);
-        patchWorkspace({ theme: state.theme });
-        renderTopbar();
-      },
-      "Switch Paper / Ink theme",
+    const themeBtn = el("button", "gp-icon-btn");
+    themeBtn.type = "button";
+    themeBtn.setAttribute(
+      "aria-label",
+      state.theme === "paper" ? "Switch to Matte Sumi Ink theme" : "Switch to Paper Light theme",
     );
+    themeBtn.title = state.theme === "paper" ? "Switch to Ink theme" : "Switch to Paper theme";
+    themeBtn.append(
+      svgIcon(
+        state.theme === "paper"
+          ? "M8 4.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"
+          : "M12.5 9.8A5.2 5.2 0 0 1 6.2 3.5a5.5 5.5 0 1 0 6.3 6.3Z",
+        14,
+      ),
+    );
+    themeBtn.onclick = () => {
+      state.theme = state.theme === "paper" ? "ink" : "paper";
+      shell.className = `gp-shell theme-${state.theme}`;
+      atlasController.setTheme(state.theme);
+      patchWorkspace({ theme: state.theme });
+      renderTopbar();
+    };
 
     const inspectorToggleBtn = el("button", `gp-icon-btn${state.inspectorOpen ? " is-active" : ""}`);
     inspectorToggleBtn.type = "button";

@@ -58,7 +58,12 @@ import {
   escapeHtml,
   formatEmbedHtmlSnippet,
   formatRichNoteText,
+  renderArrowUpIconSvg,
+  renderArrowUpRightIconSvg,
+  renderCheckIconSvg,
   renderChevronSvg,
+  renderCloseIconSvg,
+  renderCopyIconSvg,
   renderDownloadIconSvg,
   renderHighlightedEmbedHtmlSnippet,
   renderHighlightedLine,
@@ -66,6 +71,7 @@ import {
   renderHighlightedTokens,
   renderInlineArrowSvg,
   renderLandingShellHtml,
+  renderResetIconSvg,
   renderResultDetailHtml,
   renderResultSummaryHtml,
 } from "./landing-markup";
@@ -593,7 +599,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (authError) {
       authNoticeEl.hidden = false;
       authNoticeEl.dataset.kind = "error";
-      authNoticeEl.innerHTML = `<span>${escapeHtml(authError)}</span><button type="button" class="il-link-btn" data-action="dismiss-notice">Dismiss</button>`;
+      authNoticeEl.innerHTML = `<span>${escapeHtml(authError)}</span><button type="button" class="il-link-btn il-ico-btn" data-action="dismiss-notice" aria-label="Dismiss" title="Dismiss">${renderCloseIconSvg()}</button>`;
     } else if (guestSavedNotice && !accountGrant) {
       authNoticeEl.hidden = false;
       authNoticeEl.dataset.kind = "info";
@@ -1384,7 +1390,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         <div class="il-anatomy-stage">
           <div class="il-anatomy-stage-head">
             <span>.leaf source</span>
-            <button type="button" class="il-link-btn" data-action="reset-anatomy-draft">Reset</button>
+            <button type="button" class="il-link-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
           </div>
           <div class="il-anatomy-stage-body" data-anatomy-input-wrap></div>
         </div>
@@ -1433,7 +1439,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         <div class="il-qtab-strip" role="group" aria-label="Live query presets">${tabsHtml}</div>
         <div class="il-qexpr-bar">
           <code class="il-qexpr-code" data-qpanel-expr></code>
-          <button type="button" class="il-script-btn" data-run-recipe="" data-qpanel-open>Open in workbench ↑</button>
+          <button type="button" class="il-script-btn" data-run-recipe="" data-qpanel-open title="Run in workbench">Try ${renderArrowUpIconSvg()}</button>
         </div>
         <div class="il-recipe-preview">
           <div class="il-recipe-caption" data-qpanel-caption></div>
@@ -1522,8 +1528,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           <span class="il-prov-label ${verified ? "il-prov-label--ok" : "il-prov-label--ai"}">
             ${verified ? `${checkSvg}Verified by ${escapeHtml(displayHandle)} · AI Attribution Preserved` : "Proposed · AI Draft"}
           </span>
-          <button type="button" class="il-mini-action" data-action="toggle-prov-demo" data-active="${verified ? "true" : "false"}">
-            ${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}
+          <button
+            type="button"
+            class="${verified ? "il-mini-action il-ico-btn" : "il-mini-action"}"
+            data-action="toggle-prov-demo"
+            data-active="${verified ? "true" : "false"}"
+            aria-label="${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}"
+            title="${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}"
+          >
+            ${verified ? renderResetIconSvg() : `${checkSvg}Verify`}
           </button>
         </div>
         <code class="il-prov-code">${renderedLineHtml}</code>
@@ -1689,9 +1702,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           : "";
       const secondaryBtns = youversionReview.hasArtifacts
         ? `
-          <a class="il-mini-action il-yv-open-reader" href="/" data-full-nav="1">Open in Reader</a>
-          <button type="button" class="il-mini-action" data-action="download-converted">${renderDownloadIconSvg()}Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}</button>
-          <button type="button" class="il-link-btn" data-action="copy-converted">Copy .leaf</button>
+          <a class="il-mini-action il-ico-btn il-yv-open-reader" href="/" data-full-nav="1" aria-label="Open in Reader" title="Open in Reader">${renderArrowUpRightIconSvg()}</a>
+          <button type="button" class="il-mini-action il-ico-btn" data-action="download-converted" aria-label="Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}" title="Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}">${renderDownloadIconSvg()}</button>
+          <button type="button" class="il-link-btn il-ico-btn" data-action="copy-converted" aria-label="Copy .leaf" title="Copy .leaf">${renderCopyIconSvg()}</button>
         `
         : "";
       yvReviewEl.innerHTML = `
@@ -1700,7 +1713,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             <span class="il-yv-review-badge">${escapeHtml(badgeLabel)}</span>
             <strong class="il-yv-review-title">${escapeHtml(youversionReview.headline)}</strong>
           </div>
-          ${youversionReview.kind !== "busy" ? `<button type="button" class="il-link-btn" data-action="dismiss-yv-review">Dismiss</button>` : ""}
+          ${youversionReview.kind !== "busy" ? `<button type="button" class="il-link-btn il-ico-btn" data-action="dismiss-yv-review" aria-label="Dismiss" title="Dismiss">${renderCloseIconSvg()}</button>` : ""}
         </div>
         <ul class="il-yv-review-list">
           ${parsedItem}
@@ -1723,7 +1736,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       portNoticeEl.hidden = false;
       portNoticeEl.dataset.kind = importFeedbackKind;
       const wbAction = importFeedbackShowWorkbench
-        ? `<button type="button" class="il-link-btn" data-action="view-imported-top">View in workbench ↑</button>`
+        ? `<button type="button" class="il-link-btn" data-action="view-imported-top" title="View in workbench">Inspect ${renderArrowUpIconSvg()}</button>`
         : "";
       const extAction =
         importFeedbackActionHref && importFeedbackActionLabel
@@ -1734,7 +1747,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         <span class="il-account-actions">
           ${extAction}
           ${wbAction}
-          <button type="button" class="il-link-btn" data-action="dismiss-import-notice">Dismiss</button>
+          <button type="button" class="il-link-btn il-ico-btn" data-action="dismiss-import-notice" aria-label="Dismiss" title="Dismiss">${renderCloseIconSvg()}</button>
         </span>
       `;
     } else {
@@ -1928,7 +1941,16 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "copy-leaf") {
         const src = getActiveSource();
         const name = sourceMode === "personal" ? "personal.leaf" : "dylan-bible.leaf";
-        void navigator.clipboard?.writeText(src).then(() => setStatus(`Copied ${name} to clipboard.`));
+        const btn = actionEl as HTMLButtonElement | null;
+        void navigator.clipboard?.writeText(src).then(() => {
+          setStatus(`Copied ${name} to clipboard.`);
+          if (btn) {
+            btn.innerHTML = renderCheckIconSvg();
+            window.setTimeout(() => {
+              if (btn.isConnected) btn.innerHTML = renderCopyIconSvg();
+            }, 1400);
+          }
+        });
       } else if (action === "download-leaf") {
         const src = getActiveSource();
         const name = sourceMode === "personal" ? "personal.leaf" : "dylan-bible.leaf";
@@ -1948,6 +1970,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           }
         });
       } else if (action === "copy-converted") {
+        const btn = actionEl as HTMLButtonElement | null;
         withWasm(() => {
           try {
             const converted = importToLeaf(importInputText, {
@@ -1960,6 +1983,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               importFeedbackKind = "info";
               importFeedbackShowWorkbench = false;
               importFeedback = `Copied ${exportViewMode === "markdown" ? "Markdown" : ".leaf"} output to clipboard.`;
+              if (btn) {
+                btn.innerHTML = renderCheckIconSvg();
+                window.setTimeout(() => {
+                  if (btn.isConnected) btn.innerHTML = renderCopyIconSvg();
+                }, 1400);
+              }
               renderPortability();
             });
           } catch {
@@ -2182,9 +2211,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         const text = formatEmbedHtmlSnippet(embedLeafSource);
         void navigator.clipboard?.writeText(text).then(() => {
           if (embedCopyBtnEl) {
-            embedCopyBtnEl.textContent = "Copied";
+            embedCopyBtnEl.innerHTML = renderCheckIconSvg();
             window.setTimeout(() => {
-              if (embedCopyBtnEl) embedCopyBtnEl.textContent = "Copy";
+              if (embedCopyBtnEl) embedCopyBtnEl.innerHTML = renderCopyIconSvg();
             }, 1400);
           }
         });
@@ -2296,7 +2325,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             }
             exportViewMode = "leaf";
             importFeedback = isTruncated
-              ? `Previewing opening excerpt of ${sel.label} (${formatLibraryBytes(sel.brBytes)} br → ${formatLibraryBytes(sel.rawBytes)} full .leaf). Click .leaf to download or Open in Reader for the complete file.`
+              ? `Previewing opening excerpt of ${sel.label} (${formatLibraryBytes(sel.brBytes)} br → ${formatLibraryBytes(sel.rawBytes)} full .leaf). Use Download or Open in Reader for the complete file.`
               : `Loaded ${sel.label} (${formatLibraryBytes(sel.brBytes)} compressed → ${formatLibraryBytes(sel.rawBytes)} plain .leaf).`;
             importFeedbackKind = "info";
             importFeedbackShowWorkbench = false;
