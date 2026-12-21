@@ -282,6 +282,8 @@ export interface ConvertDraftOptions {
   readonly today?: string;
   readonly hint?: string;
   readonly keepProse?: boolean;
+  /** Optional full document source whose top header (`title`/`v11n`/`by`/`date`) is borrowed when converting a scoped slice. */
+  readonly headerSource?: string;
 }
 
 export interface ConvertDraftResult {
@@ -292,6 +294,13 @@ export interface ConvertDraftResult {
   readonly remainingBlocks: number;
   readonly changed: boolean;
   readonly hasElidedProse: boolean;
+}
+
+export interface ScopedFormatResult {
+  readonly text: string;
+  readonly changed: boolean;
+  readonly preserveLines: boolean;
+  readonly hasConvertDrafts: boolean;
 }
 
 export type {
@@ -490,6 +499,12 @@ export type MutationPayload =
       readonly editedText: string;
       readonly activeTranslation?: string;
     }
+  | {
+      readonly op: "formatScopedScript";
+      readonly source: string;
+      readonly sliceText: string;
+      readonly mode?: OrderMode;
+    }
   | { readonly op: "passageTouchHistory"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
   | { readonly op: "chainsContainingVerse"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
   | {
@@ -665,6 +680,7 @@ export interface InterleafEngine {
   parse(source: string): ParsedDocument;
   mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument;
   format(source: string): string;
+  formatScoped(fullSource: string, sliceText: string, mode?: OrderMode): ScopedFormatResult;
   canonicalize(source: string): string;
   safeCanonicalize(source: string): string;
   serialize(doc: ParsedDocument): string;

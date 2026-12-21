@@ -70,12 +70,26 @@ import wasmUrl from "interleaf/wasm?url";
 const leaf = await loadInterleaf(wasmUrl);
 ```
 
+## Offline Draft Conversion & Scoped Views
+
+`convertDraftBlocks()` grounds closed `::: ... :::` draft containers (column-0 standalone drafts or 2-space indented `  :::` drafts owned by an `@REF` block) into `[via tool:convert]` proposals. Explicit references work with zero data; for full offline `v6-Det` paraphrase and quote matching, load a verse corpus plus the published `SearchPackV3` pack once:
+
+```ts
+leaf.loadCorpus(verses); // [{ ref: "ROM.8.1", bsb: "..." }, ...] or TSV
+const pack = await fetch("https://interleaf.bible/pack/search-pack.json").then((r) => r.arrayBuffer());
+leaf.loadSearchPack(pack);
+
+const res = leaf.convertDraftBlocks(source, { today: "2026-12-21", hint: "", keepProse: false });
+// For chapter/book editors, pass `headerSource: fullSource` to convert only the visible slice,
+// and use `leaf.formatScoped(fullSource, sliceText, "canonical")` + `spliceScopedScript` to format in place.
+```
+
 ## API Surface
 
-- **Documents & Sync:** `parse`, `mergeDocuments`, `format`, `canonicalize`, `safeCanonicalize`, `serialize`, `order`, `combine`, `mergeForSync`, `hasSemanticChanges`, `prepareSemanticDiffPair`, `describeCommit`, `resolveCommitMessage`
+- **Documents & Sync:** `parse`, `mergeDocuments`, `format`, `formatScoped`, `canonicalize`, `safeCanonicalize`, `serialize`, `order`, `combine`, `mergeForSync`, `hasSemanticChanges`, `prepareSemanticDiffPair`, `describeCommit`, `resolveCommitMessage`
 - **Canon & References (`v11n: eng`):** `booksCatalog`, `engVerseCounts`, `engMaxVerse`, `parseRef`, `expandRef`, `refInScope`, `humanRefLabel`, `compareRefs`, `buildVerseRange`
-- **Queries & Rules:** `validateWhere`, `liftQuery`, `parseQueryParts`, `loadCorpus`, `query`, `evaluateRules`, `applyTagRules`
-- **2-Way Mutations & IntelliSense:** `applyMutation`, `completeLeaf`
+- **Queries, Rules & Offline Search/Convert:** `validateWhere`, `liftQuery`, `parseQueryParts`, `loadCorpus`, `loadSearchPack`, `searchScripture`, `convertDraftBlocks`, `query`, `evaluateRules`, `applyTagRules`
+- **2-Way Mutations, Highlighting & IntelliSense:** `applyMutation`, `completeLeaf`, `findPhraseSpan`, `findPhraseSpans`, `validateProposal`, `normalizeTag`, `tokenizeLine`, `tokenizeNoteBodyLine`, `tokenizeScript`
 - **Importers & Exporters:** `detectImportFormat`, `mapColorToStyle`, `normalizeDate`, `normalizeExternalRef`, `importToLeaf`, `exportMarkdown`, `exportObsidian`, `exportHtml`, `exportCsv`, `exportJson`
 
 ## Specification & Conformance

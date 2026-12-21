@@ -145,11 +145,75 @@ func writeOutputFileOrStdout(outPath, content string) error {
 	return os.WriteFile(outPath, []byte(content), 0o644)
 }
 
+func resolveCLIScope(raw string) (string, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", nil
+	}
+	parsed, ok := leaf.ParseRef(trimmed)
+	if !ok {
+		return "", "", fmt.Errorf("invalid --scope reference %q (expected chapter or book, e.g. HAG.1 or ROM)", raw)
+	}
+	if parsed.Chapter != nil {
+		return "chapter", fmt.Sprintf("%s.%d", parsed.Book, *parsed.Chapter), nil
+	}
+	return "book", parsed.Book, nil
+}
+
+func formatWithOptionalScope(raw, mode, scopeKind, scopeRef string) string {
+	if scopeKind != "" {
+		slice := leaf.ExtractScopedScript(raw, scopeKind, scopeRef)
+		if strings.TrimSpace(slice.Text) == "" {
+			return raw
+		}
+		var formattedSlice string
+		if mode != "" {
+			res := leaf.FormatScopedSource(raw, slice.Text, mode)
+			if !res.Changed {
+				return raw
+			}
+			formattedSlice = res.Text
+		} else {
+			cand := strings.TrimRight(leaf.FormatSource(slice.Text), "\n")
+			if strings.TrimSpace(cand) == strings.TrimSpace(slice.Text) {
+				return raw
+			}
+			formattedSlice = cand
+		}
+		return leaf.SpliceScopedScript(raw, scopeKind, scopeRef, formattedSlice)
+	}
+	if mode != "" {
+		return leaf.OrderSource(raw, mode)
+	}
+	return leaf.FormatSource(raw)
+}
+
+func convertWithOptionalScope(raw string, opts leaf.ConvertDraftOptions, scopeKind, scopeRef string) leaf.ConvertDraftResult {
+	if scopeKind == "" {
+		return leaf.ConvertDraftBlocksWithOptions(raw, opts)
+	}
+	slice := leaf.ExtractScopedScript(raw, scopeKind, scopeRef)
+	if strings.TrimSpace(slice.Text) == "" {
+		return leaf.ConvertDraftResult{Source: raw}
+	}
+	scopedOpts := opts
+	scopedOpts.HeaderSource = raw
+	res := leaf.ConvertDraftBlocksWithOptions(slice.Text, scopedOpts)
+	if !res.Changed {
+		res.Source = raw
+		return res
+	}
+	res.Source = leaf.SpliceScopedScript(raw, scopeKind, scopeRef, res.Source)
+	res.Changed = res.Source != raw
+	return res
+}
+
 func cmdFmt(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
 	writeInPlace := fs.Bool("write", false, "Format file(s) in place")
 	writeShort := fs.Bool("w", false, "Shorthand for --write")
 	orderMode := fs.String("order", "", "Optional block order: recent|canonical|chronological")
+	scopeFlag := fs.String("scope", "", "Optional chapter or book scope (e.g. HAG.1 or HAG); leaves other blocks untouched")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
@@ -161,6 +225,10 @@ func cmdFmt(g globalOpts, args []string) error {
 		default:
 			return fmt.Errorf("unknown --order mode %q (expected recent|canonical|chronological)", mode)
 		}
+	}
+	scopeKind, scopeRef, err := resolveCLIScope(*scopeFlag)
+	if err != nil {
+		return err
 	}
 
 	paths := fs.Args()
@@ -178,13 +246,12 @@ func cmdFmt(g globalOpts, args []string) error {
 			if err != nil {
 				return err
 			}
-			formatted := leaf.FormatSource(raw)
-			if mode != "" {
-				formatted = leaf.OrderSource(raw, mode)
-			}
+			formatted := formatWithOptionalScope(raw, mode, scopeKind, scopeRef)
 			if inPlace {
-				if _, _, err := st.SaveRaw(ctx, formatted); err != nil {
-					return err
+				if formatted != raw {
+					if _, _, err := st.SaveRaw(ctx, formatted); err != nil {
+						return err
+					}
 				}
 				fmt.Fprintf(os.Stderr, "Formatted %s\n", st.Info().Target)
 				return nil
@@ -207,10 +274,7 @@ func cmdFmt(g globalOpts, args []string) error {
 			return fmt.Errorf("read %q: %w", p, err)
 		}
 		raw := string(rawBytes)
-		formatted := leaf.FormatSource(raw)
-		if mode != "" {
-			formatted = leaf.OrderSource(raw, mode)
-		}
+		formatted := formatWithOptionalScope(raw, mode, scopeKind, scopeRef)
 		if inPlace {
 			if formatted != raw {
 				if err := os.WriteFile(p, []byte(formatted), 0o644); err != nil {
@@ -235,11 +299,25 @@ func cmdConvert(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
 	writeInPlace := fs.Bool("write", false, "Convert draft blocks in place")
 	writeShort := fs.Bool("w", false, "Shorthand for --write")
+	scopeFlag := fs.String("scope", "", "Optional chapter or book scope (e.g. HAG.1 or HAG); leaves other blocks untouched")
+	hintFlag := fs.String("hint", "", "Optional fallback passage or #tag hint (e.g. 'Rom 8 #sermon')")
+	keepNote := fs.Bool("keep-note", false, "Preserve elided paraphrase prose as a note: alongside xref/mark")
+	keepProse := fs.Bool("keep-prose", false, "Alias for --keep-note")
+	trFlag := fs.String("tr", "BSB", "Active Bible translation code (default BSB)")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
 	inPlace := *writeInPlace || *writeShort
-	today := time.Now().Format("2006-01-02")
+	scopeKind, scopeRef, err := resolveCLIScope(*scopeFlag)
+	if err != nil {
+		return err
+	}
+	opts := leaf.ConvertDraftOptions{
+		ActiveTranslation: strings.TrimSpace(*trFlag),
+		Today:             time.Now().Format("2006-01-02"),
+		Hint:              strings.TrimSpace(*hintFlag),
+		KeepProse:         *keepNote || *keepProse,
+	}
 
 	paths := fs.Args()
 	if len(paths) == 0 {
@@ -256,7 +334,7 @@ func cmdConvert(g globalOpts, args []string) error {
 			if err != nil {
 				return err
 			}
-			res := leaf.ConvertDraftBlocks(raw, "BSB", today)
+			res := convertWithOptionalScope(raw, opts, scopeKind, scopeRef)
 			if inPlace {
 				if res.Changed {
 					if _, _, err := st.SaveRaw(ctx, res.Source); err != nil {
@@ -284,7 +362,7 @@ func cmdConvert(g globalOpts, args []string) error {
 			return fmt.Errorf("read %q: %w", p, err)
 		}
 		raw := string(rawBytes)
-		res := leaf.ConvertDraftBlocks(raw, "BSB", today)
+		res := convertWithOptionalScope(raw, opts, scopeKind, scopeRef)
 		if inPlace {
 			if res.Changed {
 				if err := os.WriteFile(p, []byte(res.Source), 0o644); err != nil {

@@ -34,8 +34,8 @@ Target resolution order: `-f` / positional `.leaf` / `INTERLEAF_FILE` → `--rem
 | --- | --- | --- |
 | `leaf check <path...>` | `--strict` | Validate files/directories offline (`0` ok, `1` on `E001`–`E019`; `--strict` rejects `W004`/`W007`) |
 | `leaf info <path...>` | — | Print author, artifact counts, provenance breakdown, diagnostics |
-| `leaf fmt [path...]` | `-w` / `--write`, `--order <mode>` | Idempotent canonical format (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`) |
-| `leaf convert [path...]` | `-w` / `--write` | Offline `v6-Det` conversion of closed `::: ... :::` blocks into `[via tool:convert]` proposals |
+| `leaf fmt [path...]` | `-w` / `--write`, `--order <mode>`, `--scope <REF>` | Idempotent canonical format (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`; optional `--scope HAG.1` or `--scope HAG`) |
+| `leaf convert [path...]` | `-w` / `--write`, `--scope <REF>`, `--hint <text>`, `--keep-note` | Offline `v6-Det` conversion of closed `::: ... :::` blocks into `[via tool:convert]` proposals (supports scoped view, fallback passage/`#tag` hint, and preserving elided prose) |
 | `leaf query [path...] "<expr>"` | `-q` / `--query`, `--json`, `--count` | Run Part II queries across one file, multiple files, or a directory |
 | `leaf merge <path...>` | `--by`, `--title`, `--date`, `--tag`, `--tag-from-file`, `--no-dedupe`, `--order`, `-o` / `--out` | Deduplicate and merge multiple `.leaf` files or folders |
 | `leaf import <path... \| ->` | `-f` / `--from`, `--by`, `--title`, `--style`, `--tr`, `--tag`, `--tag-from-file`, `--min-votes`, `--into`, `-o` / `--out` | Convert `route-bible`, `youversion`, `obsidian`, `markdown`, `logos`, `html`, `olive-tree`, `readwise`, `csv`, `tsk`, `json`, `leaf` |

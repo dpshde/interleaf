@@ -33,6 +33,11 @@ jobs:
               exit 1
             fi
           done
+          CLI_VER="$(node -p "const m = /^var\\s+version\\s*=\\s*\"([^\"]+)\"/m.exec(require('fs').readFileSync('cli/cmd/leaf/main.go','utf8')); m ? m[1] : ''")"
+          if [ "$TAG_VER" != "$CLI_VER" ]; then
+            echo "Tag v${TAG_VER} does not match cli/cmd/leaf/main.go version ${CLI_VER} (run 'mise run pkg:version -- ${TAG_VER}')" >&2
+            exit 1
+          fi
 
       - name: Verify full suite & crates.io packaging
         run: "mise run check:all ::: check:crates"

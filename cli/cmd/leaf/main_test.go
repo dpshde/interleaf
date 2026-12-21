@@ -238,6 +238,41 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("converted file must pass strict check cleanly: %v\n%s", err, convStr)
 	}
 
+	// 7c. Offline SearchPackV3 parity + scoped `leaf fmt --scope` and `leaf convert --scope/--hint/--keep-note`
+	searchResp := leaf.SearchScripture("paul pleads three times to remove the thorn", "BSB", 5, false)
+	if !searchResp.OK || !searchResp.PackLoaded || len(searchResp.Results) == 0 || searchResp.Results[0].Ref != "2CO.12.8" {
+		t.Fatalf("expected embedded SearchPackV3 to rank 2CO.12.8 #1 offline, got: %+v", searchResp)
+	}
+
+	scopedPath := filepath.Join(dir, "scoped.leaf")
+	scopedSeed := "title \"Scoped CLI\"\nv11n eng\nby human:dylan\ndate 2026-12-18\n\n@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::\n\n@HAG.1.14\n  mark gold [by human:dylan, date 2026-12-18]\n  :::\n  reminds me of when paul pleads 3 times to God to remove the thorn.\n  :::\n@HAG.1.1\n  mark   blue   #b #a\n"
+	if err := os.WriteFile(scopedPath, []byte(scopedSeed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"fmt", "--write", "--order", "canonical", "--scope", "HAG.1", scopedPath}); err != nil {
+		t.Fatalf("scoped fmt failed: %v", err)
+	}
+	afterScopedFmtBytes, _ := os.ReadFile(scopedPath)
+	afterScopedFmt := string(afterScopedFmtBytes)
+	if !strings.Contains(afterScopedFmt, "@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::") {
+		t.Fatalf("scoped fmt must leave GEN.1.1 untouched byte-for-byte:\n%s", afterScopedFmt)
+	}
+	if !strings.Contains(afterScopedFmt, "@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold") {
+		t.Fatalf("scoped fmt must format & order HAG.1:\n%s", afterScopedFmt)
+	}
+
+	if err := run([]string{"convert", "--write", "--scope", "HAG.1", "--keep-note", scopedPath}); err != nil {
+		t.Fatalf("scoped convert failed: %v", err)
+	}
+	afterScopedConvBytes, _ := os.ReadFile(scopedPath)
+	afterScopedConv := string(afterScopedConvBytes)
+	if !strings.Contains(afterScopedConv, "@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::") {
+		t.Fatalf("scoped convert must leave GEN.1.1 draft untouched byte-for-byte:\n%s", afterScopedConv)
+	}
+	if !strings.Contains(afterScopedConv, "xref -> 2CO.12.8 [via tool:convert") || !strings.Contains(afterScopedConv, "note: [via tool:convert") {
+		t.Fatalf("scoped convert with embedded SearchPackV3 + --keep-note must ground 2CO.12.8 xref and preserve note:\n%s", afterScopedConv)
+	}
+
 	// 8. 50-year archive benchmark (20,000 annotations)
 	if err := run([]string{"bench"}); err != nil {
 		t.Fatalf("bench failed: %v", err)

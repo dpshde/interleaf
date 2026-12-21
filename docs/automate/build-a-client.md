@@ -53,6 +53,14 @@ fs.renameSync("study.leaf.tmp", "study.leaf");
 
 Mount read-only overlays in memory with `leaf.combine([{ name: "study.leaf", source: base }, { name: "tsk.leaf", source: tsk }])`.
 
+For scoped chapter/book editors, use `leaf.formatScoped(fullSource, sliceText, "canonical")` + `spliceScopedScript` so formatting never disturbs blocks outside the active view. For offline `::: ... :::` draft grounding with full `v6-Det` paraphrase matching, load a verse corpus plus [`/pack/search-pack.json`](/pack/search-pack.json) once:
+
+```js
+leaf.loadCorpus(verses);
+leaf.loadSearchPack(await fetch("https://interleaf.bible/pack/search-pack.json").then((r) => r.arrayBuffer()));
+const conv = leaf.convertDraftBlocks(sliceText, { today: "2026-12-21", headerSource: fullSource });
+```
+
 ## 2. Remote Sync API (`/v1/leaf`)
 
 Auth (`Authorization: Bearer <token>`): stateless OAuth 2.1 + PKCE (`/.well-known/oauth-authorization-server` + HTTPS `client_id`, `127.0.0.1` loopback, or `POST /oauth/register`) or PAT (`POST /api/me/grants`). Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or granular `{highlights,notes,schedules}:write`.

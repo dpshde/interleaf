@@ -28,7 +28,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/tui"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 type globalOpts struct {
 	file   string
@@ -1065,8 +1065,10 @@ Usage:
   leaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
   leaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
   leaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
-  leaf fmt [--write] [--order <mode>] [path...]     Canonicalize & optionally reorder .leaf file(s) or directories
-  leaf convert [--write] [path...]                  Convert fenced draft blocks (:::...:::) into proposed @REF entries offline
+  leaf fmt [--write] [--order <mode>] [--scope <REF>] [path...]
+                                                    Canonicalize & optionally reorder .leaf file(s), directories, or one chapter/book scope
+  leaf convert [--write] [--scope <REF>] [--hint <text>] [--keep-note] [path...]
+                                                    Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
   leaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
   leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
   leaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON

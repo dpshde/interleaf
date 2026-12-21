@@ -305,6 +305,15 @@ fs.mkdirSync(path.dirname(OUT_SRC_BR), { recursive: true });
 fs.writeFileSync(OUT_SRC_BR, brBuf);
 fs.mkdirSync(path.dirname(OUT_PUBLIC_BR), { recursive: true });
 fs.writeFileSync(OUT_PUBLIC_BR, brBuf);
+const cliGzPath = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
+const gzBuf = zlib.gzipSync(rawBuf, { level: 9 });
+gzBuf[4] = 0;
+gzBuf[5] = 0;
+gzBuf[6] = 0;
+gzBuf[7] = 0;
+gzBuf[9] = 0xff;
+fs.mkdirSync(path.dirname(cliGzPath), { recursive: true });
+fs.writeFileSync(cliGzPath, gzBuf);
 
 const cases = engineSources
   ? await generateGoldenVectors(corpusVerses, parsed, engineSources)

@@ -29,7 +29,9 @@ const ALLOWED_RELEASE_PATHS = [
   "crates/Cargo.lock",
   "crates/interleaf-import/Cargo.toml",
   "ios/Interleaf.xcodeproj/project.pbxproj",
+  "cli/cmd/leaf/main.go",
   "cli/leaf/interleaf_wasm.wasm.gz",
+  "cli/internal/bible/search-pack.json.gz",
 ];
 
 function usage(exitCode = 1) {

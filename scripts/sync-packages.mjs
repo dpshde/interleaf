@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 
 const ROOT = process.cwd();
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -13,6 +14,9 @@ const ROOT_PKG_PATH = path.join(ROOT, "package.json");
 const ROOT_LICENSE_PATH = path.join(ROOT, "LICENSE");
 const NPM_LICENSE_PATH = path.join(ROOT, "packages/interleaf/LICENSE");
 const EMBED_LICENSE_PATH = path.join(ROOT, "packages/interleaf-embed/LICENSE");
+const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
+const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
+const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
 const IOS_PROJ_GEN_SCRIPT = path.join(ROOT, "scripts/generate-ios-xcodeproj.py");
 
@@ -82,6 +86,19 @@ function replaceImportCoreDepVersion(toml, version) {
   return next;
 }
 
+function readCliGoVersion(goSrc) {
+  const m = /^var\s+version\s*=\s*"([^"]+)"/m.exec(goSrc);
+  return m ? m[1] : null;
+}
+
+function replaceCliGoVersion(goSrc, version) {
+  const next = goSrc.replace(/^(var\s+version\s*=\s*")([^"]+)(")/m, `$1${version}$3`);
+  if (next === goSrc && readCliGoVersion(goSrc) !== version) {
+    throw new Error("Could not update var version in cli/cmd/leaf/main.go");
+  }
+  return next;
+}
+
 function syncLicense() {
   const src = fs.readFileSync(ROOT_LICENSE_PATH);
   let updated = false;
@@ -92,6 +109,23 @@ function syncLicense() {
     }
   }
   return updated;
+}
+
+function syncCliSearchPack() {
+  if (!fs.existsSync(SEARCH_PACK_BR_PATH)) return false;
+  const rawJson = zlib.brotliDecompressSync(fs.readFileSync(SEARCH_PACK_BR_PATH));
+  const gz = zlib.gzipSync(rawJson, { level: 9 });
+  // Zero gzip header mtime (bytes 4..7) and OS byte (byte 9) for cross-platform byte determinism
+  gz[4] = 0;
+  gz[5] = 0;
+  gz[6] = 0;
+  gz[7] = 0;
+  gz[9] = 0xff;
+  if (!fs.existsSync(CLI_SEARCH_PACK_GZ_PATH) || !fs.readFileSync(CLI_SEARCH_PACK_GZ_PATH).equals(gz)) {
+    fs.writeFileSync(CLI_SEARCH_PACK_GZ_PATH, gz);
+    return true;
+  }
+  return false;
 }
 
 const { nextVersion: rawNextVersion } = parseArgs(process.argv.slice(2));
@@ -119,7 +153,13 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(jsonPath, JSON.stringify(pkg, null, 2) + "\n");
   }
 
+  if (fs.existsSync(CLI_MAIN_GO_PATH)) {
+    const cliGo = fs.readFileSync(CLI_MAIN_GO_PATH, "utf8");
+    fs.writeFileSync(CLI_MAIN_GO_PATH, replaceCliGoVersion(cliGo, nextVersion));
+  }
+
   syncLicense();
+  syncCliSearchPack();
 
   // Keep ios/Interleaf.xcodeproj MARKETING_VERSION aligned with package.json
   if (fs.existsSync(IOS_PROJ_GEN_SCRIPT)) {
@@ -132,13 +172,14 @@ if (rawNextVersion !== null) {
   });
 
   console.log(
-    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, packages/interleaf-embed/package.json, package.json, and ios/Interleaf.xcodeproj.`,
+    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, packages/interleaf-embed/package.json, package.json, cli/cmd/leaf/main.go, and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
 
-// Default sync mode: refresh LICENSE mirror and assert version lockstep across all manifests
+// Default sync mode: refresh LICENSE + CLI SearchPack mirrors and assert version lockstep across all manifests
 const licenseUpdated = syncLicense();
+const searchPackUpdated = syncCliSearchPack();
 const embedPkg = JSON.parse(fs.readFileSync(EMBED_PKG_PATH, "utf8"));
 const embedPeerInterleaf = typeof embedPkg.peerDependencies?.interleaf === "string"
   ? embedPkg.peerDependencies.interleaf.replace(/^\^/, "")
@@ -152,6 +193,9 @@ const versions = {
   "packages/interleaf-embed/package.json": embedPkg.version,
   "packages/interleaf-embed/package.json (peer interleaf)": embedPeerInterleaf,
   "package.json": JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")).version,
+  ...(fs.existsSync(CLI_MAIN_GO_PATH)
+    ? { "cli/cmd/leaf/main.go (var version)": readCliGoVersion(fs.readFileSync(CLI_MAIN_GO_PATH, "utf8")) }
+    : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
     : {}),
@@ -169,5 +213,5 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, packages/interleaf, packages/interleaf-embed, root workspace, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, packages/interleaf, packages/interleaf-embed, root workspace, Go CLI, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
 );

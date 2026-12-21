@@ -516,21 +516,64 @@ func CombineDocuments(files []SourceFile, opts CombineOptions) (CombineResult, e
 }
 
 var (
-	corpusMu            sync.Mutex
-	corpusLoaded        bool
-	defaultCorpusLoader func() string
+	corpusMu                sync.Mutex
+	corpusLoaded            bool
+	defaultCorpusLoader     func() string
+	searchPackMu            sync.Mutex
+	searchPackLoaded        bool
+	defaultSearchPackLoader func() string
 )
 
+// SearchPackLoadResult reports the outcome of loading a SearchPackV3 JSON payload into WASM.
+type SearchPackLoadResult struct {
+	OK    bool   `json:"ok"`
+	V     int    `json:"v"`
+	N     int    `json:"n"`
+	Error string `json:"error,omitempty"`
+}
+
+// ScriptureSearchHit represents one verse returned by offline v6-Det Scripture search.
+type ScriptureSearchHit struct {
+	Idx     int     `json:"idx"`
+	Ref     string  `json:"ref"`
+	Book    string  `json:"book"`
+	Chapter int     `json:"chapter"`
+	Verse   int     `json:"verse"`
+	Text    string  `json:"text"`
+	Score   float64 `json:"score"`
+	Pop     int     `json:"pop"`
+}
+
+// ScriptureSearchResponse is returned by `SearchScripture`.
+type ScriptureSearchResponse struct {
+	OK          bool                 `json:"ok"`
+	PackLoaded  bool                 `json:"packLoaded"`
+	BareBook    bool                 `json:"bareBook"`
+	BookHint    []string             `json:"bookHint"`
+	ChapterHint *int                 `json:"chapterHint"`
+	Snapped     []string             `json:"snapped"`
+	Results     []ScriptureSearchHit `json:"results"`
+	Error       string               `json:"error,omitempty"`
+}
+
 // SetDefaultCorpusLoader registers an optional lazy TSV corpus provider invoked
-// once before evaluating `verses` queries when no corpus has been loaded yet.
+// once before evaluating `verses` queries or offline draft conversion when no corpus has been loaded yet.
 func SetDefaultCorpusLoader(fn func() string) {
 	corpusMu.Lock()
 	defer corpusMu.Unlock()
 	defaultCorpusLoader = fn
 }
 
+// SetDefaultSearchPackLoader registers an optional lazy SearchPackV3 JSON provider invoked
+// once before offline v6-Det Scripture search or draft conversion when no search pack has been loaded yet.
+func SetDefaultSearchPackLoader(fn func() string) {
+	searchPackMu.Lock()
+	defer searchPackMu.Unlock()
+	defaultSearchPackLoader = fn
+}
+
 // LoadCorpusTSV loads a tab-separated verse corpus (`ref\tbsb[\tkjv[\tstrongs[\tentities]]]`)
-// into the embedded Rust WASM engine for `verses` queries and rule evaluation.
+// into the embedded Rust WASM engine for `verses` queries, search, and draft conversion.
 func LoadCorpusTSV(tsv string) (int, error) {
 	out, err := callWasm("wasm_load_corpus", tsv)
 	if err != nil {
@@ -541,6 +584,23 @@ func LoadCorpusTSV(tsv string) (int, error) {
 	corpusLoaded = n > 0
 	corpusMu.Unlock()
 	return n, nil
+}
+
+// LoadSearchPackJSON loads a serialized SearchPackV3 JSON payload into the embedded Rust WASM engine
+// for deterministic offline v6-Det Scripture search and paraphrase-grounded draft conversion.
+func LoadSearchPackJSON(packJSON string) (SearchPackLoadResult, error) {
+	out, err := callWasm("wasm_load_search_pack", packJSON)
+	if err != nil {
+		return SearchPackLoadResult{OK: false, Error: err.Error()}, err
+	}
+	var res SearchPackLoadResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return SearchPackLoadResult{OK: false, Error: err.Error()}, err
+	}
+	searchPackMu.Lock()
+	searchPackLoaded = res.OK && res.N > 0
+	searchPackMu.Unlock()
+	return res, nil
 }
 
 func ensureWasmCorpusLoaded() {
@@ -555,6 +615,55 @@ func ensureWasmCorpusLoaded() {
 	if tsv := loader(); tsv != "" {
 		_, _ = LoadCorpusTSV(tsv)
 	}
+}
+
+func ensureWasmSearchPackLoaded() {
+	searchPackMu.Lock()
+	if searchPackLoaded || defaultSearchPackLoader == nil {
+		searchPackMu.Unlock()
+		return
+	}
+	loader := defaultSearchPackLoader
+	searchPackMu.Unlock()
+
+	if packJSON := loader(); packJSON != "" {
+		_, _ = LoadSearchPackJSON(packJSON)
+	}
+}
+
+// SearchScripture runs deterministic offline v6-Det Scripture search over the loaded corpus and SearchPackV3.
+func SearchScripture(query, activeTranslation string, limit int, ignoreBookHint bool) ScriptureSearchResponse {
+	ensureWasmCorpusLoaded()
+	ensureWasmSearchPackLoaded()
+	if activeTranslation == "" {
+		activeTranslation = "BSB"
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	payload, err := json.Marshal(struct {
+		Query             string `json:"query"`
+		ActiveTranslation string `json:"activeTranslation"`
+		Limit             int    `json:"limit"`
+		IgnoreBookHint    bool   `json:"ignoreBookHint"`
+	}{
+		Query:             query,
+		ActiveTranslation: activeTranslation,
+		Limit:             limit,
+		IgnoreBookHint:    ignoreBookHint,
+	})
+	if err != nil {
+		return ScriptureSearchResponse{OK: false, Error: err.Error()}
+	}
+	out, err := callWasm("wasm_search_scripture", string(payload))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ScriptureSearchResponse{OK: false, Error: fmt.Sprintf("wasm_search_scripture failed: %v", err)}
+	}
+	var res ScriptureSearchResponse
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ScriptureSearchResponse{OK: false, Error: err.Error()}
+	}
+	return res
 }
 
 // LiftQuery lifts a targetless or `all` Part II query (e.g. `ref in ROM.8 contains "condemnation"`,
@@ -1235,6 +1344,122 @@ func ValidateProposal(source string) ProposalValidation {
 	return res
 }
 
+// ScopedSlice holds an extracted chapter/book/query slice from a `.leaf` document.
+type ScopedSlice struct {
+	Text       string `json:"text"`
+	LineMap    []*int `json:"lineMap"`
+	BlockCount int    `json:"blockCount"`
+}
+
+// ScopedFormatResult holds the single-source Rust result of formatting/ordering a scoped view slice.
+type ScopedFormatResult struct {
+	Text             string `json:"text"`
+	Changed          bool   `json:"changed"`
+	PreserveLines    bool   `json:"preserveLines"`
+	HasConvertDrafts bool   `json:"hasConvertDrafts"`
+}
+
+// ExtractScopedScript extracts matching blocks for `scopeKind` (`"chapter"`, `"book"`, or `"query"`).
+func ExtractScopedScript(source, scopeKind, scopeRef string) ScopedSlice {
+	if strings.EqualFold(scopeKind, "query") {
+		ensureWasmCorpusLoaded()
+	}
+	payload, err := json.Marshal(struct {
+		Op        string `json:"op"`
+		Source    string `json:"source"`
+		ScopeKind string `json:"scopeKind"`
+		ScopeRef  string `json:"scopeRef"`
+	}{
+		Op:        "extractScopedScript",
+		Source:    source,
+		ScopeKind: scopeKind,
+		ScopeRef:  scopeRef,
+	})
+	if err != nil {
+		return ScopedSlice{}
+	}
+	out, err := callWasm("wasm_apply_mutation", string(payload))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ScopedSlice{}
+	}
+	var res ScopedSlice
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ScopedSlice{}
+	}
+	return res
+}
+
+// SpliceScopedScript splices an edited chapter/book/query slice cleanly back into `fullSource`
+// without disturbing out-of-scope blocks.
+func SpliceScopedScript(fullSource, scopeKind, scopeRef, editedText string) string {
+	if strings.EqualFold(scopeKind, "query") {
+		ensureWasmCorpusLoaded()
+	}
+	payload, err := json.Marshal(struct {
+		Op         string `json:"op"`
+		Source     string `json:"source"`
+		ScopeKind  string `json:"scopeKind"`
+		ScopeRef   string `json:"scopeRef"`
+		EditedText string `json:"editedText"`
+	}{
+		Op:         "spliceScopedScript",
+		Source:     fullSource,
+		ScopeKind:  scopeKind,
+		ScopeRef:   scopeRef,
+		EditedText: editedText,
+	})
+	if err != nil {
+		return fullSource
+	}
+	out, err := callWasm("wasm_apply_mutation", string(payload))
+	if err != nil || out == "" {
+		return fullSource
+	}
+	return out
+}
+
+// FormatScopedSource formats and orders ONLY `sliceText` using `fullSource`'s real header
+// directives (`title`/`v11n`/`by`/`date`) without touching blocks outside the slice.
+func FormatScopedSource(fullSource, sliceText, mode string) ScopedFormatResult {
+	if mode == "" {
+		mode = "recent"
+	}
+	payload, err := json.Marshal(struct {
+		Op        string `json:"op"`
+		Source    string `json:"source"`
+		SliceText string `json:"sliceText"`
+		Mode      string `json:"mode"`
+	}{
+		Op:        "formatScopedScript",
+		Source:    fullSource,
+		SliceText: sliceText,
+		Mode:      mode,
+	})
+	if err != nil {
+		return ScopedFormatResult{Text: sliceText}
+	}
+	out, err := callWasm("wasm_apply_mutation", string(payload))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ScopedFormatResult{Text: sliceText}
+	}
+	var res ScopedFormatResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ScopedFormatResult{Text: sliceText}
+	}
+	return res
+}
+
+// ConvertDraftOptions configures `ConvertDraftBlocksWithOptions`.
+type ConvertDraftOptions struct {
+	ActiveTranslation string `json:"activeTranslation,omitempty"`
+	Today             string `json:"today,omitempty"`
+	Hint              string `json:"hint,omitempty"`
+	KeepProse         bool   `json:"keepProse,omitempty"`
+	// HeaderSource optionally supplies the full document source when converting a scoped slice
+	// so file-level `by`/`date` headers are respected without converting out-of-scope drafts.
+	HeaderSource string `json:"headerSource,omitempty"`
+}
+
 // ConvertDraftResult holds the output of single-source Rust draft-block conversion (`wasm_convert_draft_blocks`).
 type ConvertDraftResult struct {
 	Source             string `json:"source"`
@@ -1246,21 +1471,38 @@ type ConvertDraftResult struct {
 	HasElidedProse     bool   `json:"hasElidedProse"`
 }
 
-// ConvertDraftBlocks converts closed column-0 fenced draft blocks (`::: ... :::`) into proposed `@REF`
-// entries (`[via tool:convert, date YYYY-MM-DD]`) using the single-source Rust WASM engine.
+// ConvertDraftBlocks converts closed fenced draft blocks (`::: ... :::` standalone or indented `  :::`
+// inside `@REF`) into proposed entries (`[via tool:convert, date YYYY-MM-DD]`) via Rust WASM.
 func ConvertDraftBlocks(source, activeTranslation, today string) ConvertDraftResult {
+	return ConvertDraftBlocksWithOptions(source, ConvertDraftOptions{
+		ActiveTranslation: activeTranslation,
+		Today:             today,
+	})
+}
+
+// ConvertDraftBlocksWithOptions converts closed fenced draft blocks with full support for passage/#tag
+// hints, `KeepProse` (`--keep-note`), and scoped `HeaderSource` borrowing via Rust WASM + offline `v6-Det`.
+func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) ConvertDraftResult {
 	ensureWasmCorpusLoaded()
-	if activeTranslation == "" {
-		activeTranslation = "BSB"
+	ensureWasmSearchPackLoaded()
+	tr := opts.ActiveTranslation
+	if tr == "" {
+		tr = "BSB"
 	}
 	payload, err := json.Marshal(struct {
 		Source            string `json:"source"`
 		ActiveTranslation string `json:"activeTranslation"`
 		Today             string `json:"today"`
+		Hint              string `json:"hint"`
+		KeepProse         bool   `json:"keepProse"`
+		HeaderSource      string `json:"headerSource,omitempty"`
 	}{
 		Source:            source,
-		ActiveTranslation: activeTranslation,
-		Today:             today,
+		ActiveTranslation: tr,
+		Today:             opts.Today,
+		Hint:              opts.Hint,
+		KeepProse:         opts.KeepProse,
+		HeaderSource:      opts.HeaderSource,
 	})
 	if err != nil {
 		return ConvertDraftResult{Source: source}

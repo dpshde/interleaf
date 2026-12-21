@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	_ "embed"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,10 +33,28 @@ func init() {
 		}
 		return sb.String()
 	})
+	leaf.SetDefaultSearchPackLoader(func() string {
+		if len(rawSearchPackGz) == 0 {
+			return ""
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(rawSearchPackGz))
+		if err != nil {
+			return ""
+		}
+		defer zr.Close()
+		raw, err := io.ReadAll(zr)
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	})
 }
 
 //go:embed bsb.dat.gz
 var rawBSBGz []byte
+
+//go:embed search-pack.json.gz
+var rawSearchPackGz []byte
 
 // BookMeta describes one canonical book from Rust's single-source catalog.
 type BookMeta struct {

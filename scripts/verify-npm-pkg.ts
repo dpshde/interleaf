@@ -200,6 +200,66 @@ assert(
   "tokenizeScript must treat ::: inside :::: as plain draft prose until matching closing fence",
 );
 
+// 4b. Scoped format & scoped draft conversion via npm SDK (borrowing file header without touching out-of-scope blocks)
+{
+  const scopedFull = `title "Pkg Scope"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+@GEN.1.1
+  mark   gold   #z #a
+  :::
+  Untouched Genesis draft
+  :::
+
+@HAG.1.14
+  mark gold [by human:dylan, date 2026-12-18]
+  :::
+  Sermon takeaway on stirred spirits
+  :::
+@HAG.1.1
+  mark   blue   #b #a
+`;
+  const hagSlice = JSON.parse(
+    syncLeaf.applyMutation({ op: "extractScopedScript", source: scopedFull, scopeKind: "chapter", scopeRef: "HAG.1" }),
+  ) as { text: string };
+  const fmtRes = syncLeaf.formatScoped(scopedFull, hagSlice.text, "canonical");
+  assert(
+    fmtRes.changed && fmtRes.hasConvertDrafts && !fmtRes.text.includes("by human:dylan"),
+    "npm formatScoped must format slice without leaking header",
+  );
+  assert(
+    fmtRes.text.startsWith("@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold"),
+    `npm formatScoped canonical order failed:\n${fmtRes.text}`,
+  );
+
+  const convRes = syncLeaf.convertDraftBlocks(hagSlice.text, {
+    today: "2026-12-21",
+    hint: "#sermon",
+    headerSource: scopedFull,
+  });
+  assert(
+    convRes.changed &&
+      !convRes.source.startsWith("by ") &&
+      !convRes.source.startsWith("title ") &&
+      convRes.preview.includes("#sermon") &&
+      !convRes.preview.includes("Untouched Genesis draft"),
+    `npm convertDraftBlocks headerSource must convert only scoped slice:\n${convRes.source}`,
+  );
+  const spliced = syncLeaf.applyMutation({
+    op: "spliceScopedScript",
+    source: scopedFull,
+    scopeKind: "chapter",
+    scopeRef: "HAG.1",
+    editedText: convRes.source,
+  });
+  assert(
+    spliced.includes("@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::"),
+    `npm scoped splice must leave GEN.1.1 untouched:\n${spliced}`,
+  );
+}
+
 // 5 & 6. Run strict TypeScript consumer checks (NodeNext + Bundler) and `npm pack --dry-run` in parallel
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-pkg-ts-"));
 try {
@@ -221,6 +281,7 @@ try {
   type ObsidianVaultExport,
   type ParsedDocument,
   type QueryResult,
+  type ScopedFormatResult,
   type ScriptureSearchResponse,
 } from "interleaf";
 import { tokenizeLeafLine as tokenizeStandalone } from "interleaf/highlight";
@@ -232,8 +293,12 @@ async function check(bytes: Uint8Array): Promise<void> {
   const qr: QueryResult = sync.query(doc, "artifacts");
   const payload: MutationPayload = { op: "applyGuiMark", source: "by human:dylan\\n", ref: "ROM.8.1", style: "gold" };
   const fixPayload: MutationPayload = { op: "applyDiagnosticFix", source: "@ROM.8.1\\n  mark gold\\n", code: "E001", line: 1, defaultActor: "human:dylan" };
+  const scopedFmtPayload: MutationPayload = { op: "formatScopedScript", source: "by human:dylan\\n", sliceText: "@HAG.1.1\\n  mark gold", mode: "canonical" };
+  const scopedFmt: ScopedFormatResult = engine.formatScoped("by human:dylan\\n", "@HAG.1.1\\n  mark gold", "canonical");
+  const convScoped = engine.convertDraftBlocks("@HAG.1.1\\n  :::\\n  hi\\n  :::", { headerSource: "by human:dylan\\n", hint: "#sermon", keepProse: true });
   const next: string = engine.applyMutation(payload);
   const fixed: string = engine.applyMutation(fixPayload);
+  const scopedFmtRaw: string = engine.applyMutation(scopedFmtPayload);
   const imp: ImportResult = engine.importToLeaf(next, { format: "leaf" });
   const obs: ObsidianVaultExport = engine.exportObsidian(imp.source);
   const normTag: string | null = engine.normalizeTag("#Grace");
@@ -244,6 +309,9 @@ async function check(bytes: Uint8Array): Promise<void> {
   const boundRows: ReadonlyArray<readonly LeafHighlightToken[]> = engine.tokenizeScript(next);
   void qr.items.length;
   void fixed.length;
+  void scopedFmtRaw.length;
+  void scopedFmt.hasConvertDrafts;
+  void convScoped.hasElidedProse;
   void obs.files.length;
   void normTag;
   void search.results.length;

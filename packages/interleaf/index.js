@@ -280,16 +280,17 @@ function buildEngine(instance) {
     },
     convertDraftBlocks(source, options = {}) {
       const src = String(source ?? "");
-      const out = call(
-        "wasm_convert_draft_blocks",
-        JSON.stringify({
-          source: src,
-          activeTranslation: options.activeTranslation ?? "BSB",
-          today: options.today ?? "",
-          hint: options.hint ?? "",
-          keepProse: Boolean(options.keepProse),
-        }),
-      );
+      const payload = {
+        source: src,
+        activeTranslation: options.activeTranslation ?? "BSB",
+        today: options.today ?? "",
+        hint: options.hint ?? "",
+        keepProse: Boolean(options.keepProse),
+      };
+      if (options.headerSource) {
+        payload.headerSource = String(options.headerSource);
+      }
+      const out = call("wasm_convert_draft_blocks", JSON.stringify(payload));
       return out
         ? JSON.parse(out)
         : {
@@ -301,6 +302,21 @@ function buildEngine(instance) {
             changed: false,
             hasElidedProse: false,
           };
+    },
+    formatScoped(fullSource, sliceText, mode = "recent") {
+      const slice = String(sliceText ?? "");
+      const out = call(
+        "wasm_apply_mutation",
+        JSON.stringify({
+          op: "formatScopedScript",
+          source: String(fullSource ?? ""),
+          sliceText: slice,
+          mode,
+        }),
+      );
+      return out
+        ? JSON.parse(out)
+        : { text: slice, changed: false, preserveLines: false, hasConvertDrafts: false };
     },
     normalizeTag(raw) {
       const out = call("wasm_normalize_tag", String(raw ?? ""));

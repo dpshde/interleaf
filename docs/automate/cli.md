@@ -34,8 +34,8 @@ leaf -f study.leaf read --md --wikilinks
 ```bash
 leaf check study.leaf studies/                                              # exits 1 on E001-E019
 leaf info examples/romans-8-study.leaf                                      # counts & blame breakdown
-leaf fmt --write --order canonical study.leaf                               # idempotent format & sort
-leaf convert --write study.leaf                                             # ground ::: draft blocks offline
+leaf fmt --write --order canonical study.leaf                               # idempotent format & sort (--scope HAG.1)
+leaf convert --write study.leaf                                             # ground ::: draft blocks offline (--scope, --hint, --keep-note)
 leaf query study.leaf 'artifacts where trusted = false' --json
 leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
 leaf bench                                                                  # 20,000-artifact 50-yr benchmark

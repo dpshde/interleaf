@@ -461,16 +461,192 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const pkgIndexJs = readRepoFile("packages/interleaf/index.js");
   const webWasmBridge = readRepoFile("src/core/wasm-bridge.ts");
   const swiftFfi = readRepoFile("ios/Interleaf/Core/InterleafFFI.swift");
+  const mutationsRs = readRepoFile("crates/interleaf-core/src/mutations.rs");
+  const bridgeRs = readRepoFile("crates/interleaf-core/src/bridge.rs");
+  const convertRs = readRepoFile("crates/interleaf-core/src/convert.rs");
+  const releaseMjs = readRepoFile("scripts/release.mjs");
+  const releaseYml = readRepoFile(".github/workflows/release.yml");
+  const cliMainGo = readRepoFile("cli/cmd/leaf/main.go");
+
+  // 5e-1. Exhaustive Rust WASM <-> C-FFI <-> C header <-> Web bridge <-> npm SDK export symmetry.
+  // Any new `wasm_<name>` export in crates/interleaf-wasm MUST be wired symmetrically everywhere
+  // unless explicitly categorized as web-only or app-internal.
+  const WASM_ONLY_EXPORTS = new Set([
+    "detect_import_format",
+    "map_color_to_style",
+    "normalize_date",
+    "normalize_external_ref",
+    "export_obsidian",
+  ]);
+  const APP_INTERNAL_WASM_EXPORTS = new Set([
+    "register_layer",
+    "query_layer",
+    "build_leaf_atlas",
+  ]);
+  const wasmExportNames = Array.from(
+    wasmLibRs.matchAll(/pub extern "C" fn wasm_([a-z0-9_]+)/g),
+    (m) => m[1]!,
+  );
+  const ffiExportNames = new Set(
+    Array.from(ffiLibRs.matchAll(/pub extern "C" fn interleaf_([a-z0-9_]+)/g), (m) => m[1]!),
+  );
+  const hdrExportNames = new Set(
+    Array.from(ffiHeader.matchAll(/\binterleaf_([a-z0-9_]+)\s*\(/g), (m) => m[1]!),
+  );
+  assert(wasmExportNames.length >= 49, `Expected >=49 wasm_* exports in interleaf-wasm (found ${wasmExportNames.length})`);
+  for (const name of wasmExportNames) {
+    assert(
+      webWasmBridge.includes(`"wasm_${name}"`),
+      `src/core/wasm-bridge.ts missing WASM export 'wasm_${name}'`,
+    );
+    if (!WASM_ONLY_EXPORTS.has(name)) {
+      assert(
+        ffiExportNames.has(name),
+        `crates/interleaf-ffi/src/lib.rs missing C-FFI export 'interleaf_${name}' matching 'wasm_${name}'`,
+      );
+      assert(
+        hdrExportNames.has(name),
+        `crates/interleaf-ffi/include/interleaf_ffi.h missing declaration 'interleaf_${name}'`,
+      );
+    }
+    if (!APP_INTERNAL_WASM_EXPORTS.has(name)) {
+      assert(
+        pkgIndexJs.includes(`"wasm_${name}"`),
+        `packages/interleaf/index.js missing npm SDK binding for 'wasm_${name}'`,
+      );
+    }
+  }
+  for (const ffiName of ffiExportNames) {
+    if (ffiName === "free_string") continue;
+    assert(
+      hdrExportNames.has(ffiName),
+      `crates/interleaf-ffi/include/interleaf_ffi.h missing header declaration for 'interleaf_${ffiName}'`,
+    );
+  }
+
+  // 5e-2. Exhaustive Rust `apply_mutation_json_with_corpus` ops <-> npm `MutationPayload` union parity.
+  const mutFnStart = mutationsRs.indexOf("pub fn apply_mutation_json_with_corpus");
+  assert(mutFnStart >= 0, "Could not locate apply_mutation_json_with_corpus in mutations.rs");
+  const mutOps = Array.from(
+    mutationsRs.slice(mutFnStart).matchAll(/^\s+"([a-zA-Z0-9_]+)"\s*=>/gm),
+    (m) => m[1]!,
+  );
+  assert(mutOps.length >= 27, `Expected >=27 mutation ops in mutations.rs (found ${mutOps.length})`);
+  for (const op of mutOps) {
+    assert(
+      pkgDts.includes(`op: "${op}"`),
+      `packages/interleaf/index.d.ts MutationPayload missing Rust mutation op '${op}'`,
+    );
+  }
+
+  // 5e-3. Exhaustive `convert_draft_blocks_json` request & response field parity across ALL 4 hosts (npm, Web, iOS, Go).
+  const convFnStart = bridgeRs.indexOf("pub fn convert_draft_blocks_json");
+  const convFnEnd = bridgeRs.indexOf("\n    }", convFnStart);
+  assert(convFnStart >= 0 && convFnEnd > convFnStart, "Could not locate convert_draft_blocks_json in bridge.rs");
+  const convInputKeys = Array.from(
+    bridgeRs.slice(convFnStart, convFnEnd).matchAll(/val\s*\.get\("([a-zA-Z0-9_]+)"\)/g),
+    (m) => m[1]!,
+  );
   assert(
-    wasmLibRs.includes("wasm_convert_draft_blocks") &&
-      ffiLibRs.includes("interleaf_convert_draft_blocks") &&
-      ffiHeader.includes("interleaf_convert_draft_blocks") &&
-      pkgIndexJs.includes("wasm_convert_draft_blocks") &&
-      pkgDts.includes("convertDraftBlocks(") &&
-      webWasmBridge.includes("wasm_convert_draft_blocks") &&
-      swiftFfi.includes("interleaf_convert_draft_blocks") &&
-      cliDocGo.includes("wasm_convert_draft_blocks"),
-    "convert_draft_blocks must be exported symmetrically across WASM, C-FFI, npm, Web, iOS, and Go CLI",
+    convInputKeys.length >= 6,
+    `Expected >=6 convert_draft_blocks_json input fields in bridge.rs (found ${convInputKeys.join(", ")})`,
+  );
+  const convOutStart = convertRs.indexOf("impl ConvertDraftResult");
+  const convOutEnd = convertRs.indexOf("\n}", convOutStart);
+  assert(convOutStart >= 0 && convOutEnd > convOutStart, "Could not locate ConvertDraftResult::to_json in convert.rs");
+  const convOutputKeys = Array.from(
+    convertRs.slice(convOutStart, convOutEnd).matchAll(/\\"([a-zA-Z0-9_]+)\\":/g),
+    (m) => m[1]!,
+  );
+  assert(
+    convOutputKeys.length >= 7,
+    `Expected >=7 ConvertDraftResult output fields in convert.rs (found ${convOutputKeys.join(", ")})`,
+  );
+  for (const key of convInputKeys) {
+    assert(pkgIndexJs.includes(key), `packages/interleaf/index.js convertDraftBlocks missing input field '${key}'`);
+    if (key !== "source") {
+      assert(pkgDts.includes(key), `packages/interleaf/index.d.ts ConvertDraftOptions missing input field '${key}'`);
+    }
+    assert(webWasmBridge.includes(key), `src/core/wasm-bridge.ts convertDraftBlocksWasm missing input field '${key}'`);
+    assert(swiftFfi.includes(`"${key}"`), `ios/Interleaf/Core/InterleafFFI.swift convertDraftBlocks missing input field '${key}'`);
+    assert(cliDocGo.includes(`json:"${key}`), `cli/leaf/doc.go ConvertDraftBlocksWithOptions missing input field '${key}'`);
+  }
+  for (const key of convOutputKeys) {
+    assert(pkgDts.includes(key), `packages/interleaf/index.d.ts ConvertDraftResult missing output field '${key}'`);
+    assert(webWasmBridge.includes(key), `src/core/wasm-bridge.ts ConvertDraftResult missing output field '${key}'`);
+    assert(swiftFfi.includes(`let ${key}:`), `ios/Interleaf/Core/InterleafFFI.swift CoreConvertDraftResult missing output field '${key}'`);
+    assert(cliDocGo.includes(`json:"${key}"`), `cli/leaf/doc.go ConvertDraftResult missing output field '${key}'`);
+  }
+
+  // 5e-4. Scoped format symmetry across all 4 host clients (npm, Web, iOS, Go).
+  for (const [rel, txt] of [
+    ["packages/interleaf/index.js", pkgIndexJs],
+    ["packages/interleaf/index.d.ts", pkgDts],
+    ["src/core/parser.ts", tsParser],
+    ["ios/Interleaf/Core/LeafMutations.swift", swiftMutations],
+    ["cli/leaf/doc.go", cliDocGo],
+  ] as const) {
+    assert(
+      txt.includes(`"formatScopedScript"`),
+      `${rel} must expose single-source Rust 'formatScopedScript' for scoped view formatting`,
+    );
+  }
+
+  // 5e-5. SearchPackV3 SHA-256 parity between Web/iOS Brotli pack and Go CLI embedded gzip pack.
+  const srcSearchPackBrPath = path.join(ROOT, "src/data/search-pack.json.br");
+  const cliSearchPackGzPath = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
+  assert(fs.existsSync(srcSearchPackBrPath), "Missing src/data/search-pack.json.br");
+  assert(
+    fs.existsSync(cliSearchPackGzPath),
+    "Missing cli/internal/bible/search-pack.json.gz (run mise run sync:packages)",
+  );
+  const srcPackHash = crypto
+    .createHash("sha256")
+    .update(zlib.brotliDecompressSync(fs.readFileSync(srcSearchPackBrPath)))
+    .digest("hex");
+  const cliPackHash = crypto
+    .createHash("sha256")
+    .update(zlib.gunzipSync(fs.readFileSync(cliSearchPackGzPath)))
+    .digest("hex");
+  assert(
+    srcPackHash === cliPackHash,
+    `cli/internal/bible/search-pack.json.gz hash (${cliPackHash.slice(0, 12)}) does not match src/data/search-pack.json.br (${srcPackHash.slice(0, 12)}); run mise run sync:packages`,
+  );
+  assert(
+    cliBibleGo.includes("//go:embed search-pack.json.gz") &&
+      cliBibleGo.includes("SetDefaultSearchPackLoader") &&
+      cliDocGo.includes(`"wasm_load_search_pack"`) &&
+      cliDocGo.includes(`"wasm_search_scripture"`),
+    "Go CLI must lazily embed SearchPackV3 via SetDefaultSearchPackLoader and wire wasm_load_search_pack/wasm_search_scripture",
+  );
+
+  // 5e-6. Lockstep version & release manifest parity (package.json, Go CLI fallback version, release.mjs allowlist, release.yml).
+  const rootPkgVer = (JSON.parse(pkgJson) as { version: string }).version;
+  const cliVerMatch = /^var\s+version\s*=\s*"([^"]+)"/m.exec(cliMainGo);
+  assert(
+    cliVerMatch?.[1] === rootPkgVer,
+    `cli/cmd/leaf/main.go var version (${cliVerMatch?.[1] ?? "missing"}) must match package.json (${rootPkgVer})`,
+  );
+  for (const requiredReleasePath of [
+    "package.json",
+    "packages/interleaf/package.json",
+    "packages/interleaf-embed/package.json",
+    "crates/Cargo.toml",
+    "crates/Cargo.lock",
+    "crates/interleaf-import/Cargo.toml",
+    "ios/Interleaf.xcodeproj/project.pbxproj",
+    "cli/cmd/leaf/main.go",
+    "cli/leaf/interleaf_wasm.wasm.gz",
+    "cli/internal/bible/search-pack.json.gz",
+  ]) {
+    assert(
+      releaseMjs.includes(`"${requiredReleasePath}"`),
+      `scripts/release.mjs ALLOWED_RELEASE_PATHS missing '${requiredReleasePath}'`,
+    );
+  }
+  assert(
+    releaseYml.includes("cli/cmd/leaf/main.go"),
+    ".github/workflows/release.yml must verify cli/cmd/leaf/main.go version against release tag",
   );
 }
 
