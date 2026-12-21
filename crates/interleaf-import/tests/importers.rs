@@ -1838,6 +1838,71 @@ fn importer_ccel_thml_xml_calvin_catena_and_luther() {
     assert_eq!(glued.imported_notes, 2, "Glued Father attribution must split into 2 notes:\n{}", glued.source);
     assert!(glued.source.contains("[by source:jerome]") && glued.source.contains("[by source:ambrose]"));
     assert_clean_idempotent_leaf(&glued.source, "catena-glued-split");
+
+    // 5. CCEL Matthew Henry ThML XML: <p class="passage"> KJV block excluded structurally
+    let henry_thml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ThML>
+  <ThML.head><electronicEdInfo><authorID>henry</authorID><bookID>mhc6</bookID><DC><DC.Title>Matthew Henry's Commentary</DC.Title></DC></electronicEdInfo></ThML.head>
+  <ThML.body>
+    <div2 title="Chapter I">
+      <p class="intro">General chapter overview before verse commentary.</p>
+      <scripCom osisRef="Bible:Acts.1.1-Acts.1.5" type="Commentary" />
+      <div class="Commentary">
+        <p class="passage">1 The former treatise have I made, O Theophilus, of all that Jesus began both to do and teach.</p>
+        <p class="indent">In these verses, Theophilus is reminded of Luke's gospel (<scripRef osisRef="Bible:Luke.1.3">Luke 1:3</scripRef>).</p>
+      </div>
+    </div2>
+  </ThML.body>
+</ThML>"#;
+    let henry = import_to_leaf(henry_thml, &ImportOptions::default());
+    assert_eq!(henry.format, "thml");
+    assert_eq!(henry.imported_notes, 1, "henry:\n{}", henry.source);
+    assert!(henry.source.contains("by source:matthew-henry"));
+    assert!(henry.source.contains("@ACT.1.1-5\n  note:\n    In these verses, Theophilus is reminded"));
+    assert!(henry.source.contains("[[LUK.1.3]]"));
+    assert!(!henry.source.contains("The former treatise have I made"), "<p class=\"passage\"> KJV block must not leak");
+    assert_clean_idempotent_leaf(&henry.source, "thml-henry");
+
+    // 6. CCEL John Wesley Notes ThML XML: skip <div4 title="Introduction">, anchor monotonic <p>N. ...</p>
+    let wesley_thml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ThML>
+  <ThML.head><electronicEdInfo><authorID>wesley</authorID><bookID>notes</bookID><DC><DC.Title>John Wesley's Explanatory Notes</DC.Title></DC></electronicEdInfo></ThML.head>
+  <ThML.body>
+    <div3 title="23">
+      <scripCom osisRef="Bible:Ps.23" type="Commentary" />
+      <div4 title="Introduction to Chapter 23">
+        <p>David extols the goodness of God as his shepherd.</p>
+      </div4>
+      <div4 title="Commentary on Chapter 23">
+        <p>2. Lie down - To repose myself at noon.</p>
+        <p>3-4. Restoreth - He bringeth it back (<scripRef osisRef="Bible:Isa.40.11">Isa 40:11</scripRef>).</p>
+      </div4>
+    </div3>
+    <div3 title="Philemon">
+      <scripCom osisRef="Bible:Phlm.1.1" type="Commentary" />
+      <p>1. Paul a prisoner of Christ - To whom Philemon could deny nothing.</p>
+      <p>2. To Apphia - His wife.</p>
+    </div3>
+    <div3 title="Proverbs 10">
+      <scripCom osisRef="Bible:Prov.10" type="Commentary" />
+      <p>32. The lips - Knowledge is ascribed to the lips.</p>
+      <p>XI</p>
+      <p>1. A false balance - The use of all false weights.</p>
+    </div3>
+  </ThML.body>
+</ThML>"#;
+    let wes = import_to_leaf(wesley_thml, &ImportOptions::default());
+    assert_eq!(wes.format, "thml");
+    assert_eq!(wes.imported_notes, 6, "wesley:\n{}", wes.source);
+    assert!(wes.source.contains("by source:john-wesley"));
+    assert!(!wes.source.contains("extols the goodness"), "Introduction <div4> must be skipped");
+    assert!(wes.source.contains("@PSA.23.2\n  note:\n    Lie down - To repose myself at noon."));
+    assert!(wes.source.contains("@PSA.23.3-4\n  note:\n    Restoreth - He bringeth it back ([[ISA.40.11]])."));
+    assert!(wes.source.contains("@PHM.1.1\n  note:\n    Paul a prisoner of Christ"));
+    assert!(wes.source.contains("@PHM.1.2\n  note:\n    To Apphia - His wife."));
+    assert!(wes.source.contains("@PRO.10.32\n  note:\n    The lips - Knowledge"));
+    assert!(wes.source.contains("@PRO.11.1\n  note:\n    A false balance - The use of all false weights."));
+    assert_clean_idempotent_leaf(&wes.source, "thml-wesley");
 }
 
 #[test]

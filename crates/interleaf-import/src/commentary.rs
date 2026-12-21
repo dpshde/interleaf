@@ -499,7 +499,7 @@ fn to_roman_upper(mut n: u16) -> String {
 }
 
 /// Converts a canonical Roman numeral string (`"i"`..`"cl"`, 1..=150) into its chapter number.
-fn parse_roman_chapter(raw: &str) -> Option<u16> {
+pub(crate) fn parse_roman_chapter(raw: &str) -> Option<u16> {
     if raw.is_empty() || raw.len() > 8 {
         return None;
     }

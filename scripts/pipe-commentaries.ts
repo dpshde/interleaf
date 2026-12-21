@@ -204,7 +204,7 @@ Commands:
                                 QuotingPassages, Westminster Confession, Heidelberg Catechism,
                                 unfoldingWord PHM, Patristic PHM)
   helloao <id...|all>           Export one, several, or all 26 HelloAO commentaries
-  ccel <slug...>                Export native CCEL ThML XML commentaries (john-calvin, catena, luther)
+  ccel <slug...>                Export native CCEL ThML XML commentaries (john-calvin, matthew-henry, john-wesley, catena, luther)
   creeds <slug...|all>          Export Creeds.json confessions/catechisms with Scripture proof-texts
   unfoldingword <BOOK...|all>   Export unfoldingWord Translation Notes (USFM book codes, e.g. ROM PHM)
   patristic <BOOK...>           Export Patristic commentaries (neuu-org/bible-commentaries-dataset)
@@ -1335,7 +1335,171 @@ async function runCcelPipe(targets: string[], flags: CliFlags): Promise<Exported
       continue;
     }
 
-    throw new Error(`Unknown CCEL target '${rawTarget}' (supported: john-calvin, catena, luther).`);
+    if (target === "matthew-henry" || target === "henry") {
+      const urls = Array.from(
+        { length: 6 },
+        (_, idx) => `https://ccel.org/ccel/henry/mhc${idx + 1}.xml`,
+      );
+      const license = "Public Domain (CCEL ThML XML)";
+      const licenseUrl = "https://creativecommons.org/publicdomain/mark/1.0/";
+      const upstreamUrl = "https://ccel.org/ccel/henry/mhc1";
+      const resolvedBy = flags.by ?? "source:matthew-henry";
+
+      const xmlList = await mapConcurrent(urls, 6, async (url) => ({
+        url,
+        slug: path.basename(url, ".xml"),
+        xml: await fetchText(url, flags),
+      }));
+
+      const slicesByBook = new Map<string, LeafSourceFile[]>();
+      let totalSkipped = 0;
+      let totalWarnings = 0;
+
+      for (const item of xmlList) {
+        const res = importToLeaf(item.xml, {
+          format: "thml",
+          filename: `${item.slug}.xml`,
+          by: resolvedBy,
+          extraTags: flags.extraTags,
+        });
+        totalSkipped += res.skipped;
+        totalWarnings += res.warnings.length;
+        if (res.importedNotes === 0) continue;
+
+        const doc = parseDocument(res.source);
+        const volBooks = new Set<string>();
+        for (const a of doc.artifacts) {
+          const refStr = a.kind === "xref" ? a.from : a.ref;
+          const p = parseRef(refStr);
+          if (p) volBooks.add(p.book);
+        }
+
+        for (const bk of volBooks) {
+          if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+          let sliceSrc = volBooks.size === 1 ? res.source : extractBookScript(res.source, bk).text;
+          if (!sliceSrc.trim()) continue;
+          if (volBooks.size > 1 && !sliceSrc.startsWith("title ") && !sliceSrc.startsWith("v11n ")) {
+            sliceSrc = `v11n eng\nby ${resolvedBy}\n\n${sliceSrc}`;
+          }
+          const arr = slicesByBook.get(bk) ?? [];
+          arr.push({ name: `${item.slug}_${bk}.leaf`, source: sliceSrc });
+          slicesByBook.set(bk, arr);
+        }
+      }
+
+      const orderedBooks = [...slicesByBook.keys()].sort(
+        (a, b) => (bookOrder.get(a) ?? 999) - (bookOrder.get(b) ?? 999),
+      );
+      const files: ExportedFileRecord[] = [];
+      for (const bk of orderedBooks) {
+        const bookName = booksByCode.get(bk) ?? bk;
+        const slices = slicesByBook.get(bk)!;
+        const merged = combineDocumentsToSource(slices, {
+          title: `Matthew Henry's Complete Commentary — ${bookName}`,
+          by: resolvedBy,
+          dedupe: true,
+          order: "canonical",
+        }).source;
+
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `ccel/matthew-henry/${bk}.leaf`,
+            merged,
+            {
+              sourceName: `Matthew Henry's Complete Commentary (${bookName})`,
+              upstreamUrl,
+              license,
+              licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+
+      records.push({
+        id: "ccel/matthew-henry",
+        pipe: "ccel",
+        title: flags.title ?? "Matthew Henry's Complete Commentary",
+        by: resolvedBy,
+        license,
+        licenseUrl,
+        upstreamUrl,
+        exportedAt: new Date().toISOString(),
+        skipped: totalSkipped,
+        importerWarnings: totalWarnings,
+        files,
+      });
+      continue;
+    }
+
+    if (target === "john-wesley" || target === "wesley") {
+      const url = "https://ccel.org/ccel/wesley/notes.xml";
+      const xml = await fetchText(url, flags);
+      const license = "Public Domain (CCEL ThML XML)";
+      const licenseUrl = "https://creativecommons.org/publicdomain/mark/1.0/";
+      const resolvedBy = flags.by ?? "source:john-wesley";
+
+      const res = importToLeaf(xml, {
+        format: "thml",
+        filename: "notes.xml",
+        by: resolvedBy,
+        extraTags: flags.extraTags,
+      });
+
+      const doc = parseDocument(res.source);
+      const presentBooks = new Set<string>();
+      for (const a of doc.artifacts) {
+        const refStr = a.kind === "xref" ? a.from : a.ref;
+        const p = parseRef(refStr);
+        if (p) presentBooks.add(p.book);
+      }
+
+      const orderedBooks = [...presentBooks].sort(
+        (a, b) => (bookOrder.get(a) ?? 999) - (bookOrder.get(b) ?? 999),
+      );
+      const files: ExportedFileRecord[] = [];
+      for (const bk of orderedBooks) {
+        if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+        const bookName = booksByCode.get(bk) ?? bk;
+        let sliceSrc = extractBookScript(res.source, bk).text;
+        if (!sliceSrc.trim()) continue;
+        if (!sliceSrc.startsWith("title ") && !sliceSrc.startsWith("v11n ")) {
+          sliceSrc = `title "John Wesley's Explanatory Notes — ${bookName}"\nv11n eng\nby ${resolvedBy}\n\n${sliceSrc}`;
+        }
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `ccel/john-wesley/${bk}.leaf`,
+            sliceSrc,
+            {
+              sourceName: `John Wesley's Explanatory Notes (${bookName})`,
+              upstreamUrl: url,
+              license,
+              licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+
+      records.push({
+        id: "ccel/john-wesley",
+        pipe: "ccel",
+        title: flags.title ?? "John Wesley's Explanatory Notes",
+        by: resolvedBy,
+        license,
+        licenseUrl,
+        upstreamUrl: url,
+        exportedAt: new Date().toISOString(),
+        skipped: res.skipped,
+        importerWarnings: res.warnings.length,
+        files,
+      });
+      continue;
+    }
+
+    throw new Error(`Unknown CCEL target '${rawTarget}' (supported: john-calvin, matthew-henry, john-wesley, catena, luther).`);
   }
 
   return records;

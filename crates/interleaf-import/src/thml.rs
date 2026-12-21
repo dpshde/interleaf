@@ -9,15 +9,17 @@
 //!
 //! Supported ThML patterns (all handled by one unified streaming scanner):
 //! - Per-verse `<scripCom osisRef="Bible:Book.Ch.V" />` + `<div class="Commentary">` or sibling `<p>`
-//!   (Calvin's Complete Commentaries `calcom01`–`calcom45`, Matthew Henry `mhc1`–`mhc6`, Schaff NPNF).
+//!   (Calvin's Complete Commentaries `calcom01`–`calcom45`, Matthew Henry `mhc1`–`mhc6` skipping `<p class="passage">`, Schaff NPNF).
 //! - Chapter `<scripCom osisRef="Bible:Book.Ch" />` + `<p class="scripture">` verse headers +
 //!   per-Father `<p class="normal">` attributions (Aquinas *Catena Aurea* `catena1`–`catena2`).
 //! - Chapter `<scripCom osisRef="Bible:Book.Ch" />` + `<p class="text">Verse N. ...</p>` clause headers
 //!   (Luther on Galatians `luther/galatians.xml`).
+//! - Chapter `<scripCom osisRef="Bible:Book.Ch" />` + monotonic `<p>N. ...</p>` verse paragraphs
+//!   skipping `<div4 title="Introduction ...">` outlines (John Wesley's Notes `wesley/notes.xml`).
 
 use crate::commentary::{
     emit_catena_father_paragraphs, is_catena_father_line, link_inline_refs, parse_flexible_ref,
-    slugify_source_actor,
+    parse_roman_chapter, slugify_source_actor,
 };
 use crate::{decode_html_entities, MarkdownDocMeta, RawEntry};
 use interleaf_core::refs::{parse_ref, ParsedRef};
@@ -331,6 +333,72 @@ fn strip_leading_verse_num_prefix(s: &str, expected_v: u16) -> String {
     s.to_string()
 }
 
+/// Parses a John Wesley verse-note paragraph prefix (`"1. There is..."`, `"3-5. For..."`,
+/// `"3, 4. ..."`) monotonically within `(book, chapter)` so numbered sub-points never regress.
+fn parse_wesley_verse_prefix(
+    plain: &str,
+    book: &str,
+    chapter: u16,
+    last_verse: u16,
+) -> Option<(String, u16, usize)> {
+    let trimmed = plain.trim_start();
+    let lead_ws = plain.len() - trimmed.len();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 || i > 3 {
+        return None;
+    }
+    let v1: u16 = trimmed[..i].parse().ok()?;
+    if v1 == 0 || v1 <= last_verse {
+        return None;
+    }
+    let mut pos = i;
+    let mut v2_opt: Option<u16> = None;
+    // Optional range (`3-5.` / `3–5.` / `3, 4.`)
+    if trimmed[pos..].starts_with('-')
+        || trimmed[pos..].starts_with('\u{2013}')
+        || trimmed[pos..].starts_with(", ")
+    {
+        let sep_len = if trimmed[pos..].starts_with('\u{2013}') {
+            '\u{2013}'.len_utf8()
+        } else if trimmed[pos..].starts_with(", ") {
+            2
+        } else {
+            1
+        };
+        let s2 = pos + sep_len;
+        let mut e2 = s2;
+        while e2 < bytes.len() && bytes[e2].is_ascii_digit() {
+            e2 += 1;
+        }
+        if e2 > s2 && e2 - s2 <= 3 {
+            if let Ok(v2) = trimmed[s2..e2].parse::<u16>() {
+                if v2 > v1 {
+                    v2_opt = Some(v2);
+                    pos = e2;
+                }
+            }
+        }
+    }
+    if !trimmed[pos..].starts_with(". ") {
+        return None;
+    }
+    let after_prefix = trimmed[pos + 2..].trim_start();
+    if after_prefix.len() < 4 {
+        return None;
+    }
+    let cand = match v2_opt {
+        Some(v2) => format!("{book}.{chapter}.{v1}-{v2}"),
+        None => format!("{book}.{chapter}.{v1}"),
+    };
+    let parsed = parse_ref(&cand)?;
+    let strip_len = lead_ws + (trimmed.len() - after_prefix.len());
+    Some((parsed.canonical, v2_opt.unwrap_or(v1), strip_len))
+}
+
 /// Finds the matching closing `</p>` for a `<p ...>` starting at `inner_start` (handling nested tags).
 fn find_close_p(body: &str, inner_start: usize) -> Option<(usize, usize)> {
     let end_rel = body[inner_start..].find("</p>")
@@ -369,6 +437,7 @@ pub(crate) fn import_thml(
     let is_catena = author_id.as_deref() == Some("aquinas")
         && book_id.as_deref().is_some_and(|b| b.starts_with("catena"));
     let is_luther = author_id.as_deref() == Some("luther");
+    let is_wesley = author_id.as_deref() == Some("wesley");
 
     meta.title = title;
     meta.by = match author_id.as_deref() {
@@ -376,6 +445,7 @@ pub(crate) fn import_thml(
         Some("aquinas") if is_catena => Some("source:catena".into()),
         Some("luther") => Some("source:luther".into()),
         Some("henry") => Some("source:matthew-henry".into()),
+        Some("wesley") => Some("source:john-wesley".into()),
         Some(aid) => slugify_source_actor(aid),
         None => creator_short
             .as_deref()
@@ -408,6 +478,7 @@ pub(crate) fn import_thml(
     let mut current_anchor: Option<String> = None;
     let mut pending_cue: Option<String> = None;
     let mut acc_paras: Vec<String> = Vec::new();
+    let mut wesley_last_verse: u16 = 0;
 
     let mut in_p = false;
     let mut p_depth: usize = 0;
@@ -555,7 +626,52 @@ pub(crate) fn import_thml(
                         if in_p && p_depth == 0 {
                             let clean = normalize_inline_whitespace(&p_buf);
                             if !clean.is_empty() {
-                                acc_paras.push(clean);
+                                if is_wesley && tag_name == "p" {
+                                    if let (Some(bk), Some(ch)) = (current_book.as_deref(), current_chapter) {
+                                        // Handle bare Roman-numeral chapter transitions where CCEL omitted
+                                        // `<scripCom>` (e.g., `<p>XI</p>` after Proverbs 10).
+                                        if let Some(next_ch) = parse_roman_chapter(&clean) {
+                                            if next_ch == ch + 1
+                                                && parse_ref(&format!("{bk}.{next_ch}.1")).is_some()
+                                            {
+                                                flush_anchor(
+                                                    &current_anchor,
+                                                    &mut pending_cue,
+                                                    &mut acc_paras,
+                                                    &mut entries,
+                                                );
+                                                current_chapter = Some(next_ch);
+                                                current_anchor = None;
+                                                wesley_last_verse = 0;
+                                                p_buf.clear();
+                                                in_p = false;
+                                                in_scripref_resolved = false;
+                                                i = next_i;
+                                                continue;
+                                            }
+                                        }
+                                        if let Some((canon, end_v, strip_len)) =
+                                            parse_wesley_verse_prefix(&clean, bk, ch, wesley_last_verse)
+                                        {
+                                            flush_anchor(
+                                                &current_anchor,
+                                                &mut pending_cue,
+                                                &mut acc_paras,
+                                                &mut entries,
+                                            );
+                                            current_anchor = Some(canon);
+                                            wesley_last_verse = end_v;
+                                            let body_part = clean[strip_len..].trim();
+                                            if !body_part.is_empty() {
+                                                acc_paras.push(body_part.to_string());
+                                            }
+                                        } else if current_anchor.is_some() {
+                                            acc_paras.push(clean);
+                                        }
+                                    }
+                                } else {
+                                    acc_paras.push(clean);
+                                }
                             }
                             p_buf.clear();
                             in_p = false;
@@ -573,6 +689,12 @@ pub(crate) fn import_thml(
                     "div1" => {
                         flush_anchor(&current_anchor, &mut pending_cue, &mut acc_paras, &mut entries);
                         current_anchor = None;
+                        wesley_last_verse = 0;
+                    }
+                    "div3" | "div4" if is_wesley => {
+                        flush_anchor(&current_anchor, &mut pending_cue, &mut acc_paras, &mut entries);
+                        current_anchor = None;
+                        wesley_last_verse = 0;
                     }
                     _ => {}
                 }
@@ -593,13 +715,14 @@ pub(crate) fn import_thml(
                         skip_tag = tag_name;
                     }
                 }
-                "div1" | "div2" => {
+                "div1" | "div2" | "div3" | "div4" => {
                     let title_attr = get_xml_attr(attrs, "title").unwrap_or_default();
                     let title_low = title_attr.to_ascii_lowercase();
                     let type_attr = get_xml_attr(attrs, "type").unwrap_or_default();
                     if title_low == "indexes"
                         || title_low.starts_with("index of ")
                         || title_low.starts_with("table of ")
+                        || (is_wesley && tag_name == "div4" && title_low.starts_with("introduction"))
                     {
                         flush_anchor(&current_anchor, &mut pending_cue, &mut acc_paras, &mut entries);
                         current_anchor = None;
@@ -608,10 +731,12 @@ pub(crate) fn import_thml(
                             skip_tag = tag_name;
                         }
                     } else if tag_name == "div1"
-                        || type_attr.eq_ignore_ascii_case("scripture")
+                        || (tag_name == "div2" && type_attr.eq_ignore_ascii_case("scripture"))
+                        || (is_wesley && matches!(tag_name.as_str(), "div2" | "div3" | "div4"))
                     {
                         flush_anchor(&current_anchor, &mut pending_cue, &mut acc_paras, &mut entries);
                         current_anchor = None;
+                        wesley_last_verse = 0;
                     }
                 }
                 "div" => {
@@ -629,8 +754,13 @@ pub(crate) fn import_thml(
                         .unwrap_or_default();
                     if let Some(p) = parse_thml_osis_ref(&raw_ref) {
                         current_book = Some(p.book.clone());
-                        current_chapter = p.chapter;
-                        if p.verse_start.is_some() {
+                        current_chapter = p.chapter.or(Some(1));
+                        wesley_last_verse = 0;
+                        if is_wesley {
+                            // Wesley marks every verse via numbered `<p>N. ...</p>` inside the chapter
+                            // (even on single-chapter books like `Bible:Phlm.1.1`).
+                            current_anchor = None;
+                        } else if p.verse_start.is_some() {
                             current_anchor = Some(p.canonical);
                             if p_depth > 0 {
                                 in_p = true;
@@ -651,8 +781,10 @@ pub(crate) fn import_thml(
                     let cls = get_xml_attr(attrs, "class").unwrap_or_default();
                     let cls_low = cls.to_ascii_lowercase();
                     if cls_low == "footnote"
+                        || cls_low == "passage"
                         || cls_low.starts_with("tablecaption")
                         || cls_low.starts_with("tabletext")
+                        || (is_wesley && current_anchor.is_none() && cls_low.starts_with("list"))
                     {
                         if !is_self_closing {
                             skip_depth = 1;
@@ -717,7 +849,11 @@ pub(crate) fn import_thml(
 
                     if !is_self_closing {
                         p_depth += 1;
-                        if current_anchor.is_some() && !in_p {
+                        let wesley_ready = is_wesley
+                            && tag_name == "p"
+                            && current_book.is_some()
+                            && current_chapter.is_some();
+                        if (current_anchor.is_some() || wesley_ready) && !in_p {
                             in_p = true;
                             p_buf.clear();
                             in_scripref_resolved = false;

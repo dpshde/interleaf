@@ -105,8 +105,8 @@ const LIBRARY_SPECS: readonly PackSpec[] = [
     category: "xrefs",
     shortTitle: "Treasury of Scripture Knowledge",
     author: "OpenBible.info (CC-BY 4.0)",
-    description: "Top-voted cross-references (min 10 votes) across all 66 books derived from TSK.",
-    pipeArgs: ["tsk", "--min-votes=10", "--shard=book", "--strict"],
+    description: "341,488 positive-voted cross-references across all 66 books (94.3% Bible coverage) derived from TSK.",
+    pipeArgs: ["tsk", "--min-votes=1", "--shard=book", "--strict"],
     preferredKind: "sharded",
   },
   {
@@ -201,7 +201,27 @@ const LIBRARY_SPECS: readonly PackSpec[] = [
     pipeArgs: ["unfoldingword", "all", "--shard=book", "--strict"],
     preferredKind: "sharded",
   },
+  {
+    id: "john-wesley",
+    manifestKey: "ccel/john-wesley",
+    category: "study-notes",
+    shortTitle: "Wesley's Explanatory Notes",
+    author: "John Wesley",
+    description: "Concise verse-by-verse Old & New Testament explanatory notes from native CCEL ThML XML.",
+    pipeArgs: ["ccel", "john-wesley", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
   // Classic Commentaries
+  {
+    id: "matthew-henry",
+    manifestKey: "ccel/matthew-henry",
+    category: "commentaries",
+    shortTitle: "Matthew Henry's Commentary",
+    author: "Matthew Henry",
+    description: "Complete devotional and expository commentary across all 66 books from native CCEL ThML XML.",
+    pipeArgs: ["ccel", "matthew-henry", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
   {
     id: "john-calvin",
     manifestKey: "helloao/john-calvin",
