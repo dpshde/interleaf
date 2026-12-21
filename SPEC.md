@@ -1,19 +1,34 @@
-# Interleaf Specification (v0.1)
+# Interleaf Specification (v0.1 / Part I v1.0-rc1)
 
-Interleaf is an **open-source, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note:`), ordered chains (`chain`), and declarative study layers (`rule` + `where`).
+Interleaf is an **open-source, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note:`), reading logs (`read`), ordered chains (`chain`), and optional declarative layers (`rule` + `where`) and authoring drafts (`:::`).
 
 It is designed around four durability rules:
 
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
 2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`, `tool:*`) and optional mediation (`via <actor>` when a tool or AI placed/transcribed human-authored words). Illegal blame states are unrepresentable: any artifact authored `by ai:*` / `by tool:*` OR mediated `via ai:*` / `via tool:*` is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original authorship and mediation attribution forever.
 3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under Interleaf's single canonical wire versification (`v11n eng`, backed by the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Host readers displaying Hebrew, Septuagint, or Catholic verse numbering translate coordinates at the corpus display edge so `.leaf` files from different traditions compose and merge with zero coordinate drift. Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
-4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**. Part I is the finishable, freeze-target storage contract—small enough to re-implement in a weekend decades from now. Part II is optional compute that may evolve or be omitted without ever invalidating a `.leaf` file. Every client (Rust CLI, Web/TS, iOS, Obsidian, MCP, `route.bible`) proves conformance against the self-contained `vectors/v0.1.json` suite.
+4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format — `v1.0-rc1` freeze candidate)** and **Part II (Optional Rules, Query & Authoring Extensions)**. Part I is the finishable storage contract—small enough to re-implement cleanly in any language. Part II (`rule`, `where`, and `:::` staging draft fences) is optional compute/authoring that may be omitted by archival or import/export clients without ever invalidating a `.leaf` file. Every client proves conformance against the self-contained `vectors/v0.1.json` suite.
+
+### Minimal `.leaf` Core at a Glance (Part I `v1.0-rc1`)
+
+| Construct | Canonical syntax | Role |
+| --- | --- | --- |
+| Header | `by human:dylan` (+ optional `title "..."`, `v11n eng`, `date YYYY-MM-DD`) | File identity and default author (`E001` if `by` missing) |
+| Anchor | `@ROM.8.1-2` (or `@ROM`, `@ROM.8`, `@ISA.52.13-53.12`) | Canonical `v11n: eng` passage scope |
+| Highlight | `  mark gold ["phrase"] [#tag...] [meta]` | Verse or phrase mark (`gold\|blue\|green\|pink\|purple\|orange\|underline`) |
+| Cross-ref | `  xref (->\|<->) <REF>[, <REF>...] [meta]` | Directed or bidirectional link (`rel`: `quotes\|alludes\|fulfills\|parallel\|contrasts\|see`) |
+| Note | `  note: [#tag...] [meta]` + deeper-indented UTF-8 lines | Prose or `-` outlines with optional inline `[[REF]]` links |
+| Read log | `  read YYYY-MM-DD[, YYYY-MM-DD...] [plan "...", meta]` | Completed reading dates (never unread future schedule rows) |
+| Chain | `chain "Title" [meta]` + indented `REF -> REF -> REF` | Ordered multi-passage thread (default `rel see`) |
+| Metadata | `[by ..., via ..., verified ..., rel ..., plan "...", date ..., tr ...]` | Trailing strict metadata; unknown keys warn `W004` and preserve losslessly |
+
+**v1.0 Compatibility & Legacy Policy:** Part I canonical syntax is **`v1.0-rc1`** (additive-only going forward while gathering external client feedback before stamping `v1.0.0`). Pre-0.1 shorthands (`note "..."`, `status`, top-level `translation`, `has =`) and typo normalization remain accepted by `interleaf-core` for forgiving editing and normalize cleanly on `fmt`; independent Part I writers only need to emit canonical syntax above.
 
 ---
 
-# Part I — Core Data Format (Durable Layer)
+# Part I — Core Data Format (Durable Layer, `v1.0-rc1`)
 
-A conformant **Core Reader/Writer** implements Sections 1–5 and Part I diagnostics. Data written to Part I MUST remain valid and human-readable without any query engine, rule evaluator, Bible text corpus, or external service.
+A conformant **Core Reader/Writer** implements Sections 1–5 and Part I diagnostics. Data written to Part I MUST remain valid and human-readable without any query engine, rule evaluator, draft converter, Bible text corpus, or external service.
 
 ## 1. Document Header
 
@@ -28,7 +43,7 @@ date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 
 * **Actor quoting & real names:** Single-word handles stay bare (`human:dylan`, `human:Dylan`, `source:tsk`, `ai:claude-sonnet-4`). `human:`, `source:`, and `group:` names containing spaces, apostrophes, periods, commas, `&`, or Unicode letters are quoted canonically after the colon (`by human:"Dylan Shade"`, `[by source:"Lewis, C. S."]`, `[verified human:"Dylan Shade" 2026-12-20]`, `where by = human:"Dylan Shade"`). Machine actors (`ai:`, `tool:`, `rule:`) remain bare ASCII slugs (`[A-Za-z0-9._-]+`). Lenient unquoted multi-word header/`[by ...]` names and outer-quoted `"human:Dylan Shade"` normalize to `human:"Dylan Shade"` on `fmt`, while `[verified ...]` requires quoting when spaces appear so a malformed date cannot be absorbed into a name.
 * **Inherited authorship protection:** Top-level `by <actor>` defines the default author for every unmarked statement in the file. Tools that change a file's top-level `by` from a real prior author (for example, when a family member adopts a handed-down `.leaf` file) MUST first materialize explicit `[by <prior_actor>]` onto existing unmarked entries so historical attribution is never silently reassigned.
-* `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `via` + `verified`. Legacy `status verified` on an unverified `ai:*`/`tool:*` actor or mediator MUST fail validation with `E003`.
+* `status` is **not** part of canonical syntax. Trust is derived purely from `by` + `via` + `verified`. Legacy `status verified` on an unverified `ai:*`/`tool:*` actor or mediator MUST fail validation with `E003`.
 * Top-level `translation` is **not** part of canonical syntax (files are translation-agnostic across a lifetime). Legacy top-level `translation <CODE>` emits `W002` and is stripped by `fmt`; tag phrase marks or reads locally with `[tr <CODE>]` instead.
 
 ## 2. Canonical References & Cross-Chapter Pericopes
@@ -71,8 +86,8 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
   * Records **only dates the user actually read the passage**—never unread future schedule days.
   * Optional `[plan "<name>"]` records which reading plan the completed read belonged to.
 
-### Auto-Converted Common Typos
-To keep plain-text editing forgiving without duplicating syntax, the parser and `fmt` automatically convert a small, fixed set of unambiguous typos into canonical `.leaf` (while keeping invalid statements, bogus styles, and broken references strict errors):
+### Auto-Converted Common Typos (Authoring Convenience)
+To keep plain-text editing forgiving without duplicating canonical syntax, `interleaf-core` and `fmt` automatically convert a small, fixed set of unambiguous typos into canonical `.leaf` (while keeping invalid statements, bogus styles, and broken references strict errors):
 * **Inline notes & spacing:** `note "..."` → `note:` block, `note :` / `Note:` → `note:`.
 * **Smart punctuation (outside note prose):** curly quotes `“` / `”` → `"`, typographic dashes `–` / `—` in refs → `-`.
 * **Capitalized keywords & prefixes:** `Title`, `By Human:dylan`, `V11n ENG`, `Date`, `Mark`, `Xref`, `Read`, `Chain`, `Rule`, `Where`, `Tag` → lowercase canonical forms.
@@ -87,7 +102,7 @@ To keep plain-text editing forgiving without duplicating syntax, the parser and 
 * **Forward-compatible metadata (`W004`) vs. strict authoring:** Unrecognized comma-separated segments inside valid `[...]` brackets emit warning `W004` and MUST be preserved losslessly across `fmt`, serialization, and 3-way sync merges so older readers never corrupt files written by future minor versions. Authoring/proposal gates (`leaf check --strict` and `leaf:propose`) reject `W004` so AI agents cannot hallucinate metadata.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
-## 5. Chains & Staging Draft Fences
+## 5. Chains (`chain`)
 
 ```text
 chain "Seed of the Woman" [rel fulfills, by human:dylan]
@@ -95,22 +110,13 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
 ```
 
 * `chain` defaults to `rel see` unless `[rel ...]` is specified.
-* **Fenced draft containers (`::: [optional ref / #tags] ... :::`):**
-  * Colon container fences (three or more colons: `:::`, `::::`, optionally followed by a passage hint and/or `#tags` such as `::: Prov 16:9 #sermon`) act as a lossless staging buffer for unreferenced rough notes, Markdown, or code without introducing unanchored artifacts into the Part I AST.
-  * **Indentation indicates ownership:**
-    * **Column-0 `:::`** is a standalone draft block (resolves independently of any `@REF` block above it).
-    * **2-space indented `  :::` inside an `@REF` block** is owned by that `@REF` block (stays attached across `fmt`, `order`, Chapter/Book scope, and 3-way sync): clauses matching verses outside `@REF` emit `xref ->` inside `@REF`, while same-passage matches and original commentary emit `note:` inside `@REF`.
-    * **Deeper-indented `    :::` inside an open `note:` body** remains literal note prose; opening with four or more colons (`::::`) safely embeds literal `:::` lines inside a draft.
-  * Because the delimiter is `:`, `.leaf` files embed cleanly inside Markdown ```` ```interleaf ```` code fences with zero escaping, and literal Markdown ```` ``` ```` code snippets can be pasted directly inside `::: ... :::`.
-  * A non-empty closed draft block emits warning `W007` (*unconverted draft block*, signaled by the Raw toolbar **Convert** indicator rather than syntax suggestion trays), survives `fmt` and 3-way sync merges verbatim, and is rejected by `leaf check --strict` and `leaf:propose` until converted. Empty closed fences emit zero diagnostics.
-  * An unclosed draft fence at EOF fails validation with `E017` so 3-way sync defers safely mid-typing.
-  * Converting a draft block (`leaf convert`, or the Raw `.leaf` Convert Preview sheet on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements (`xref`, `mark`, `note:`) attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
+* A `chain` block with fewer than 2 valid references emits warning `W001`.
 
 ---
 
-# Part II — Optional Rules & Query Layer
+# Part II — Optional Rules, Query & Authoring Extensions
 
-Part II defines declarative computed layers (`rule`) and the query language. Clients that only read, edit, or archive `.leaf` files are NOT required to implement Part II; changes to Part II MUST NOT break Part I files.
+Part II defines optional declarative computed layers (`rule`), the query language (`where`), and authoring staging fences (`::: ... :::`). Clients that only read, export, import, or archive published `.leaf` files are **not** required to implement Part II; changes to Part II MUST NOT break Part I files.
 
 ## 6. Declarative Rules (`rule`)
 
@@ -159,39 +165,59 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `leaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`leaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`leaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 * **Saved query views stay outside `.leaf`:** Host clients (Web, iOS) may save named Part II queries as 2-way editable workspace views, stored in client preferences rather than as `.leaf` directives, so UI lenses never expand the core format or dirty `.leaf` files.
 
+## 8. Optional Authoring Extension: Staging Draft Fences (`::: ... :::`)
+
+Colon container fences (`:::`, `::::`, optionally followed by a passage hint and/or `#tags` such as `::: Prov 16:9 #sermon`) provide a lossless **authoring staging buffer** for rough prose, Markdown, or pasted snippets without introducing unanchored artifacts into the Part I AST. Archival and published `.leaf` files contain no unconverted draft blocks (`leaf check --strict` and `leaf:propose` reject `W007`), so minimal Part I import/export readers do not need to implement draft conversion.
+
+* **Indentation indicates ownership:**
+  * **Column-0 `:::`** is a standalone draft block (resolves independently of any `@REF` block above it).
+  * **Indented `  :::` inside an `@REF` block** is owned by that `@REF` block (stays attached across `fmt`, `order`, Chapter/Book scope, and 3-way sync): clauses matching verses outside `@REF` emit `xref ->` inside `@REF`, while same-passage matches and original commentary emit `note:` inside `@REF`.
+  * **Deeper-indented `    :::` inside an open `note:` body** remains literal note prose; opening with four or more colons (`::::`) safely embeds literal `:::` lines inside a draft.
+* **Markdown-safe delimiter:** Because the delimiter is `:`, `.leaf` files embed cleanly inside Markdown ```` ```interleaf ```` code fences with zero escaping, and literal Markdown ```` ``` ```` code snippets paste directly inside `::: ... :::`.
+* **Diagnostics & round-trip:**
+  * A non-empty closed draft block (top-level or `@REF`-owned) emits warning `W007`, survives `fmt` and 3-way sync merges verbatim, and is rejected by `leaf check --strict` and `leaf:propose` until converted. Empty closed fences emit zero diagnostics.
+  * An unclosed draft fence at EOF (top-level or `@REF`-owned) fails validation with `E017` so 3-way sync defers safely mid-typing.
+  * Converting a draft block (`leaf convert`, or the Raw `.leaf` Convert Preview sheet on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements (`xref`, `mark`, `note:`) attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
+
 ---
 
 # Part III — Diagnostics & Conformance Contract
 
-## 8. Diagnostic Codes
+## 9. Diagnostic Codes
+
+`E008` is intentionally unassigned/reserved. Every active code below is emitted by `crates/interleaf-core/src/parser.rs` and pinned in `vectors/v0.1.json`.
 
 | Code | Severity | Meaning |
 |---|---|---|
 | `E001` | error | Missing required top-level `by <actor>` header |
-| `E002` | error | Invalid actor format (expected `human:\|source:\|group:<id\|"<name>">` or `ai:\|tool:<id>`) |
-| `E003` | error | Unverified AI or tool actor/mediator attempted `status verified` without human verification |
-| `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
-| `E005` | error | Non-human actor listed in `verified` |
+| `E002` | error | Invalid actor format in `by` or `via` (expected `human:\|source:\|group:<id\|"<name>">` or `ai:\|tool:<id>`) |
+| `E003` | error | Unverified `ai:*` or `tool:*` actor/mediator attempted `status verified` without human verification |
+| `E004` | error | Invalid Bible reference or chapter/verse out of canonical `v11n: eng` bounds |
+| `E005` | error | Non-human actor listed in `verified` (only `human:<id\|"<name>">` may verify) |
 | `E006` | error | Incomplete `rule` block (missing `where`, or missing both `mark` and `tag`) |
 | `E007` | error | Unsupported `v11n` identifier (canonical coordinate space is `v11n eng`) |
-| `E009` | error | Invalid or unrecognized top-level line |
-| `E010` | error | Malformed `chain` or `rule` header/body |
-| `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
-| `E017` | error | Unmatched `]`, unterminated string quote, or unclosed column-0 `:::` draft fence |
-| `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
-| `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
-| `W001` | warning | Empty `@REF` block with no statements |
-| `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
-| `W003` | warning | Non-canonical reference (run `fmt`) |
+| `E009` | error | Unexpected or unrecognized top-level line |
+| `E010` | error | Indented line outside any `@REF`, `chain`, or `rule` block |
+| `E011` | error | Unknown `mark` style (expected `gold \| blue \| green \| pink \| purple \| orange \| underline` or mapped alias) |
+| `E012` | error | Malformed `rule` body (expected `where <expr>`, `mark <style>`, or `tag <#tag...>`) |
+| `E013` | error | Malformed `xref` statement (expected `->` or `<->` arrow before target references) |
+| `E014` | error | Malformed legacy inline `note "..."` string |
+| `E015` | error | Unknown statement inside an `@REF` block |
+| `E016` | error | Invalid Part II `where` expression inside a `rule` block |
+| `E017` | error | Unmatched `]`, unterminated string quote, or unclosed `:::` draft fence (top-level or `@REF`-owned) |
+| `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` metadata are allowed) |
+| `E019` | error | Missing or invalid ISO `YYYY-MM-DD` date on `read` statement |
+| `W001` | warning | `chain` block has fewer than 2 valid references |
+| `W002` | warning | Deprecated file-level `translation` header (stripped by `fmt`; use per-statement `[tr <CODE>]`) |
+| `W003` | warning | Non-canonical reference alias (normalized by `fmt`) |
 | `W004` | warning | Unrecognized `[key value]` bracket metadata (preserved losslessly on read/fmt/merge; rejected by `--strict` and `leaf:propose`) |
-| `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `via` + `verified`) |
-| `W006` | warning | Deprecated or normalized syntax auto-repaired by `fmt` |
-| `W007` | warning | Unconverted column-0 `::: ... :::` draft block (preserved verbatim by `fmt`; click Convert or run `leaf convert` to propose `@REF` entries; rejected by `--strict` and `leaf:propose`) |
+| `W005` | warning | Redundant `status` keyword (stripped by `fmt`; trust is derived from `by` + `via` + `verified`) |
+| `W006` | warning | Empty `note:` block with no body lines |
+| `W007` | warning | Unconverted non-empty `::: ... :::` draft block (top-level or `@REF`-owned; preserved verbatim by `fmt` and 3-way merge; rejected by `--strict` and `leaf:propose`) |
 
-## 9. Conformance & Round-Trip Contract
+## 10. Conformance & Round-Trip Contract
 
-* **Self-contained vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors, and `queryFixture` + query vectors. No client test suite may rely on out-of-band fixtures to prove conformance.
+* **Self-contained vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors (covering every `E001`–`E019` and `W001`–`W007` code), phrase-span vectors, and `queryFixture` + query vectors. No client test suite may rely on out-of-band fixtures to prove conformance.
 * **Formatter idempotence:** For every valid document `x`, `fmt(fmt(x)) == fmt(x)` MUST hold.
 * **Canonical phrase spans:** `find_phrase_spans` resolves phrase-mark quotes (`mark <style> "phrase"`) with word-boundary-first matching, punctuation/case/sigma folding, and UTF-16 code-unit spans for JS/DOM and Apple `NSRange` parity.
 * **Importers are non-normative:** Third-party format bridges (YouVersion, Logos, Obsidian, CSV, TSK, `route.bible`, JSON) emit valid Part I `.leaf` documents and are intentionally outside this specification so external schema churn never alters `.leaf`.
-

@@ -757,6 +757,37 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       `.github/workflows/release.yml must verify ${requiredYmlCheck} version against release tag`,
     );
   }
+
+  // 5e-7. Exhaustive diagnostic code parity across Rust parser.rs <-> SPEC.md <-> docs/reference/diagnostics.md <-> vectors/v0.1.json.
+  const parserRs = readRepoFile("crates/interleaf-core/src/parser.rs");
+  const specMd = readRepoFile("SPEC.md");
+  const diagDocMd = readRepoFile("docs/reference/diagnostics.md");
+  const vectorsJson = JSON.parse(readRepoFile("vectors/v0.1.json")) as {
+    documents: Array<{ expectErrors?: string[]; expectWarnings?: string[] }>;
+  };
+  const parserCodes = new Set(
+    Array.from(parserRs.matchAll(/"([EW][0-9]{3})"/g), (m) => m[1]!),
+  );
+  const vectorCodes = new Set<string>();
+  for (const docVec of vectorsJson.documents) {
+    for (const c of docVec.expectErrors ?? []) vectorCodes.add(c);
+    for (const c of docVec.expectWarnings ?? []) vectorCodes.add(c);
+  }
+  assert(parserCodes.size >= 25, `Expected >=25 diagnostic codes in parser.rs (found ${parserCodes.size})`);
+  for (const code of parserCodes) {
+    assert(
+      specMd.includes(`| \`${code}\` |`),
+      `SPEC.md diagnostic table missing individual row for '${code}' emitted by parser.rs`,
+    );
+    assert(
+      diagDocMd.includes(`| \`${code}\` |`),
+      `docs/reference/diagnostics.md missing individual row for '${code}' emitted by parser.rs`,
+    );
+    assert(
+      vectorCodes.has(code),
+      `vectors/v0.1.json missing conformance vector asserting diagnostic '${code}'`,
+    );
+  }
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.

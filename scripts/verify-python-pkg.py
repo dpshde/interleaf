@@ -74,8 +74,11 @@ def run_assertions(unpack_dir: Path, wheel_name: str) -> int:
     for d in vectors["documents"]:
         parsed = leaf.parse(d["source"])
         actual_errors = [x["code"] for x in parsed["diagnostics"] if x["severity"] == "error"]
+        actual_warnings = [x["code"] for x in parsed["diagnostics"] if x["severity"] == "warning"]
         for code in d.get("expectErrors", []):
             check(code in actual_errors, f"doc {d['id']} missing expected error {code} (got {actual_errors})")
+        for code in d.get("expectWarnings", []):
+            check(code in actual_warnings, f"doc {d['id']} missing expected warning {code} (got {actual_warnings})")
         if not d.get("expectErrors"):
             check(len(actual_errors) == 0, f"doc {d['id']} had unexpected errors: {actual_errors}")
             fmt1 = leaf.format(d["source"])

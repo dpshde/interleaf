@@ -7,14 +7,14 @@ order: 15.5
 
 # Build a Client
 
-Machine-readable contracts for agents: [`/openapi.json`](/openapi.json) · [`/SPEC.md`](/SPEC.md) · [`/vectors/v0.1.json`](/vectors/v0.1.json) · [`/interleaf-core.d.ts`](/interleaf-core.d.ts). Need a drop-in web reader only? Use [`<interleaf-passage>`](/docs/automate/embed).
+`.leaf` Part I (`by`/`via`/`verified`, `@REF`, `mark`, `xref`, `note:`, `read`, `chain`) is **`v1.0-rc1`**—a plain-text, local-first format with zero server requirement. Machine-readable contracts for agents and implementers: [`/SPEC.md`](/SPEC.md) · [`/vectors/v0.1.json`](/vectors/v0.1.json) · [`/openapi.json`](/openapi.json) · [`/interleaf-core.d.ts`](/interleaf-core.d.ts). Need a drop-in web reader only? Use [`<interleaf-passage>`](/docs/automate/embed).
 
 | Path | Engine Needed | Sync & Conflict Model |
 | --- | --- | --- |
 | **1. Offline / Local Files** | `interleaf` (`WASM` / Rust / C-FFI / Go) | Read → `applyMutation` → `format()` → atomic write; `mergeForSync` on external disk edits |
-| **2A. Thin Remote Client** | None (HTTP JSON + WebSocket) | `GET` JSON AST + `PATCH /v1/leaf` JSON `ops` + `interleaf-poke-v1` WS |
-| **2B. Full Remote Sync** | `interleaf` (`WASM` / Rust / C-FFI / Go) | Optimistic `PUT /v1/leaf` (`If-Match`) + server 3-way merge + `412` local `mergeForSync` |
-| **3. `.leaf` Git Repo** | Path 1 + Git / `.bundle` | `format()` before commit; `mergeForSync(ours, theirs, base)` on Git conflicts |
+| **2. `.leaf` Git Repo** | Path 1 + Git / `.bundle` | `format()` before commit; `mergeForSync(ours, theirs, base)` on Git conflicts |
+| **3A. Optional Reference Sync API (Thin)** | None (HTTP JSON + WebSocket) | `GET` JSON AST + `PATCH /v1/leaf` JSON `ops` + `interleaf-poke-v1` WS |
+| **3B. Optional Reference Sync API (Full)** | `interleaf` (`WASM` / Rust / C-FFI / Go) | Optimistic `PUT /v1/leaf` (`If-Match`) + server 3-way merge + `412` local `mergeForSync` |
 
 ## 1. Offline / Local `.leaf` Files
 
@@ -93,7 +93,9 @@ leaf.loadSearchPack(await fetch("https://interleaf.bible/pack/search-pack.json")
 const conv = leaf.convertDraftBlocks(sliceText, { today: "2026-12-21", headerSource: fullSource });
 ```
 
-## 2. Remote Sync API (`/v1/leaf`)
+## 2. Optional Reference Sync API (`/v1/leaf`)
+
+`.leaf` files require no server—sync via local files, iCloud/Dropbox, or Git freely. If you also want hosted cross-device live sync, Interleaf ships an optional reference `/v1/leaf` protocol (hosted at `account.route.bible/v1/leaf` or self-hostable via `worker/`).
 
 Auth (`Authorization: Bearer <token>`): stateless OAuth 2.1 + PKCE (`/.well-known/oauth-authorization-server` + HTTPS `client_id`, `127.0.0.1` loopback, or `POST /oauth/register`) or PAT (`POST /api/me/grants`). Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or granular `{highlights,notes,schedules}:write`.
 
@@ -129,7 +131,8 @@ For full offline-first `PUT`: track `(baseSource, baseEtag, localSource)`; on `4
 2. Keep one `study.leaf` organized with `#tags` (compatible with `git clone interleaf-study.bundle`).
 3. On Git merge conflict, resolve `:2:study.leaf`, `:3:study.leaf`, `:1:study.leaf` via `leaf.mergeForSync(ours, theirs, base)`—never leave `<<<<<<<` markers.
 
-## Invariants
+## Invariants & Getting Listed
 
-- Pass [`/vectors/v0.1.json`](/vectors/v0.1.json), confirm `0` `E001`–`E019` errors before save, and preserve `#` comments, block order, `::: ... :::` drafts, and unverified `ai:*`/`via` items.
+- Pass [`/vectors/v0.1.json`](/vectors/v0.1.json), confirm `0` `E001`–`E019` errors before save, and preserve `#` comments, block order, unknown `[meta]` (`W004`), and unverified `ai:*`/`via` items.
 - Never emit top-level `translation`/`status`, never forge `verified human:*`, and render human authors by name (`dylan`, not `human:dylan`).
+- Shipping a Bible reader, note app, or plugin that reads or writes `.leaf`? Open a PR or issue on [github.com/dpshde/interleaf](https://github.com/dpshde/interleaf) to be listed as a supported `.leaf` client on `interleaf.bible`.

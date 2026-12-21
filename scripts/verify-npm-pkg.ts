@@ -72,8 +72,12 @@ for (const r of vectors.refs) {
 for (const d of vectors.documents) {
   const parsed = leaf.parse(d.source);
   const actualErrors = parsed.diagnostics.filter((x: { severity: string }) => x.severity === "error").map((x: { code: string }) => x.code);
+  const actualWarnings = parsed.diagnostics.filter((x: { severity: string }) => x.severity === "warning").map((x: { code: string }) => x.code);
   for (const code of d.expectErrors ?? []) {
     assert(actualErrors.includes(code), `doc '${d.id}' missing expected error ${code} (got ${actualErrors.join(",")})`);
+  }
+  for (const code of d.expectWarnings ?? []) {
+    assert(actualWarnings.includes(code), `doc '${d.id}' missing expected warning ${code} (got ${actualWarnings.join(",")})`);
   }
   if ((d.expectErrors ?? []).length === 0) {
     assert(actualErrors.length === 0, `doc '${d.id}' had unexpected errors: ${actualErrors.join(",")}`);

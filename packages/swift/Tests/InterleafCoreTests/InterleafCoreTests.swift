@@ -41,10 +41,15 @@ final class InterleafCoreTests: XCTestCase {
             let id = (d["id"] as? String) ?? "?"
             let source = try XCTUnwrap(d["source"] as? String)
             let expectErrors = (d["expectErrors"] as? [String]) ?? []
+            let expectWarnings = (d["expectWarnings"] as? [String]) ?? []
             let parsed = InterleafCore.parseDocument(source)
             let actualErrors = parsed.diagnostics.filter { $0.severity == "error" }.map(\.code)
+            let actualWarnings = parsed.diagnostics.filter { $0.severity == "warning" }.map(\.code)
             for code in expectErrors {
                 XCTAssertTrue(actualErrors.contains(code), "doc \(id) missing error \(code)")
+            }
+            for code in expectWarnings {
+                XCTAssertTrue(actualWarnings.contains(code), "doc \(id) missing warning \(code)")
             }
             if expectErrors.isEmpty {
                 XCTAssertTrue(actualErrors.isEmpty, "doc \(id) unexpected errors: \(actualErrors)")

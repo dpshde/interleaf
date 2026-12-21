@@ -245,6 +245,120 @@
       "id": "ai-actor-with-space-rejected",
       "source": "by human:\"Dylan Shade\"\n@ROM.8.1\n  mark gold [by ai:\"claude 4\"]\n",
       "expectErrors": ["E002"]
+    },
+    {
+      "id": "draft-fence-top-level-warns-w007",
+      "source": "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, God establishes our steps.\n:::\n",
+      "expectErrors": [],
+      "expectWarnings": ["W007"],
+      "expectArtifacts": 0
+    },
+    {
+      "id": "draft-fence-indented-owned-by-ref-warns-w007",
+      "source": "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Stirred up their spirits.\n  :::\n",
+      "expectErrors": [],
+      "expectWarnings": ["W007"],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "draft-fence-empty-closed-silent",
+      "source": "by human:dylan\n\n:::\n:::\n",
+      "expectErrors": [],
+      "expectArtifacts": 0
+    },
+    {
+      "id": "draft-fence-four-colons-embeds-triple-colons",
+      "source": "by human:dylan\n\n::::\nLiteral ::: inside draft\n::::\n",
+      "expectErrors": [],
+      "expectWarnings": ["W007"],
+      "expectArtifacts": 0
+    },
+    {
+      "id": "draft-fence-inside-note-body-literal",
+      "source": "by human:dylan\n\n@ROM.8.1\n  note:\n    :::\n    Literal colons inside note prose.\n    :::\n",
+      "expectErrors": [],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "draft-fence-unclosed-top-level-e017",
+      "source": "by human:dylan\n\n:::\nStill typing a rough thought\n",
+      "expectErrors": ["E017"]
+    },
+    {
+      "id": "draft-fence-unclosed-indented-e017",
+      "source": "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Still typing inside passage\n",
+      "expectErrors": ["E017"]
+    },
+    {
+      "id": "diag-invalid-ref-out-of-bounds-e004",
+      "source": "by human:dylan\n@ROM.13.15\n  mark gold\n",
+      "expectErrors": ["E004"]
+    },
+    {
+      "id": "diag-incomplete-rule-e006",
+      "source": "by human:dylan\nrule \"Missing action\"\n  where ref in ROM.8\n",
+      "expectErrors": ["E006"]
+    },
+    {
+      "id": "diag-unexpected-top-level-e009",
+      "source": "by human:dylan\nRomans 8:1\n",
+      "expectErrors": ["E009"]
+    },
+    {
+      "id": "diag-indented-outside-block-e010",
+      "source": "by human:dylan\n  mark gold\n",
+      "expectErrors": ["E010"]
+    },
+    {
+      "id": "diag-unknown-mark-style-e011",
+      "source": "by human:dylan\n@ROM.8.1\n  mark chartreuse\n",
+      "expectErrors": ["E011"]
+    },
+    {
+      "id": "diag-malformed-rule-body-e012",
+      "source": "by human:dylan\nrule \"Bad body\"\n  where ref in ROM.8\n  bogus line\n  mark gold\n",
+      "expectErrors": ["E012"]
+    },
+    {
+      "id": "diag-malformed-xref-arrow-e013",
+      "source": "by human:dylan\n@ROM.8.1\n  xref ROM.5.1\n",
+      "expectErrors": ["E013"]
+    },
+    {
+      "id": "diag-malformed-legacy-note-e014",
+      "source": "by human:dylan\n@ROM.8.1\n  note \"unterminated\n",
+      "expectErrors": ["E014"]
+    },
+    {
+      "id": "diag-unknown-statement-in-ref-e015",
+      "source": "by human:dylan\n@ROM.8.1\n  bookmark favorite\n",
+      "expectErrors": ["E015"]
+    },
+    {
+      "id": "diag-chain-too-short-w001",
+      "source": "by human:dylan\nchain \"Single hop\"\n  ROM.8.1\n",
+      "expectErrors": [],
+      "expectWarnings": ["W001"]
+    },
+    {
+      "id": "diag-non-canonical-ref-w003",
+      "source": "by human:dylan\n@Rom 8:1\n  mark gold\n",
+      "expectErrors": [],
+      "expectWarnings": ["W003"],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "diag-redundant-status-w005",
+      "source": "by human:dylan\n@ROM.8.1\n  mark gold [status verified]\n",
+      "expectErrors": [],
+      "expectWarnings": ["W005"],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "diag-empty-note-block-w006",
+      "source": "by human:dylan\n@ROM.8.1\n  note:\n",
+      "expectErrors": [],
+      "expectWarnings": ["W006"]
     }
   ],
   "queries": [
