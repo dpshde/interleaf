@@ -315,9 +315,10 @@ export async function fetchLibraryAtlas(graphPath: string): Promise<LeafAtlas> {
   throw lastErr;
 }
 
-export type SpaceCategoryId = "local" | LibraryCategory;
+export type SpaceCategoryId = "custom" | "local" | LibraryCategory;
 
 export const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
+  { id: "custom", label: "My Spaces" },
   { id: "local", label: "Local & Imported" },
   { id: "study-notes", label: "Study Notes" },
   { id: "commentaries", label: "Commentaries" },
@@ -333,6 +334,7 @@ export interface SpaceLayerLike {
   readonly name: string;
   readonly source: string;
   readonly enabled: boolean;
+  readonly editable?: boolean;
 }
 
 export interface LoadedSpaceEntry {
@@ -342,6 +344,7 @@ export interface LoadedSpaceEntry {
   readonly bookCode: string | null;
   readonly isFull: boolean;
   readonly enabled: boolean;
+  readonly editable: boolean;
   readonly sourceBytes: number;
 }
 
@@ -351,6 +354,7 @@ export interface LoadedSpaceWork {
   readonly category: SpaceCategoryId;
   readonly packId: string | null;
   readonly hasActive: boolean;
+  readonly editable: boolean;
   readonly entries: readonly LoadedSpaceEntry[];
 }
 
@@ -360,6 +364,62 @@ export interface LoadedSpaceGroup {
   readonly totalWorks: number;
   readonly hiddenCount: number;
   readonly works: readonly LoadedSpaceWork[];
+}
+
+const RESERVED_SPACE_FILENAMES = new Set(["study.leaf", "primary.leaf"]);
+
+/**
+ * Extracts a human display title from the header `title "..."` line of a `.leaf`
+ * document in O(1) (scans at most the first 8 header lines).
+ */
+export function extractSpaceTitleFromSource(source: string): string | null {
+  if (!source) return null;
+  let pos = 0;
+  for (let line = 0; line < 8 && pos < source.length; line++) {
+    let nl = source.indexOf("\n", pos);
+    if (nl < 0) nl = source.length;
+    const raw = source.slice(pos, nl).trim();
+    pos = nl + 1;
+    if (!raw || raw.startsWith("#")) continue;
+    if (raw.startsWith("@")) break;
+    const match = /^title\s+"((?:\\.|[^"\\])*)"\s*$/i.exec(raw);
+    if (match) {
+      const unescaped = match[1].replace(/\\(["\\])/g, "$1").trim();
+      return unescaped || null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Derives a clean, collision-free `.leaf` filename for a user-created space so users
+ * can create unlimited spaces without ever overwriting `study.leaf` or existing spaces.
+ */
+export function uniqueSpaceFilename(rawName: string, existingNames: readonly string[]): string {
+  const taken = new Set<string>(RESERVED_SPACE_FILENAMES);
+  for (const existing of existingNames) {
+    taken.add(existing.trim().toLowerCase());
+  }
+  const stripped = rawName
+    .trim()
+    .replace(/\.leaf$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const baseStem = stripped && stripped !== "." && stripped !== ".." ? stripped : "space";
+  const first = `${baseStem}.leaf`;
+  if (!taken.has(first)) return first;
+  for (let n = 2; n < 10_000; n++) {
+    const candidate = `${baseStem}-${n}.leaf`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${baseStem}-${Date.now()}.leaf`;
+}
+
+export function makeCustomSpaceLeafSource(title: string, authorActor: string, todayIso: string): string {
+  const cleanTitle = title.replace(/[\r\n]+/g, " ").trim() || "Untitled Space";
+  const escaped = cleanTitle.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `title "${escaped}"\nv11n eng\nby ${authorActor}\ndate ${todayIso}\n\n`;
 }
 
 function formatSpaceTitle(filename: string): string {
@@ -448,6 +508,7 @@ export function groupLoadedSpaces(
   };
 
   for (const layer of layers) {
+    if (layer.editable) continue;
     const stem = layer.name.trim().replace(/\.leaf$/i, "").toLowerCase();
     if (matchPack(stem)) continue;
     const dashIdx = stem.lastIndexOf("-");
@@ -462,6 +523,21 @@ export function groupLoadedSpaces(
   }
 
   const classified: ClassifiedLayer[] = layers.map((layer) => {
+    if (layer.editable) {
+      const workTitle = extractSpaceTitleFromSource(layer.source) ?? formatSpaceTitle(layer.name);
+      return {
+        layer,
+        category: "custom",
+        workKey: `layer:${layer.id}`,
+        workTitle,
+        packId: null,
+        scopeLabel: null,
+        bookCode: null,
+        isFull: true,
+        searchBlob: `${workTitle} ${layer.name} my spaces custom`.toLowerCase(),
+      };
+    }
+
     const stem = layer.name.trim().replace(/\.leaf$/i, "").toLowerCase();
     const packHit = matchPack(stem);
     if (packHit) {
@@ -527,6 +603,7 @@ export function groupLoadedSpaces(
       category: SpaceCategoryId;
       packId: string | null;
       hasActive: boolean;
+      editable: boolean;
       entries: LoadedSpaceEntry[];
     }
   >();
@@ -541,12 +618,14 @@ export function groupLoadedSpaces(
       bookCode: item.bookCode,
       isFull: item.isFull,
       enabled: item.layer.enabled,
+      editable: Boolean(item.layer.editable),
       sourceBytes: item.layer.source.length,
     };
     const existing = worksByKey.get(item.workKey);
     if (existing) {
       existing.entries.push(entry);
       if (entry.enabled) existing.hasActive = true;
+      if (entry.editable) existing.editable = true;
     } else {
       worksByKey.set(item.workKey, {
         key: item.workKey,
@@ -554,6 +633,7 @@ export function groupLoadedSpaces(
         category: item.category,
         packId: item.packId,
         hasActive: entry.enabled,
+        editable: entry.editable,
         entries: [entry],
       });
       workOrder.push(item.workKey);
@@ -586,14 +666,19 @@ export function groupLoadedSpaces(
     let hiddenCount = 0;
     if (!q && !expandedGroups.has(cat.id) && catWorks.length > SPACE_GROUP_PREVIEW_LIMIT) {
       const sliced = catWorks.slice(0, SPACE_GROUP_PREVIEW_LIMIT);
-      if (!sliced.some((w) => w.hasActive)) {
-        const activeWork = catWorks.find((w) => w.hasActive);
-        if (activeWork) {
-          sliced[SPACE_GROUP_PREVIEW_LIMIT - 1] = activeWork;
-        }
+      const slicedKeys = new Set(sliced.map((w) => w.key));
+      const hiddenActive = catWorks.filter((w) => w.hasActive && !slicedKeys.has(w.key));
+      if (hiddenActive.length > 0) {
+        // Keep all active spaces visible while preserving the bounded preview cap when possible.
+        const inactiveInSlice = sliced.filter((w) => !w.hasActive);
+        const activeInSlice = sliced.filter((w) => w.hasActive);
+        const allActive = [...activeInSlice, ...hiddenActive];
+        const remainingSlots = Math.max(0, SPACE_GROUP_PREVIEW_LIMIT - allActive.length);
+        visibleWorks = [...allActive, ...inactiveInSlice.slice(0, remainingSlots)];
+      } else {
+        visibleWorks = sliced;
       }
-      visibleWorks = sliced;
-      hiddenCount = catWorks.length - sliced.length;
+      hiddenCount = catWorks.length - visibleWorks.length;
     }
 
     groups.push({
@@ -612,8 +697,8 @@ export const QUICK_SPACES_LIMIT = 3;
 
 /**
  * Returns at most `limit` most-recently-used external spaces for the minimal quick
- * picker on the Interleaf pill icon, always guaranteeing an active external space is
- * included even if persisted before MRU ordering existed.
+ * picker on the Interleaf pill icon, always prioritizing active spaces even when
+ * multiple spaces are toggled on simultaneously.
  */
 export function quickPickerSpaces<T extends SpaceLayerLike>(
   layers: readonly T[],
@@ -621,19 +706,27 @@ export function quickPickerSpaces<T extends SpaceLayerLike>(
 ): readonly T[] {
   if (layers.length <= limit) return layers;
   const sliced = layers.slice(0, limit);
-  if (!sliced.some((l) => l.enabled)) {
-    const active = layers.find((l) => l.enabled);
-    if (active) {
-      return [active, ...sliced.slice(0, limit - 1)];
-    }
-  }
-  return sliced;
+  const slicedIds = new Set(sliced.map((l) => l.id));
+  const hiddenEnabled = layers.filter((l) => l.enabled && !slicedIds.has(l.id));
+  if (hiddenEnabled.length === 0) return sliced;
+  const activeFirst = [...hiddenEnabled, ...sliced.filter((l) => l.enabled)];
+  const inactive = sliced.filter((l) => !l.enabled);
+  return [...activeFirst, ...inactive].slice(0, limit);
 }
 
 /** Concise human-readable label for a space inside the minimal quick picker. */
-export function quickSpaceLabel(filename: string, catalog: LibraryCatalog | null): string {
+export function quickSpaceLabel(
+  filename: string,
+  catalog: LibraryCatalog | null,
+  source?: string,
+  editable?: boolean,
+): string {
+  if (editable && source) {
+    const headerTitle = extractSpaceTitleFromSource(source);
+    if (headerTitle) return headerTitle;
+  }
   const stem = filename.trim().replace(/\.leaf$/i, "").toLowerCase();
-  if (catalog) {
+  if (!editable && catalog) {
     const booksMap = canonicalBookIndexMap();
     for (const pack of catalog.packs) {
       const normId = pack.id.replace(/_/g, "-").toLowerCase();

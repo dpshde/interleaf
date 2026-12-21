@@ -147,6 +147,59 @@ struct PassageSheetView: View {
 
                 // 1. Primary Highlight + Compose Surface (clean elevated Fold-White card)
                 VStack(spacing: 0) {
+                    let writeCandidates = store.enabledEditableSpaces
+                    let writeTarget = store.guiWriteTarget.target
+                    if writeCandidates.count >= 2 || !writeTarget.isPrimary {
+                        HStack(spacing: 6) {
+                            Text("SPACE")
+                                .font(InterleafFonts.ui(10.5, weight: .semibold))
+                                .tracking(0.5)
+                                .foregroundStyle(p.inkFaint)
+                            if writeCandidates.count >= 2 {
+                                Menu {
+                                    ForEach(writeCandidates) { candidate in
+                                        Button {
+                                            InterleafHaptics.select()
+                                            store.activeWriteSpaceId = candidate.id
+                                        } label: {
+                                            if candidate.id == writeTarget.id {
+                                                Label(candidate.label, systemImage: "checkmark")
+                                            } else {
+                                                Text(candidate.label)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(writeTarget.label)
+                                            .font(InterleafFonts.ui(12, weight: .semibold))
+                                            .foregroundStyle(p.accentInk)
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(p.accentInk.opacity(0.8))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 24)
+                                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                            } else {
+                                Text(writeTarget.label)
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
+                                    .foregroundStyle(p.accentInk)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 24)
+                                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+
+                        Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5).padding(.leading, 14)
+                    }
+
                     // Highlight Swatches Strip
                     HStack(spacing: 12) {
                         if let phrase = store.selectedPhrase {
@@ -452,9 +505,10 @@ struct PassageSheetView: View {
                                         line: x.line,
                                         endLine: x.endLine,
                                         sourceFile: x.sourceFile,
+                                        canMutate: store.isEditableSourceFile(x.sourceFile),
                                         palette: p,
-                                        onVerify: { store.verifyLine(x.line) },
-                                        onDelete: { store.deleteLines(startLine: x.line, endLine: x.endLine) }
+                                        onVerify: { store.verifyLine(x.line, sourceFile: x.sourceFile) },
+                                        onDelete: { store.deleteLines(startLine: x.line, endLine: x.endLine, sourceFile: x.sourceFile) }
                                     )
                                 }
                                 .padding(.horizontal, 14)
@@ -545,8 +599,9 @@ struct PassageSheetView: View {
                                         line: x.line,
                                         endLine: x.endLine,
                                         sourceFile: x.sourceFile,
+                                        canMutate: store.isEditableSourceFile(x.sourceFile),
                                         palette: p,
-                                        onVerify: { store.verifyLine(x.line) },
+                                        onVerify: { store.verifyLine(x.line, sourceFile: x.sourceFile) },
                                         onDelete: nil
                                     )
                                 }
@@ -582,9 +637,10 @@ struct PassageSheetView: View {
                                         line: rm.line,
                                         endLine: rm.endLine,
                                         sourceFile: rm.sourceFile,
+                                        canMutate: store.isEditableSourceFile(rm.sourceFile),
                                         palette: p,
-                                        onVerify: { store.verifyLine(rm.line) },
-                                        onDelete: { store.deleteLines(startLine: rm.line, endLine: rm.endLine) }
+                                        onVerify: { store.verifyLine(rm.line, sourceFile: rm.sourceFile) },
+                                        onDelete: { store.deleteLines(startLine: rm.line, endLine: rm.endLine, sourceFile: rm.sourceFile) }
                                     )
                                 }
                                 .padding(.horizontal, 14)
@@ -1030,7 +1086,7 @@ struct PassageSheetView: View {
     @ViewBuilder
     private func compareLinkedNoteCard(_ ln: LinkedPairNote, palette p: ThemePalette) -> some View {
         let note = ln.note
-        let canEdit = ln.direction == .anchor && (note.sourceFile == nil || note.sourceFile == "study.leaf")
+        let canEdit = ln.direction == .anchor && store.isEditableSourceFile(note.sourceFile)
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(note.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, rawLine in
@@ -1099,10 +1155,11 @@ struct PassageSheetView: View {
                     line: note.line,
                     endLine: note.endLine,
                     sourceFile: note.sourceFile,
+                    canMutate: store.isEditableSourceFile(note.sourceFile),
                     palette: p,
-                    onVerify: { store.verifyLine(note.line) },
+                    onVerify: { store.verifyLine(note.line, sourceFile: note.sourceFile) },
                     onDelete: ln.direction == .anchor
-                        ? { store.deleteLines(startLine: note.line, endLine: note.endLine) }
+                        ? { store.deleteLines(startLine: note.line, endLine: note.endLine, sourceFile: note.sourceFile) }
                         : nil
                 )
             }
@@ -1747,7 +1804,7 @@ struct PassageSheetView: View {
 
                 if let existingRule {
                     Button {
-                        store.deleteLines(startLine: existingRule.line, endLine: existingRule.endLine)
+                        store.deleteLines(startLine: existingRule.line, endLine: existingRule.endLine, sourceFile: existingRule.sourceFile)
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 14))
@@ -1849,7 +1906,7 @@ struct PassageSheetView: View {
 
     @ViewBuilder
     private func noteCard(_ note: NoteArtifact, existingLinked: Set<String>, palette p: ThemePalette) -> some View {
-        let canEdit = note.sourceFile == nil || note.sourceFile == "study.leaf"
+        let canEdit = store.isEditableSourceFile(note.sourceFile)
         let isEditing = editingNote?.id == note.id
         let suggested = BibleCanon.extractProseRefs(note.text)
             .filter { !existingLinked.contains($0) && $0 != note.ref && $0 != selection.canonical }
@@ -1882,7 +1939,7 @@ struct PassageSheetView: View {
                     .accessibilityLabel("Cancel")
 
                     Button {
-                        store.updateNote(startLine: note.line, endLine: note.endLine, text: editingNoteDraft)
+                        store.updateNote(startLine: note.line, endLine: note.endLine, text: editingNoteDraft, sourceFile: note.sourceFile)
                         editingNote = nil
                         noteEditorFocused = false
                     } label: {
@@ -2074,9 +2131,10 @@ struct PassageSheetView: View {
                         line: note.line,
                         endLine: note.endLine,
                         sourceFile: note.sourceFile,
+                        canMutate: canEdit,
                         palette: p,
-                        onVerify: { store.verifyLine(note.line) },
-                        onDelete: canEdit ? { store.deleteLines(startLine: note.line, endLine: note.endLine) } : nil
+                        onVerify: { store.verifyLine(note.line, sourceFile: note.sourceFile) },
+                        onDelete: canEdit ? { store.deleteLines(startLine: note.line, endLine: note.endLine, sourceFile: note.sourceFile) } : nil
                     )
                 }
 
@@ -2514,13 +2572,23 @@ struct BlamePillView: View {
     let line: Int
     let endLine: Int
     let sourceFile: String?
+    var canMutate: Bool? = nil
     let palette: ThemePalette
     let onVerify: () -> Void
     let onDelete: (() -> Void)?
 
     var body: some View {
-        let canMutate = sourceFile == nil || sourceFile == "study.leaf"
+        let isFromExternalSpace = sourceFile != nil && sourceFile != "study.leaf" && sourceFile != "primary.leaf"
+        let effectiveCanMutate = canMutate ?? !isFromExternalSpace
         HStack(spacing: 6) {
+            if isFromExternalSpace, let sourceFile {
+                Text(sourceFile)
+                    .font(InterleafFonts.mono(10))
+                    .foregroundStyle(palette.inkFaint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(palette.subtle, in: Capsule())
+            }
             if blame.isUnverifiedAi {
                 Text("\(BibleCanon.formatActorDisplay(blame.by, compactAi: true)) · proposed")
                     .font(InterleafFonts.mono(10.5, weight: .semibold))
@@ -2529,7 +2597,7 @@ struct BlamePillView: View {
                     .padding(.vertical, 2.5)
                     .background(palette.aiSoft, in: Capsule())
 
-                if canMutate {
+                if effectiveCanMutate {
                     Button {
                         onVerify()
                     } label: {
@@ -2553,7 +2621,7 @@ struct BlamePillView: View {
                     .foregroundStyle(palette.inkFaint)
             }
 
-            if canMutate, let onDelete {
+            if effectiveCanMutate, let onDelete {
                 Button {
                     onDelete()
                 } label: {

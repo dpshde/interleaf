@@ -390,8 +390,19 @@ struct CombineDocumentsResult: Codable, Sendable {
 struct OverlayLayer: Codable, Sendable, Hashable, Identifiable {
     let id: String
     let name: String
-    let source: String
+    var source: String
     var enabled: Bool
+    var editable: Bool?
+
+    init(id: String, name: String, source: String, enabled: Bool, editable: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.enabled = enabled
+        self.editable = editable
+    }
+
+    var isEditable: Bool { editable == true }
 }
 
 struct StudyCommit: Codable, Sendable, Hashable, Identifiable {

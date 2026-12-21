@@ -2910,6 +2910,184 @@ assert(
     "When no extra .leaf files are loaded, Reader renders zero extra switcher chrome",
   );
 
+  // Unlimited user-created .leaf spaces + independent ON/OFF toggling + full Reader & Raw editing
+  {
+    const basePersonal = {
+      ...App.init({}).model,
+      source: personalStudySrc,
+      primaryEnabled: true,
+      layers: [],
+      currentChapter: "ROM.8",
+      visibleChapters: ["ROM.8", "ROM.9"],
+      viewMode: "reader" as const,
+      openPanel: "none" as const,
+    };
+
+    // Open inline New Space creator inside Spaces sheet
+    const newOpen = step(basePersonal, { _tag: "OpenNewSpace" }).model;
+    assert(
+      newOpen.openPanel === "spaces-sheet" &&
+        newOpen.spacesTab === "spaces" &&
+        newOpen.newSpaceOpen === true,
+      "OpenNewSpace opens the Spaces sheet with the inline New Space input active",
+    );
+    const newOpenJson = JSON.stringify(App.view(newOpen, {}));
+    assert(
+      newOpenJson.includes("spaces-new-form") && newOpenJson.includes('role":"switch"'),
+      "Spaces sheet renders inline New Space form and ON/OFF toggle switches",
+    );
+
+    // Create multiple custom spaces (including duplicates, punctuation, reserved name, and blank fallback)
+    const typedDraft = step(newOpen, { _tag: "NewSpaceInput", value: "Sermon Prep" }).model;
+    const afterSermon = step(typedDraft, { _tag: "CreateSpace" }).model;
+    assert(
+      afterSermon.layers.length === 1 &&
+        afterSermon.layers[0].name === "sermon-prep.leaf" &&
+        afterSermon.layers[0].editable === true &&
+        afterSermon.layers[0].enabled === true &&
+        afterSermon.primaryEnabled === false &&
+        afterSermon.openPanel === "none" &&
+        afterSermon.source === personalStudySrc &&
+        parseDocument(afterSermon.layers[0].source).diagnostics.length === 0,
+      "CreateSpace creates a valid editable .leaf space, opens it solo, and leaves study.leaf untouched",
+    );
+
+    // Duplicate name, reserved name ("study"), punctuation ("Paul's Letters"), and >5 spaces
+    let multiSpaces = step(afterSermon, { _tag: "CreateSpace", name: "Sermon Prep" }).model;
+    multiSpaces = step(multiSpaces, { _tag: "CreateSpace", name: "study" }).model;
+    multiSpaces = step(multiSpaces, { _tag: "CreateSpace", name: "Paul's Letters" }).model;
+    multiSpaces = step(multiSpaces, { _tag: "CreateSpace", name: "" }).model;
+    multiSpaces = step(multiSpaces, { _tag: "CreateSpace", name: "Geneva" }).model;
+    assert(
+      multiSpaces.layers.length === 6 &&
+        new Set(multiSpaces.layers.map((l) => l.name)).size === 6 &&
+        !multiSpaces.layers.some((l) => l.name === "study.leaf") &&
+        multiSpaces.layers.every((l) => l.editable === true && parseDocument(l.source).diagnostics.length === 0),
+      "Users can create unlimited collision-free custom .leaf spaces with valid headers",
+    );
+
+    // Custom space named "Geneva" stays in My Spaces (custom), never hijacked by Open Library pack grouping
+    const customGroups = groupLoadedSpaces(multiSpaces.layers, sampleCatalog, "", new Set());
+    const mySpacesGrp = customGroups.find((g) => g.id === "custom");
+    assert(
+      Boolean(
+        mySpacesGrp &&
+          mySpacesGrp.label === "My Spaces" &&
+          mySpacesGrp.totalWorks === 6 &&
+          customGroups.every((g) => g.id !== "study-notes") &&
+          mySpacesGrp.works.some((w) => w.title === "Geneva" && w.hasActive),
+      ),
+      "Custom spaces group under My Spaces with exact header titles and never collide with Open Library packs",
+    );
+
+    // Independent ON/OFF toggling: turn Sermon Prep + Paul's Letters + My notes all ON together
+    const sermonId = "layer:sermon-prep.leaf";
+    const paulsId = "layer:paul-s-letters.leaf";
+    let toggled = step(multiSpaces, { _tag: "ViewLeafSolo", id: sermonId, closePanel: true }).model;
+    assert(
+      !toggled.primaryEnabled &&
+        toggled.layers.filter((l) => l.enabled).map((l) => l.id).join(",") === sermonId,
+      "ViewLeafSolo focuses custom space solo without jumping chapters",
+    );
+
+    // Highlight & note inside custom space solo writes to sermon-prep.leaf, NOT study.leaf!
+    toggled = step(toggled, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+    toggled = step(toggled, { _tag: "QuickMark", style: "gold" }).model;
+    toggled = step(toggled, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+    toggled = step(toggled, { _tag: "InlineInput", value: "Sermon intro point #sunday", cursor: 26 }).model;
+    toggled = step(toggled, { _tag: "SubmitInline" }).model;
+    const sermonLayerAfterWrite = toggled.layers.find((l) => l.id === sermonId)!;
+    assert(
+      !toggled.primaryEnabled &&
+        toggled.source === personalStudySrc &&
+        sermonLayerAfterWrite.source.includes("mark gold") &&
+        sermonLayerAfterWrite.source.includes("Sermon intro point") &&
+        sermonLayerAfterWrite.source.includes("#sunday") &&
+        parseDocument(sermonLayerAfterWrite.source).diagnostics.length === 0,
+      "Highlights and notes written while in a custom space solo write directly into that space's .leaf without mutating study.leaf",
+    );
+
+    // Edit and delete note inside custom space via Passage Dock
+    const sermonWs = getDerivedWorkspace(toggled.source, toggled.layers, toggled.translation, toggled.primaryEnabled);
+    const sermonNote = sermonWs.allNotes.find((n) => n.text.includes("Sermon intro point"))!;
+    assert(Boolean(sermonNote && sermonNote.sourceFile === "sermon-prep.leaf"), "Custom space note appears in derived workspace");
+    let editedCustom = step(toggled, {
+      _tag: "StartEditNote",
+      startLine: sermonNote.line,
+      endLine: sermonNote.endLine,
+      text: sermonNote.text,
+      sourceFile: sermonNote.sourceFile ?? null,
+    }).model;
+    editedCustom = step(editedCustom, { _tag: "EditNoteInput", value: "Updated sermon outline" }).model;
+    editedCustom = step(editedCustom, { _tag: "SaveEditNote" }).model;
+    assert(
+      editedCustom.source === personalStudySrc &&
+        editedCustom.layers.find((l) => l.id === sermonId)!.source.includes("Updated sermon outline") &&
+        !editedCustom.primaryEnabled,
+      "Editing an existing note in a custom space updates that custom .leaf in place",
+    );
+
+    // Raw </> mode on a custom space solo is EDITABLE (not read-only) and edits sermon-prep.leaf directly!
+    const customRaw = step(editedCustom, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model;
+    const customRawJson = JSON.stringify(App.view(customRaw, {}));
+    assert(
+      customRawJson.includes("Updated sermon outline") &&
+        !customRawJson.includes("My personal study reflection.") &&
+        !customRawJson.includes('"readonly":"true"'),
+      "Raw </> view on a solo custom space is editable and shows only that space's .leaf",
+    );
+    const customRawTyped = step(customRaw, {
+      _tag: "EditorInput",
+      value: `${customRaw.layers.find((l) => l.id === sermonId)!.source.trimEnd()}\n\n@ROM.8.2\n  note:\n    Typed directly in Raw.\n`,
+      cursor: 120,
+    }).model;
+    assert(
+      customRawTyped.source === personalStudySrc &&
+        customRawTyped.layers.find((l) => l.id === sermonId)!.source.includes("Typed directly in Raw."),
+      "Typing in Raw </> while viewing a solo custom space edits that space and never mutates study.leaf",
+    );
+
+    // Toggle Paul's Letters ON and My notes ON simultaneously — all 3 active & merged!
+    let multiActive = step({ ...customRawTyped, viewMode: "reader" as const }, { _tag: "ToggleLayer", id: paulsId }).model;
+    multiActive = step(multiActive, { _tag: "TogglePrimaryOverlay" }).model;
+    assert(
+      multiActive.primaryEnabled === true &&
+        multiActive.layers.filter((l) => l.enabled).length === 2,
+      "Users can toggle My notes and multiple custom .leaf spaces ON simultaneously",
+    );
+    // Switching destination space while 2+ editable spaces are active directs new notes to chosen space
+    multiActive = step(multiActive, { _tag: "SetActiveWriteSpace", id: paulsId }).model;
+    multiActive = step(multiActive, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+    const multiDockJson = JSON.stringify(App.view(multiActive, {}));
+    assert(
+      multiDockJson.includes("dock-space-select") && multiDockJson.includes("Paul's Letters"),
+      "Passage Dock renders destination space selector when 2+ editable spaces are active",
+    );
+    multiActive = step(multiActive, { _tag: "InlineInput", value: "Theme for Paul's Letters", cursor: 24 }).model;
+    multiActive = step(multiActive, { _tag: "SubmitInline" }).model;
+    assert(
+      multiActive.source === personalStudySrc &&
+        multiActive.layers.find((l) => l.id === paulsId)!.source.includes("Theme for Paul's Letters"),
+      "New notes route cleanly to the selected active editable space when multiple spaces are toggled ON",
+    );
+
+    // Toggle My notes OFF, then toggle Paul's Letters OFF, then toggle Sermon Prep OFF -> falls back to My notes
+    let windingDown = step(multiActive, { _tag: "TogglePrimaryOverlay" }).model;
+    assert(!windingDown.primaryEnabled && windingDown.layers.filter((l) => l.enabled).length === 2, "My notes toggles OFF cleanly");
+    windingDown = step(windingDown, { _tag: "ToggleLayer", id: paulsId }).model;
+    assert(!windingDown.primaryEnabled && windingDown.layers.filter((l) => l.enabled).map((l) => l.id).join(",") === sermonId, "Toggling one custom space OFF leaves the other active");
+    windingDown = step(windingDown, { _tag: "ToggleLayer", id: sermonId }).model;
+    assert(windingDown.primaryEnabled && windingDown.layers.every((l) => !l.enabled), "Toggling the last active custom space OFF falls back cleanly to My notes");
+
+    // Quick picker renders toggle switches and New .leaf space action
+    const multiNoSel = step(multiActive, { _tag: "ClearSelection" }).model;
+    const quickCustomJson = JSON.stringify(App.view(step(multiNoSel, { _tag: "TogglePanel", panel: "spaces" }).model, {}));
+    assert(
+      quickCustomJson.includes("New .leaf space…") && quickCustomJson.includes('role":"switch"'),
+      "Quick spaces picker exposes ON/OFF toggle switches and New .leaf space action",
+    );
+  }
+
   // Large .leaf optimization: scoped workspace + 400-line windowed syntax highlighting + Find jump
   {
     const longProse = "Calvin expounds on the free mercy of God in Christ with thorough clarity and pastoral comfort. ".repeat(40);

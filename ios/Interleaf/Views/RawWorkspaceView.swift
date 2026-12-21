@@ -56,8 +56,8 @@ struct RawWorkspaceView: View {
 
     var body: some View {
         let p = store.palette
-        let isReadOnly = !store.isPrimarySolo
-        let diags = isReadOnly ? [] : store.primaryDoc.diagnostics
+        let isReadOnly = !store.isRawEditable
+        let diags = isReadOnly ? [] : store.activeRawDocument.diagnostics
 
         VStack(spacing: 0) {
             // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
@@ -419,7 +419,7 @@ struct RawWorkspaceView: View {
                     currentChapter: store.currentChapter,
                     todayIso: Self.isoDayFormatter.string(from: Date()),
                     activeActor: store.activeHumanActor,
-                    source: store.source,
+                    source: store.activeRawSource,
                     provider: providerPayload
                 )
             }()
@@ -571,7 +571,7 @@ struct RawWorkspaceView: View {
         }
         .background(p.bg)
         .overlay {
-            if isDropTargeted && store.isPrimarySolo {
+            if isDropTargeted && store.isRawEditable {
                 ZStack {
                     Color.black.opacity(0.32)
                         .ignoresSafeArea()
@@ -616,9 +616,9 @@ struct RawWorkspaceView: View {
         }
         .onAppear {
             syncChapterDraft(force: true)
-            if store.isPrimarySolo {
+            if store.isRawEditable {
                 jumpForOrderMode(store.orderMode)
-                if store.primaryDoc.diagnostics.contains(where: { $0.code == "W007" }) {
+                if store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
                     store.corpus.loadFullCorpusIfNeeded()
                     store.corpus.loadSearchPackIfNeeded()
                 }
@@ -633,7 +633,7 @@ struct RawWorkspaceView: View {
                 return true
             }
             InterleafCommandHub.shared.onRawFormat = {
-                guard store.isPrimarySolo else { return }
+                guard store.isRawEditable else { return }
                 applyFormatPreservingPosition()
             }
         }
@@ -663,16 +663,22 @@ struct RawWorkspaceView: View {
             }
         }
         .onChange(of: store.workspaceRevision) { _, _ in
-            if !store.isPrimarySolo {
+            if !store.isRawEditable {
                 findReplaceExpanded = false
                 syncChapterDraft(force: true)
-            } else if lastSyncedScopeKey.hasPrefix("composed:") {
-                syncChapterDraft(force: true)
+            } else if lastSyncedScopeKey.hasPrefix("composed:") || store.activeRawSource != lastSyncedSource {
+                if store.activeRawSource != editorBridge.lastLocalSource || lastSyncedScopeKey.hasPrefix("composed:") {
+                    syncChapterDraft(force: true)
+                }
+            }
+            if store.isRawEditable && store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
+                store.corpus.loadFullCorpusIfNeeded()
+                store.corpus.loadSearchPackIfNeeded()
             }
             scheduleFormatCheck(immediate: false)
         }
         .onChange(of: store.orderMode) { _, _ in
-            if !store.isPrimarySolo {
+            if !store.isRawEditable {
                 syncChapterDraft(force: true)
             }
             scheduleFormatCheck(immediate: true)
@@ -817,7 +823,7 @@ struct RawWorkspaceView: View {
     }
 
     private func handleRawDrop(providers: [NSItemProvider]) -> Bool {
-        guard store.isPrimarySolo, !providers.isEmpty else { return false }
+        guard store.isRawEditable, !providers.isEmpty else { return false }
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         if !fileProviders.isEmpty {
             let group = DispatchGroup()
@@ -974,18 +980,18 @@ struct RawWorkspaceView: View {
     }
 
     private func openFindBar(withReplace: Bool) {
-        if store.isPrimarySolo {
+        if store.isRawEditable {
             store.rawScope = .all
         } else {
             findReplaceExpanded = false
         }
         findOpen = true
-        if withReplace && store.isPrimarySolo {
+        if withReplace && store.isRawEditable {
             findReplaceExpanded = true
         }
         findNotice = nil
         editorBridge.resignFirstResponder()
-        if withReplace && store.isPrimarySolo && !findQuery.isEmpty {
+        if withReplace && store.isRawEditable && !findQuery.isEmpty {
             activeFindField = .replace
             findReplaceFocusToken += 1
         } else {
@@ -1003,16 +1009,16 @@ struct RawWorkspaceView: View {
 
     private func scheduleFormatCheck(immediate: Bool) {
         formatCheckTask?.cancel()
-        guard store.isPrimarySolo else {
+        guard store.isRawEditable else {
             needsFormat = false
             return
         }
-        let src = store.source
+        let src = store.activeRawSource
         let mode = store.orderMode
         let scopeKey = currentScopeKey()
         let isAll = store.rawScope == .all
         let activeSlice = isAll ? src : chapterDraft
-        let hasErrors = store.primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+        let hasErrors = store.activeRawDocument.diagnostics.contains(where: { $0.severity == "error" })
         formatCheckTask = Task {
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -1030,7 +1036,7 @@ struct RawWorkspaceView: View {
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if store.source == src
+                if store.activeRawSource == src
                     && store.orderMode == mode
                     && currentScopeKey() == scopeKey
                     && (isAll || chapterDraft == activeSlice)
@@ -1042,11 +1048,11 @@ struct RawWorkspaceView: View {
     }
 
     private func currentActiveText() -> String {
-        if !store.isPrimarySolo {
+        if !store.isRawEditable {
             let params = activeScopeParams()
             return store.composeActiveRawSlice(scopeKind: params?.kind, scopeRef: params?.ref).text
         }
-        return store.rawScope == .all ? store.source : chapterDraft
+        return store.rawScope == .all ? store.activeRawSource : chapterDraft
     }
 
     private func activeScopeParams() -> (kind: String, ref: String)? {
@@ -1065,8 +1071,9 @@ struct RawWorkspaceView: View {
     }
 
     private func currentScopeKey() -> String {
-        guard let params = activeScopeParams() else { return "all" }
-        return "\(params.kind):\(params.ref):\(store.translation.rawValue)"
+        let targetId = store.rawEditTargetId ?? "__primary__"
+        guard let params = activeScopeParams() else { return "\(targetId):all" }
+        return "\(targetId):\(params.kind):\(params.ref):\(store.translation.rawValue)"
     }
 
     private func selectScope(_ scope: RawScope) {
@@ -1117,15 +1124,12 @@ struct RawWorkspaceView: View {
                 currentActiveText()
             },
             set: { newValue in
-                guard store.isPrimarySolo else { return }
+                guard store.isRawEditable else { return }
                 jumpedDiagLine = nil
-                if !store.isAccountWorkspace {
-                    store.presetId = "saved"
-                }
                 guard let params = activeScopeParams() else {
                     editorBridge.lastLocalSource = newValue
                     lastSyncedSource = newValue
-                    store.source = newValue
+                    store.setActiveRawSource(newValue)
                     return
                 }
                 if params.kind == "query" {
@@ -1134,7 +1138,7 @@ struct RawWorkspaceView: View {
                 chapterDraft = newValue
                 let base = chapterBaseSource.isEmpty
                     ? LeafMutations.spliceScopedScript(
-                        fullSource: store.source,
+                        fullSource: store.activeRawSource,
                         scopeKind: params.kind,
                         scopeRef: params.ref,
                         editedText: "",
@@ -1151,7 +1155,7 @@ struct RawWorkspaceView: View {
                 )
                 editorBridge.lastLocalSource = spliced
                 lastSyncedSource = spliced
-                store.source = spliced
+                store.setActiveRawSource(spliced)
                 let slice = LeafMutations.extractScopedScriptSlice(
                     source: spliced,
                     scopeKind: params.kind,
@@ -1166,7 +1170,7 @@ struct RawWorkspaceView: View {
     }
 
     private func syncChapterDraft(force: Bool) {
-        if !store.isPrimarySolo {
+        if !store.isRawEditable {
             let params = activeScopeParams()
             let composed = store.composeActiveRawSlice(scopeKind: params?.kind, scopeRef: params?.ref)
             chapterDraft = composed.text
@@ -1177,13 +1181,14 @@ struct RawWorkspaceView: View {
             return
         }
         let scopeKey = currentScopeKey()
-        if force || scopeKey != lastSyncedScopeKey || store.source != lastSyncedSource {
+        let activeFull = store.activeRawSource
+        if force || scopeKey != lastSyncedScopeKey || activeFull != lastSyncedSource {
             if let params = activeScopeParams() {
                 if params.kind == "query" {
                     InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 let slice = LeafMutations.extractScopedScriptSlice(
-                    source: store.source,
+                    source: activeFull,
                     scopeKind: params.kind,
                     scopeRef: params.ref,
                     translation: store.translation
@@ -1192,7 +1197,7 @@ struct RawWorkspaceView: View {
                 chapterLineMap = slice.lineMap
                 sliceBlockCount = slice.blockCount
                 chapterBaseSource = LeafMutations.spliceScopedScript(
-                    fullSource: store.source,
+                    fullSource: activeFull,
                     scopeKind: params.kind,
                     scopeRef: params.ref,
                     editedText: "",
@@ -1204,15 +1209,15 @@ struct RawWorkspaceView: View {
                 sliceBlockCount = 0
                 chapterBaseSource = ""
             }
-            editorBridge.lastLocalSource = store.source
-            lastSyncedSource = store.source
+            editorBridge.lastLocalSource = activeFull
+            lastSyncedSource = activeFull
             lastSyncedScopeKey = scopeKey
         }
     }
 
     private func jumpForOrderMode(_ mode: OrderMode) {
         let text = currentActiveText()
-        if store.isPrimarySolo && mode == .recent {
+        if store.isRawEditable && mode == .recent {
             cursorUTF16 = (text as NSString).length
             editorBridge.requestScrollToBottom()
         } else {
@@ -1222,6 +1227,7 @@ struct RawWorkspaceView: View {
     }
 
     private func resolvedActiveFullLine(in activeText: String) -> Int? {
+        let activeFull = store.activeRawSource
         let lineMap: [Int?]
         if let params = activeScopeParams() {
             if chapterLineMap.isEmpty {
@@ -1229,7 +1235,7 @@ struct RawWorkspaceView: View {
                     InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 lineMap = LeafMutations.extractScopedScriptSlice(
-                    source: store.source,
+                    source: activeFull,
                     scopeKind: params.kind,
                     scopeRef: params.ref,
                     translation: store.translation
@@ -1246,7 +1252,7 @@ struct RawWorkspaceView: View {
             isAllScope: store.rawScope == .all,
             chapterLineMap: lineMap,
             chapterBaseSource: chapterBaseSource,
-            fullSource: store.source
+            fullSource: activeFull
         )
     }
 
@@ -1358,6 +1364,7 @@ struct RawWorkspaceView: View {
         let targetFull = max(1, fullLine)
         jumpedDiagLine = targetFull
         InterleafHaptics.tap()
+        let activeFull = store.activeRawSource
         if let params = activeScopeParams() {
             let lineMap: [Int?]
             if chapterLineMap.isEmpty {
@@ -1365,7 +1372,7 @@ struct RawWorkspaceView: View {
                     InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 lineMap = LeafMutations.extractScopedScriptSlice(
-                    source: store.source,
+                    source: activeFull,
                     scopeKind: params.kind,
                     scopeRef: params.ref,
                     translation: store.translation
@@ -1378,14 +1385,14 @@ struct RawWorkspaceView: View {
                 editorBridge.scrollToRange(range, select: true)
                 return
             }
-            let fullRange = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
+            let fullRange = Self.lineRange(forOneBasedLine: targetFull, in: activeFull)
             editorBridge.pendingScrollSelect = true
             editorBridge.pendingScrollRange = fullRange
             store.activeViewId = nil
             store.rawScope = .all
             return
         }
-        let range = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
+        let range = Self.lineRange(forOneBasedLine: targetFull, in: activeFull)
         editorBridge.scrollToRange(range, select: true)
     }
 
@@ -1570,7 +1577,7 @@ struct RawWorkspaceView: View {
             return "\(activeIdx + 1)/\(count)"
         }()
 
-        let canReplace = store.isPrimarySolo
+        let canReplace = store.isRawEditable
         let showReplace = canReplace && findReplaceExpanded
 
         HStack(alignment: .top, spacing: 6) {
@@ -1881,7 +1888,7 @@ struct RawWorkspaceView: View {
             scrollTo: targetRange
         )
         if store.rawScope == .all {
-            store.source = updated
+            store.setActiveRawSource(updated)
             syncChapterDraft(force: true)
         } else {
             activeTextBinding.wrappedValue = updated

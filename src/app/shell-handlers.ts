@@ -15,7 +15,13 @@ import {
   OrderWithWasm,
   ScrollRawToBottom,
 } from "../storage";
-import { activeSavedView, extractScopedScript, hasEmptyRefBlock, isPrimarySoloRaw } from "./script-scope";
+import {
+  activeSavedView,
+  extractScopedScript,
+  hasEmptyRefBlock,
+  patchForTargetSource,
+  resolveRawEditTarget,
+} from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
@@ -122,12 +128,14 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         ? {
             spacesTab: "spaces" as const,
             spacesExpandedGroups: [],
+            newSpaceOpen: false,
+            newSpaceDraft: "",
             libraryQuery: "",
             libraryLoading: !hasCatalog,
             libraryReady: hasCatalog,
             libraryError: null,
           }
-        : {}),
+        : { newSpaceOpen: false, newSpaceDraft: "" }),
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -168,26 +176,27 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   SetViewMode: ($, { mode, scope }) => {
     resetRawEscape();
     if (mode === "raw") {
-      const isPrimarySolo = isPrimarySoloRaw($.model);
-      let nextSource = $.model.source;
+      const editTarget = resolveRawEditTarget($.model);
+      const isEditableRaw = editTarget !== null;
+      let nextTargetSource = editTarget?.source ?? $.model.source;
       const cmds: AppCmd[] = [];
       if (!getStudyTools()) {
         cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
       }
-      if (isPrimarySolo) {
-        const parsedRaw = parseDocument($.model.source);
-        const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock($.model.source);
+      if (editTarget) {
+        const parsedRaw = parseDocument(editTarget.source);
+        const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock(editTarget.source);
         if (canAutoOrder) {
           if (isWasmReady()) {
             try {
-              nextSource = orderDocument($.model.source, $.model.orderMode);
+              nextTargetSource = orderDocument(editTarget.source, $.model.orderMode);
             } catch {
               // Keep existing source if ordering fails
             }
           } else {
             cmds.push(
               OrderWithWasm.make({
-                source: $.model.source,
+                source: editTarget.source,
                 mode: $.model.orderMode,
                 openScript: false,
               }).pipe(Command.map((res) => Msg.OrderedSource(res))),
@@ -199,26 +208,33 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       const scopeChanged = nextScope !== $.model.scriptScope;
       const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
       const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
-      const jumpBottom = isPrimarySolo && $.model.orderMode === "recent";
+      const jumpBottom = isEditableRaw && $.model.orderMode === "recent";
       const activeText =
         !jumpBottom
           ? ""
           : effectiveScope === "all"
-            ? nextSource
-            : extractScopedScript(nextSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+            ? nextTargetSource
+            : extractScopedScript(nextTargetSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
       if (jumpBottom) {
         cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
       }
+      const targetChanged = Boolean(editTarget && nextTargetSource !== editTarget.source);
+      const targetPatch =
+        editTarget && targetChanged
+          ? patchForTargetSource($.model, editTarget, nextTargetSource)
+          : {};
       const step = $.evolve({
+        ...targetPatch,
         viewMode: "raw",
         scriptScope: effectiveScope,
         pillHidden: false,
         arrivalSpotlightVerses: [],
-        source: nextSource,
-        chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
+        chapterEditorDraft: targetChanged || scopeChanged ? null : $.model.chapterEditorDraft,
         editorCursor: jumpBottom ? activeText.length : 0,
         rawWindowStart: 0,
         openPanel: "none",
+        newSpaceOpen: false,
+        newSpaceDraft: "",
         chapterPickerBook: null,
         selAnchor: null,
         selFocus: null,
@@ -651,10 +667,20 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   StartBlankStudy: ($) => {
     const blank = makeBlankLeafSource(blankStudyAuthorSlug($.model));
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: blank, layers: [], presetId: "saved", syncEditRev: nextRev };
+    const nextModel = {
+      ...$.model,
+      source: blank,
+      primaryEnabled: true,
+      layers: [],
+      activeWriteSpaceId: null,
+      presetId: "saved",
+      syncEditRev: nextRev,
+    };
     return $.evolve({
       source: blank,
+      primaryEnabled: true,
       layers: [],
+      activeWriteSpaceId: null,
       presetId: "saved",
       chapterEditorDraft: null,
       syncEditRev: nextRev,

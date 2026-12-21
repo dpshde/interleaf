@@ -141,11 +141,12 @@ final class ReaderStore {
         }
     }
     /// Ephemeral session toggle for whether personal `study.leaf` is shown in the Reader.
-    /// Set to `false` when viewing a separate `.leaf` (e.g. a commentary) solo.
+    /// Persisted in `SavedPrefs` so toggled space combinations survive app relaunch.
     var primaryEnabled: Bool = true {
         didSet {
             if primaryEnabled != oldValue && !isBatchingLayerUpdate && !isHydratingPersistedState {
                 recomputeWorkspace()
+                persistPrefsNow()
             }
         }
     }
@@ -157,9 +158,19 @@ final class ReaderStore {
             }
         }
     }
+    var activeWriteSpaceId: String? = nil
+    var pendingCreateSpace: Bool = false
     private var isBatchingLayerUpdate = false
     @ObservationIgnored private var isHydratingPersistedState = false
     @ObservationIgnored private var readerWorkspaceDirty = false
+
+    struct EditableSpaceTarget: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let label: String
+        let source: String
+        let isPrimary: Bool
+    }
 
     var enabledLayers: [OverlayLayer] {
         layers.filter(\.enabled)
@@ -171,6 +182,173 @@ final class ReaderStore {
 
     var isPrimarySolo: Bool {
         enabledLayers.isEmpty
+    }
+
+    /// Single `.leaf` space currently editable in Raw `</>` mode:
+    /// - `study.leaf` when viewing `My notes` solo
+    /// - A user-created editable `.leaf` space when viewed solo (`!primaryEnabled && enabledLayers == [L]` with `L.isEditable`)
+    /// - `nil` (read-only) for solo library commentaries or multi-space overlays.
+    var rawEditTarget: EditableSpaceTarget? {
+        let enabled = enabledLayers
+        if enabled.isEmpty {
+            return EditableSpaceTarget(
+                id: Self.primaryLeafID,
+                name: Self.primaryFileName,
+                label: "My notes",
+                source: source,
+                isPrimary: true
+            )
+        }
+        if !primaryEnabled, enabled.count == 1, enabled[0].isEditable {
+            let l = enabled[0]
+            let title = SpaceGrouping.extractSpaceTitle(from: l.source) ?? Self.spaceDisplayName(l.name)
+            return EditableSpaceTarget(
+                id: l.id,
+                name: l.name,
+                label: title,
+                source: l.source,
+                isPrimary: false
+            )
+        }
+        return nil
+    }
+
+    var isRawEditable: Bool {
+        rawEditTarget != nil
+    }
+
+    var rawEditTargetId: String? {
+        rawEditTarget?.id
+    }
+
+    var activeRawSource: String {
+        rawEditTarget?.source ?? source
+    }
+
+    var activeRawDocument: ParsedDocument {
+        guard let target = rawEditTarget else { return primaryDoc }
+        return target.isPrimary ? primaryDoc : activeEditableLayerDoc
+    }
+
+    func setActiveRawSource(_ nextSource: String) {
+        guard let target = rawEditTarget else { return }
+        if target.isPrimary {
+            if !isAccountWorkspace { presetId = "saved" }
+            source = nextSource
+        } else {
+            updateEditableLayerSource(id: target.id, nextSource: nextSource)
+        }
+    }
+
+    var enabledEditableSpaces: [EditableSpaceTarget] {
+        var out: [EditableSpaceTarget] = []
+        if isPrimaryEffectivelyEnabled {
+            out.append(EditableSpaceTarget(
+                id: Self.primaryLeafID,
+                name: Self.primaryFileName,
+                label: "My notes",
+                source: source,
+                isPrimary: true
+            ))
+        }
+        for l in enabledLayers where l.isEditable {
+            let title = SpaceGrouping.extractSpaceTitle(from: l.source) ?? Self.spaceDisplayName(l.name)
+            out.append(EditableSpaceTarget(
+                id: l.id,
+                name: l.name,
+                label: title,
+                source: l.source,
+                isPrimary: false
+            ))
+        }
+        return out
+    }
+
+    /// Resolves which `.leaf` space receives new GUI annotations (marks, notes, xrefs, reads, rules).
+    var guiWriteTarget: (target: EditableSpaceTarget, forceEnablePrimary: Bool) {
+        let candidates = enabledEditableSpaces
+        if candidates.isEmpty {
+            return (
+                EditableSpaceTarget(
+                    id: Self.primaryLeafID,
+                    name: Self.primaryFileName,
+                    label: "My notes",
+                    source: source,
+                    isPrimary: true
+                ),
+                true
+            )
+        }
+        if candidates.count == 1 {
+            return (candidates[0], false)
+        }
+        if let preferredId = activeWriteSpaceId,
+           let preferred = candidates.first(where: { $0.id == preferredId }) {
+            return (preferred, false)
+        }
+        return (candidates[0], false)
+    }
+
+    func isEditableSourceFile(_ sourceFile: String?) -> Bool {
+        guard let sf = sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines), !sf.isEmpty else {
+            return true
+        }
+        let low = sf.lowercased()
+        if low == Self.primaryFileName || low == "primary.leaf" {
+            return true
+        }
+        return layers.contains(where: { $0.isEditable && $0.name.lowercased() == low })
+    }
+
+    private func resolveArtifactEditTarget(sourceFile: String?) -> EditableSpaceTarget? {
+        guard let sf = sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines), !sf.isEmpty else {
+            return EditableSpaceTarget(
+                id: Self.primaryLeafID,
+                name: Self.primaryFileName,
+                label: "My notes",
+                source: source,
+                isPrimary: true
+            )
+        }
+        let low = sf.lowercased()
+        if low == Self.primaryFileName || low == "primary.leaf" {
+            return EditableSpaceTarget(
+                id: Self.primaryLeafID,
+                name: Self.primaryFileName,
+                label: "My notes",
+                source: source,
+                isPrimary: true
+            )
+        }
+        guard let l = layers.first(where: { $0.isEditable && $0.name.lowercased() == low }) else {
+            return nil
+        }
+        let title = SpaceGrouping.extractSpaceTitle(from: l.source) ?? Self.spaceDisplayName(l.name)
+        return EditableSpaceTarget(id: l.id, name: l.name, label: title, source: l.source, isPrimary: false)
+    }
+
+    private func updateEditableLayerSource(id: String, nextSource: String) {
+        guard let idx = layers.firstIndex(where: { $0.id == id && $0.isEditable }) else { return }
+        if layers[idx].source == nextSource { return }
+        var updated = layers[idx]
+        updated.source = nextSource
+        layers[idx] = updated
+    }
+
+    private func applyWrite(
+        to target: EditableSpaceTarget,
+        forceEnablePrimary: Bool = false,
+        nextSource: String
+    ) {
+        if target.isPrimary {
+            if !isAccountWorkspace { presetId = "saved" }
+            if forceEnablePrimary && !primaryEnabled {
+                primaryEnabled = true
+            }
+            source = nextSource
+        } else {
+            updateEditableLayerSource(id: target.id, nextSource: nextSource)
+        }
     }
 
     var activeLeafFiles: [(name: String, source: String)] {
@@ -288,6 +466,7 @@ final class ReaderStore {
         case openScopeSelection(ref: String, prefillNote: String?)
         case openChapterCompare(ChapterComparePair)
         case openSpaces(tab: SpacesTab)
+        case openNewSpace
         case openTriage
     }
 
@@ -362,6 +541,7 @@ final class ReaderStore {
 
     // Derived workspace (recomputed whenever source, layers, translation, or corpus changes)
     private(set) var primaryDoc: ParsedDocument = .empty
+    private(set) var activeEditableLayerDoc: ParsedDocument = .empty
     private(set) var mergedDoc: ParsedDocument = .empty
     private(set) var workspaceRevision: Int = 0
     private(set) var marksByVerse: [String: [MarkArtifact]] = [:]
@@ -477,7 +657,7 @@ final class ReaderStore {
     }
 
     @ObservationIgnored private var cachedScopedLayerSources: [String: String] = [:]
-    @ObservationIgnored private var lastPersistedLayersKey: String = ""
+    @ObservationIgnored private var lastPersistedLayers: [OverlayLayer]? = nil
 
     private func scopedLayerSource(for layer: OverlayLayer, chapters: [String]) -> String {
         let key = "\(layer.id)|\(layer.source.utf8.count)|\(chapters.joined(separator: ","))"
@@ -507,6 +687,11 @@ final class ReaderStore {
         self.primaryDoc = primary
 
         let enabled = layers.filter(\.enabled)
+        if !primaryEnabled, enabled.count == 1, enabled[0].isEditable {
+            self.activeEditableLayerDoc = InterleafFFI.parseDocument(enabled[0].source)
+        } else {
+            self.activeEditableLayerDoc = .empty
+        }
         let effectivePrimary = primaryEnabled || enabled.isEmpty
         let merged: ParsedDocument
         if effectivePrimary && enabled.isEmpty {
@@ -1092,6 +1277,10 @@ final class ReaderStore {
         case .openSpaces(let tab):
             spacesTab = tab
             openPanel = .spaces
+        case .openNewSpace:
+            spacesTab = .spaces
+            pendingCreateSpace = true
+            openPanel = .spaces
         case .openTriage:
             beginProposalTriageSession()
         }
@@ -1412,10 +1601,11 @@ final class ReaderStore {
 
     func toggleMark(style: MarkStyle) {
         guard let sel = selection else { return }
-        presetId = "saved"
+        let write = guiWriteTarget
+        let nextSource: String
         if let phrase = selectedPhrase {
-            source = LeafMutations.applyGuiPhraseMark(
-                source: source,
+            nextSource = LeafMutations.applyGuiPhraseMark(
+                source: write.target.source,
                 ref: sel.canonical,
                 style: style,
                 phrase: phrase,
@@ -1424,13 +1614,14 @@ final class ReaderStore {
             )
             selectedPhrase = nil
         } else {
-            source = LeafMutations.applyGuiMark(
-                source: source,
+            nextSource = LeafMutations.applyGuiMark(
+                source: write.target.source,
                 ref: sel.canonical,
                 style: style,
                 actor: activeHumanActor
             )
         }
+        applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: nextSource)
         InterleafHaptics.medium()
     }
 
@@ -1438,48 +1629,53 @@ final class ReaderStore {
         guard let sel = selection else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        presetId = "saved"
-        source = LeafMutations.applyInlineInput(
-            source: source,
+        let write = guiWriteTarget
+        let nextSource = LeafMutations.applyInlineInput(
+            source: write.target.source,
             ref: sel.canonical,
             rawInput: trimmed,
             actor: activeHumanActor
         )
+        applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: nextSource)
         InterleafHaptics.success()
     }
 
-    func updateNote(startLine: Int, endLine: Int, text: String) {
-        presetId = "saved"
-        source = LeafMutations.updateNoteLines(source: source, startLine: startLine, endLine: endLine, nextText: text)
+    func updateNote(startLine: Int, endLine: Int, text: String, sourceFile: String? = nil) {
+        guard let target = resolveArtifactEditTarget(sourceFile: sourceFile) else { return }
+        let nextSource = LeafMutations.updateNoteLines(source: target.source, startLine: startLine, endLine: endLine, nextText: text)
+        applyWrite(to: target, nextSource: nextSource)
         InterleafHaptics.success()
     }
 
-    func deleteLines(startLine: Int, endLine: Int) {
-        presetId = "saved"
-        source = LeafMutations.deleteLines(from: source, startLine: startLine, endLine: endLine)
+    func deleteLines(startLine: Int, endLine: Int, sourceFile: String? = nil) {
+        guard let target = resolveArtifactEditTarget(sourceFile: sourceFile) else { return }
+        let nextSource = LeafMutations.deleteLines(from: target.source, startLine: startLine, endLine: endLine)
+        applyWrite(to: target, nextSource: nextSource)
         InterleafHaptics.warning()
     }
 
-    func verifyLine(_ line: Int) {
-        presetId = "saved"
-        let next = LeafMutations.verifyLine(in: source, lineNum: line, verifier: activeHumanActor)
-        source = next
-        appendCommit(message: "Verify AI proposal (line \(line))")
+    func verifyLine(_ line: Int, sourceFile: String? = nil) {
+        guard let target = resolveArtifactEditTarget(sourceFile: sourceFile) else { return }
+        let next = LeafMutations.verifyLine(in: target.source, lineNum: line, verifier: activeHumanActor)
+        applyWrite(to: target, nextSource: next)
+        if target.isPrimary {
+            appendCommit(message: "Verify AI proposal (line \(line))")
+        }
         InterleafHaptics.success()
         showToast("Verified by \(BibleCanon.formatActorDisplay(activeHumanActor))")
     }
 
     func setXrefDirection(anchorRef: String, targetRef: String, direction: String) {
+        let write = guiWriteTarget
         let next = LeafMutations.setGuiXrefDirection(
-            source: source,
+            source: write.target.source,
             anchorRef: anchorRef,
             targetRef: targetRef,
             direction: direction,
             actor: activeHumanActor
         )
-        guard next != source else { return }
-        presetId = "saved"
-        source = next
+        guard next != write.target.source else { return }
+        applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: next)
         InterleafHaptics.success()
         let label = BibleCanon.humanRefLabel(targetRef)
         showToast(
@@ -1490,10 +1686,10 @@ final class ReaderStore {
     }
 
     func markReadToday(ref: String) {
-        presetId = "saved"
-        let next = LeafMutations.applyGuiRead(source: source, ref: ref, actor: activeHumanActor)
-        if next != source {
-            source = next
+        let write = guiWriteTarget
+        let next = LeafMutations.applyGuiRead(source: write.target.source, ref: ref, actor: activeHumanActor)
+        if next != write.target.source {
+            applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: next)
             InterleafHaptics.success()
             showToast("Logged \(BibleCanon.humanRefLabel(ref)) read")
         } else {
@@ -1576,7 +1772,7 @@ final class ReaderStore {
             return false
         }
         let prev = layers[idx]
-        layers[idx] = OverlayLayer(id: prev.id, name: prev.name, source: res.source, enabled: prev.enabled)
+        layers[idx] = OverlayLayer(id: prev.id, name: prev.name, source: res.source, enabled: prev.enabled, editable: prev.editable)
         persistState()
         recomputeWorkspace()
         InterleafHaptics.success()
@@ -1645,29 +1841,31 @@ final class ReaderStore {
         guard let sel = selection, let draft = quickRule,
               let info = StudyQueryEngine.describeQuickRule(draft, anchorRef: sel.canonical, translation: translation, corpus: corpus, doc: mergedDoc)
         else { return }
-        presetId = "saved"
-        source = LeafMutations.applyRule(
-            source: source,
+        let write = guiWriteTarget
+        let nextSource = LeafMutations.applyRule(
+            source: write.target.source,
             ruleName: info.name,
             whereExpr: info.whereExpr,
             style: style,
             actor: activeHumanActor,
             tags: info.tags
         )
+        applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: nextSource)
         InterleafHaptics.detent()
         showToast("Rule saved · \(info.matchCount) verses")
     }
 
     func pinOmniboxQueryAsRule(whereExpr: String, style: MarkStyle) {
         let label = whereExpr.count > 36 ? String(whereExpr.prefix(36)) + "…" : whereExpr
-        presetId = "saved"
-        source = LeafMutations.applyRule(
-            source: source,
+        let write = guiWriteTarget
+        let nextSource = LeafMutations.applyRule(
+            source: write.target.source,
             ruleName: label,
             whereExpr: whereExpr,
             style: style,
             actor: activeHumanActor
         )
+        applyWrite(to: write.target, forceEnablePrimary: write.forceEnablePrimary, nextSource: nextSource)
         openPanel = .none
         InterleafHaptics.detent()
         showToast("Pinned live rule")
@@ -1708,10 +1906,12 @@ final class ReaderStore {
     }
 
     func syncRawOrderIfClean() {
-        guard primaryDoc.diagnostics.isEmpty && !Self.hasEmptyRefBlock(source) else { return }
-        let ordered = InterleafFFI.orderDocument(source, mode: orderMode)
-        if !ordered.isEmpty && ordered != source {
-            source = ordered
+        guard let target = rawEditTarget else { return }
+        let doc = target.isPrimary ? primaryDoc : activeEditableLayerDoc
+        guard doc.diagnostics.isEmpty && !Self.hasEmptyRefBlock(target.source) else { return }
+        let ordered = InterleafFFI.orderDocument(target.source, mode: orderMode)
+        if !ordered.isEmpty && ordered != target.source {
+            applyWrite(to: target, nextSource: ordered)
         }
     }
 
@@ -1729,9 +1929,11 @@ final class ReaderStore {
     }
 
     var needsCanonicalFormat: Bool {
-        let src = source
+        guard let target = rawEditTarget else { return false }
+        let src = target.source
         let mode = orderMode
-        let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(src)
+        let doc = target.isPrimary ? primaryDoc : activeEditableLayerDoc
+        let preserveLines = doc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(src)
         if src == cachedFmtSource && mode == cachedFmtMode && preserveLines == cachedFmtPreserve {
             return cachedNeedsFormat
         }
@@ -1768,13 +1970,14 @@ final class ReaderStore {
     }
 
     private func resolveScopedSpliceBase(
+        fullSource: String,
         scopeKind: String,
         scopeRef: String,
         activeSlice: String,
         baseSource: String?
     ) -> String {
         let extracted = LeafMutations.extractScopedScriptSlice(
-            source: source,
+            source: fullSource,
             scopeKind: scopeKind,
             scopeRef: scopeRef,
             translation: translation
@@ -1782,33 +1985,36 @@ final class ReaderStore {
         if activeSlice != extracted, let baseSource, !baseSource.isEmpty {
             return baseSource
         }
-        return source
+        return fullSource
     }
 
     @discardableResult
     func formatSource(activeSlice: String? = nil, baseSource: String? = nil) -> Bool {
-        guard isPrimarySolo else {
+        guard let target = rawEditTarget else {
             InterleafHaptics.soft()
-            showToast("Switch to My notes solo to format study.leaf")
+            showToast("Read-only view — focus My notes or a single custom space to format")
             return false
         }
+        let targetSource = target.source
+        let targetDoc = target.isPrimary ? primaryDoc : activeEditableLayerDoc
         if let scope = activeRawScopeDescriptor() {
             if scope.kind == "query" {
                 InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
             }
             let sliceText = activeSlice ?? LeafMutations.extractScopedScriptSlice(
-                source: source,
+                source: targetSource,
                 scopeKind: scope.kind,
                 scopeRef: scope.ref,
                 translation: translation
             ).text
             let res = LeafMutations.formatScopedScript(
-                fullSource: source,
+                fullSource: targetSource,
                 sliceText: sliceText,
                 mode: orderMode
             )
             if res.changed {
                 let spliceBase = resolveScopedSpliceBase(
+                    fullSource: targetSource,
                     scopeKind: scope.kind,
                     scopeRef: scope.ref,
                     activeSlice: sliceText,
@@ -1821,9 +2027,8 @@ final class ReaderStore {
                     editedText: res.text,
                     translation: translation
                 )
-                if !spliced.isEmpty && spliced != source {
-                    if !isAccountWorkspace { presetId = "saved" }
-                    source = spliced
+                if !spliced.isEmpty && spliced != targetSource {
+                    applyWrite(to: target, nextSource: spliced)
                     InterleafHaptics.success()
                     showToast(
                         res.preserveLines
@@ -1837,13 +2042,12 @@ final class ReaderStore {
             showToast("\(scope.label) already formatted")
             return false
         }
-        let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
+        let preserveLines = targetDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(targetSource)
         let formatted = preserveLines
-            ? InterleafFFI.formatDocument(source)
-            : InterleafFFI.orderDocument(source, mode: orderMode)
-        if !formatted.isEmpty && formatted != source {
-            if !isAccountWorkspace { presetId = "saved" }
-            source = formatted
+            ? InterleafFFI.formatDocument(targetSource)
+            : InterleafFFI.orderDocument(targetSource, mode: orderMode)
+        if !formatted.isEmpty && formatted != targetSource {
+            applyWrite(to: target, nextSource: formatted)
             InterleafHaptics.success()
             showToast(preserveLines ? "Formatted indentation & syntax" : "Formatted indentation & order")
             return true
@@ -1882,9 +2086,9 @@ final class ReaderStore {
     /// so the user can inspect the proposed `.leaf` syntax (and optionally add a hint) before applying.
     /// Scoped strictly to the active Raw view unless viewing the full file (`rawScope == .all`).
     func prepareConvertDraftBlocks(activeSlice: String? = nil, baseSource: String? = nil) {
-        guard isPrimarySolo else {
+        guard let target = rawEditTarget else {
             InterleafHaptics.soft()
-            showToast("Read-only view — switch to My notes solo to convert")
+            showToast("Read-only view — focus My notes or a single custom space to convert")
             return
         }
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
@@ -1893,12 +2097,13 @@ final class ReaderStore {
         let scopedTarget: PendingConvertScope?
         if let scope = activeRawScopeDescriptor() {
             let sliceText = activeSlice ?? LeafMutations.extractScopedScriptSlice(
-                source: source,
+                source: target.source,
                 scopeKind: scope.kind,
                 scopeRef: scope.ref,
                 translation: translation
             ).text
             let spliceBase = resolveScopedSpliceBase(
+                fullSource: target.source,
                 scopeKind: scope.kind,
                 scopeRef: scope.ref,
                 activeSlice: sliceText,
@@ -1909,11 +2114,11 @@ final class ReaderStore {
                 scopeKind: scope.kind,
                 scopeRef: scope.ref,
                 translation: translation,
-                headerSource: source,
+                headerSource: target.source,
                 spliceBase: spliceBase
             )
         } else {
-            snap = source
+            snap = target.source
             scopedTarget = nil
         }
         let res = InterleafFFI.convertDraftBlocks(
@@ -1979,6 +2184,7 @@ final class ReaderStore {
     @discardableResult
     func applyPendingConvert() -> Bool {
         guard let pending = pendingConvert else { return false }
+        let writeTarget = rawEditTarget ?? guiWriteTarget.target
         let targetSource: String
         if pending.mode == .inline {
             let candidateSource: String
@@ -1996,7 +2202,7 @@ final class ReaderStore {
             } else {
                 candidateSource = pending.nextSource
             }
-            guard pending.changed, candidateSource != source else {
+            guard pending.changed, candidateSource != writeTarget.source else {
                 pendingConvert = nil
                 InterleafHaptics.soft()
                 showToast("Could not match passage — add a hint like ::: Rom 8")
@@ -2009,7 +2215,7 @@ final class ReaderStore {
                 pendingConvert = nil
                 return false
             }
-            let base = source.trimmingCharacters(in: .newlines)
+            let base = writeTarget.source.trimmingCharacters(in: .newlines)
             let hasHeader = base.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
             let mergedRaw: String
             if base.isEmpty {
@@ -2022,8 +2228,7 @@ final class ReaderStore {
             targetSource = InterleafFFI.formatDocument(mergedRaw)
         }
 
-        if !isAccountWorkspace { presetId = "saved" }
-        source = targetSource
+        applyWrite(to: writeTarget, nextSource: targetSource)
         pendingConvert = nil
         InterleafHaptics.success()
         if pending.convertedArtifacts > 0 {
@@ -2042,6 +2247,7 @@ final class ReaderStore {
     @discardableResult
     func stagePendingConvertAsDraft() -> Bool {
         guard let pending = pendingConvert else { return false }
+        let writeTarget = rawEditTarget ?? guiWriteTarget.target
         let body = pending.rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else {
             pendingConvert = nil
@@ -2058,7 +2264,7 @@ final class ReaderStore {
             let openLine = hintText.isEmpty ? delim : "\(delim) \(hintText)"
             fencedBlock = "\(openLine)\n\(body)\n\(delim)"
         }
-        let base = source.trimmingCharacters(in: .newlines)
+        let base = writeTarget.source.trimmingCharacters(in: .newlines)
         let hasHeader = base.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
         let nextSource: String
         if base.isEmpty {
@@ -2068,8 +2274,7 @@ final class ReaderStore {
         } else {
             nextSource = "by \(activeHumanActor)\n\n\(base)\n\n\(fencedBlock)\n"
         }
-        if !isAccountWorkspace { presetId = "saved" }
-        source = nextSource
+        applyWrite(to: writeTarget, nextSource: nextSource)
         rawScope = .all
         pendingConvert = nil
         InterleafHaptics.success()
@@ -2079,25 +2284,24 @@ final class ReaderStore {
 
     @discardableResult
     func convertDraftBlocks() -> Bool {
-        guard isPrimarySolo else {
+        guard let target = rawEditTarget else {
             InterleafHaptics.soft()
-            showToast("Switch to My notes solo to convert drafts")
+            showToast("Focus My notes or a single custom space to convert drafts")
             return false
         }
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
         corpus.ensureLocalSearchPackLoaded()
         let res = InterleafFFI.convertDraftBlocks(
-            source: source,
+            source: target.source,
             activeTranslation: translation.rawValue,
             today: LeafMutations.todayISO()
         )
-        guard res.changed, res.source != source else {
+        guard res.changed, res.source != target.source else {
             InterleafHaptics.soft()
             showToast("Could not match passage — add a hint like ::: Rom 8")
             return false
         }
-        if !isAccountWorkspace { presetId = "saved" }
-        source = res.source
+        applyWrite(to: target, nextSource: res.source)
         InterleafHaptics.success()
         if res.convertedArtifacts > 0 {
             let noun = res.convertedArtifacts == 1 ? "entry" : "entries"
@@ -2114,19 +2318,19 @@ final class ReaderStore {
 
     func applyOrder(_ mode: OrderMode) {
         orderMode = mode
-        guard isPrimarySolo else {
+        guard let target = rawEditTarget else {
             InterleafHaptics.select()
             return
         }
-        let hasErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
+        let targetDoc = target.isPrimary ? primaryDoc : activeEditableLayerDoc
+        let hasErrors = targetDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(target.source)
         guard !hasErrors else {
             InterleafHaptics.select()
             return
         }
-        let ordered = InterleafFFI.orderDocument(source, mode: mode)
-        if !ordered.isEmpty && ordered != source {
-            if !isAccountWorkspace { presetId = "saved" }
-            source = ordered
+        let ordered = InterleafFFI.orderDocument(target.source, mode: mode)
+        if !ordered.isEmpty && ordered != target.source {
+            applyWrite(to: target, nextSource: ordered)
             InterleafHaptics.select()
             showToast("Ordered: \(mode.label)")
         } else {
@@ -2139,20 +2343,20 @@ final class ReaderStore {
             prepareConvertDraftBlocks()
             return
         }
+        guard let target = rawEditTarget else { return }
         if diag.code == "E017", diag.message.localizedCaseInsensitiveContains("fenced draft block") {
-            if !isAccountWorkspace { presetId = "saved" }
-            let srcLines = source.split(separator: "\n", omittingEmptySubsequences: false)
+            let srcLines = target.source.split(separator: "\n", omittingEmptySubsequences: false)
             let openLine = diag.line >= 1 && diag.line <= srcLines.count ? String(srcLines[diag.line - 1]) : ""
             let openColons = max(3, openLine.prefix(while: { $0 == ":" }).count)
             let closing = String(repeating: ":", count: openColons)
-            let trimmedEnd = source.hasSuffix("\n") ? source : "\(source)\n"
-            source = "\(trimmedEnd)\(closing)\n"
+            let trimmedEnd = target.source.hasSuffix("\n") ? target.source : "\(target.source)\n"
+            applyWrite(to: target, nextSource: "\(trimmedEnd)\(closing)\n")
             InterleafHaptics.success()
             showToast("Closed draft fence")
             return
         }
-        presetId = "saved"
-        source = LeafMutations.applyDiagnosticFix(source: source, diagnostic: diag, defaultActor: activeHumanActor)
+        let nextSource = LeafMutations.applyDiagnosticFix(source: target.source, diagnostic: diag, defaultActor: activeHumanActor)
+        applyWrite(to: target, nextSource: nextSource)
         InterleafHaptics.success()
         showToast("Fixed \(diag.code)")
     }
@@ -2775,7 +2979,7 @@ final class ReaderStore {
         var nextLayers = layers.filter { $0.name != name }
         if !overlay {
             nextLayers = nextLayers.map {
-                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false)
+                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
             }
             primaryEnabled = false
         }
@@ -2791,14 +2995,65 @@ final class ReaderStore {
         showToast(overlay ? "Overlaid \(name)" : "Viewing \(name)")
     }
 
+    /// Creates a new editable user `.leaf` space (unlimited, collision-free) and opens it solo.
+    @discardableResult
+    func createSpace(name rawName: String) -> OverlayLayer {
+        let trimmed = rawName
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = SpaceGrouping.uniqueSpaceFilename(
+            rawName: trimmed.isEmpty ? "Space" : trimmed,
+            existingNames: layers.map(\.name)
+        )
+        let fallbackTitle: String = {
+            if !trimmed.isEmpty { return trimmed }
+            if let range = filename.range(of: #"-(\d+)\.leaf$"#, options: .regularExpression) {
+                let digits = filename[range].filter(\.isNumber)
+                if !digits.isEmpty { return "Space \(digits)" }
+            }
+            return "Space 1"
+        }()
+        let authorSlug: String = {
+            let actor = activeHumanActor
+            if actor.hasPrefix("human:") {
+                return String(actor.dropFirst("human:".count))
+            }
+            return LeafMutations.sanitizeAuthorSlug(authorId)
+        }()
+        let leafSource = StudyPresets.makeSpaceSource(title: fallbackTitle, authorSlug: authorSlug)
+        let newLayer = OverlayLayer(
+            id: "layer:\(filename)",
+            name: filename,
+            source: leafSource,
+            enabled: true,
+            editable: true
+        )
+        isBatchingLayerUpdate = true
+        var nextLayers = layers.map {
+            OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
+        }
+        nextLayers.insert(newLayer, at: 0)
+        primaryEnabled = false
+        activeWriteSpaceId = newLayer.id
+        layers = nextLayers
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        InterleafHaptics.success()
+        showToast("Created \(fallbackTitle)")
+        return newLayer
+    }
+
     /// Switches the Reader to view a single `.leaf` solo (`primaryLeafID` for personal `study.leaf`,
-    /// or a loaded layer's `id` for a clean commentary view with personal notes turned off).
+    /// or a loaded layer's `id` for a clean space view with personal notes turned off).
     func viewLeafSolo(id: String) {
         isBatchingLayerUpdate = true
         if id == Self.primaryLeafID {
             primaryEnabled = true
+            activeWriteSpaceId = Self.primaryLeafID
             layers = layers.map {
-                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false)
+                OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: false, editable: $0.editable)
             }
             isBatchingLayerUpdate = false
             recomputeWorkspace()
@@ -2811,14 +3066,19 @@ final class ReaderStore {
             return
         }
         primaryEnabled = false
+        if target.isEditable {
+            activeWriteSpaceId = target.id
+        }
         var reordered: [OverlayLayer] = [
-            OverlayLayer(id: target.id, name: target.name, source: target.source, enabled: true)
+            OverlayLayer(id: target.id, name: target.name, source: target.source, enabled: true, editable: target.editable)
         ]
         for layer in layers where layer.id != id {
-            reordered.append(OverlayLayer(id: layer.id, name: layer.name, source: layer.source, enabled: false))
+            reordered.append(OverlayLayer(id: layer.id, name: layer.name, source: layer.source, enabled: false, editable: layer.editable))
         }
         layers = reordered
-        jumpToDocumentChapterIfNeeded(target.source)
+        if !target.isEditable {
+            jumpToDocumentChapterIfNeeded(target.source)
+        }
         isBatchingLayerUpdate = false
         recomputeWorkspace()
         persistState()
@@ -2857,10 +3117,15 @@ final class ReaderStore {
 
     func toggleLayer(_ id: String) {
         guard let idx = layers.firstIndex(where: { $0.id == id }) else { return }
+        let turningOn = !layers[idx].enabled
+        let isEditable = layers[idx].isEditable
         isBatchingLayerUpdate = true
         layers[idx].enabled.toggle()
         if !primaryEnabled && !layers.contains(where: \.enabled) {
             primaryEnabled = true
+        }
+        if turningOn && isEditable && !primaryEnabled {
+            activeWriteSpaceId = id
         }
         isBatchingLayerUpdate = false
         recomputeWorkspace()
@@ -2871,6 +3136,9 @@ final class ReaderStore {
     func removeLayer(_ id: String) {
         isBatchingLayerUpdate = true
         layers.removeAll { $0.id == id }
+        if activeWriteSpaceId == id {
+            activeWriteSpaceId = nil
+        }
         if !primaryEnabled && !layers.contains(where: \.enabled) {
             primaryEnabled = true
         }
@@ -2993,7 +3261,7 @@ final class ReaderStore {
         if config.writeAsNewFile {
             let newName = preview.outputName
             layers.removeAll { $0.name == newName }
-            layers.append(OverlayLayer(id: "layer:\(newName)", name: newName, source: preview.combinedSource, enabled: true))
+            layers.append(OverlayLayer(id: "layer:\(newName)", name: newName, source: preview.combinedSource, enabled: true, editable: true))
         } else if config.targetId == Self.primaryLeafID {
             if isRouteBibleConnected && isAccountWorkspace {
                 isApplyingRemoteSync = true
@@ -3010,7 +3278,8 @@ final class ReaderStore {
                 id: layers[idx].id,
                 name: layers[idx].name,
                 source: preview.combinedSource,
-                enabled: true
+                enabled: true,
+                editable: layers[idx].editable
             )
         }
 
@@ -3184,6 +3453,7 @@ final class ReaderStore {
         var savedViews: [SavedQueryView]?
         var isAccountWorkspace: Bool?
         var orderMode: OrderMode?
+        var primaryEnabled: Bool?
     }
 
     func flushPendingPersistence() {
@@ -3200,9 +3470,8 @@ final class ReaderStore {
             try? sourceSnapshot.write(to: leafURL, atomically: true, encoding: .utf8)
         }
 
-        let layersKey = layers.map { "\($0.id):\($0.enabled ? 1 : 0):\($0.source.utf8.count):\($0.source.prefix(48))" }.joined(separator: "\n")
-        if layersKey != lastPersistedLayersKey {
-            lastPersistedLayersKey = layersKey
+        if lastPersistedLayers != layers {
+            lastPersistedLayers = layers
             let snapshot = layers
             let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
             Self.statePersistQueue.async {
@@ -3238,7 +3507,8 @@ final class ReaderStore {
             omniHistory: omniHistory,
             savedViews: savedViews,
             isAccountWorkspace: isAccountWorkspace,
-            orderMode: orderMode
+            orderMode: orderMode,
+            primaryEnabled: primaryEnabled
         )
         let key = Self.prefsKey
         let genBox = persistGen
@@ -3275,7 +3545,7 @@ final class ReaderStore {
         if let data = try? Data(contentsOf: layersURL),
            let decoded = try? JSONDecoder().decode([OverlayLayer].self, from: data) {
             self.layers = decoded
-            self.lastPersistedLayersKey = decoded.map { "\($0.id):\($0.enabled ? 1 : 0):\($0.source.utf8.count):\($0.source.prefix(48))" }.joined(separator: "\n")
+            self.lastPersistedLayers = decoded
         }
 
         let commitsURL = documentsDir.appendingPathComponent(Self.commitsFileName)
@@ -3304,6 +3574,9 @@ final class ReaderStore {
             self.savedViews = (prefs.savedViews ?? []).filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
             self.orderMode = prefs.orderMode ?? .recent
+            if let savedPrimaryEnabled = prefs.primaryEnabled {
+                self.primaryEnabled = savedPrimaryEnabled || !self.layers.contains(where: \.enabled)
+            }
 
             // Migrate any legacy unedited sample study preset to a clean personal `.leaf` study
             if StudyPresets.legacySampleIds.contains(prefs.presetId) {

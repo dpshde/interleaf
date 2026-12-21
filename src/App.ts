@@ -175,7 +175,9 @@ export const App = AppDef.make({
     const startLayers = matchedInitLayer
       ? rawStartLayers.map((l) => ({ ...l, enabled: l.id === matchedInitLayer.id }))
       : rawStartLayers;
-    const startPrimaryEnabled = !matchedInitLayer;
+    const savedPrimaryEnabled =
+      saved?.primaryEnabled === false && startLayers.some((l) => l.enabled) ? false : true;
+    const startPrimaryEnabled = matchedInitLayer ? false : savedPrimaryEnabled;
     const startPendingOpenLayer = urlOpenLayer && !matchedInitLayer ? urlOpenLayer : null;
     const baseChapter =
       urlTarget?.chap ??
@@ -222,6 +224,9 @@ export const App = AppDef.make({
       pasteImportDraft: "",
       spacesTab: "spaces",
       spacesExpandedGroups: [],
+      newSpaceOpen: false,
+      newSpaceDraft: "",
+      activeWriteSpaceId: null,
       libraryLoading: false,
       libraryReady: false,
       libraryError: null,
@@ -295,6 +300,7 @@ export const App = AppDef.make({
       selectedPhrase: null,
       editingNoteStart: null,
       editingNoteEnd: null,
+      editingNoteFile: null,
       editingNoteDraft: "",
       sentArtifactKeys: [],
       touchHistoryOpen: false,
@@ -404,6 +410,9 @@ export const App = AppDef.make({
         Command.map((res) =>
           Msg.VaultHydrated({
             source: res.workspace?.source ?? null,
+            ...(res.workspace?.primaryEnabled !== undefined
+              ? { primaryEnabled: res.workspace.primaryEnabled }
+              : {}),
             layers: res.workspace?.layers ? [...res.workspace.layers] : [],
             commits: res.commits.length > 0 ? sanitizeStudyCommits(res.commits, layersSignature) : [],
             oauthEnabled: res.oauthEnabled,
@@ -1562,7 +1571,9 @@ export const App = AppDef.make({
                         h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags, cn.computedTags)),
                       ),
                     )
-                : (model.primaryEnabled || !model.layers.some((l) => l.enabled)) &&
+                : (model.primaryEnabled ||
+                    !model.layers.some((l) => l.enabled) ||
+                    model.layers.some((l) => l.enabled && l.editable)) &&
                     blocks.length > 0 &&
                     !model.dismissedChapterStarters.includes(chapKey)
                   ? (() => {

@@ -975,6 +975,7 @@ struct OmniboxView: View {
         case markRead
         case routeBibleAuth
         case openLibrary
+        case openNewSpace
         case openURL(URL)
         case openTriage
     }
@@ -1773,6 +1774,19 @@ struct OmniboxView: View {
                 action: .openLibrary
             ))
         }
+        if matchesCommand(["new", "space", "create", "leaf", "layer", "notebook", "study", "file"]) {
+            entries.append(OmniEntry(
+                id: "act:new-space",
+                section: "Actions",
+                icon: "plus.square.on.square",
+                title: "New .leaf space",
+                subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openNewSpace
+            ))
+        }
         if matchesCommand(["route.bible", "sign in", "login", "account", "sync"]) {
             entries.append(OmniEntry(
                 id: "act:rb-auth",
@@ -1831,6 +1845,9 @@ struct OmniboxView: View {
             }
         case .openLibrary:
             store.pendingSheetAction = .openSpaces(tab: .library)
+            closeOmnibox()
+        case .openNewSpace:
+            store.pendingSheetAction = .openNewSpace
             closeOmnibox()
         case .openURL(let url):
             closeOmnibox()

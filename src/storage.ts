@@ -85,6 +85,7 @@ export interface SavedOverlayLayer {
   readonly name: string;
   readonly source: string;
   readonly enabled: boolean;
+  readonly editable?: boolean;
 }
 
 export interface SavedCommit {
@@ -122,6 +123,7 @@ export function normalizeSavedOrderMode(raw: string | undefined | null): SavedOr
 
 export interface SavedWorkspace {
   readonly source: string;
+  readonly primaryEnabled?: boolean;
   readonly layers?: readonly SavedOverlayLayer[];
   readonly commits?: readonly SavedCommit[];
   readonly currentChapter: string;
@@ -449,6 +451,7 @@ const OverlayLayerSchema = Schema.Struct({
   name: Schema.String,
   source: Schema.String,
   enabled: Schema.Boolean,
+  editable: Schema.optional(Schema.Boolean),
 });
 
 const CommitSchema = Schema.Struct({
@@ -470,6 +473,7 @@ export const SaveWorkspace = Command.make(
   {
     args: {
       source: Schema.String,
+      primaryEnabled: Schema.optional(Schema.Boolean),
       layers: Schema.Array(OverlayLayerSchema),
       commits: Schema.Array(CommitSchema),
       currentChapter: Schema.String,

@@ -113,6 +113,7 @@ export const OverlayLayer = Schema.Struct({
   name: Schema.String,
   source: Schema.String,
   enabled: Schema.Boolean,
+  editable: Schema.optional(Schema.Boolean),
 });
 export type OverlayLayer = typeof OverlayLayer.Type;
 
@@ -281,6 +282,9 @@ export const Model = Schema.Struct({
   pasteImportDraft: Schema.String,
   spacesTab: SpacesTab,
   spacesExpandedGroups: Schema.Array(Schema.String),
+  newSpaceOpen: Schema.Boolean,
+  newSpaceDraft: Schema.String,
+  activeWriteSpaceId: Schema.NullOr(Schema.String),
   libraryLoading: Schema.Boolean,
   libraryReady: Schema.Boolean,
   libraryError: Schema.NullOr(Schema.String),
@@ -350,6 +354,7 @@ export const Model = Schema.Struct({
   // In-place note editing inside Selection Dock
   editingNoteStart: Schema.NullOr(Schema.Number),
   editingNoteEnd: Schema.NullOr(Schema.Number),
+  editingNoteFile: Schema.NullOr(Schema.String),
   editingNoteDraft: Schema.String,
   sentArtifactKeys: Schema.Array(Schema.String),
   touchHistoryOpen: Schema.Boolean,
@@ -531,7 +536,12 @@ export const Msg = UiSchema.TaggedEnum({
   ClearPhrase: {},
   ClearSelection: {},
   // In-place note editing
-  StartEditNote: { startLine: Schema.Number, endLine: Schema.Number, text: Schema.String },
+  StartEditNote: {
+    startLine: Schema.Number,
+    endLine: Schema.Number,
+    text: Schema.String,
+    sourceFile: Schema.optional(Schema.NullOr(Schema.String)),
+  },
   EditNoteInput: { value: Schema.String },
   SaveEditNote: {},
   CancelEditNote: {},
@@ -612,8 +622,15 @@ export const Msg = UiSchema.TaggedEnum({
   OmniDeleteSavedView: { id: Schema.String },
   OpenSavedViewInRaw: { id: Schema.String },
   // Strict blame verification, deletion & gentle syntax fixes
-  VerifyLine: { line: Schema.Number },
-  DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
+  VerifyLine: {
+    line: Schema.Number,
+    sourceFile: Schema.optional(Schema.NullOr(Schema.String)),
+  },
+  DeleteLines: {
+    startLine: Schema.Number,
+    endLine: Schema.Number,
+    sourceFile: Schema.optional(Schema.NullOr(Schema.String)),
+  },
   // Proposal Triage mode
   OpenTriage: {},
   CloseTriage: {},
@@ -857,6 +874,11 @@ export const Msg = UiSchema.TaggedEnum({
   OpenLibraryImport: {},
   CloseLibraryImport: {},
   OpenSpacesSheet: { tab: Schema.optional(SpacesTab) },
+  OpenNewSpace: {},
+  CloseNewSpace: {},
+  NewSpaceInput: { value: Schema.String },
+  CreateSpace: { name: Schema.optional(Schema.String) },
+  SetActiveWriteSpace: { id: Schema.String },
   SetSpacesTab: { tab: SpacesTab },
   ToggleSpacesGroup: { group: Schema.String },
   LibraryCatalogLoaded: { ok: Schema.Boolean, error: Schema.NullOr(Schema.String) },
@@ -927,6 +949,7 @@ export const Msg = UiSchema.TaggedEnum({
   OpenSyncPanel: {},
   VaultHydrated: {
     source: Schema.NullOr(Schema.String),
+    primaryEnabled: Schema.optional(Schema.Boolean),
     layers: Schema.Array(OverlayLayer),
     commits: Schema.Array(StudyCommit),
     oauthEnabled: Schema.Boolean,
@@ -1027,6 +1050,7 @@ export const AppDef = Html.component({
 });
 
 export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
+export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
 export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");
 export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
@@ -1268,8 +1292,18 @@ export function activeSelection(model: Model): { readonly canonical: string; rea
 
 export const PRIMARY_FILE_NAME = "primary.leaf";
 
-export function isPrimaryFile(sourceFile?: string): boolean {
-  return !sourceFile || sourceFile === PRIMARY_FILE_NAME;
+export function isPrimaryFile(sourceFile?: string | null): boolean {
+  return !sourceFile || sourceFile === PRIMARY_FILE_NAME || sourceFile === "study.leaf";
+}
+
+export function isEditableSourceFile(
+  layers: readonly OverlayLayer[],
+  sourceFile?: string | null,
+): boolean {
+  if (isPrimaryFile(sourceFile)) return true;
+  const target = sourceFile?.trim().toLowerCase();
+  if (!target) return true;
+  return layers.some((l) => Boolean(l.editable) && l.name.trim().toLowerCase() === target);
 }
 
 export interface DerivedWorkspace {
@@ -1986,10 +2020,18 @@ export function renderIntelliSensePopover(
   );
 }
 
-export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number, sourceFile?: string) {
+export function blamePill(
+  h: Html.H<Msg>,
+  blame: Blame,
+  line?: number,
+  endLine?: number,
+  sourceFile?: string,
+  canMutateLayer = false,
+) {
   const fromLayer = !isPrimaryFile(sourceFile);
-  const effectiveLine = fromLayer ? undefined : line;
-  const effectiveEnd = fromLayer ? undefined : endLine;
+  const canMutate = !fromLayer || canMutateLayer;
+  const effectiveLine = canMutate ? line : undefined;
+  const effectiveEnd = canMutate ? endLine : undefined;
   const pending = isUnverifiedAi(blame);
   const label = formatActorDisplay(blame.by, { compactAi: true }) || blame.actorId;
   const viaCompact = blame.via ? formatActorDisplay(blame.via, { compactAi: true }) : "";
@@ -2004,7 +2046,7 @@ export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?:
 
   return h.span.class("blame-row").children(
     fromLayer && sourceFile
-      ? h.span.class("blame-pill is-layer").attr("title", `Overlay layer: ${sourceFile}`).children(sourceFile)
+      ? h.span.class("blame-pill is-layer").attr("title", `Space: ${sourceFile}`).children(sourceFile)
       : null,
     h.span
       .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
@@ -2015,7 +2057,7 @@ export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?:
           .class("verify-btn")
           .attr("type", "button")
           .attr("title", "Verify AI suggestion as your own")
-          .on("click", Msg.VerifyLine({ line: effectiveLine }))
+          .on("click", Msg.VerifyLine({ line: effectiveLine, sourceFile: sourceFile ?? null }))
           .children(icon(h, I.check, 11), "Verify")
       : null,
     effectiveLine !== undefined && effectiveEnd !== undefined
@@ -2024,7 +2066,14 @@ export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?:
           .attr("type", "button")
           .attr("title", pending ? "Dismiss AI suggestion from script" : "Delete from script")
           .attr("aria-label", pending ? "Dismiss suggestion" : "Delete")
-          .on("click", Msg.DeleteLines({ startLine: effectiveLine, endLine: effectiveEnd }))
+          .on(
+            "click",
+            Msg.DeleteLines({
+              startLine: effectiveLine,
+              endLine: effectiveEnd,
+              sourceFile: sourceFile ?? null,
+            }),
+          )
           .children(icon(h, I.trash, 12))
       : null,
   );
@@ -2039,7 +2088,9 @@ export function smartCaretAfterInsert(replaceStart: number, insertText: string):
 export const initialPreset = PRESETS[0];
 
 export function layersSignature(layers: readonly OverlayLayer[]): string {
-  return layers.map((l) => `${l.name}:${l.enabled ? "1" : "0"}:${l.source}`).join("\0");
+  return layers
+    .map((l) => `${l.name}:${l.enabled ? "1" : "0"}:${l.editable ? "1" : "0"}:${l.source}`)
+    .join("\0");
 }
 
 export function appendCommitIfChanged(
@@ -2171,6 +2222,7 @@ export function pushOmniHistory(history: readonly string[], raw: string): string
 
 export function persistCmd(m: {
   readonly source: string;
+  readonly primaryEnabled?: boolean;
   readonly layers: readonly OverlayLayer[];
   readonly commits: readonly StudyCommit[];
   readonly currentChapter: string;
@@ -2189,6 +2241,7 @@ export function persistCmd(m: {
 }) {
   return SaveWorkspace.make({
     source: m.source,
+    ...(m.primaryEnabled !== undefined ? { primaryEnabled: m.primaryEnabled } : {}),
     layers: [...m.layers],
     commits: [...m.commits],
     currentChapter: m.currentChapter,

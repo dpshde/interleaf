@@ -24,6 +24,9 @@ struct SpacesSheetView: View {
     @State private var downloadingPackId: String?
     @State private var expandedGroups: Set<SpaceCategoryId> = []
     @State private var exportPayload: LeafExportPayload?
+    @State private var isCreatingSpace = false
+    @State private var newSpaceName = ""
+    @FocusState private var newSpaceFocused: Bool
 
     private var currentBookCode: String {
         store.currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? "ROM"
@@ -106,14 +109,24 @@ struct SpacesSheetView: View {
                 prompt: "Search spaces & open library"
             )
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button {
+                        InterleafHaptics.tap()
+                        beginCreateSpace()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isCreatingSpace ? p.accentInk : p.ink)
+                    }
+                    .accessibilityLabel("Create new .leaf space")
+
                     Button {
                         InterleafHaptics.tap()
                         onRequestImportFile()
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(p.ink)
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
                     }
                     .accessibilityLabel("Import .leaf file")
                 }
@@ -125,18 +138,45 @@ struct SpacesSheetView: View {
                     .font(InterleafFonts.ui(14, weight: .semibold))
                     .foregroundStyle(p.accentInk)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if newSpaceFocused {
+                        Button("Cancel") {
+                            InterleafHaptics.soft()
+                            cancelCreateSpace()
+                        }
+                        .font(InterleafFonts.ui(14))
+                        .foregroundStyle(p.inkSoft)
+                        Spacer()
+                        Button("Create") {
+                            commitCreateSpace()
+                        }
+                        .font(InterleafFonts.ui(14, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                    }
+                }
             }
         }
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
             catalog = LeafLibraryClient.shared.cachedCatalogSnapshot
-            if store.spacesTab == .library {
+            if store.pendingCreateSpace {
+                store.pendingCreateSpace = false
+                beginCreateSpace()
+            } else if store.spacesTab == .library {
                 detent = .large
+            }
+        }
+        .onChange(of: store.pendingCreateSpace) { _, pending in
+            if pending {
+                store.pendingCreateSpace = false
+                beginCreateSpace()
             }
         }
         .onChange(of: store.spacesTab) { _, tab in
             if tab == .library {
+                isCreatingSpace = false
+                newSpaceFocused = false
                 withAnimation(InterleafMotion.snap) {
                     detent = .large
                 }
@@ -176,33 +216,91 @@ struct SpacesSheetView: View {
         let crossSearchPacks = q.isEmpty ? [] : matchingLibraryPacks(category: .all)
 
         List {
+            if isCreatingSpace {
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("Space name (e.g. Sermon Prep)", text: $newSpaceName)
+                            .font(InterleafFonts.ui(15))
+                            .foregroundStyle(p.ink)
+                            .tint(p.accent)
+                            .submitLabel(.done)
+                            .focused($newSpaceFocused)
+                            .onSubmit {
+                                commitCreateSpace()
+                            }
+
+                        Button {
+                            commitCreateSpace()
+                        } label: {
+                            Text("Create")
+                                .font(InterleafFonts.ui(13, weight: .semibold))
+                                .foregroundStyle(p.bg)
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(p.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            InterleafHaptics.soft()
+                            cancelCreateSpace()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cancel new space")
+                    }
+                    .padding(.vertical, 2)
+                    .listRowBackground(p.cardBg)
+                } header: {
+                    Text("NEW .LEAF SPACE")
+                        .font(InterleafFonts.ui(11, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(p.inkFaint)
+                }
+            }
+
             if showMyNotes {
                 Section {
-                    Button {
-                        InterleafHaptics.select()
-                        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                        store.openPanel = .none
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: store.isPrimarySolo ? "checkmark" : "doc.plaintext")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(store.isPrimarySolo ? p.accentInk : p.inkFaint)
-                                .frame(width: 18)
+                    HStack(spacing: 10) {
+                        Button {
+                            InterleafHaptics.select()
+                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                            store.openPanel = .none
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("My notes")
+                                    .font(InterleafFonts.ui(15, weight: store.isPrimaryEffectivelyEnabled ? .semibold : .medium))
+                                    .foregroundStyle(store.isPrimaryEffectivelyEnabled ? p.accentInk : p.ink)
 
-                            Text("My notes")
-                                .font(InterleafFonts.ui(15, weight: store.isPrimarySolo ? .semibold : .medium))
-                                .foregroundStyle(store.isPrimarySolo ? p.accentInk : p.ink)
+                                Spacer(minLength: 6)
 
-                            Spacer(minLength: 8)
-
-                            Text("Personal")
-                                .font(InterleafFonts.mono(11))
-                                .foregroundStyle(store.isPrimarySolo ? p.accentInk.opacity(0.8) : p.inkFaint)
+                                Text("Personal")
+                                    .font(InterleafFonts.mono(11))
+                                    .foregroundStyle(store.isPrimaryEffectivelyEnabled ? p.accentInk.opacity(0.8) : p.inkFaint)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { store.isPrimaryEffectivelyEnabled },
+                                set: { _ in
+                                    store.togglePrimaryOverlay()
+                                }
+                            )
+                        )
+                        .labelsHidden()
+                        .tint(p.accent)
+                        .disabled(store.isPrimarySolo)
+                        .accessibilityLabel(store.isPrimaryEffectivelyEnabled ? "Hide My notes" : "Show My notes")
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(store.isPrimarySolo ? p.accentSoft : p.cardBg)
+                    .listRowBackground(store.isPrimaryEffectivelyEnabled ? p.accentSoft : p.cardBg)
                 }
             }
 
@@ -260,10 +358,10 @@ struct SpacesSheetView: View {
                 }
             }
 
-            if store.layers.isEmpty && q.isEmpty {
+            if store.layers.isEmpty && q.isEmpty && !isCreatingSpace {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Open commentaries, creeds, or imported .leaf files as separate spaces.")
+                        Text("Create your own .leaf spaces, or open commentaries and creeds.")
                             .font(InterleafFonts.ui(13.5))
                             .foregroundStyle(p.inkSoft)
                             .fixedSize(horizontal: false, vertical: true)
@@ -271,17 +369,34 @@ struct SpacesSheetView: View {
                         HStack(spacing: 8) {
                             Button {
                                 InterleafHaptics.tap()
+                                beginCreateSpace()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("New space")
+                                        .font(InterleafFonts.ui(13, weight: .semibold))
+                                }
+                                .foregroundStyle(p.bg)
+                                .padding(.horizontal, 13)
+                                .frame(height: 34)
+                                .background(p.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                InterleafHaptics.tap()
                                 store.spacesTab = .library
                                 withAnimation(InterleafMotion.snap) {
                                     detent = .large
                                 }
                             } label: {
-                                Text("Browse Library")
+                                Text("Library")
                                     .font(InterleafFonts.ui(13, weight: .semibold))
-                                    .foregroundStyle(p.bg)
+                                    .foregroundStyle(p.ink)
                                     .padding(.horizontal, 13)
                                     .frame(height: 34)
-                                    .background(p.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
@@ -289,7 +404,7 @@ struct SpacesSheetView: View {
                                 InterleafHaptics.tap()
                                 onRequestImportFile()
                             } label: {
-                                Text("Import .leaf")
+                                Text("Import")
                                     .font(InterleafFonts.ui(13, weight: .semibold))
                                     .foregroundStyle(p.ink)
                                     .padding(.horizontal, 13)
@@ -355,40 +470,64 @@ struct SpacesSheetView: View {
 
     @ViewBuilder
     private func singleSpaceRow(work: LoadedSpaceWork, entry: LoadedSpaceEntry, palette p: ThemePalette) -> some View {
-        Button {
-            InterleafHaptics.select()
-            store.viewLeafSolo(id: entry.id)
-            store.openPanel = .none
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: entry.enabled ? "checkmark" : "doc")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(entry.enabled ? p.accentInk : p.inkFaint)
-                    .frame(width: 18)
-
-                Text(work.title)
-                    .font(InterleafFonts.ui(15, weight: entry.enabled ? .semibold : .medium))
-                    .foregroundStyle(entry.enabled ? p.accentInk : p.ink)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                if let scope = entry.scopeLabel {
-                    Text(scope)
-                        .font(InterleafFonts.mono(11))
-                        .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.85) : p.inkFaint)
+        HStack(spacing: 10) {
+            Button {
+                InterleafHaptics.select()
+                store.viewLeafSolo(id: entry.id)
+                store.openPanel = .none
+            } label: {
+                HStack(spacing: 8) {
+                    Text(work.title)
+                        .font(InterleafFonts.ui(15, weight: entry.enabled ? .semibold : .medium))
+                        .foregroundStyle(entry.enabled ? p.accentInk : p.ink)
                         .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    if let scope = entry.scopeLabel {
+                        Text(scope)
+                            .font(InterleafFonts.mono(11))
+                            .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.85) : p.inkFaint)
+                            .lineLimit(1)
+                    } else if entry.editable {
+                        Text(entry.name)
+                            .font(InterleafFonts.mono(11))
+                            .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.8) : p.inkFaint)
+                            .lineLimit(1)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { entry.enabled },
+                    set: { _ in
+                        store.toggleLayer(entry.id)
+                    }
+                )
+            )
+            .labelsHidden()
+            .tint(p.accent)
+            .accessibilityLabel(entry.enabled ? "Hide \(work.title)" : "Show \(work.title)")
         }
-        .buttonStyle(.plain)
         .listRowBackground(entry.enabled ? p.accentSoft : p.cardBg)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
                 store.removeLayer(entry.id)
             } label: {
                 Label("Remove", systemImage: "trash")
+            }
+            if entry.editable {
+                Button {
+                    InterleafHaptics.tap()
+                    exportLocalSpace(id: entry.id)
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .tint(p.accent)
             }
         }
     }
@@ -413,9 +552,7 @@ struct SpacesSheetView: View {
                     ForEach(work.entries) { entry in
                         let chipLabel = entry.scopeLabel ?? ReaderStore.spaceDisplayName(entry.name)
                         Button {
-                            InterleafHaptics.select()
-                            store.viewLeafSolo(id: entry.id)
-                            store.openPanel = .none
+                            store.toggleLayer(entry.id)
                         } label: {
                             HStack(spacing: 4) {
                                 if entry.enabled {
@@ -436,6 +573,13 @@ struct SpacesSheetView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            Button {
+                                InterleafHaptics.select()
+                                store.viewLeafSolo(id: entry.id)
+                                store.openPanel = .none
+                            } label: {
+                                Label("Focus \(chipLabel) solo", systemImage: "eye")
+                            }
                             Button(role: .destructive) {
                                 store.removeLayer(entry.id)
                             } label: {
@@ -456,6 +600,45 @@ struct SpacesSheetView: View {
             } label: {
                 Label("Remove all", systemImage: "trash")
             }
+        }
+    }
+
+    private func beginCreateSpace() {
+        store.spacesTab = .spaces
+        newSpaceName = ""
+        isCreatingSpace = true
+        if detent != .large {
+            withAnimation(InterleafMotion.snap) {
+                detent = .large
+            }
+        }
+        DispatchQueue.main.async {
+            newSpaceFocused = true
+        }
+    }
+
+    private func cancelCreateSpace() {
+        isCreatingSpace = false
+        newSpaceName = ""
+        newSpaceFocused = false
+    }
+
+    private func commitCreateSpace() {
+        _ = store.createSpace(name: newSpaceName)
+        isCreatingSpace = false
+        newSpaceName = ""
+        newSpaceFocused = false
+        store.openPanel = .none
+    }
+
+    private func exportLocalSpace(id: String) {
+        guard let layer = store.layers.first(where: { $0.id == id }) else { return }
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(layer.name)
+        do {
+            try layer.source.write(to: tmpURL, atomically: true, encoding: .utf8)
+            exportPayload = LeafExportPayload(url: tmpURL)
+        } catch {
+            store.showToast("Could not export \(layer.name)")
         }
     }
 

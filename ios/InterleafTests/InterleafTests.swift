@@ -2763,6 +2763,153 @@ by human:dylan
     }
 
     @MainActor
+    func testCustomLeafSpacesCreationTogglingAndEditing() throws {
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        for layer in store.layers {
+            store.removeLayer(layer.id)
+        }
+        let personalSource = "title \"Personal Study\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Personal reflection.\n"
+        store.source = personalSource
+        store.selectChapter("ROM.8")
+        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+
+        // Create unlimited user .leaf spaces (including duplicates, reserved names, punctuation, blank fallback)
+        let sermon = store.createSpace(name: "Sermon Prep")
+        XCTAssertEqual(sermon.name, "sermon-prep.leaf")
+        XCTAssertTrue(sermon.isEditable)
+        XCTAssertTrue(sermon.enabled)
+        XCTAssertFalse(store.primaryEnabled)
+        XCTAssertEqual(store.source, personalSource, "Creating a custom space must never mutate study.leaf")
+        XCTAssertTrue(InterleafFFI.parseDocument(sermon.source).diagnostics.isEmpty)
+
+        let sermon2 = store.createSpace(name: "Sermon Prep")
+        let reserved = store.createSpace(name: "study")
+        let pauls = store.createSpace(name: "Paul's Letters")
+        let blank = store.createSpace(name: "")
+        let genevaCustom = store.createSpace(name: "Geneva")
+        XCTAssertEqual(sermon2.name, "sermon-prep-2.leaf")
+        XCTAssertNotEqual(reserved.name, "study.leaf")
+        XCTAssertEqual(Set(store.layers.map(\.name)).count, 6)
+        XCTAssertTrue(store.layers.allSatisfy { $0.isEditable && InterleafFFI.parseDocument($0.source).diagnostics.isEmpty })
+        XCTAssertEqual(SpaceGrouping.extractSpaceTitle(from: pauls.source), "Paul's Letters")
+
+        // Custom space named "Geneva" groups under My Spaces (.custom) and is never misclassified as Open Library pack
+        let genevaPack = LeafLibraryPack(
+            id: "geneva",
+            category: "study-notes",
+            title: "Geneva Bible Notes (1599)",
+            shortTitle: "Geneva 1599",
+            author: "Geneva Reformers",
+            by: "source:geneva",
+            description: "Historic notes.",
+            license: "Public Domain",
+            licenseUrl: nil,
+            upstreamUrl: "https://example.com",
+            kind: "single",
+            notes: 10,
+            xrefs: 0,
+            chains: 0,
+            rawBytes: 1000,
+            brBytes: 400,
+            gzBytes: 500,
+            path: "helloao/geneva.leaf",
+            sha256: "abc",
+            books: nil
+        )
+        let sampleCatalog = LeafLibraryCatalog(
+            version: 1,
+            bucket: "interleaf-library",
+            updatedAt: "2026-12-20T00:00:00Z",
+            totals: LeafLibraryTotals(packs: 1, files: 1, notes: 10, xrefs: 0, chains: 0, rawBytes: 1000, brBytes: 400, gzBytes: 500),
+            packs: [genevaPack]
+        )
+        let grouped = SpaceGrouping.group(layers: store.layers, catalog: sampleCatalog)
+        let mySpaces = try XCTUnwrap(grouped.first(where: { $0.id == .custom }))
+        XCTAssertEqual(mySpaces.label, "My Spaces")
+        XCTAssertEqual(mySpaces.totalWorks, 6)
+        XCTAssertNil(grouped.first(where: { $0.id == .studyNotes }))
+        XCTAssertEqual(
+            SpaceGrouping.quickSpaceLabel(filename: genevaCustom.name, catalog: sampleCatalog, source: genevaCustom.source, editable: true),
+            "Geneva"
+        )
+
+        // Focus Sermon Prep solo -> GUI highlights, notes, in-place note edits, and Raw edits write to sermon-prep.leaf!
+        store.viewLeafSolo(id: sermon.id)
+        XCTAssertFalse(store.primaryEnabled)
+        XCTAssertTrue(store.isRawEditable, "Solo custom space must be editable in Raw mode")
+        XCTAssertEqual(store.rawEditTargetId, sermon.id)
+
+        store.openVerseSelection(anchor: "ROM.8.1")
+        store.toggleMark(style: .gold)
+        store.submitInlineComposer("Sermon outline point #sunday")
+        store.clearSelection()
+
+        let updatedSermon = try XCTUnwrap(store.layers.first(where: { $0.id == sermon.id }))
+        XCTAssertEqual(store.source, personalSource, "Annotating inside a solo custom space must never mutate study.leaf")
+        XCTAssertFalse(store.primaryEnabled)
+        XCTAssertTrue(updatedSermon.source.contains("mark gold"))
+        XCTAssertTrue(updatedSermon.source.contains("Sermon outline point"))
+        XCTAssertTrue(updatedSermon.source.contains("#sunday"))
+
+        // In-place note edit in custom space
+        let sermonNote = try XCTUnwrap(store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+            if case .note(let n) = a, n.text.contains("Sermon outline point") { return n }
+            return nil
+        }.first)
+        XCTAssertEqual(sermonNote.sourceFile, "sermon-prep.leaf")
+        XCTAssertTrue(store.isEditableSourceFile(sermonNote.sourceFile))
+        store.updateNote(startLine: sermonNote.line, endLine: sermonNote.endLine, text: "Updated sermon intro", sourceFile: sermonNote.sourceFile)
+        XCTAssertTrue(try XCTUnwrap(store.layers.first(where: { $0.id == sermon.id })).source.contains("Updated sermon intro"))
+        XCTAssertEqual(store.source, personalSource)
+
+        // Raw editing on solo custom space updates custom space without touching study.leaf
+        store.setActiveRawSource(store.activeRawSource + "\n@ROM.8.2\n  note:\n    Typed in Raw.\n")
+        XCTAssertTrue(try XCTUnwrap(store.layers.first(where: { $0.id == sermon.id })).source.contains("Typed in Raw."))
+        XCTAssertEqual(store.source, personalSource)
+
+        // Toggle multiple spaces ON simultaneously (My notes + Sermon Prep + Paul's Letters)
+        store.toggleLayer(pauls.id)
+        store.togglePrimaryOverlay()
+        XCTAssertTrue(store.primaryEnabled)
+        XCTAssertEqual(store.enabledLayers.count, 2)
+        XCTAssertFalse(store.isRawEditable, "Multi-space overlay must stay read-only in Raw")
+        XCTAssertEqual(store.enabledEditableSpaces.count, 3)
+
+        // Selecting activeWriteSpaceId directs new notes to Paul's Letters while multiple editable spaces are ON
+        store.activeWriteSpaceId = pauls.id
+        store.openVerseSelection(anchor: "ROM.8.1")
+        store.submitInlineComposer("Paul's Letters note")
+        store.clearSelection()
+        XCTAssertTrue(try XCTUnwrap(store.layers.first(where: { $0.id == pauls.id })).source.contains("Paul's Letters note"))
+        XCTAssertEqual(store.source, personalSource)
+
+        // Toggle My notes OFF, then Paul's Letters OFF, then Sermon Prep OFF -> clean fallback to My notes
+        store.togglePrimaryOverlay()
+        XCTAssertFalse(store.primaryEnabled)
+        store.toggleLayer(pauls.id)
+        XCTAssertEqual(store.enabledLayers.map(\.id), [sermon.id])
+        store.toggleLayer(sermon.id)
+        XCTAssertTrue(store.primaryEnabled)
+        XCTAssertTrue(store.enabledLayers.isEmpty)
+
+        // Deferred Omnibox handoff to New Space opens Spaces sheet with pendingCreateSpace = true
+        store.pendingSheetAction = .openNewSpace
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.openPanel, .spaces)
+        XCTAssertEqual(store.spacesTab, .spaces)
+        XCTAssertTrue(store.pendingCreateSpace)
+        store.pendingCreateSpace = false
+        store.openPanel = .none
+
+        // Clean up persisted test spaces
+        for layer in store.layers {
+            store.removeLayer(layer.id)
+        }
+        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+        XCTAssertTrue(store.isPrimarySolo)
+    }
+
+    @MainActor
     func testHasQuestionPredicateViaFFI() {
         let source = """
         title "Study Prep"

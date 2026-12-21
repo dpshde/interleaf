@@ -1,5 +1,5 @@
 import { Command } from "effect/ui";
-import type { Html } from "effect/ui/html";
+import { type Html, HtmlCommand } from "effect/ui/html";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import {
   bookDisplayName,
@@ -12,6 +12,7 @@ import {
   groupLoadedSpaces,
   LIBRARY_CATEGORIES,
   type LibraryPack,
+  makeCustomSpaceLeafSource,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   QUICK_SPACES_LIMIT,
@@ -20,6 +21,7 @@ import {
   resolveLibraryUrl,
   resolvePackSelection,
   SPACE_GROUP_PREVIEW_LIMIT,
+  uniqueSpaceFilename,
 } from "../core/leaf-library";
 import {
   computeLeafMergePreview,
@@ -28,7 +30,7 @@ import {
   listAllLeafFiles,
   PRIMARY_LEAF_ID,
 } from "../core/leaf-merge";
-import { parseDocument } from "../core/parser";
+import { parseDocument, todayIsoDate } from "../core/parser";
 import { normalizeTag, tagFromFilename } from "../core/workspace";
 import {
   CopySkillFromUrl,
@@ -59,6 +61,7 @@ import {
   loadBooksForChapters,
   type Model,
   Msg,
+  NewSpaceInputRef,
   persistCmd,
   PRIMARY_FILE_NAME,
   renderTextWithAtRefs,
@@ -94,6 +97,11 @@ export type ScriptImportExportMsgTag =
   | "OpenLibraryImport"
   | "CloseLibraryImport"
   | "OpenSpacesSheet"
+  | "OpenNewSpace"
+  | "CloseNewSpace"
+  | "NewSpaceInput"
+  | "CreateSpace"
+  | "SetActiveWriteSpace"
   | "SetSpacesTab"
   | "ToggleSpacesGroup"
   | "LibraryCatalogLoaded"
@@ -285,6 +293,8 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       openPanel: "spaces-sheet",
       spacesTab: resolvedTab,
       spacesExpandedGroups: [],
+      newSpaceOpen: false,
+      newSpaceDraft: "",
       libraryQuery: "",
       libraryLoading: !hasCatalog,
       libraryReady: hasCatalog,
@@ -297,11 +307,63 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ),
     );
   },
+  OpenNewSpace: ($) => {
+    const hasCatalog = Boolean(getCachedLibraryCatalog());
+    const next = $.evolve({
+      openPanel: "spaces-sheet",
+      spacesTab: "spaces",
+      spacesExpandedGroups: [],
+      newSpaceOpen: true,
+      newSpaceDraft: "",
+      libraryQuery: "",
+      libraryLoading: !hasCatalog,
+      libraryReady: hasCatalog,
+      libraryError: null,
+    });
+    const cmds: AppCmd[] = [HtmlCommand.focus(NewSpaceInputRef, () => Msg.Noop())];
+    if (!hasCatalog) {
+      cmds.push(
+        LoadLibraryCatalog.make({}).pipe(
+          Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
+        ),
+      );
+    }
+    return next.run(...cmds);
+  },
+  CloseNewSpace: ($) => $.evolve({ newSpaceOpen: false, newSpaceDraft: "" }),
+  NewSpaceInput: ($, { value }) => $.evolve({ newSpaceDraft: value }),
+  CreateSpace: ($, { name }) => {
+    const raw = (name ?? $.model.newSpaceDraft).replace(/[\r\n]+/g, " ").trim();
+    const existingNames = $.model.layers.map((l) => l.name);
+    const filename = uniqueSpaceFilename(raw || "Space", existingNames);
+    const fallbackNum = filename.match(/-(\d+)\.leaf$/)?.[1];
+    const displayTitle = raw || (fallbackNum ? `Space ${fallbackNum}` : "Space 1");
+    const actor = activeHumanActor($.model);
+    const leafSource = makeCustomSpaceLeafSource(displayTitle, actor, todayIsoDate());
+    const layerId = `layer:${filename}`;
+    const nextLayers = [
+      { id: layerId, name: filename, source: leafSource, enabled: true, editable: true },
+      ...$.model.layers.map((l) => (l.enabled ? { ...l, enabled: false } : l)),
+    ];
+    const patch = {
+      layers: nextLayers,
+      primaryEnabled: false,
+      activeWriteSpaceId: layerId,
+      newSpaceOpen: false,
+      newSpaceDraft: "",
+      chapterEditorDraft: null,
+      rawWindowStart: 0,
+      openPanel: "none" as const,
+      dataRev: $.model.dataRev + 1,
+    };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
+  },
+  SetActiveWriteSpace: ($, { id }) => $.evolve({ activeWriteSpaceId: id }),
   SetSpacesTab: ($, { tab }) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
       spacesTab: tab,
-      ...(tab === "library" ? { libraryLoading: !hasCatalog, libraryReady: hasCatalog, libraryError: null } : {}),
+      ...(tab === "library" ? { newSpaceOpen: false, libraryLoading: !hasCatalog, libraryReady: hasCatalog, libraryError: null } : {}),
     });
     if (tab === "library" && !hasCatalog) {
       return next.run(
@@ -584,7 +646,11 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       const patch = {
         primaryEnabled: true,
         layers: nextLayers,
+        activeWriteSpaceId: PRIMARY_LEAF_ID,
+        chapterEditorDraft: null,
         rawWindowStart: 0,
+        newSpaceOpen: false,
+        newSpaceDraft: "",
         ...(closePanel ? { openPanel: "none" as const } : {}),
       };
       return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
@@ -597,12 +663,16 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ...$.model.layers.filter((l) => l.id !== id).map((l) => (l.enabled ? { ...l, enabled: false } : l)),
     ];
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
-    const jumpChap = findFirstChapterInSource(target.source, currentBook);
+    const jumpChap = target.editable ? null : findFirstChapterInSource(target.source, currentBook);
     const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
     const patch = {
       primaryEnabled: false,
       layers: nextLayers,
+      ...(target.editable ? { activeWriteSpaceId: target.id } : {}),
+      chapterEditorDraft: null,
       rawWindowStart: 0,
+      newSpaceOpen: false,
+      newSpaceDraft: "",
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
       ...(closePanel ? { openPanel: "none" as const } : {}),
     };
@@ -615,17 +685,23 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   TogglePrimaryOverlay: ($) => {
     if ($.model.primaryEnabled) {
       if (!$.model.layers.some((l) => l.enabled)) return $.model;
-      return $.evolve({ primaryEnabled: false, rawWindowStart: 0 });
+      const patch = { primaryEnabled: false, chapterEditorDraft: null, rawWindowStart: 0 };
+      return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
     }
-    return $.evolve({ primaryEnabled: true, rawWindowStart: 0 });
+    const patch = { primaryEnabled: true, chapterEditorDraft: null, rawWindowStart: 0 };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
   ToggleLayer: ($, { id, closePanel }) => {
+    const toggled = $.model.layers.find((l) => l.id === id);
+    const turningOn = Boolean(toggled && !toggled.enabled);
     const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
     const anyLayerOn = nextLayers.some((l) => l.enabled);
     const nextPrimaryEnabled = $.model.primaryEnabled || !anyLayerOn;
     const patch = {
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
+      ...(turningOn && toggled?.editable && !nextPrimaryEnabled ? { activeWriteSpaceId: toggled.id } : {}),
+      chapterEditorDraft: null,
       rawWindowStart: 0,
       ...(closePanel ? { openPanel: "none" as const, viewMode: "reader" as const } : {}),
     };
@@ -644,6 +720,8 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     return commitSourceChange($, {
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
+      ...($.model.activeWriteSpaceId === id ? { activeWriteSpaceId: null } : {}),
+      chapterEditorDraft: null,
       rawWindowStart: 0,
       mergeConfig: nextMerge,
       ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
@@ -1042,6 +1120,28 @@ export function renderPendingImportBar(
   );
 }
 
+function renderSpaceSwitch(
+  h: Html.H<Msg>,
+  opts: {
+    readonly on: boolean;
+    readonly disabled?: boolean;
+    readonly label: string;
+    readonly title: string;
+    readonly onToggle: Msg;
+  },
+) {
+  return h.button
+    .class("space-switch", opts.on && "is-on")
+    .attr("type", "button")
+    .attr("role", "switch")
+    .attr("aria-checked", opts.on ? "true" : "false")
+    .attr("aria-label", opts.label)
+    .attr("title", opts.title)
+    .attr("disabled", opts.disabled ? "true" : undefined)
+    .on("click", opts.onToggle)
+    .children(h.span.class("space-switch-thumb"));
+}
+
 export function renderSpacesQuickPicker(h: Html.H<Msg>, model: Model) {
   if (model.openPanel !== "spaces") return null;
   const catalog = getCachedLibraryCatalog();
@@ -1062,37 +1162,52 @@ export function renderSpacesQuickPicker(h: Html.H<Msg>, model: Model) {
     .attr("aria-label", "Quick spaces picker")
     .children(
       h.div.class("spaces-quick-list").children(
-        h.div.class("space-row", isPrimarySolo && "is-active").children(
+        h.div.class("space-row", effectivePrimary && "is-active").children(
           h.button
             .class("space-row-main space-quick-btn")
             .attr("type", "button")
-            .attr("title", "Switch to My notes (study.leaf)")
+            .attr("title", "Focus My notes solo (study.leaf)")
             .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
-            .children(
-              h.span.class("space-row-check", effectivePrimary && "is-on").children(
-                effectivePrimary ? icon(h, I.check, 12) : null,
-              ),
-              h.span.class("space-row-label").children("My notes"),
-            ),
+            .children(h.span.class("space-row-label").children("My notes")),
+          renderSpaceSwitch(h, {
+            on: effectivePrimary,
+            disabled: isPrimarySolo,
+            label: effectivePrimary ? "Hide My notes" : "Show My notes",
+            title: isPrimarySolo
+              ? "Turn on another space to hide My notes"
+              : effectivePrimary
+                ? "Toggle My notes off"
+                : "Toggle My notes on",
+            onToggle: Msg.TogglePrimaryOverlay(),
+          }),
         ),
         ...recentSpaces.map((layer) => {
-          const label = quickSpaceLabel(layer.name, catalog);
+          const label = quickSpaceLabel(layer.name, catalog, layer.source, layer.editable);
           return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
             h.button
               .class("space-row-main space-quick-btn")
               .attr("type", "button")
-              .attr("title", `Switch to ${label} (${layer.name})`)
+              .attr("title", `Focus ${label} solo (${layer.name})`)
               .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
-              .children(
-                h.span.class("space-row-check", layer.enabled && "is-on").children(
-                  layer.enabled ? icon(h, I.check, 12) : null,
-                ),
-                h.span.class("space-row-label").children(label),
-              ),
+              .children(h.span.class("space-row-label").children(label)),
+            renderSpaceSwitch(h, {
+              on: layer.enabled,
+              label: layer.enabled ? `Hide ${label}` : `Show ${label}`,
+              title: layer.enabled ? `Toggle ${label} off` : `Toggle ${label} on`,
+              onToggle: Msg.ToggleLayer({ id: layer.id }),
+            }),
           );
         }),
       ),
       h.div.class("spaces-quick-divider"),
+      h.button
+        .class("space-quick-all-btn")
+        .attr("type", "button")
+        .on("click", Msg.OpenNewSpace())
+        .children(
+          icon(h, I.plus, 12),
+          h.span.class("space-row-label").children("New .leaf space…"),
+        ),
       h.button
         .class("space-quick-all-btn")
         .attr("type", "button")
@@ -1142,7 +1257,7 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
     .attr("role", "dialog")
     .attr("aria-label", "Spaces")
     .children(
-      // Sheet header: Spaces | Library segmented toggle + Import + Close
+      // Sheet header: Spaces | Library segmented toggle + New Space + Import + Close
       h.div.class("spaces-sheet-head").children(
         h.div.class("seg-control spaces-seg").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
           h.button
@@ -1162,11 +1277,18 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
         ),
         h.div.class("spaces-head-actions").children(
           h.button
-            .class("spaces-import-btn")
+            .class("spaces-new-btn", model.newSpaceOpen && "is-active")
             .attr("type", "button")
+            .attr("title", "Create a new .leaf space")
+            .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
+            .children(icon(h, I.plus, 12), "New"),
+          h.button
+            .class("nav-ico-btn controls-close-btn")
+            .attr("type", "button")
+            .attr("aria-label", "Import .leaf file")
             .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
             .on("click", Msg.ImportLeaf())
-            .children(icon(h, I.plus, 12), "Import"),
+            .children(icon(h, I.upload, 14)),
           h.button
             .class("nav-ico-btn controls-close-btn")
             .attr("type", "button")
@@ -1202,27 +1324,63 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
 
       model.spacesTab === "spaces"
         ? h.div.class("spaces-body").children(
-            // Pinned personal core (always fixed at top; never buried by external spaces)
+            // Inline New .leaf Space creator (zero nested modals)
+            model.newSpaceOpen
+              ? h.form
+                  .class("spaces-new-form")
+                  .on("submit", Msg.CreateSpace({}))
+                  .children(
+                    h.input
+                      .ref(NewSpaceInputRef)
+                      .class("spaces-new-input")
+                      .attr("type", "text")
+                      .attr("aria-label", "New .leaf space name")
+                      .attr("placeholder", "Space name (e.g. Sermon Prep)…")
+                      .value(model.newSpaceDraft)
+                      .on("input", ({ value }) => Msg.NewSpaceInput({ value }))
+                      .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseNewSpace() : undefined)),
+                    h.button
+                      .class("drop-pill is-active spaces-create-submit")
+                      .attr("type", "submit")
+                      .children("Create"),
+                    h.button
+                      .class("space-row-remove")
+                      .attr("type", "button")
+                      .attr("aria-label", "Cancel new space")
+                      .on("click", Msg.CloseNewSpace())
+                      .children(icon(h, I.close, 12)),
+                  )
+              : null,
+
+            // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
             showMyNotes
               ? h.div.class("spaces-pinned-section").children(
-                  h.div.class("space-row space-row-primary", isPrimarySolo && "is-active").children(
+                  h.div.class("space-row space-row-primary", effectivePrimary && "is-active").children(
                     h.button
                       .class("space-row-main")
                       .attr("type", "button")
-                      .attr("title", "Switch to My notes (study.leaf)")
+                      .attr("title", "Focus My notes solo (study.leaf)")
                       .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
                       .children(
-                        h.span.class("space-row-check", effectivePrimary && "is-on").children(
-                          effectivePrimary ? icon(h, I.check, 12) : null,
-                        ),
                         h.span.class("space-row-label").children("My notes"),
                         h.span.class("space-row-meta").children("Personal"),
                       ),
+                    renderSpaceSwitch(h, {
+                      on: effectivePrimary,
+                      disabled: isPrimarySolo,
+                      label: effectivePrimary ? "Hide My notes" : "Show My notes",
+                      title: isPrimarySolo
+                        ? "Turn on another space to hide My notes"
+                        : effectivePrimary
+                          ? "Toggle My notes off"
+                          : "Toggle My notes on",
+                      onToggle: Msg.TogglePrimaryOverlay(),
+                    }),
                   ),
                 )
               : null,
 
-            // Auto-grouped loaded spaces (collapsed by work + bounded disclosure per category)
+            // Auto-grouped loaded spaces (My Spaces + Local & Imported + Library categories)
             ...groupedSpaces.map((group) =>
               h.div.key(`sgrp:${group.id}`).class("spaces-group").children(
                 h.div.class("spaces-group-head").children(
@@ -1240,17 +1398,25 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                           h.button
                             .class("space-row-main")
                             .attr("type", "button")
-                            .attr("title", `Switch to ${work.title} (${entry.name})`)
+                            .attr("title", `Focus ${work.title} solo (${entry.name})`)
                             .on("click", Msg.ViewLeafSolo({ id: entry.id, closePanel: true }))
                             .children(
-                              h.span.class("space-row-check", entry.enabled && "is-on").children(
-                                entry.enabled ? icon(h, I.check, 12) : null,
-                              ),
                               h.span.class("space-row-label").children(work.title),
                               entry.scopeLabel
                                 ? h.span.class("space-row-scope").children(entry.scopeLabel)
-                                : null,
+                                : entry.editable
+                                  ? h.span.class("space-row-scope").children(entry.name)
+                                  : null,
                             ),
+                          entry.editable
+                            ? h.button
+                                .class("space-row-export")
+                                .attr("type", "button")
+                                .attr("aria-label", `Download ${entry.name}`)
+                                .attr("title", `Download ${entry.name}`)
+                                .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                .children(icon(h, I.download, 12))
+                            : null,
                           h.button
                             .class("space-row-remove")
                             .attr("type", "button")
@@ -1258,10 +1424,16 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                             .attr("title", `Remove ${work.title}`)
                             .on("click", Msg.RemoveLayer({ id: entry.id }))
                             .children(icon(h, I.close, 12)),
+                          renderSpaceSwitch(h, {
+                            on: entry.enabled,
+                            label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
+                            title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
+                            onToggle: Msg.ToggleLayer({ id: entry.id }),
+                          }),
                         );
                     }
 
-                    // Multi-shard work collapsed into ONE grouped work card with compact book chips
+                    // Multi-shard work collapsed into ONE grouped work card with toggleable scope chips
                     return h.div
                       .key(work.key)
                       .class("space-work-card", work.hasActive && "is-active")
@@ -1280,8 +1452,9 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                                 h.button
                                   .class("space-shard-open")
                                   .attr("type", "button")
-                                  .attr("title", `Switch to ${work.title} — ${chipLabel}`)
-                                  .on("click", Msg.ViewLeafSolo({ id: entry.id, closePanel: true }))
+                                  .attr("aria-pressed", entry.enabled ? "true" : "false")
+                                  .attr("title", `Toggle ${work.title} — ${chipLabel} ${entry.enabled ? "off" : "on"}`)
+                                  .on("click", Msg.ToggleLayer({ id: entry.id }))
                                   .children(
                                     entry.enabled ? icon(h, I.check, 11) : null,
                                     h.span.children(chipLabel),
@@ -1315,16 +1488,23 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
             ),
 
             // Quiet gateway when no external spaces are loaded yet
-            model.layers.length === 0 && !q
+            model.layers.length === 0 && !q && !model.newSpaceOpen
               ? h.div.class("spaces-empty-gateway").children(
                   h.p.class("spaces-empty-copy").children(
-                    "Open commentaries, creeds, or imported .leaf files as separate spaces.",
+                    "Create your own .leaf spaces, or open commentaries and creeds.",
                   ),
-                  h.button
-                    .class("drop-pill is-active")
-                    .attr("type", "button")
-                    .on("click", Msg.SetSpacesTab({ tab: "library" }))
-                    .children("Browse Library"),
+                  h.div.class("spaces-empty-actions").children(
+                    h.button
+                      .class("drop-pill is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.OpenNewSpace())
+                      .children(icon(h, I.plus, 12), "New space"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                      .children("Browse Library"),
+                  ),
                 )
               : null,
 

@@ -9534,9 +9534,9 @@ body.is-dock-dragging * {
   color: var(--ink);
 }
 
-/* Minimal bounded Spaces quick picker (My notes + max 3 recent + button to dedicated Spaces sheet) */
+/* Minimal bounded Spaces quick picker (My notes + max 3 recent + ON/OFF toggles + New & All Spaces) */
 .spaces-quick-picker {
-  width: min(236px, calc(100vw - 24px));
+  width: min(264px, calc(100vw - 24px));
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -9651,7 +9651,7 @@ body.is-dock-dragging * {
   flex-shrink: 0;
 }
 
-.spaces-import-btn {
+.spaces-new-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -9665,12 +9665,191 @@ body.is-dock-dragging * {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.spaces-import-btn:hover {
+.spaces-new-btn:hover {
   background: var(--hover);
   border-color: var(--ink-faint);
+}
+
+.spaces-new-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.spaces-new-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.spaces-new-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  border: 1px solid var(--border);
+}
+
+.spaces-new-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+.spaces-new-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+@media (max-width: 760px) {
+  .spaces-new-input,
+  .spaces-search-input {
+    font-size: 16px;
+  }
+}
+
+.spaces-create-submit {
+  height: 30px;
+  flex-shrink: 0;
+}
+
+/* Crisp ON/OFF toggle switch for every space row (zero doubled borders) */
+.space-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  margin-right: 6px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+
+.space-switch.is-on {
+  background: var(--accent);
+}
+
+.space-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.space-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.space-switch-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--bg);
+  transform: translateX(0);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.space-switch.is-on .space-switch-thumb {
+  transform: translateX(13px);
+}
+
+.space-row-export {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  opacity: 0.55;
+  flex-shrink: 0;
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.space-row:hover .space-row-export,
+.space-row-export:focus-visible {
+  opacity: 1;
+}
+
+.space-row-export:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.spaces-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Quiet write-space indicator inside Passage Dock when writing to a custom space or 2+ editable spaces */
+.dock-space-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.dock-space-lbl {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.dock-space-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dock-space-select {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dock-space-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .spaces-search-wrap {

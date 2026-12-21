@@ -270,6 +270,7 @@ final class LeafLibraryClient {
 // MARK: - Auto-Grouped Spaces Model (Zero Manual Folders, Scales to 100+ Spaces)
 
 enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case custom = "custom"
     case local = "local"
     case studyNotes = "study-notes"
     case commentaries = "commentaries"
@@ -281,6 +282,7 @@ enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var label: String {
         switch self {
+        case .custom: return "My Spaces"
         case .local: return "Local & Imported"
         case .studyNotes: return "Study Notes"
         case .commentaries: return "Commentaries"
@@ -298,6 +300,7 @@ struct LoadedSpaceEntry: Identifiable, Equatable, Sendable {
     let bookCode: String?
     let isFull: Bool
     let enabled: Bool
+    let editable: Bool
     let sourceBytes: Int
 }
 
@@ -307,6 +310,7 @@ struct LoadedSpaceWork: Identifiable, Equatable, Sendable {
     let category: SpaceCategoryId
     let packId: String?
     let hasActive: Bool
+    let editable: Bool
     let entries: [LoadedSpaceEntry]
 
     var id: String { key }
@@ -322,6 +326,54 @@ struct LoadedSpaceGroup: Identifiable, Equatable, Sendable {
 
 enum SpaceGrouping {
     static let previewLimit = 4
+    private static let reservedSpaceFilenames: Set<String> = ["study.leaf", "primary.leaf"]
+
+    /// Fast O(1) scan of the first 8 header lines for `title "..."`.
+    static func extractSpaceTitle(from source: String) -> String? {
+        guard !source.isEmpty else { return nil }
+        var lineCount = 0
+        for rawLine in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            if lineCount >= 8 { break }
+            lineCount += 1
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if trimmed.hasPrefix("@") { break }
+            let lower = trimmed.lowercased()
+            guard lower.hasPrefix("title ") else { continue }
+            let rest = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard rest.hasPrefix("\""), rest.hasSuffix("\""), rest.count >= 2 else { continue }
+            let inner = String(rest.dropFirst().dropLast())
+            let unescaped = inner
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return unescaped.isEmpty ? nil : unescaped
+        }
+        return nil
+    }
+
+    /// Derives a clean, collision-free `.leaf` filename for a user-created space so users
+    /// can create unlimited spaces without ever overwriting `study.leaf` or existing spaces.
+    static func uniqueSpaceFilename(rawName: String, existingNames: [String]) -> String {
+        var taken = reservedSpaceFilenames
+        for name in existingNames {
+            taken.insert(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        let stripped = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let baseStem = (!stripped.isEmpty && stripped != "." && stripped != "..") ? stripped : "space"
+        let first = "\(baseStem).leaf"
+        if !taken.contains(first) { return first }
+        for n in 2..<10_000 {
+            let candidate = "\(baseStem)-\(n).leaf"
+            if !taken.contains(candidate) { return candidate }
+        }
+        return "\(baseStem)-\(Int(Date().timeIntervalSince1970)).leaf"
+    }
 
     /// Organizes loaded `.leaf` spaces into auto-grouped categories with work-level shard
     /// collapsing and bounded disclosure so Spaces scale cleanly from 0 to 100+ files.
@@ -385,6 +437,7 @@ enum SpaceGrouping {
         var unmatchedBaseCounts: [String: Int] = [:]
 
         for layer in layers {
+            if layer.isEditable { continue }
             let stem = stripLeaf(layer.name).lowercased()
             if matchPack(stem) != nil { continue }
             if let dash = stem.lastIndex(of: "-"), dash > stem.startIndex, dash < stem.index(before: stem.endIndex) {
@@ -403,6 +456,7 @@ enum SpaceGrouping {
             let category: SpaceCategoryId
             let packId: String?
             var hasActive: Bool
+            var editable: Bool
             var entries: [LoadedSpaceEntry]
         }
 
@@ -420,7 +474,16 @@ enum SpaceGrouping {
             let isFull: Bool
             let searchBlob: String
 
-            if let hit = matchPack(stem) {
+            if layer.isEditable {
+                category = .custom
+                workKey = "layer:\(layer.id)"
+                workTitle = extractSpaceTitle(from: layer.source) ?? formatTitle(layer.name)
+                packId = nil
+                bookCode = nil
+                isFull = true
+                scopeLabel = nil
+                searchBlob = "\(workTitle) \(layer.name) my spaces custom".lowercased()
+            } else if let hit = matchPack(stem) {
                 category = SpaceCategoryId(rawValue: hit.pack.category) ?? .local
                 workKey = "pack:\(hit.pack.id)"
                 workTitle = hit.pack.shortTitle
@@ -464,12 +527,14 @@ enum SpaceGrouping {
                 bookCode: bookCode,
                 isFull: isFull,
                 enabled: layer.enabled,
+                editable: layer.isEditable,
                 sourceBytes: layer.source.utf8.count
             )
 
             if var existing = worksByKey[workKey] {
                 existing.entries.append(entry)
                 if entry.enabled { existing.hasActive = true }
+                if entry.editable { existing.editable = true }
                 worksByKey[workKey] = existing
             } else {
                 worksByKey[workKey] = MutableWork(
@@ -478,6 +543,7 @@ enum SpaceGrouping {
                     category: category,
                     packId: packId,
                     hasActive: entry.enabled,
+                    editable: entry.editable,
                     entries: [entry]
                 )
                 workOrder.append(workKey)
@@ -505,6 +571,7 @@ enum SpaceGrouping {
                     category: mw.category,
                     packId: mw.packId,
                     hasActive: mw.hasActive,
+                    editable: mw.editable,
                     entries: sortedEntries
                 ))
             }
@@ -513,13 +580,19 @@ enum SpaceGrouping {
             var visibleWorks = catWorks
             var hiddenCount = 0
             if q.isEmpty && !expandedGroups.contains(cat) && catWorks.count > previewLimit {
-                var sliced = Array(catWorks.prefix(previewLimit))
-                if !sliced.contains(where: \.hasActive),
-                   let activeWork = catWorks.first(where: \.hasActive) {
-                    sliced[previewLimit - 1] = activeWork
+                let sliced = Array(catWorks.prefix(previewLimit))
+                let slicedKeys = Set(sliced.map(\.key))
+                let hiddenActive = catWorks.filter { $0.hasActive && !slicedKeys.contains($0.key) }
+                if !hiddenActive.isEmpty {
+                    let activeInSlice = sliced.filter(\.hasActive)
+                    let inactiveInSlice = sliced.filter { !$0.hasActive }
+                    let allActive = activeInSlice + hiddenActive
+                    let remaining = max(0, previewLimit - allActive.count)
+                    visibleWorks = allActive + Array(inactiveInSlice.prefix(remaining))
+                } else {
+                    visibleWorks = sliced
                 }
-                visibleWorks = sliced
-                hiddenCount = catWorks.count - sliced.count
+                hiddenCount = catWorks.count - visibleWorks.count
             }
 
             groups.append(LoadedSpaceGroup(
@@ -537,24 +610,33 @@ enum SpaceGrouping {
     static let quickPickerLimit = 3
 
     /// Returns at most `limit` most-recently-used external spaces for the minimal
-    /// Liquid Glass quick picker, always guaranteeing an active external space is shown.
+    /// Liquid Glass quick picker, prioritizing all active external spaces.
     static func quickPickerSpaces(from layers: [OverlayLayer], limit: Int = quickPickerLimit) -> [OverlayLayer] {
         guard layers.count > limit else { return layers }
         let sliced = Array(layers.prefix(limit))
-        if !sliced.contains(where: \.enabled),
-           let active = layers.first(where: \.enabled) {
-            return [active] + Array(sliced.prefix(max(0, limit - 1)))
-        }
-        return sliced
+        let slicedIds = Set(sliced.map(\.id))
+        let hiddenEnabled = layers.filter { $0.enabled && !slicedIds.contains($0.id) }
+        guard !hiddenEnabled.isEmpty else { return sliced }
+        let activeFirst = hiddenEnabled + sliced.filter(\.enabled)
+        let inactive = sliced.filter { !$0.enabled }
+        return Array((activeFirst + inactive).prefix(limit))
     }
 
     /// Concise human-readable label for a space inside the minimal quick picker.
-    static func quickSpaceLabel(filename: String, catalog: LeafLibraryCatalog?) -> String {
+    static func quickSpaceLabel(
+        filename: String,
+        catalog: LeafLibraryCatalog?,
+        source: String? = nil,
+        editable: Bool = false
+    ) -> String {
+        if editable, let source, let title = extractSpaceTitle(from: source) {
+            return title
+        }
         let stem = filename
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .lowercased()
-        if let catalog {
+        if !editable, let catalog {
             for pack in catalog.packs {
                 let normId = pack.id.replacingOccurrences(of: "_", with: "-").lowercased()
                 if stem == normId { return pack.shortTitle }

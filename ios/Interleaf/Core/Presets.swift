@@ -9,11 +9,23 @@ enum StudyPresets {
     ]
 
     static func makeBlankSource(authorSlug: String) -> String {
+        makeSpaceSource(title: "Personal Bible Study", authorSlug: authorSlug)
+    }
+
+    static func makeSpaceSource(title: String, authorSlug: String) -> String {
         let slug = authorSlug.isEmpty ? "reader" : authorSlug
         let actorWire = LeafMutations.formatActor("human:\(slug)")
         let today = LeafMutations.todayISO()
+        let cleanTitle = title
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = cleanTitle.isEmpty ? "Untitled Space" : cleanTitle
+        let escapedTitle = resolvedTitle
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         return """
-title "Personal Bible Study"
+title "\(escapedTitle)"
 v11n eng
 by \(actorWire)
 date \(today)

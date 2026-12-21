@@ -39,6 +39,7 @@ interface StoredLayerRef {
   readonly id: string;
   readonly name: string;
   readonly enabled: boolean;
+  readonly editable?: boolean;
   readonly sourceHash?: string;
   readonly source?: string;
 }
@@ -57,6 +58,7 @@ interface StoredWorkspaceRecord {
   readonly id: string;
   readonly sourceHash?: string;
   readonly source?: string;
+  readonly primaryEnabled?: boolean;
   readonly layers?: readonly StoredLayerRef[];
   readonly commits?: readonly SavedCommit[];
   readonly currentChapter: string;
@@ -205,6 +207,7 @@ function resolveLayers(
     id: l.id,
     name: l.name,
     enabled: l.enabled,
+    ...(l.editable ? { editable: true } : {}),
     source: l.sourceHash ? (blobs.get(l.sourceHash) ?? l.source ?? "") : (l.source ?? ""),
   }));
 }
@@ -257,6 +260,7 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
     const workspace: SavedWorkspace | null = wsRecord
       ? {
           source: wsSource,
+          ...(wsRecord.primaryEnabled !== undefined ? { primaryEnabled: wsRecord.primaryEnabled } : {}),
           layers: resolveLayers(wsRecord.layers, blobMap),
           commits: commits.length > 0 ? commits : wsRecord.commits,
           currentChapter: wsRecord.currentChapter,
@@ -303,6 +307,7 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
         id: l.id,
         name: l.name,
         enabled: l.enabled,
+        ...(l.editable ? { editable: true } : {}),
         sourceHash: await addBlob(l.source),
       });
     }
@@ -317,6 +322,7 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
             id: l.id,
             name: l.name,
             enabled: l.enabled,
+            ...(l.editable ? { editable: true } : {}),
             sourceHash: await addBlob(l.source),
           });
         }
@@ -339,6 +345,7 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
     wsStore.put({
       id: "primary",
       sourceHash: wsSourceHash,
+      ...(payload.primaryEnabled !== undefined ? { primaryEnabled: payload.primaryEnabled } : {}),
       layers: wsLayers,
       currentChapter: payload.currentChapter,
       translation: payload.translation,

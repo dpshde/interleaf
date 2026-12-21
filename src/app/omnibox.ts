@@ -73,6 +73,7 @@ import {
   I,
   icon,
   type IconName,
+  isEditableSourceFile,
   type Model,
   Msg,
   OmniInputRef,
@@ -89,7 +90,7 @@ import {
   SWATCHES,
   withActiveActor,
 } from "./def";
-import { extractScopedScript } from "./script-scope";
+import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget } from "./script-scope";
 import { collectPrimaryProposals } from "./triage-modal";
 
 interface FilterOption {
@@ -1249,6 +1250,20 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.OpenLibraryImport(),
       },
     },
+    {
+      match: ["new", "space", "create", "leaf", "layer", "notebook", "study", "file"],
+      entry: {
+        id: "a:new-space",
+        kind: "action",
+        badge: "",
+        icon: "plus",
+        ctaLabel: "New",
+        section: "Actions",
+        title: "New .leaf space",
+        subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
+        action: Msg.OpenNewSpace(),
+      },
+    },
     ...(model.yvOAuthEnabled ||
     (typeof window !== "undefined" &&
       (window.location.hostname.toLowerCase() === "localhost" ||
@@ -2393,12 +2408,15 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     const whereExpr = tools ? tools.extractQueryWhereExpr($.model.omniInput) : null;
     if (!whereExpr) return $.model;
     const label = whereExpr.length > 36 ? `${whereExpr.slice(0, 36)}…` : whereExpr;
-    const nextSource = applyRuleToSource($.model.source, label, whereExpr, style as MarkStyle, activeHumanActor($.model));
+    const target = resolveGuiWriteTarget($.model);
+    const nextSource = applyRuleToSource(target.source, label, whereExpr, style as MarkStyle, activeHumanActor($.model));
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      presetId: "saved",
+      ...targetPatch,
       openPanel: "none",
       filterPickerOpen: false,
       syncEditRev: nextRev,
@@ -3213,6 +3231,7 @@ export function renderOmniboxModal(
                                                         ? endLineByLine.get(hero.sourceLine)
                                                         : undefined,
                                                       hero.sourceFile,
+                                                      isEditableSourceFile(model.layers, hero.sourceFile),
                                                     )
                                                   : null,
                                               ),
@@ -3368,6 +3387,7 @@ export function renderOmniboxModal(
                                                               ? endLineByLine.get(entry.sourceLine)
                                                               : undefined,
                                                             entry.sourceFile,
+                                                            isEditableSourceFile(model.layers, entry.sourceFile),
                                                           )
                                                         : null,
                                                     ),

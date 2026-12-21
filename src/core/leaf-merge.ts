@@ -20,6 +20,7 @@ export interface LeafLayerRecord {
   readonly name: string;
   readonly source: string;
   readonly enabled: boolean;
+  readonly editable?: boolean;
 }
 
 export interface LeafFileEntry {
@@ -271,6 +272,7 @@ export function executeLeafMerge(
       name: newName,
       source: preview.combinedSource,
       enabled: true,
+      editable: true,
     };
     nextLayers = [
       ...nextLayers.filter((l) => sanitizeLayerFilename(l.name) !== newName),

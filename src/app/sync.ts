@@ -648,6 +648,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   },
   VaultHydrated: ($, {
     source,
+    primaryEnabled,
     layers,
     commits,
     oauthEnabled,
@@ -673,7 +674,13 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     const nextLayers = matchedPendingLayer
       ? rawHydratedLayers.map((l) => ({ ...l, enabled: l.id === matchedPendingLayer.id }))
       : rawHydratedLayers;
-    const nextPrimaryEnabled = matchedPendingLayer ? false : $.model.primaryEnabled;
+    const hydratedPrimaryEnabled =
+      primaryEnabled === false && nextLayers.some((l) => l.enabled)
+        ? false
+        : primaryEnabled === true
+          ? true
+          : $.model.primaryEnabled;
+    const nextPrimaryEnabled = matchedPendingLayer ? false : hydratedPrimaryEnabled;
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
     const jumpChap = matchedPendingLayer
       ? findFirstChapterInSource(matchedPendingLayer.source, currentBook)

@@ -1,5 +1,7 @@
 import { BOOK_BY_CODE } from "../core/bible";
 import { getLineStartOffsets } from "../core/find-replace";
+import { extractSpaceTitleFromSource } from "../core/leaf-library";
+import { PRIMARY_LEAF_ID } from "../core/leaf-merge";
 import {
   composeActiveRawScript,
   extractBookScript,
@@ -16,6 +18,7 @@ import {
   type AppStep,
   type AppUpdate,
   appendCommitIfChanged,
+  isPrimaryFile,
   type Model,
   type OrderModeVal,
   type OverlayLayer,
@@ -23,6 +26,7 @@ import {
   PRIMARY_FILE_NAME,
   type SavedQueryView,
   type ScriptScope,
+  spaceDisplayName,
 } from "./def";
 
 const userClearedDateLines = new Set<string>();
@@ -148,8 +152,164 @@ export function spliceScopedScript(
     : spliceChapterScript(source, currentChapter, value);
 }
 
-export function isPrimarySoloRaw(model: Pick<Model, "layers">): boolean {
-  return !model.layers.some((l) => l.enabled);
+export interface EditableSpaceTarget {
+  readonly kind: "primary" | "layer";
+  readonly id: string;
+  readonly name: string;
+  readonly label: string;
+  readonly source: string;
+}
+
+/**
+ * Returns the single `.leaf` space currently editable in Raw `</>` mode:
+ * - `study.leaf` when viewing `My notes` solo (`enabledLayers.length === 0`)
+ * - A user-created editable `.leaf` space when viewed solo (`!primaryEnabled && enabledLayers == [L]` with `L.editable`)
+ * - `null` (read-only) for solo library commentaries or multi-space overlays.
+ */
+export function resolveRawEditTarget(
+  model: Pick<Model, "source" | "primaryEnabled" | "layers">,
+): EditableSpaceTarget | null {
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  if (enabledLayers.length === 0) {
+    return {
+      kind: "primary",
+      id: PRIMARY_LEAF_ID,
+      name: PRIMARY_FILE_NAME,
+      label: "My notes",
+      source: model.source,
+    };
+  }
+  if (!model.primaryEnabled && enabledLayers.length === 1 && enabledLayers[0].editable) {
+    const layer = enabledLayers[0];
+    return {
+      kind: "layer",
+      id: layer.id,
+      name: layer.name,
+      label: extractSpaceTitleFromSource(layer.source) ?? spaceDisplayName(layer.name),
+      source: layer.source,
+    };
+  }
+  return null;
+}
+
+export function isPrimarySoloRaw(model: Pick<Model, "source" | "primaryEnabled" | "layers">): boolean {
+  return resolveRawEditTarget(model) !== null;
+}
+
+export function enabledEditableSpaces(
+  model: Pick<Model, "source" | "primaryEnabled" | "layers">,
+): readonly EditableSpaceTarget[] {
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+  const out: EditableSpaceTarget[] = [];
+  if (effectivePrimary) {
+    out.push({
+      kind: "primary",
+      id: PRIMARY_LEAF_ID,
+      name: PRIMARY_FILE_NAME,
+      label: "My notes",
+      source: model.source,
+    });
+  }
+  for (const layer of enabledLayers) {
+    if (layer.editable) {
+      out.push({
+        kind: "layer",
+        id: layer.id,
+        name: layer.name,
+        label: extractSpaceTitleFromSource(layer.source) ?? spaceDisplayName(layer.name),
+        source: layer.source,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves which `.leaf` space receives new GUI annotations (marks, notes, xrefs, reads, rules).
+ * - If a single editable space is active (`My notes` OR one user-created space, even alongside
+ *   read-only library commentaries), writes go directly to that space without turning `My notes` back on.
+ * - If multiple editable spaces are active simultaneously, honors `activeWriteSpaceId` when enabled,
+ *   otherwise defaults to `My notes` (if enabled) or the first enabled editable space.
+ * - If only read-only library commentaries are active, falls back safely to `study.leaf` (`forceEnablePrimary: true`).
+ */
+export function resolveGuiWriteTarget(
+  model: Pick<Model, "source" | "primaryEnabled" | "layers" | "activeWriteSpaceId">,
+): EditableSpaceTarget & { readonly forceEnablePrimary: boolean } {
+  const candidates = enabledEditableSpaces(model);
+  if (candidates.length === 0) {
+    return {
+      kind: "primary",
+      id: PRIMARY_LEAF_ID,
+      name: PRIMARY_FILE_NAME,
+      label: "My notes",
+      source: model.source,
+      forceEnablePrimary: true,
+    };
+  }
+  if (candidates.length === 1) {
+    return { ...candidates[0], forceEnablePrimary: false };
+  }
+  const preferred = model.activeWriteSpaceId
+    ? candidates.find((c) => c.id === model.activeWriteSpaceId)
+    : undefined;
+  return { ...(preferred ?? candidates[0]), forceEnablePrimary: false };
+}
+
+/**
+ * Resolves the owning editable space for an existing artifact by `sourceFile` (for in-place
+ * note editing, line deletion, and AI verification). Returns `null` for read-only library files.
+ */
+export function resolveArtifactEditTarget(
+  model: Pick<Model, "source" | "primaryEnabled" | "layers">,
+  sourceFile?: string | null,
+): EditableSpaceTarget | null {
+  if (sourceFile === undefined) {
+    return resolveRawEditTarget(model) ?? {
+      kind: "primary",
+      id: PRIMARY_LEAF_ID,
+      name: PRIMARY_FILE_NAME,
+      label: "My notes",
+      source: model.source,
+    };
+  }
+  if (isPrimaryFile(sourceFile)) {
+    return {
+      kind: "primary",
+      id: PRIMARY_LEAF_ID,
+      name: PRIMARY_FILE_NAME,
+      label: "My notes",
+      source: model.source,
+    };
+  }
+  const norm = sourceFile?.trim().toLowerCase();
+  const layer = model.layers.find((l) => Boolean(l.editable) && l.name.trim().toLowerCase() === norm);
+  if (!layer) return null;
+  return {
+    kind: "layer",
+    id: layer.id,
+    name: layer.name,
+    label: extractSpaceTitleFromSource(layer.source) ?? spaceDisplayName(layer.name),
+    source: layer.source,
+  };
+}
+
+export function patchForTargetSource(
+  model: Pick<Model, "layers" | "primaryEnabled">,
+  target: EditableSpaceTarget,
+  nextSource: string,
+  opts: { readonly forceEnablePrimary?: boolean } = {},
+): Partial<Model> {
+  if (target.kind === "primary") {
+    return {
+      source: nextSource,
+      presetId: "saved",
+      ...(opts.forceEnablePrimary ? { primaryEnabled: true } : {}),
+    };
+  }
+  return {
+    layers: model.layers.map((l) => (l.id === target.id ? { ...l, source: nextSource } : l)),
+  };
 }
 
 let cachedActiveRawKey: {
@@ -228,22 +388,23 @@ export function composeActiveRawSlice(
 }
 
 export function getActiveEditorText(model: Model, precomputedSlice?: string): string {
-  if (!isPrimarySoloRaw(model)) {
+  const editTarget = resolveRawEditTarget(model);
+  if (!editTarget) {
     return precomputedSlice ?? composeActiveRawSlice(model).text;
   }
-  if (model.scriptScope === "all") return model.source;
+  if (model.scriptScope === "all") return editTarget.source;
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
-  const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
+  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&
-    model.chapterEditorDraft.sourceSnapshot === model.source
+    model.chapterEditorDraft.sourceSnapshot === editTarget.source
   ) {
     return model.chapterEditorDraft.text;
   }
   return (
     precomputedSlice ??
-    extractScopedScript(model.source, model.scriptScope, model.currentChapter, viewQuery, model.translation).text
+    extractScopedScript(editTarget.source, model.scriptScope, model.currentChapter, viewQuery, model.translation).text
   );
 }
 
@@ -252,12 +413,14 @@ export function resolveChapterSliceLineMap(
   chapterSlice: { readonly lineMap: readonly (number | null)[] } | null,
 ): readonly (number | null)[] | null {
   if (model.scriptScope === "all") return null;
+  const editTarget = resolveRawEditTarget(model);
+  if (!editTarget) return null;
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
-  const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
+  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&
-    model.chapterEditorDraft.sourceSnapshot === model.source
+    model.chapterEditorDraft.sourceSnapshot === editTarget.source
   ) {
     const draftLines = model.chapterEditorDraft.text.replace(/\r\n/g, "\n").split("\n");
     let firstNonEmpty = 0;
@@ -266,7 +429,7 @@ export function resolveChapterSliceLineMap(
     while (lastNonEmpty >= firstNonEmpty && draftLines[lastNonEmpty].trim() === "") lastNonEmpty--;
     const trimmedLines = draftLines.slice(firstNonEmpty, lastNonEmpty + 1);
     if (trimmedLines.length > 0) {
-      const fullLines = model.source.replace(/\r\n/g, "\n").split("\n");
+      const fullLines = editTarget.source.replace(/\r\n/g, "\n").split("\n");
       for (let i = 0; i <= fullLines.length - trimmedLines.length; i++) {
         let match = true;
         for (let j = 0; j < trimmedLines.length; j++) {

@@ -78,7 +78,10 @@ import {
   intelliSenseScope,
   isPrimarySoloRaw,
   lineStartOffset,
+  patchForTargetSource,
+  resolveArtifactEditTarget,
   resolveChapterSliceLineMap,
+  resolveRawEditTarget,
   scopeDraftKey,
   sliceTextWindow,
   spliceScopedScript,
@@ -232,30 +235,34 @@ function resolveScopedSpliceBase(
   activeText: string,
   viewQuery: string | null,
 ): string {
+  const editTarget = resolveRawEditTarget(model);
+  const fullSource = editTarget?.source ?? model.source;
+  const targetId = editTarget?.id ?? "__primary__";
   const extracted = extractScopedScript(
-    model.source,
+    fullSource,
     model.scriptScope,
     model.currentChapter,
     viewQuery,
     model.translation,
   ).text;
   if (activeText !== extracted) {
-    const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
+    const key = `${targetId}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
     if (
       model.chapterEditorDraft &&
       model.chapterEditorDraft.chapter === key &&
-      model.chapterEditorDraft.sourceSnapshot === model.source
+      model.chapterEditorDraft.sourceSnapshot === fullSource
     ) {
       return model.chapterEditorDraft.baseSource;
     }
   }
-  return model.source;
+  return fullSource;
 }
 
 function runFormatSource($: AppUpdate) {
-  if (!isPrimarySoloRaw($.model)) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) {
     return $.evolve({
-      rawFormatNotice: "Read-only view — switch to My notes solo to format study.leaf",
+      rawFormatNotice: "Read-only view — focus My notes or a single custom space to format",
     }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
   const nextOpenPanel = $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
@@ -266,7 +273,7 @@ function runFormatSource($: AppUpdate) {
     const activeText = getActiveEditorText($.model);
     const spliceBase = resolveScopedSpliceBase($.model, activeText, viewQuery);
     try {
-      const res = formatScopedScript($.model.source, activeText, $.model.orderMode);
+      const res = formatScopedScript(editTarget.source, activeText, $.model.orderMode);
       const nextSource = res.changed
         ? spliceScopedScript(
             spliceBase,
@@ -276,12 +283,12 @@ function runFormatSource($: AppUpdate) {
             viewQuery,
             $.model.translation,
           )
-        : $.model.source;
+        : editTarget.source;
       return applyFormattedSource($, nextSource, nextOpenPanel, res.preserveLines, scopeLabel);
     } catch {
       return $.run(
         FormatWithWasm.make({
-          source: $.model.source,
+          source: editTarget.source,
           mode: $.model.orderMode,
           sliceText: activeText,
           scope: $.model.scriptScope,
@@ -294,16 +301,16 @@ function runFormatSource($: AppUpdate) {
     }
   }
   try {
-    const parsed = parseDocument($.model.source);
+    const parsed = parseDocument(editTarget.source);
     const preserveLines =
-      parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
+      parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock(editTarget.source);
     const nextSource = preserveLines
-      ? formatDocument($.model.source)
-      : orderDocument($.model.source, $.model.orderMode);
+      ? formatDocument(editTarget.source)
+      : orderDocument(editTarget.source, $.model.orderMode);
     return applyFormattedSource($, nextSource, nextOpenPanel, preserveLines, null);
   } catch {
     return $.run(
-      FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
+      FormatWithWasm.make({ source: editTarget.source, mode: $.model.orderMode }).pipe(
         Command.map((source) => Msg.FormattedSource({ source })),
       ),
     );
@@ -311,13 +318,14 @@ function runFormatSource($: AppUpdate) {
 }
 
 function runConvertDraftBlocks($: AppUpdate) {
-  if (!isPrimarySoloRaw($.model)) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) {
     return $.evolve({
-      rawFormatNotice: "Read-only view — switch to My notes solo to convert drafts",
+      rawFormatNotice: "Read-only view — focus My notes or a single custom space to convert drafts",
     }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
   const isScoped = $.model.viewMode === "raw" && $.model.scriptScope !== "all";
-  let snap = $.model.source;
+  let snap = editTarget.source;
   let scopedTarget: PendingConvertScope | null = null;
   if (isScoped) {
     const scope = $.model.scriptScope as "chapter" | "book" | "view";
@@ -329,7 +337,7 @@ function runConvertDraftBlocks($: AppUpdate) {
       currentChapter: $.model.currentChapter,
       viewQuery,
       translation: $.model.translation,
-      headerSource: $.model.source,
+      headerSource: editTarget.source,
       spliceBase,
     };
   }
@@ -544,10 +552,12 @@ function applyFormattedSource(
   preserveLines = false,
   scopeLabel: string | null = null,
 ) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) return $.model;
   const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
     Command.map(() => Msg.ClearRawFormatNotice()),
   );
-  if (nextSource === $.model.source) {
+  if (nextSource === editTarget.source) {
     return $.evolve({
       openPanel,
       rawFormatNotice: scopeLabel
@@ -585,9 +595,9 @@ function applyFormattedSource(
     [{ anchor: nextCur, head: nextCur }],
     "discrete",
   );
+  const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
   const patch = {
-    source: nextSource,
-    presetId: "saved",
+    ...targetPatch,
     chapterEditorDraft: null,
     editorCursor: nextCur,
     editorCursors: [],
@@ -641,10 +651,12 @@ function applyConvertedDraftBlocks(
     readonly changed: boolean;
   },
 ) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) return $.evolve({ pendingConvert: null });
   const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
     Command.map(() => Msg.ClearRawFormatNotice()),
   );
-  if (!res.changed || res.source === $.model.source) {
+  if (!res.changed || res.source === editTarget.source) {
     return $.evolve({
       pendingConvert: null,
       rawFormatNotice: "Could not match passage — add a hint like ::: Rom 8",
@@ -686,9 +698,9 @@ function applyConvertedDraftBlocks(
     [{ anchor: nextCur, head: nextCur }],
     "discrete",
   );
+  const targetPatch = patchForTargetSource($.model, editTarget, res.source);
   const patch = {
-    source: res.source,
-    presetId: "saved",
+    ...targetPatch,
     chapterEditorDraft: null,
     pendingConvert: null,
     editorCursor: nextCur,
@@ -714,6 +726,8 @@ function applyConvertedDraftBlocks(
 }
 
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) return $.model;
   const prevActive = getActiveEditorText($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const shouldExpandAll =
@@ -736,9 +750,9 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     [{ anchor: nextCur, head: nextCur }],
     "discrete",
   );
+  const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
   const patch = {
-    source: nextSource,
-    presetId: "saved",
+    ...targetPatch,
     chapterEditorDraft: null,
     orderMode: mode,
     scriptScope: nextScope,
@@ -809,21 +823,28 @@ function isInsideDraftFenceBefore(text: string, lineStartOffset: number): boolea
 export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ...scriptFindMcHandlers,
   ...scriptImportExportHandlers,
-  VerifyLine: ($, { line }) =>
-    commitSourceChange(
-      $,
-      { source: verifyLineInSource($.model.source, line, activeHumanActor($.model)), presetId: "saved" },
-      { commitSummary: `Verify AI proposal (line ${line})` },
-    ),
-  DeleteLines: ($, { startLine, endLine }) =>
-    commitSourceChange($, { source: deleteLinesFromSource($.model.source, startLine, endLine), presetId: "saved" }),
+  VerifyLine: ($, { line, sourceFile }) => {
+    const target = resolveArtifactEditTarget($.model, sourceFile);
+    if (!target) return $.model;
+    const nextSource = verifyLineInSource(target.source, line, activeHumanActor($.model));
+    return commitSourceChange($, patchForTargetSource($.model, target, nextSource), {
+      commitSummary: `Verify AI proposal (line ${line})`,
+    });
+  },
+  DeleteLines: ($, { startLine, endLine, sourceFile }) => {
+    const target = resolveArtifactEditTarget($.model, sourceFile);
+    if (!target) return $.model;
+    const nextSource = deleteLinesFromSource(target.source, startLine, endLine);
+    return commitSourceChange($, patchForTargetSource($.model, target, nextSource));
+  },
   ApplyGuideFix: ($, { line, code, fixId }) => {
     const tools = getStudyTools();
-    if (!tools) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!tools || !editTarget) return $.model;
     const todayIso = todayIsoDate();
     const activeActor = activeHumanActor($.model);
-    const doc = parseDocument($.model.source);
-    const guided = tools.guideDocumentDiagnostics($.model.source, doc.diagnostics, {
+    const doc = parseDocument(editTarget.source);
+    const guided = tools.guideDocumentDiagnostics(editTarget.source, doc.diagnostics, {
       currentChapter: $.model.currentChapter,
       todayIso,
       activeActor,
@@ -837,7 +858,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (fix.kind === "convert") {
       return runConvertDraftBlocks($);
     }
-    const fixedSource = tools.applyGuideFix($.model.source, fix, undefined, todayIso);
+    const fixedSource = tools.applyGuideFix(editTarget.source, fix, undefined, todayIso);
     const prevActive = getActiveEditorText($.model);
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const nextActive =
@@ -855,17 +876,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       "discrete",
     );
     return commitSourceChange($, {
-      source: fixedSource,
-      presetId: "saved",
+      ...patchForTargetSource($.model, editTarget, fixedSource),
       chapterEditorDraft: null,
     });
   },
   ApplyAllGuideFixes: ($) => {
     const tools = getStudyTools();
-    if (!tools) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!tools || !editTarget) return $.model;
     const todayIso = todayIsoDate();
     const activeActor = activeHumanActor($.model);
-    let nextSource = $.model.source;
+    let nextSource = editTarget.source;
     for (let pass = 0; pass < 3; pass++) {
       const doc = parseDocument(nextSource);
       const guided = tools.guideDocumentDiagnostics(nextSource, doc.diagnostics, {
@@ -888,7 +909,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       if (updated === nextSource) break;
       nextSource = updated;
     }
-    if (nextSource === $.model.source) return $.model;
+    if (nextSource === editTarget.source) return $.model;
     const prevActive = getActiveEditorText($.model);
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const nextActive =
@@ -906,20 +927,21 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       "discrete",
     );
     return commitSourceChange($, {
-      source: nextSource,
-      presetId: "saved",
+      ...patchForTargetSource($.model, editTarget, nextSource),
       chapterEditorDraft: null,
     });
   },
   JumpToScriptLine: ($, { line }) => {
+    const editTarget = resolveRawEditTarget($.model);
+    const fullSource = editTarget?.source ?? $.model.source;
     const targetFullLine = Math.max(1, Math.floor(line));
     let nextScope = $.model.scriptScope;
     let nextDraft = $.model.chapterEditorDraft;
     let targetLocalLine = targetFullLine;
-    let targetText = $.model.source;
+    let targetText = fullSource;
     if ($.model.scriptScope !== "all") {
       const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-      const slice = extractScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
+      const slice = extractScopedScript(fullSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
       const lineMap = resolveChapterSliceLineMap($.model, slice);
       const sliceIdx = lineMap ? lineMap.indexOf(targetFullLine) : -1;
       if (sliceIdx !== -1) {
@@ -1008,19 +1030,21 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetScriptScope: ($, { scope }) => {
-    const isPrimarySolo = isPrimarySoloRaw($.model);
+    const editTarget = resolveRawEditTarget($.model);
+    const isEditableRaw = editTarget !== null;
     const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const effectiveScope = scope === "view" && !viewQuery ? ("all" as const) : scope;
     if ($.model.scriptScope === effectiveScope && effectiveScope !== "view") {
       return $.model.openPanel === "order" ? $.evolve({ openPanel: "none" as const }) : $.model;
     }
-    const jumpBottom = isPrimarySolo && $.model.orderMode === "recent";
+    const jumpBottom = isEditableRaw && $.model.orderMode === "recent";
+    const fullSource = editTarget?.source ?? $.model.source;
     const activeText =
       !jumpBottom
         ? ""
         : effectiveScope === "all"
-          ? $.model.source
-          : extractScopedScript($.model.source, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+          ? fullSource
+          : extractScopedScript(fullSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
     return $.evolve({
       scriptScope: effectiveScope,
       ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
@@ -1046,7 +1070,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       rawUrlHover: null,
     }).run(HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop())),
   EditorInput: ($, { value, cursor }) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     resetRawEscape();
     const tools = getStudyTools();
     const isScoped = $.model.scriptScope !== "all";
@@ -1102,15 +1127,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
 
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
+    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
       $.model.chapterEditorDraft.chapter === key &&
-      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+      $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+          ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
       ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, effectiveValue, viewQuery, $.model.translation)
@@ -1134,12 +1159,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       [{ anchor: effectiveCursor, head: effectiveCursor }],
       historyKind,
     );
+    const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     const scriptCtx = buildScriptCompleteContext(
-      nextSource,
-      $.model.layers,
+      nextModel.source,
+      nextModel.layers,
       $.model.translation,
       $.model.currentChapter,
-      activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
+      activeHumanActor(nextModel),
     );
     const todayIso = todayIsoDate();
     const { items } = computeEditorIntelliSense(
@@ -1152,8 +1180,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       tools,
       false,
     );
-    const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
     const extraCmds: AppCmd[] = caretRepositioned
       ? [
           HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
@@ -1162,30 +1188,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           }),
         ]
       : [];
-    if (isScoped) {
-      return $.evolve({
-        source: nextSource,
-        presetId: "saved",
-        chapterEditorDraft: {
-          chapter: key,
-          baseSource: existingBase,
-          sourceSnapshot: nextSource,
-          text: effectiveValue,
-        },
-        editorCursor: effectiveCursor,
-        editorCursors: [],
-        multiBatchNotice: null,
-        editorFocused: true,
-        editorCompleteOpen: items.length > 0,
-        editorCompleteManual: false,
-        editorCompleteIndex: 0,
-        syncEditRev: nextRev,
-      }).run(...persistSourceCmds($.model, nextModel, nextRev), ...extraCmds);
-    }
     return $.evolve({
-      source: effectiveValue,
-      presetId: "saved",
-      chapterEditorDraft: null,
+      ...targetPatch,
+      chapterEditorDraft: isScoped
+        ? {
+            chapter: key,
+            baseSource: existingBase,
+            sourceSnapshot: nextSource,
+            text: effectiveValue,
+          }
+        : null,
       editorCursor: effectiveCursor,
       editorCursors: [],
       multiBatchNotice: null,
@@ -1194,10 +1206,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteManual: false,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-    }).run(
-      ...persistSourceCmds($.model, { ...$.model, source: effectiveValue, presetId: "saved", syncEditRev: nextRev }, nextRev),
-      ...extraCmds,
-    );
+    }).run(...persistSourceCmds($.model, nextModel, nextRev), ...extraCmds);
   },
   EditorCursorMoved: ($, { cursor }) =>
     cursor === $.model.editorCursor
@@ -1281,7 +1290,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }).run(ScrollActiveIntelliSenseItem.make());
   },
   EditorCompleteAccept: ($, { index }) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     const tools = getStudyTools();
     const activeText = getActiveEditorText($.model);
     const scriptCtx = buildScriptCompleteContext(
@@ -1312,25 +1322,27 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextCur = Math.max(0, Math.min(picked.caretOffset, nextActiveText.length));
     const isScoped = $.model.scriptScope !== "all";
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
+    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
       $.model.chapterEditorDraft.chapter === key &&
-      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+      $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+          ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
       ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
       : nextActiveText;
+    const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
+    const nextCtxModel: Model = { ...$.model, ...targetPatch };
     const nextCtx = buildScriptCompleteContext(
-      nextSource,
-      $.model.layers,
+      nextCtxModel.source,
+      nextCtxModel.layers,
       $.model.translation,
       $.model.currentChapter,
-      activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
+      activeHumanActor(nextCtxModel),
     );
     const { items: nextItems } = computeEditorIntelliSense(
       nextActiveText,
@@ -1347,7 +1359,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model,
       activeText,
       [{ anchor: $.model.editorCursor, head: $.model.editorCursor }],
-      isScoped ? nextSource : nextActiveText,
+      nextSource,
       nextActiveText,
       [{ anchor: nextCur, head: nextCur }],
       "discrete",
@@ -1359,8 +1371,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return commitSourceChange(
       $,
       {
-        source: isScoped ? nextSource : nextActiveText,
-        presetId: "saved",
+        ...targetPatch,
         chapterEditorDraft: isScoped
           ? {
               chapter: key,
@@ -1560,7 +1571,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!snippet) {
       return $.evolve({ pendingConvert: null });
     }
-    const base = $.model.source.trimEnd();
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.evolve({ pendingConvert: null });
+    const base = editTarget.source.trimEnd();
     const hasHeader = /^\s*by\s+/im.test(base);
     const mergedRaw = base.length > 0
       ? hasHeader
@@ -1573,19 +1586,20 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       convertedBlocks: p.convertedBlocks,
       convertedArtifacts: p.convertedArtifacts,
       remainingBlocks: p.remainingBlocks,
-      changed: formatted !== $.model.source,
+      changed: formatted !== editTarget.source,
     });
   },
   StagePendingConvert: ($) => {
     const p = $.model.pendingConvert;
-    if (!p) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!p || !editTarget) return $.evolve({ pendingConvert: null });
     const body = p.rawSource.trim();
     if (!body) return $.evolve({ pendingConvert: null });
     const delim = safeDraftFenceDelim(body);
     const hintText = p.hint.trim();
     const openLine = hintText ? `${delim} ${hintText}` : delim;
     const fencedBlock = /^:::/m.test(body) ? body : `${openLine}\n${body}\n${delim}`;
-    const base = $.model.source.trimEnd();
+    const base = editTarget.source.trimEnd();
     const hasHeader = /^\s*by\s+/im.test(base);
     const nextSource = base.length > 0
       ? hasHeader
@@ -1609,8 +1623,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return commitSourceChange(
       $,
       {
-        source: nextSource,
-        presetId: "saved",
+        ...patchForTargetSource($.model, editTarget, nextSource),
         scriptScope: "all" as const,
         chapterEditorDraft: null,
         pendingConvert: null,
@@ -1628,7 +1641,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ClearRawFormatNotice: ($) => $.evolve({ rawFormatNotice: null }),
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
-    if (!isPrimarySoloRaw($.model)) {
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) {
       const nextPatch = {
         orderMode: mode,
         rawWindowStart: 0,
@@ -1638,9 +1652,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
     }
     try {
-      const parsed = parseDocument($.model.source);
-      const preserveLines = parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
-      const nextSource = preserveLines ? $.model.source : orderDocument($.model.source, mode);
+      const parsed = parseDocument(editTarget.source);
+      const preserveLines = parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock(editTarget.source);
+      const nextSource = preserveLines ? editTarget.source : orderDocument(editTarget.source, mode);
       return applyOrderedSource($, nextSource, mode, fromOmni);
     } catch {
       return $.evolve({
@@ -1649,7 +1663,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         ...(fromOmni ? { viewMode: "raw" as const } : {}),
       }).run(
         OrderWithWasm.make({
-          source: $.model.source,
+          source: editTarget.source,
           mode,
           openScript: fromOmni,
         }).pipe(Command.map((res) => Msg.OrderedSource(res))),
@@ -1682,7 +1696,8 @@ export function computeScriptDrawerState(
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
   const isScriptSourceOpen = model.viewMode === "raw";
-  const isReadOnly = !isPrimarySoloRaw(model);
+  const editTarget = resolveRawEditTarget(model);
+  const isReadOnly = editTarget === null;
   if (isScriptSourceOpen && isReadOnly) {
     const composed = composeActiveRawSlice(model);
     return {
@@ -1699,10 +1714,19 @@ export function computeScriptDrawerState(
       hasConvertDrafts: false,
     };
   }
+  const targetSource = editTarget?.source ?? model.source;
+  const targetDoc =
+    editTarget && editTarget.kind === "layer"
+      ? parseDocument(editTarget.source)
+      : primaryDoc;
+  const targetErrorCount =
+    editTarget && editTarget.kind === "layer"
+      ? targetDoc.diagnostics.filter((d) => d.severity === "error").length
+      : errorCount;
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
   const chapterSlice =
     isScriptSourceOpen && model.scriptScope !== "all"
-      ? extractScopedScript(model.source, model.scriptScope, model.currentChapter, viewQuery, model.translation)
+      ? extractScopedScript(targetSource, model.scriptScope, model.currentChapter, viewQuery, model.translation)
       : null;
   const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
   const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
@@ -1717,11 +1741,11 @@ export function computeScriptDrawerState(
         : activeSliceLine;
   const meActor = activeHumanActor(model);
   const primaryGuided = isScriptSourceOpen
-    ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
+    ? getCachedGuidedDiagnostics(targetSource, targetDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
     : [];
   const suggestionCount = isScriptSourceOpen
     ? primaryGuided.filter((g) => g.tone === "suggestion").length
-    : errorCount;
+    : targetErrorCount;
   const editorIntelliSense: CompletionResult =
     isScriptSourceOpen && model.editorCompleteOpen
       ? computeEditorIntelliSense(
@@ -1742,17 +1766,17 @@ export function computeScriptDrawerState(
       : { context: "none", label: "", items: [] };
   const scopedFmt =
     isScriptSourceOpen && model.scriptScope !== "all"
-      ? computeScopedFormat(model.source, activeEditorText, model.orderMode)
+      ? computeScopedFormat(targetSource, activeEditorText, model.orderMode)
       : null;
   const needsCanonicalFormat = isScriptSourceOpen
     ? scopedFmt !== null
       ? scopedFmt.changed
-      : computeNeedsFormat(model.source, model.orderMode, errorCount > 0 || hasEmptyRefBlock(model.source))
+      : computeNeedsFormat(targetSource, model.orderMode, targetErrorCount > 0 || hasEmptyRefBlock(targetSource))
     : false;
   const hasConvertDrafts = isScriptSourceOpen
     ? scopedFmt !== null
       ? scopedFmt.hasConvertDrafts
-      : primaryDoc.diagnostics.some((d) => d.code === "W007")
+      : targetDoc.diagnostics.some((d) => d.code === "W007")
     : false;
   return {
     isScriptSourceOpen,

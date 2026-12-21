@@ -691,7 +691,7 @@ struct ReaderStreamView: View {
             .padding(.bottom, 18)
             .opacity(spotlightActive ? spotlightDim : 1.0)
             .animation(spotlightAnim, value: spotlightActive)
-        } else if store.isPrimaryEffectivelyEnabled && !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
+        } else if (store.isPrimaryEffectivelyEnabled || store.enabledLayers.contains(where: \.isEditable)) && !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
             ChapterNoteStarterCardView(
                 chapterKey: chapKey,
                 starters: store.corpus.chapterNoteStarters(for: chapKey),

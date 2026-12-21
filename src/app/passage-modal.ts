@@ -59,7 +59,7 @@ import {
   icon,
   InlineInputRef,
   INTELLISENSE_MAX_ITEMS,
-  isPrimaryFile,
+  isEditableSourceFile,
   loadBooksForChapters,
   type Model,
   Msg,
@@ -69,7 +69,13 @@ import {
   sendTargetSpaces,
   SWATCHES,
 } from "./def";
-import { commitSourceChange } from "./script-scope";
+import {
+  commitSourceChange,
+  enabledEditableSpaces,
+  patchForTargetSource,
+  resolveArtifactEditTarget,
+  resolveGuiWriteTarget,
+} from "./script-scope";
 import { renderNoteRichLines } from "./reader-inline";
 
 export interface LinkedPairNote {
@@ -449,6 +455,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       selectedPhrase: null,
       editingNoteStart: null,
       editingNoteEnd: null,
+      editingNoteFile: null,
       editingNoteDraft: "",
       sentArtifactKeys: [],
       touchHistoryOpen: false,
@@ -461,36 +468,41 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   ToggleTouchHistory: ($) => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
   ToggleStrongsExpand: ($, { ref }) =>
     $.evolve({ strongsExpandedRef: $.model.strongsExpandedRef === ref ? null : ref }),
-  StartEditNote: ($, { startLine, endLine, text }) =>
+  StartEditNote: ($, { startLine, endLine, text, sourceFile }) =>
     $.evolve({
       xrefPreview: null,
       editingNoteStart: startLine,
       editingNoteEnd: endLine,
+      editingNoteFile: sourceFile ?? null,
       editingNoteDraft: text,
     }),
   EditNoteInput: ($, { value }) => $.evolve({ editingNoteDraft: value }),
   SaveEditNote: ($) => {
     if ($.model.editingNoteStart === null || $.model.editingNoteEnd === null) return $.model;
+    const target = resolveArtifactEditTarget($.model, $.model.editingNoteFile);
+    if (!target) return $.model;
     const nextSource = updateNoteLinesInSource(
-      $.model.source,
+      target.source,
       $.model.editingNoteStart,
       $.model.editingNoteEnd,
       $.model.editingNoteDraft,
     );
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.kind === "primary" && !$.model.primaryEnabled,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       editingNoteStart: null,
       editingNoteEnd: null,
+      editingNoteFile: null,
       editingNoteDraft: "",
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CancelEditNote: ($) =>
-    $.evolve({ editingNoteStart: null, editingNoteEnd: null, editingNoteDraft: "" }),
+    $.evolve({ editingNoteStart: null, editingNoteEnd: null, editingNoteFile: null, editingNoteDraft: "" }),
   InlineInput: ($, { value, cursor }) => {
     const sel = activeSelection($.model);
     const tools = getStudyTools();
@@ -608,19 +620,21 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     if (!sel || !draft) return $.model;
     const tools = getStudyTools();
     const me = activeHumanActor($.model);
+    const target = resolveGuiWriteTarget($.model);
     const nextSource = tools
-      ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, me)
-      : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note:\n${draft
+      ? tools.applyInlineInputToSource(target.source, sel.canonical, draft, me)
+      : `${target.source.trimEnd()}\n\n@${sel.canonical}\n  note:\n${draft
           .replace(/\r\n/g, "\n")
           .split("\n")
           .map((l) => (l.trim() ? `    ${l}` : ""))
           .join("\n")}\n`;
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
@@ -631,22 +645,24 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const sel = activeSelection($.model);
     if (!sel) return $.model;
     const me = activeHumanActor($.model);
+    const target = resolveGuiWriteTarget($.model);
     const nextSource = $.model.selectedPhrase
       ? applyGuiPhraseMarkToSource(
-          $.model.source,
+          target.source,
           sel.canonical,
           style as MarkStyle,
           $.model.selectedPhrase,
           me,
           $.model.translation,
         )
-      : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, me);
+      : applyGuiMarkToSource(target.source, sel.canonical, style as MarkStyle, me);
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       selAnchor: null,
       selFocus: null,
       selectedPhrase: null,
@@ -662,8 +678,9 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       : $.model,
   SaveXrefDirection: ($, { anchorRef, targetRef, dir }) => {
     const me = activeHumanActor($.model);
+    const target = resolveGuiWriteTarget($.model);
     const nextSource = setGuiXrefDirectionInSource(
-      $.model.source,
+      target.source,
       anchorRef,
       targetRef,
       dir,
@@ -681,15 +698,16 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
             : {}),
         }
       : null;
-    if (nextSource === $.model.source) {
+    if (nextSource === target.source) {
       return $.evolve({ xrefPreview: clearedPreview });
     }
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       xrefPreview: clearedPreview,
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -747,8 +765,9 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     if (!sel || !$.model.quickRule) return $.model;
     const info = describeQuickRule($.model.quickRule, sel.canonical, $.model.translation, demoStudyProvider);
     if (!info) return $.model;
+    const target = resolveGuiWriteTarget($.model);
     const nextSource = applyRuleToSource(
-      $.model.source,
+      target.source,
       info.name,
       info.where,
       style as MarkStyle,
@@ -756,23 +775,26 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       info.tags,
     );
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   MarkReadToday: ($, { ref }) => {
     const today = new Date().toISOString().slice(0, 10);
-    const nextSource = applyGuiReadToSource($.model.source, ref, today, null, activeHumanActor($.model));
+    const target = resolveGuiWriteTarget($.model);
+    const nextSource = applyGuiReadToSource(target.source, ref, today, null, activeHumanActor($.model));
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
+    const targetPatch = patchForTargetSource($.model, target, nextSource, {
+      forceEnablePrimary: target.forceEnablePrimary,
+    });
+    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
     return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
+      ...targetPatch,
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
@@ -1392,7 +1414,8 @@ export function renderPassageModal(
                               h.div.class("xc-link-notes-list").children(
                                 ...compareNotes.map((ln) => {
                                   const canEdit =
-                                    ln.direction === "anchor" && isPrimaryFile(ln.note.sourceFile);
+                                    ln.direction === "anchor" &&
+                                    isEditableSourceFile(model.layers, ln.note.sourceFile);
                                   const pendingAi = isUnverifiedAi(ln.note.blame);
                                   return h.article
                                     .key(`xcn:${ln.note.id}`)
@@ -1445,6 +1468,7 @@ export function renderPassageModal(
                                                     startLine: ln.note.line,
                                                     endLine: ln.note.endLine,
                                                     text: ln.note.text,
+                                                    sourceFile: ln.note.sourceFile ?? null,
                                                   }),
                                                 )
                                                 .children(icon(h, I.pencil, 12))
@@ -1455,6 +1479,7 @@ export function renderPassageModal(
                                             ln.note.line,
                                             ln.note.endLine,
                                             ln.note.sourceFile,
+                                            isEditableSourceFile(model.layers, ln.note.sourceFile),
                                           ),
                                         ),
                                       ),
@@ -1811,6 +1836,31 @@ export function renderPassageModal(
                                 }),
                               )
                             : null,
+                          (() => {
+                            const writeCandidates = enabledEditableSpaces(model);
+                            const writeTarget = resolveGuiWriteTarget(model);
+                            if (writeCandidates.length <= 1 && writeTarget.kind === "primary") {
+                              return null;
+                            }
+                            if (writeCandidates.length >= 2) {
+                              return h.div.class("dock-space-target").children(
+                                h.span.class("dock-space-lbl").children("Space"),
+                                h.select
+                                  .class("dock-space-select")
+                                  .attr("aria-label", "Destination .leaf space for new notes and marks")
+                                  .value(writeTarget.id)
+                                  .on("change", ({ value }) => Msg.SetActiveWriteSpace({ id: value }))
+                                  .children(
+                                    ...writeCandidates.map((c) =>
+                                      h.option.key(`wt:${c.id}`).attr("value", c.id).children(c.label),
+                                    ),
+                                  ),
+                              );
+                            }
+                            return h.div.class("dock-space-target").children(
+                              h.span.class("dock-space-pill").children(writeTarget.label),
+                            );
+                          })(),
                           // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
                           h.div.class("dock-composer-wrap").children(
                 h.form
@@ -1952,10 +2002,13 @@ export function renderPassageModal(
                           ),
                           h.div.class("dock-notes-list").children(
                             ...selNotes.map((n) => {
-                              const canEdit = isPrimaryFile(n.sourceFile);
+                              const canEdit = isEditableSourceFile(model.layers, n.sourceFile);
                               const pendingAi = isUnverifiedAi(n.blame);
                               const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
-                              if (model.editingNoteStart === n.line) {
+                              if (
+                                model.editingNoteStart === n.line &&
+                                (model.editingNoteFile ?? null) === (n.sourceFile ?? null)
+                              ) {
                                 return h.form
                                   .key(`edit:${n.id}`)
                                   .class("dock-note is-editing note-edit-form")
@@ -2009,12 +2062,25 @@ export function renderPassageModal(
                                         .attr("role", "button")
                                         .attr("tabindex", "0")
                                         .attr("title", "Click to edit note")
-                                        .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                        .on(
+                                          "click",
+                                          Msg.StartEditNote({
+                                            startLine: n.line,
+                                            endLine: n.endLine,
+                                            text: n.text,
+                                            sourceFile: n.sourceFile ?? null,
+                                          }),
+                                        )
                                         .on(
                                           "keydown",
                                           ({ key }) =>
                                             key === "Enter" || key === " "
-                                              ? Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text })
+                                              ? Msg.StartEditNote({
+                                                  startLine: n.line,
+                                                  endLine: n.endLine,
+                                                  text: n.text,
+                                                  sourceFile: n.sourceFile ?? null,
+                                                })
                                               : undefined,
                                           { preventDefault: true },
                                         )
@@ -2075,7 +2141,14 @@ export function renderPassageModal(
                                         .attr("title", "Engrave note as Washi image card")
                                         .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
                                         .children(icon(h, I.export, 12)),
-                                      blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
+                                      blamePill(
+                                        h,
+                                        n.blame,
+                                        n.line,
+                                        n.endLine,
+                                        n.sourceFile,
+                                        isEditableSourceFile(model.layers, n.sourceFile),
+                                      ),
                                     ),
                                   ),
                                 );
@@ -2152,7 +2225,14 @@ export function renderPassageModal(
                                 }),
                               )
                               .children(icon(h, I.note, 12)),
-                            blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                            blamePill(
+                              h,
+                              x.blame,
+                              x.line,
+                              x.endLine,
+                              x.sourceFile,
+                              isEditableSourceFile(model.layers, x.sourceFile),
+                            ),
                           ),
                         ),
                         firstSnippet
@@ -2239,7 +2319,14 @@ export function renderPassageModal(
                                 }),
                               )
                               .children(icon(h, I.note, 12)),
-                            blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                            blamePill(
+                              h,
+                              x.blame,
+                              x.line,
+                              x.endLine,
+                              x.sourceFile,
+                              isEditableSourceFile(model.layers, x.sourceFile),
+                            ),
                           ),
                         ),
                         firstSnippet
@@ -2276,7 +2363,14 @@ export function renderPassageModal(
                           h.span.class(`dot dot-xs dot-${rm.style}`),
                           `Rule · ${rm.ruleName}`,
                         ),
-                        blamePill(h, rm.blame, rm.line, rm.endLine, rm.sourceFile),
+                        blamePill(
+                          h,
+                          rm.blame,
+                          rm.line,
+                          rm.endLine,
+                          rm.sourceFile,
+                          isEditableSourceFile(model.layers, rm.sourceFile),
+                        ),
                       ),
                     ),
                     orderedSelStrongs.length > 0
@@ -2478,6 +2572,7 @@ export function renderPassageModal(
                                 Msg.DeleteLines({
                                   startLine: existingQuickRule.line,
                                   endLine: existingQuickRule.endLine,
+                                  sourceFile: existingQuickRule.sourceFile ?? null,
                                 }),
                               )
                               .children(icon(h, I.trash, 13))

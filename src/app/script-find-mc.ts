@@ -63,6 +63,8 @@ import {
   commitSourceChange,
   getActiveEditorText,
   isPrimarySoloRaw,
+  patchForTargetSource,
+  resolveRawEditTarget,
   scopeDraftKey,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
@@ -72,9 +74,10 @@ import {
 export const rawEditorHistory = new EditorHistory();
 
 export function historyScopeKey(m: Model): string {
-  if (m.scriptScope === "all") return "all";
+  const targetId = resolveRawEditTarget(m)?.id ?? "__primary__";
+  if (m.scriptScope === "all") return `${targetId}:all`;
   const viewQuery = m.scriptScope === "view" ? (activeSavedView(m)?.query ?? null) : null;
-  return scopeDraftKey(m.scriptScope, m.currentChapter, viewQuery);
+  return `${targetId}:${scopeDraftKey(m.scriptScope, m.currentChapter, viewQuery)}`;
 }
 
 export function recordRawHistory(
@@ -86,8 +89,9 @@ export function recordRawHistory(
   nextCursors: readonly CursorRange[],
   kind: "insert" | "delete" | "discrete" = "discrete",
 ): void {
+  const beforeSource = resolveRawEditTarget(prevModel)?.source ?? prevModel.source;
   rawEditorHistory.record({
-    beforeSource: prevModel.source,
+    beforeSource,
     afterSource: nextSource,
     beforeActiveText: prevActiveText,
     afterActiveText: nextActiveText,
@@ -216,7 +220,8 @@ function commitMultiCursorTextEdit(
     readonly extraCmds?: readonly AppCmd[];
   } = {},
 ) {
-  if (!isPrimarySoloRaw($.model)) return $.model;
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) return $.model;
   resetRawEscape();
   const prevActiveText = getActiveEditorText($.model);
   const prevCursors =
@@ -229,15 +234,15 @@ function commitMultiCursorTextEdit(
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
   const isScoped = $.model.scriptScope !== "all";
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-  const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
+  const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
   const existingBase =
     isScoped &&
     $.model.chapterEditorDraft &&
     $.model.chapterEditorDraft.chapter === key &&
-    $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+    $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
       ? $.model.chapterEditorDraft.baseSource
       : isScoped
-        ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+        ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
         : "";
   const nextSource = isScoped
     ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
@@ -255,8 +260,7 @@ function commitMultiCursorTextEdit(
   return commitSourceChange(
     $,
     {
-      source: nextSource,
-      presetId: "saved",
+      ...patchForTargetSource($.model, editTarget, nextSource),
       chapterEditorDraft: isScoped
         ? {
             chapter: key,
@@ -508,10 +512,11 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     }).run(ScrollRawFindMatch.make({ smooth: !isWindowedReadOnly }));
   },
   ReplaceScriptFindCurrent: ($) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     const opts = findOptionsFromModel($.model);
     if (!opts.query) return $.model;
-    const text = $.model.scriptScope !== "all" ? $.model.source : getActiveEditorText($.model);
+    const text = $.model.scriptScope !== "all" ? editTarget.source : getActiveEditorText($.model);
     const res = findAllMatches(text, opts);
     if (res.error || res.matches.length === 0) return $.model;
     const idx = ((($.model.findActiveIndex % res.matches.length) + res.matches.length) % res.matches.length);
@@ -534,10 +539,9 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     return commitSourceChange(
       $,
       {
-        source: replaced.text,
+        ...patchForTargetSource($.model, editTarget, replaced.text),
         scriptScope: "all" as const,
         chapterEditorDraft: null,
-        presetId: "saved",
         findActiveIndex: nextIdx,
         findNotice: nextMatches.length === 0 ? "Replaced last match" : null,
       },
@@ -548,16 +552,17 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     );
   },
   ReplaceScriptFindAll: ($) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     const opts = findOptionsFromModel($.model);
     if (!opts.query) return $.model;
-    const res = replaceAllMatches($.model.source, $.model.findReplace, opts);
+    const res = replaceAllMatches(editTarget.source, $.model.findReplace, opts);
     if (res.error || res.count === 0) {
       return $.evolve({
         findNotice: res.error ? null : "No matches to replace",
       });
     }
-    const prevCursor = Math.min($.model.editorCursor, $.model.source.length);
+    const prevCursor = Math.min($.model.editorCursor, editTarget.source.length);
     const nextCursor = Math.min(prevCursor, res.text.length);
     recordRawHistory(
       $.model,
@@ -572,10 +577,9 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     return commitSourceChange(
       $,
       {
-        source: res.text,
+        ...patchForTargetSource($.model, editTarget, res.text),
         scriptScope: "all" as const,
         chapterEditorDraft: null,
-        presetId: "saved",
         findActiveIndex: 0,
         findNotice: `Replaced ${res.count} occurrence${plural}`,
         editorCursors: [],
@@ -799,16 +803,18 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     );
   },
   EditorUndo: ($) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     const activeText = getActiveEditorText($.model);
-    const entry = rawEditorHistory.undo($.model.source, activeText);
+    const entry = rawEditorHistory.undo(editTarget.source, activeText);
     if (!entry) return $.model;
     return restoreEditorHistorySnapshot($, entry.beforeSource, entry.beforeActiveText, entry.beforeCursors, entry.scopeKey);
   },
   EditorRedo: ($) => {
-    if (!isPrimarySoloRaw($.model)) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
     const activeText = getActiveEditorText($.model);
-    const entry = rawEditorHistory.redo($.model.source, activeText);
+    const entry = rawEditorHistory.redo(editTarget.source, activeText);
     if (!entry) return $.model;
     return restoreEditorHistorySnapshot($, entry.afterSource, entry.afterActiveText, entry.afterCursors, entry.scopeKey);
   },
@@ -836,23 +842,26 @@ function restoreEditorHistorySnapshot(
   targetCursors: readonly CursorRange[],
   entryScopeKey: string,
 ) {
+  const editTarget = resolveRawEditTarget($.model);
+  if (!editTarget) return $.model;
   resetRawEscape();
   const isScoped = $.model.scriptScope !== "all";
   const curKey = historyScopeKey($.model);
   const sameScope = entryScopeKey === curKey;
+  const targetPatch = patchForTargetSource($.model, editTarget, targetSource);
   const nextActiveText =
     !isScoped
       ? targetSource
       : sameScope
         ? targetActiveText
-        : getActiveEditorText({ ...$.model, source: targetSource, chapterEditorDraft: null });
+        : getActiveEditorText({ ...$.model, ...targetPatch, chapterEditorDraft: null });
   const normalized = normalizeCursors(nextActiveText.length, targetCursors);
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const draft =
     isScoped && sameScope
       ? {
-          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery),
+          chapter: `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`,
           baseSource: spliceScopedScript(targetSource, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation),
           sourceSnapshot: targetSource,
           text: targetActiveText,
@@ -865,8 +874,7 @@ function restoreEditorHistorySnapshot(
   return commitSourceChange(
     $,
     {
-      source: targetSource,
-      presetId: "saved",
+      ...targetPatch,
       chapterEditorDraft: draft,
       editorCursor: primary.head,
       editorCursors: normalized.length > 1 ? [...normalized] : [],

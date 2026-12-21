@@ -64,36 +64,51 @@ struct FloatingDockView: View {
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
                 HStack(spacing: 2) {
                     // Vermilion Interleaf brand mark -> minimal Liquid Glass quick picker
-                    // (hard-capped to My notes + up to 3 recent spaces + button to open dedicated Spaces sheet)
+                    // (hard-capped to My notes + up to 3 recent spaces with live ON/OFF toggles + New Space & All Spaces)
                     Menu {
-                        Button {
-                            InterleafHaptics.select()
-                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                        } label: {
-                            if store.isPrimarySolo {
-                                Label("My notes", systemImage: "checkmark")
-                            } else {
-                                Text("My notes")
-                            }
-                        }
+                        Toggle(
+                            "My notes",
+                            isOn: Binding(
+                                get: { store.isPrimaryEffectivelyEnabled },
+                                set: { _ in
+                                    store.togglePrimaryOverlay()
+                                }
+                            )
+                        )
+                        .disabled(store.isPrimarySolo)
+                        .menuActionDismissBehavior(.disabled)
 
                         let quickSpaces = SpaceGrouping.quickPickerSpaces(from: store.layers)
                         let cachedCatalog = LeafLibraryClient.shared.cachedCatalogSnapshot
                         ForEach(quickSpaces) { layer in
-                            Button {
-                                InterleafHaptics.select()
-                                store.viewLeafSolo(id: layer.id)
-                            } label: {
-                                let label = SpaceGrouping.quickSpaceLabel(filename: layer.name, catalog: cachedCatalog)
-                                if layer.enabled {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
+                            let label = SpaceGrouping.quickSpaceLabel(
+                                filename: layer.name,
+                                catalog: cachedCatalog,
+                                source: layer.source,
+                                editable: layer.isEditable
+                            )
+                            Toggle(
+                                label,
+                                isOn: Binding(
+                                    get: { layer.enabled },
+                                    set: { _ in
+                                        store.toggleLayer(layer.id)
+                                    }
+                                )
+                            )
+                            .menuActionDismissBehavior(.disabled)
                         }
 
                         Divider()
+
+                        Button {
+                            InterleafHaptics.tap()
+                            store.spacesTab = .spaces
+                            store.pendingCreateSpace = true
+                            store.openPanel = .spaces
+                        } label: {
+                            Label("New .leaf space…", systemImage: "plus")
+                        }
 
                         Button {
                             InterleafHaptics.tap()
