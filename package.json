@@ -1,6 +1,6 @@
 {
   "name": "interleaf-workspace",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Open-source, human-editable plain-text Bible study language (.leaf), Rust core, and calm book-style reader.",
