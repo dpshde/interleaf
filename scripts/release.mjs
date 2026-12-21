@@ -39,6 +39,9 @@ const ALLOWED_RELEASE_PATHS = [
   "cli/cmd/leaf/main.go",
   "cli/leaf/interleaf_wasm.wasm.gz",
   "cli/internal/bible/search-pack.json.gz",
+  "editors/vscode/package.json",
+  "editors/obsidian/manifest.json",
+  "editors/obsidian/package.json",
 ];
 
 const PUBLISHED_PREFIXES = [
@@ -479,6 +482,8 @@ const verifyTasks = [
   "check:python",
   ":::",
   "check:android-jni",
+  ":::",
+  "check:editors",
 ];
 if (builtSwiftZip) {
   verifyTasks.push(":::", "check:swift");
@@ -615,13 +620,12 @@ if (!runId) {
 console.log(`[release] Watching https://github.com/dpshde/interleaf/actions/runs/${runId} ...`);
 run("gh", ["run", "watch", runId, "-R", "dpshde/interleaf", "--exit-status"]);
 
-console.log("\n[release] Verifying published npm registry versions...");
-for (const pkgName of ["interleaf", "interleaf-embed"]) {
-  try {
-    const liveVer = capture("npm", ["view", pkgName, "version"]);
-    console.log(`  ${pkgName}@${liveVer}`);
-  } catch {
-    console.log(`  ${pkgName}: registry metadata propagating (check npm view ${pkgName} version shortly)`);
-  }
+console.log("\n[release] Verifying live registry parity across GitHub Releases, SwiftPM, npm, PyPI, crates.io, and Maven Central...");
+try {
+  run("bun", ["run", "scripts/verify-registries.ts", "--version", nextVersion]);
+} catch {
+  console.log(
+    `[release] Some registry caches may still be propagating; re-run 'mise run check:registries -- ${nextVersion}' shortly.`,
+  );
 }
 console.log(`\n[release] Release ${tag} complete!`);

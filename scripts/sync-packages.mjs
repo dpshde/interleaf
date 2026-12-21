@@ -20,6 +20,9 @@ const ANDROID_POM_PATH = path.join(ROOT, "packages/android/pom.xml");
 const ANDROID_LICENSE_PATH = path.join(ROOT, "packages/android/LICENSE");
 const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
 const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
+const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
+const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json");
+const OBSIDIAN_PKG_PATH = path.join(ROOT, "editors/obsidian/package.json");
 const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
 const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
@@ -216,7 +219,15 @@ if (rawNextVersion !== null) {
   const impToml = fs.readFileSync(CARGO_IMPORT_PATH, "utf8");
   fs.writeFileSync(CARGO_IMPORT_PATH, replaceImportCoreDepVersion(impToml, nextVersion));
 
-  for (const jsonPath of [NPM_PKG_PATH, EMBED_PKG_PATH, ROOT_PKG_PATH]) {
+  for (const jsonPath of [
+    NPM_PKG_PATH,
+    EMBED_PKG_PATH,
+    ROOT_PKG_PATH,
+    VSCODE_PKG_PATH,
+    OBSIDIAN_MANIFEST_PATH,
+    OBSIDIAN_PKG_PATH,
+  ]) {
+    if (!fs.existsSync(jsonPath)) continue;
     const pkg = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
     pkg.version = nextVersion;
     if (jsonPath === EMBED_PKG_PATH && pkg.peerDependencies?.interleaf) {
@@ -259,7 +270,7 @@ if (rawNextVersion !== null) {
   });
 
   console.log(
-    `Updated Interleaf version to ${nextVersion} across Cargo crates, npm, Python, Android POM, Package.swift, root package.json, Go CLI, and ios/Interleaf.xcodeproj.`,
+    `Updated Interleaf version to ${nextVersion} across Cargo crates, npm, Python, Android POM, Package.swift, root package.json, Go CLI, editors (VS Code + Obsidian), and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
@@ -292,6 +303,15 @@ const versions = {
   ...(fs.existsSync(SWIFT_PACKAGE_PATH)
     ? { "Package.swift (releaseVersion)": readSwiftPackageVersion(fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8")) }
     : {}),
+  ...(fs.existsSync(VSCODE_PKG_PATH)
+    ? { "editors/vscode/package.json": JSON.parse(fs.readFileSync(VSCODE_PKG_PATH, "utf8")).version }
+    : {}),
+  ...(fs.existsSync(OBSIDIAN_MANIFEST_PATH)
+    ? { "editors/obsidian/manifest.json": JSON.parse(fs.readFileSync(OBSIDIAN_MANIFEST_PATH, "utf8")).version }
+    : {}),
+  ...(fs.existsSync(OBSIDIAN_PKG_PATH)
+    ? { "editors/obsidian/package.json": JSON.parse(fs.readFileSync(OBSIDIAN_PKG_PATH, "utf8")).version }
+    : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
     : {}),
@@ -309,5 +329,5 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, npm, Python, Android POM, Package.swift, root workspace, Go CLI, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, npm, Python, Android POM, Package.swift, root workspace, Go CLI, editors, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
 );

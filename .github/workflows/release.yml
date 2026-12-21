@@ -27,7 +27,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
-          for manifest in packages/interleaf/package.json packages/interleaf-embed/package.json package.json; do
+          for manifest in packages/interleaf/package.json packages/interleaf-embed/package.json package.json editors/vscode/package.json editors/obsidian/manifest.json editors/obsidian/package.json; do
             PKG_VER="$(node -p "JSON.parse(require('fs').readFileSync('${manifest}','utf8')).version")"
             if [ "$TAG_VER" != "$PKG_VER" ]; then
               echo "Tag v${TAG_VER} does not match ${manifest} version ${PKG_VER} (run 'mise run pkg:version -- ${TAG_VER}')" >&2

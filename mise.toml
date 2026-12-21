@@ -27,7 +27,7 @@ outputs = ["src/core/interleaf_wasm.wasm", "packages/interleaf/interleaf_wasm.wa
 run = "bun run build:wasm"
 
 [tasks."sync:packages"]
-description = "Sync WASM binary, MIT LICENSE, and version parity across Cargo crates, packages/interleaf, packages/interleaf-embed, and cli/leaf"
+description = "Sync WASM binary, MIT LICENSE, CLI search-pack.json.gz, and lockstep version parity across Cargo, npm, Python, Android POM, Package.swift, Go CLI, editors, and iOS"
 depends = ["wasm"]
 run = "node scripts/sync-packages.mjs"
 
@@ -37,12 +37,12 @@ depends = ["wasm"]
 run = "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs"
 
 [tasks.sync]
-description = "Keep every built package, WASM mirror, LICENSE, version, /docs, /openapi.json, and PWA asset in sync"
+description = "Zero-drift sync across all packages, editors, WASM/SearchPack mirrors, LICENSE, lockstep versions, /docs, /openapi.json, and PWA assets"
 depends = ["sync:packages", "sync:agentic"]
-run = 'echo "Interleaf packages, WASM bridges, and agentic/docs assets are in sync."'
+run = 'echo "Interleaf packages, editors, WASM/SearchPack mirrors, and agentic/docs assets are in sync."'
 
 [tasks."pkg:version"]
-description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, root package.json, and iOS Xcode project (e.g. `mise run pkg:version -- patch|minor|major|0.2.0`)"
+description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, Python, Android POM, Package.swift, Go CLI, editors (VS Code + Obsidian), root package.json, and iOS Xcode project"
 run = "node scripts/sync-packages.mjs --version"
 
 [tasks.release]
@@ -171,6 +171,20 @@ description = "Verify thin consumer embed package (packages/interleaf-embed) pee
 depends = ["sync:packages"]
 run = "bun run scripts/verify-embed-pkg.ts"
 
+[tasks."check:editors"]
+description = "Verify zero-drift VS Code extension, Obsidian plugin, TextMate grammar, and GitHub Linguist samples against single-source WASM"
+depends = ["sync:packages"]
+run = "bun run scripts/verify-editors.ts"
+
+[tasks."check:drift"]
+description = "Single zero-drift gate verifying lockstep versions across all 14 manifests, WASM/SearchPack/LICENSE mirrors, editors, npm/embed packages, and agentic/docs outputs"
+depends = ["sync:packages", "check:v11n", "check:editors", "check:pkg", "check:embed", "check:agentic"]
+run = 'echo "Zero drift verified across all local manifests, mirrors, editors, packages, and docs."'
+
+[tasks."check:registries"]
+description = "Verify live version & asset parity across GitHub Releases, SwiftPM, npm, PyPI, crates.io, Maven Central, and PUBLISH_* repo vars (supports `-- [version] [--strict] [--json]`)"
+run = "bun run scripts/verify-registries.ts"
+
 [tasks."check:capture"]
 description = "Verify isolated Interleaf Capture Worker (capture/): TypeScript, zero-mutation & offline v6-Det tests, and Vite + Cloudflare bundle"
 depends = ["wasm", "sync:agentic"]
@@ -240,24 +254,24 @@ description = "Cross-compile 16 KB-aligned Android AAR (arm64-v8a, armeabi-v7a, 
 run = "./scripts/build-android-aar.sh"
 
 [tasks."publish:crates"]
-description = "Publish interleaf-core and interleaf-import to crates.io in workspace order (enforces clean trunk + full verification)"
+description = "Emergency/bootstrap manual publish of interleaf-core & interleaf-import to crates.io (routine releases run automatically via `mise run release -- auto` + OIDC)"
 depends = ["check:deploy", "check:all", "check:crates"]
 run = "cargo publish --manifest-path crates/Cargo.toml --workspace"
 
 [tasks."publish:npm"]
-description = "Publish standalone zero-dependency interleaf package to npm (enforces clean trunk + full verification)"
+description = "Emergency manual publish of interleaf to npm (routine releases run automatically via `mise run release -- auto` + OIDC)"
 depends = ["check:deploy", "check:all"]
 dir = "packages/interleaf"
 run = "npm publish --access public"
 
 [tasks."publish:embed"]
-description = "Publish thin consumer interleaf-embed Web Component package to npm (enforces clean trunk + full verification)"
+description = "Emergency manual publish of interleaf-embed to npm (routine releases run automatically via `mise run release -- auto` + OIDC)"
 depends = ["check:deploy", "check:all"]
 dir = "packages/interleaf-embed"
 run = "npm publish --access public"
 
 [tasks."publish:packages"]
-description = "Publish Rust crates (crates.io) and JS packages (interleaf + interleaf-embed on npm) in lockstep after full clean-trunk verification"
+description = "Emergency manual publish of Rust crates and npm packages in lockstep (prefer `mise run release -- auto`)"
 depends = ["publish:crates", "publish:npm", "publish:embed"]
 run = 'echo "Published interleaf-core, interleaf-import (crates.io), interleaf, and interleaf-embed (npm)."'
 
@@ -270,11 +284,11 @@ description = "Verify TypeScript, conformance vectors, versification, search par
 depends = ["check:web", "check:rust"]
 
 [tasks."check:hosts"]
-description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, and Android JNI) without re-running Rust unit tests"
-depends = ["check:web", "check:capture", "check:api", "tui:test", "check:python", "check:android-jni"]
+description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, and VS Code/Obsidian/Linguist editors) without re-running Rust unit tests"
+depends = ["check:web", "check:capture", "check:api", "tui:test", "check:python", "check:android-jni", "check:editors"]
 
 [tasks."check:all"]
-description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, and Android JNI"
+description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, and editors"
 depends = ["check:hosts", "check:rust"]
 
 # --- Single Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
