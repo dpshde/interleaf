@@ -1,0 +1,356 @@
+{
+  "schemaVersion": 1,
+  "description": "Offline convert_draft_blocks golden accuracy, safety, and latency benchmark against the full 31,086-verse corpus + SearchPackV3.",
+  "budgets": {
+    "maxNoiseFalsePositives": 0,
+    "maxErrandLeaks": 0,
+    "minRefRecall": 0.95,
+    "minXrefRecall": 0.95,
+    "maxP95Ms": 15
+  },
+  "cases": [
+    {
+      "id": "explicit_prefix_rel_and_cf",
+      "bucket": "explicit",
+      "description": "Explicit leading ref prefix, relative verse shorthand (v. 1), and cf. cross-reference",
+      "source": "by human:dylan\n\n:::\nRom 8:28 - All things work together for good.\nv. 1 - No condemnation in Christ Jesus.\ncf. Gal 2:16\n:::\n",
+      "expectRefs": ["ROM.8.28", "ROM.8.1"],
+      "expectXrefs": [{ "from": "ROM.8.1", "to": "GAL.2.16" }],
+      "expectRemainingCount": 0,
+      "preserveWords": ["together", "condemnation"]
+    },
+    {
+      "id": "explicit_mixed_separators",
+      "bucket": "explicit",
+      "description": "Parenthesized, colon, em-dash, and pipe ref prefixes across OT and NT",
+      "source": "by human:dylan\n\n:::\n(Phil 4:6) Do not be anxious about anything.\nProverbs 16:9: Heart plans, God directs steps.\nJHN.3.16 — God so loved the world.\n1 Pet 5:7 | Cast all your anxiety on Him.\n:::\n",
+      "expectRefs": ["PHP.4.6", "PRO.16.9", "JHN.3.16", "1PE.5.7"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["anxious", "directs", "loved", "anxiety"]
+    },
+    {
+      "id": "explicit_section_header_tags_and_xref_rels",
+      "bucket": "explicit",
+      "description": "Standalone section header with tags, relative verse range, and typed xref lines",
+      "source": "by human:dylan\n\n:::\n@ROM.8 #assurance\nvv. 28-30 - Golden chain of redemption.\n<-> EPH.1.4-5\ncontrasts with Gal 3:10\n:::\n",
+      "expectRefs": ["ROM.8.28-30"],
+      "expectXrefs": [
+        { "from": "ROM.8.28-30", "to": "EPH.1.4-5", "bidirectional": true },
+        { "from": "ROM.8.28-30", "to": "GAL.3.10", "rel": "contrasts" }
+      ],
+      "expectTags": ["#assurance"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["golden", "chain", "redemption"]
+    },
+    {
+      "id": "explicit_inline_wikilink",
+      "bucket": "explicit",
+      "description": "Inline [[REF]] anchor inside freeform prose",
+      "source": "by human:dylan\n\n:::\nRenewal of the mind in [[ROM.12.2]] reshapes discernment rather than conforming to the world.\n:::\n",
+      "expectRefs": ["ROM.12.2"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["renewal", "discernment", "conforming"]
+    },
+    {
+      "id": "paraphrase_rom8_1_quote",
+      "bucket": "paraphrase",
+      "description": "Unhinted direct quote of Romans 8:1",
+      "source": "by human:dylan\n\n:::\nThere is now no condemnation for those who are in Christ Jesus.\n:::\n",
+      "expectRefs": ["ROM.8.1"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["condemnation", "christ", "jesus"]
+    },
+    {
+      "id": "paraphrase_pro16_9_esv_wording",
+      "bucket": "paraphrase",
+      "description": "Unhinted ESV paraphrase (establishes his steps vs BSB determines his steps)",
+      "source": "by human:dylan\n\n:::\nThe heart of man plans his way, but the Lord establishes his steps.\n:::\n",
+      "expectRefs": ["PRO.16.9"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["heart", "plans", "establishes", "steps"]
+    },
+    {
+      "id": "paraphrase_isa40_31_eagles",
+      "bucket": "paraphrase",
+      "description": "Unhinted paraphrase of Isaiah 40:31 (wait on the Lord, wings like eagles)",
+      "source": "by human:dylan\n\n:::\nThose who wait for the Lord shall renew their strength and mount up with wings like eagles.\n:::\n",
+      "expectRefs": ["ISA.40.31"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["renew", "strength", "wings", "eagles"]
+    },
+    {
+      "id": "paraphrase_mat11_28_heavy_laden",
+      "bucket": "paraphrase",
+      "description": "Unhinted ESV/KJV wording of Matthew 11:28",
+      "source": "by human:dylan\n\n:::\nCome to me, all who labor and are heavy laden, and I will give you rest.\n:::\n",
+      "expectRefs": ["MAT.11.28"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["labor", "heavy", "laden", "rest"]
+    },
+    {
+      "id": "paraphrase_2ti3_16_god_breathed",
+      "bucket": "paraphrase",
+      "description": "Unhinted NIV/ESV paraphrase of 2 Timothy 3:16",
+      "source": "by human:dylan\n\n:::\nAll Scripture is breathed out by God and profitable for teaching, reproof, correction, and training in righteousness.\n:::\n",
+      "expectRefs": ["2TI.3.16"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["scripture", "teaching", "correction", "righteousness"]
+    },
+    {
+      "id": "paraphrase_gal5_22_fruit",
+      "bucket": "paraphrase",
+      "description": "Unhinted paraphrase of Galatians 5:22",
+      "source": "by human:dylan\n\n:::\nThe fruit of the Spirit is love, joy, peace, patience, kindness, goodness, faithfulness.\n:::\n",
+      "expectRefs": ["GAL.5.22"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["fruit", "spirit", "patience", "kindness"]
+    },
+    {
+      "id": "paraphrase_heb11_1_faith",
+      "bucket": "paraphrase",
+      "description": "Unhinted paraphrase of Hebrews 11:1",
+      "source": "by human:dylan\n\n:::\nFaith is the assurance of things hoped for, the conviction of things not seen.\n:::\n",
+      "expectRefs": ["HEB.11.1"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["faith", "assurance", "hoped", "conviction"]
+    },
+    {
+      "id": "paraphrase_eph2_8_grace",
+      "bucket": "paraphrase",
+      "description": "Unhinted paraphrase of Ephesians 2:8",
+      "source": "by human:dylan\n\n:::\nFor by grace you have been saved through faith, and this is not your own doing, it is the gift of God.\n:::\n",
+      "expectRefs": ["EPH.2.8"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["grace", "saved", "faith", "gift"]
+    },
+    {
+      "id": "paraphrase_kjv_psalm23_and_gen1",
+      "bucket": "paraphrase",
+      "description": "KJV translation mode matches classic KJV phrasing",
+      "translation": "KJV",
+      "source": "by human:dylan\n\n:::\n- The LORD is my shepherd; I shall not want.\n- In the beginning God created the heaven and the earth.\n:::\n",
+      "expectRefs": ["PSA.23.1", "GEN.1.1"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["shepherd", "beginning", "heaven"]
+    },
+    {
+      "id": "paraphrase_prodigal_scene",
+      "bucket": "paraphrase",
+      "description": "Unhinted narrative scene allusion (Prodigal Son father running)",
+      "source": "by human:dylan\n\n:::\nThinking about the prodigal son, the father ran to meet him while he was still a long way off.\n:::\n",
+      "expectRefs": ["LUK.15.20"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["prodigal", "father", "long"]
+    },
+    {
+      "id": "paraphrase_short_verbatim_verses",
+      "bucket": "paraphrase",
+      "description": "Famous short verses composed mainly of everyday words match via verbatim n-gram guard (PHP.4.13, PSA.46.10, JHN.14.6)",
+      "source": "by human:dylan\n\n:::\n- We can do all things through Christ.\n- Be still and know that I am God.\n- I am the way and the truth and the life.\n:::\n",
+      "expectRefs": ["PHP.4.13", "PSA.46.10", "JHN.14.6"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["christ", "still", "truth"]
+    },
+    {
+      "id": "paraphrase_cardinal_digits_in_prose",
+      "bucket": "paraphrase",
+      "description": "Digits typed in rough notes (3 times, 5 loaves and 2 fish) match spelled-out Bible prose",
+      "source": "by human:dylan\n\n:::\n- reminds me of when paul pleads 3 times to God to remove the thorn.\n- disciples only have 5 loaves and 2 fish to feed the crowd.\n:::\n",
+      "expectRefs": ["2CO.12.8", ["MAT.14.17", "MAT.14.19", "MRK.6.38", "LUK.9.13", "JHN.6.9"]],
+      "expectRemainingCount": 0,
+      "preserveWords": ["pleads", "thorn", "loaves", "fish"]
+    },
+    {
+      "id": "scoped_sermon_1cor10",
+      "bucket": "scoped_sermon",
+      "description": "Chapter-scoped sermon bullets in 1 Corinthians 10 refine specific verses while keeping abstract takeaway on chapter",
+      "source": "by human:dylan\n\n::: 1 Corinthians 10 #sermon\n- Conscience matters but is not master\n- Are you in sin? Tempted to sin? Don't go.\n- Bring every decision under scrutiny - Does this bring glory to God?\n- We like laws, but laws don't require faith. Can != Should\n:::\n",
+      "expectRefs": ["1CO.10.29", "1CO.10.13", "1CO.10.31", "1CO.10"],
+      "expectTags": ["#sermon"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["conscience", "tempted", "glory", "laws"]
+    },
+    {
+      "id": "scoped_sermon_1sa14_bullets",
+      "bucket": "scoped_sermon",
+      "description": "Chapter-scoped 1 Samuel 14 notes refine Jonathan verses and preserve leadership takeaway on chapter",
+      "source": "by human:dylan\n\n::: 1 Samuel 14 #ot\n- Nothing can hinder the Lord from saving by many or by few.\n- Jonathan tasted a little honey on the end of his staff.\n- Quiet courage moves first when leadership stalls.\n:::\n",
+      "expectRefs": ["1SA.14.6", ["1SA.14.27", "1SA.14.43"], "1SA.14"],
+      "expectTags": ["#ot"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["hinder", "honey", "courage"]
+    },
+    {
+      "id": "scoped_sermon_rom8_bullets",
+      "bucket": "scoped_sermon",
+      "description": "Chapter-scoped Romans 8 notes refine distinct verses across the chapter",
+      "source": "by human:dylan\n\n::: Romans 8 #study\n- No condemnation in Christ Jesus.\n- The Spirit helps us in our weakness with groanings too deep for words.\n- All things work together for good for those who love God.\n- Nothing in all creation can separate us from the love of God in Christ Jesus.\n:::\n",
+      "expectRefs": ["ROM.8.1", "ROM.8.26", "ROM.8.28", ["ROM.8.38", "ROM.8.39"]],
+      "expectTags": ["#study"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["condemnation", "weakness", "groanings", "separate"]
+    },
+    {
+      "id": "scoped_default_hint_override",
+      "bucket": "scoped_sermon",
+      "description": "Convert Preview sheet live default hint anchors unhinted abstract sermon notes",
+      "source": "by human:dylan\n\n:::\nWhat happens between verses 11 and 13 that shifts the tone from warning to comfort?\n:::\n",
+      "hint": "Hag 1 #mens-bstudy",
+      "expectRefs": ["HAG.1"],
+      "expectTags": ["#mens-bstudy"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["warning", "comfort"]
+    },
+    {
+      "id": "scoped_standalone_chapter_header_inside_fence",
+      "bucket": "scoped_sermon",
+      "description": "Standalone chapter header line inside unhinted fence scopes subsequent bullets",
+      "source": "by human:dylan\n\n:::\nPsalm 23 #devotion\n- The Lord is my shepherd I lack nothing.\n- Even though I walk through the darkest valley I fear no evil.\n- Surely goodness and mercy follow me all my days.\n:::\n",
+      "expectRefs": ["PSA.23.1", "PSA.23.4", "PSA.23.6"],
+      "expectTags": ["#devotion"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["shepherd", "valley", "mercy"]
+    },
+    {
+      "id": "multi_thought_two_verses_one_paragraph",
+      "bucket": "multi_thought",
+      "description": "Single paragraph with two distinct verses (PRO.16.9 + MAT.6.34) splits cleanly while keeping reflection sentences attached",
+      "source": "by human:dylan\n\n:::\nPlans are good, but ultimately it's God who establishes our steps. We have a tendency to over-index on planning for tomorrow, we want control. However, God calls for us to not worry about tomorrow, it has enough worries for itself. We must trust His control of our lives more than our own.\n:::\n",
+      "expectRefs": ["PRO.16.9", "MAT.6.34"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["plans", "establishes", "tendency", "worry", "trust"]
+    },
+    {
+      "id": "multi_thought_paul_thorn_and_philippians4",
+      "bucket": "multi_thought",
+      "description": "Real-world 3-sentence wrapped paragraph mixing 2CO.12.8 (with digit '3' + 'reminds me of'), PHP.4.12, and PHP.4.13",
+      "source": "by human:dylan\n\n:::\nreminds me of when paul pleads 3 times to God to remove\nthe thorn. He learned the secret of facing plenty,\nhunger, abundance and need. No matter what we're going\nthrough, we can do all things through Christ.\n:::\n",
+      "expectRefs": ["2CO.12.8", "PHP.4.12", "PHP.4.13"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["pleads", "thorn", "plenty", "abundance", "christ"]
+    },
+    {
+      "id": "multi_thought_dependent_continuation_stays_together",
+      "bucket": "multi_thought",
+      "description": "Dependent follow-up sentences stay grouped in a single note on the anchored verse instead of fragmenting or dropping",
+      "source": "by human:dylan\n\n:::\nThere is now no condemnation for those who are in Christ Jesus. This makes me think about how completely forgiven we are. It changes how we pray every morning.\n:::\n",
+      "expectRefs": ["ROM.8.1"],
+      "expectExactNoteCount": 1,
+      "expectRemainingCount": 0,
+      "preserveWords": ["condemnation", "forgiven", "morning"]
+    },
+    {
+      "id": "multi_thought_verse_plus_errand_sentence",
+      "bucket": "multi_thought",
+      "description": "Verse reflection followed by an unrelated errand sentence anchors the verse and keeps the errand in :::",
+      "source": "by human:dylan\n\n:::\nCast all your anxieties on him because he cares for you. Buy coffee filters on the way home from church.\n:::\n",
+      "expectRefs": ["1PE.5.7"],
+      "expectRemainingCount": 1,
+      "expectRemainingSubstrings": ["Buy coffee filters"],
+      "forbidInNotes": ["coffee filters"],
+      "preserveWords": ["anxieties", "cares", "coffee", "filters"]
+    },
+    {
+      "id": "multi_thought_quoted_multi_sentence_intact",
+      "bucket": "multi_thought",
+      "description": "Multi-sentence Scripture quote inside double quotes never splits mid-quote",
+      "source": "by human:dylan\n\n:::\n\"It may be that the LORD will work for us. Nothing can hinder the LORD from saving by many or by few.\"\n:::\n",
+      "expectRefs": ["1SA.14.6"],
+      "expectExactNoteCount": 1,
+      "expectRemainingCount": 0,
+      "preserveWords": ["work", "hinder", "saving"]
+    },
+    {
+      "id": "voice_runon_three_verses_and_errand",
+      "bucket": "voice_runon",
+      "description": "Unpunctuated voice transcript with discourse pivots anchors 3 verses and isolates trailing grocery errand",
+      "source": "by human:dylan\n\n:::\nthinking about the prodigal son father ran to meet him while he was still a long way off and also no condemnation in Christ Jesus and also nothing can hinder the Lord from saving by many or by few oh and buy coffee filters after church\n:::\n",
+      "expectRefs": ["LUK.15.20", "ROM.8.1", "1SA.14.6"],
+      "expectRemainingCount": 1,
+      "expectRemainingSubstrings": ["buy coffee filters"],
+      "forbidInNotes": ["coffee filters"],
+      "preserveWords": ["prodigal", "condemnation", "hinder", "coffee"]
+    },
+    {
+      "id": "voice_runon_on_another_note_pivot",
+      "bucket": "voice_runon",
+      "description": "Voice dump with 'on another note' and 'oh and' pivots anchors 2 verses and keeps personal reminder in :::",
+      "source": "by human:dylan\n\n:::\nthe Lord is my shepherd I shall not want on another note we know that for those who love God all things work together for good oh and remember to text Sarah about dinner tomorrow\n:::\n",
+      "expectRefs": ["PSA.23.1", "ROM.8.28"],
+      "expectRemainingCount": 1,
+      "expectRemainingSubstrings": ["text Sarah"],
+      "forbidInNotes": ["text Sarah"],
+      "preserveWords": ["shepherd", "together", "sarah", "dinner"]
+    },
+    {
+      "id": "inline_xref_jonathan_to_david",
+      "bucket": "inline_xref",
+      "description": "Inline 'which reminds me of' clause extracts unreferenced cross-reference to 1SA.17.47",
+      "source": "by human:dylan\n\n:::\nJonathan literally says nothing can hinder the Lord from saving by many or by few, which reminds me of David telling Goliath that the battle belongs to the Lord.\n:::\n",
+      "expectRefs": ["1SA.14.6"],
+      "expectXrefs": [{ "from": "1SA.14.6", "to": "1SA.17.47", "rel": "alludes" }],
+      "expectRemainingCount": 0,
+      "preserveWords": ["jonathan", "hinder", "goliath", "battle"]
+    },
+    {
+      "id": "inline_xref_psalm23_to_john10",
+      "bucket": "inline_xref",
+      "description": "Inline 'echoes' clause links Psalm 23:1 to Jesus the Good Shepherd (John 10:11)",
+      "source": "by human:dylan\n\n:::\nThe Lord is my shepherd I shall not want, which echoes Jesus saying I am the good shepherd who lays down his life for the sheep.\n:::\n",
+      "expectRefs": ["PSA.23.1"],
+      "expectXrefs": [{ "from": "PSA.23.1", "to": "JHN.10.11", "rel": "alludes" }],
+      "expectRemainingCount": 0,
+      "preserveWords": ["shepherd", "echoes", "sheep"]
+    },
+    {
+      "id": "noise_errands_and_vague_devotionals",
+      "bucket": "noise_trap",
+      "description": "Errands and generic devotional platitudes must produce zero false verse anchors",
+      "source": "by human:dylan\n\n:::\n- Buy coffee filters after church\n- Remember to email Mark about Tuesday's meeting\n- God is faithful even when life feels heavy.\n- Prayer is really important every day.\n- I should read my Bible more consistently this week.\n- Feeling grateful for our small group tonight.\n- Need to prepare slides for Sunday morning worship.\n:::\n",
+      "forbidAnyConversion": true,
+      "expectUnchanged": true,
+      "expectRemainingCount": 1,
+      "preserveWords": ["coffee", "tuesday", "faithful", "prayer", "slides"]
+    },
+    {
+      "id": "noise_short_fragments_and_tech_todos",
+      "bucket": "noise_trap",
+      "description": "Short 1-2 word fragments and technical/personal TODOs must never hallucinate verses",
+      "source": "by human:dylan\n\n:::\n- grace\n- testin\n- fix wasm build script before release\n- schedule car oil change next Thursday\n- pick up dry cleaning on 5th street\n:::\n",
+      "forbidAnyConversion": true,
+      "expectUnchanged": true,
+      "expectRemainingCount": 1,
+      "preserveWords": ["grace", "testin", "wasm", "thursday", "cleaning"]
+    },
+    {
+      "id": "noise_multi_sentence_devotional_paragraph",
+      "bucket": "noise_trap",
+      "description": "Multi-sentence generic devotional prose with no specific verse anchor stays completely untouched",
+      "source": "by human:dylan\n\n:::\nChurch was encouraging this morning and the worship team sounded great. We should invite the neighbors over for dinner sometime next week. Remember to bring extra chairs to small group.\n:::\n",
+      "forbidAnyConversion": true,
+      "expectUnchanged": true,
+      "expectRemainingCount": 1,
+      "preserveWords": ["encouraging", "neighbors", "chairs"]
+    },
+    {
+      "id": "safety_indented_note_and_unclosed_fence",
+      "bucket": "structural_safety",
+      "description": "Indented ::: inside a note: body and unclosed ::: at EOF are left completely untouched",
+      "source": "by human:dylan\n\n@ROM.8.1\n  note:\n    Example literal fence:\n    :::\n    Rom 8:28 - stay literal inside note\n    :::\n\n:::\nHalf typed draft at EOF\n",
+      "forbidAnyConversion": true,
+      "expectUnchanged": true,
+      "allowUnclosedError": true,
+      "expectRemainingCount": 0,
+      "preserveWords": ["literal", "half", "typed"]
+    },
+    {
+      "id": "safety_auto_indented_mobile_fence_and_existing_blocks",
+      "bucket": "structural_safety",
+      "description": "Accidentally auto-indented ::: after note: converts cleanly while preserving existing @REF blocks untouched",
+      "source": "by human:dylan\n\n@HAG.1.14\n  mark gold #mens-bstudy\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n  :::\n  There is now no condemnation for those who are in Christ Jesus.\n  :::\n",
+      "expectRefs": ["ROM.8.1"],
+      "expectRemainingCount": 0,
+      "preserveWords": ["condemnation", "christ", "jesus"]
+    }
+  ]
+}

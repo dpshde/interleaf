@@ -71,24 +71,27 @@ fn is_overlap_stopword(w: &str) -> bool {
     OVERLAP_STOPWORDS.binary_search(&w).is_ok()
 }
 
-fn extract_content_words(text: &str) -> HashSet<String> {
-    let mut out = HashSet::new();
+fn ascii_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let mut cur = String::new();
     for ch in text.chars() {
         if ch.is_ascii_alphanumeric() {
             cur.push(ch.to_ascii_lowercase());
         } else if !cur.is_empty() {
-            if cur.len() >= 3 && !is_overlap_stopword(&cur) {
-                out.insert(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
+            out.push(std::mem::take(&mut cur));
         }
     }
-    if cur.len() >= 3 && !is_overlap_stopword(&cur) {
-        out.insert(cur);
+    if !cur.is_empty() {
+        out.push(cur);
     }
     out
+}
+
+fn extract_content_words(text: &str) -> HashSet<String> {
+    ascii_words(text)
+        .into_iter()
+        .filter(|w| w.len() >= 3 && !is_overlap_stopword(w))
+        .collect()
 }
 
 fn count_verse_content_overlap(query: &str, verse_text: &str) -> usize {
@@ -108,6 +111,100 @@ fn count_verse_content_overlap(query: &str, verse_text: &str) -> usize {
         }
     }
     hits
+}
+
+/// Longest consecutive normalized word run shared verbatim between `query` and `verse_text`.
+/// Rescues famous short verses built from common words (`"can do all things through Christ"`,
+/// `"be still and know that I am God"`) without loosening false-positive guards on noise lines.
+fn max_verbatim_ngram(query: &str, verse_text: &str) -> usize {
+    let qw = ascii_words(query);
+    let vw = ascii_words(verse_text);
+    let mut best = 0usize;
+    for i in 0..qw.len() {
+        for j in 0..vw.len() {
+            let mut k = 0usize;
+            while i + k < qw.len() && j + k < vw.len() && qw[i + k] == vw[j + k] {
+                k += 1;
+            }
+            if k > best {
+                best = k;
+            }
+        }
+    }
+    best
+}
+
+fn cardinal_digit_word(tok: &str) -> Option<&'static str> {
+    match tok {
+        "2" => Some("two"),
+        "3" => Some("three"),
+        "4" => Some("four"),
+        "5" => Some("five"),
+        "6" => Some("six"),
+        "7" => Some("seven"),
+        "8" => Some("eight"),
+        "9" => Some("nine"),
+        "10" => Some("ten"),
+        "11" => Some("eleven"),
+        "12" => Some("twelve"),
+        "20" => Some("twenty"),
+        "30" => Some("thirty"),
+        "40" => Some("forty"),
+        "50" => Some("fifty"),
+        "60" => Some("sixty"),
+        "70" => Some("seventy"),
+        "80" => Some("eighty"),
+        "90" => Some("ninety"),
+        "100" => Some("hundred"),
+        _ => None,
+    }
+}
+
+/// Orthographic digit folding for search scoring ONLY (never mutates emitted `.leaf` prose):
+/// expands standalone Arabic numerals (`3 times` -> `three times`, `5 loaves` -> `five loaves`)
+/// when not adjacent to Bible book/chapter/verse designators, matching spelled-out Bible text.
+fn expand_cardinal_digits(raw: &str) -> String {
+    let s = raw.trim();
+    let tokens: Vec<&str> = s.split_whitespace().collect();
+    let mut changed = false;
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    for (idx, &tok) in tokens.iter().enumerate() {
+        let trimmed_tok = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if tok == trimmed_tok {
+            if let Some(word) = cardinal_digit_word(trimmed_tok) {
+                let prev = idx
+                    .checked_sub(1)
+                    .map(|p| tokens[p].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase());
+                let prev2 = idx
+                    .checked_sub(2)
+                    .map(|p| tokens[p].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase());
+                let next = tokens
+                    .get(idx + 1)
+                    .map(|n| n.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase());
+                let prev_is_ref_cue = prev.as_deref().is_some_and(|p| {
+                    matches!(p, "chapter" | "ch" | "verse" | "verses" | "v" | "vv")
+                        || lookup_book(p).is_some()
+                        || prev2
+                            .as_deref()
+                            .is_some_and(|p2| lookup_book(&format!("{p2} {p}")).is_some())
+                });
+                let next_is_book = next.as_deref().is_some_and(|n| {
+                    lookup_book(n).is_some() || lookup_book(&format!("{trimmed_tok} {n}")).is_some()
+                });
+                if !prev_is_ref_cue && !next_is_book {
+                    out.push(word.to_string());
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.push(tok.to_string());
+    }
+    if changed {
+        out.join(" ")
+    } else {
+        s.to_string()
+    }
 }
 
 fn same_local_passage(a: &ScriptureSearchHit, b: &ScriptureSearchHit) -> bool {
@@ -423,23 +520,28 @@ fn search_ground_global(
     if word_count(query) < 3 {
         return None;
     }
-    let res = search.search_response(corpus, query, active_tr, 8, false);
+    let norm_q = expand_cardinal_digits(query);
+    let res = search.search_response(corpus, &norm_q, active_tr, 8, false);
     let top1 = res.results.first()?;
     let top2 = res.results.get(1);
     let ratio = match top2 {
         Some(t2) if t2.score > 0.0 => top1.score / t2.score,
         _ => 9.9,
     };
-    let overlap = count_verse_content_overlap(query, &top1.text);
+    let overlap = count_verse_content_overlap(&norm_q, &top1.text);
     let near_same = top2.is_some_and(|t2| same_local_passage(top1, t2));
+    let verbatim_ng = max_verbatim_ngram(&norm_q, &top1.text);
 
     if res.pack_loaded {
+        let strong_verbatim = top1.score >= 52.0
+            && (ratio >= 1.5 || near_same || top1.score >= 120.0)
+            && ((overlap >= 1 && verbatim_ng >= 4) || verbatim_ng >= 6);
         if for_xref {
             let strong_entity = top1.score >= 90.0 && ratio >= 1.5 && overlap >= 1;
             let strong_text = top1.score >= 55.0
                 && (ratio >= 1.4 || near_same || top1.score >= 95.0)
                 && overlap >= 2;
-            if strong_entity || strong_text {
+            if strong_entity || strong_text || strong_verbatim {
                 return Some(top1.canonical_ref.clone());
             }
         } else {
@@ -447,13 +549,16 @@ fn search_ground_global(
             let strong_text = overlap >= 2
                 && ((top1.score >= 52.0 && (ratio >= 1.5 || near_same || top1.score >= 120.0))
                     || (top1.score >= 32.0 && ratio >= 1.4));
-            if strong_entity || strong_text {
+            if strong_entity || strong_text || strong_verbatim {
                 return Some(top1.canonical_ref.clone());
             }
         }
     } else {
         // Pure-corpus BM25 fallback when SearchPackV3 is not yet hydrated
-        if overlap >= 2 && top1.score >= 18.0 && (ratio >= 1.35 || near_same) {
+        if (overlap >= 2 || (overlap >= 1 && verbatim_ng >= 4))
+            && top1.score >= 18.0
+            && (ratio >= 1.35 || near_same)
+        {
             return Some(top1.canonical_ref.clone());
         }
     }
@@ -470,11 +575,12 @@ fn search_refine_in_scope(
     if is_verse_level(scope) || word_count(query) < 3 {
         return None;
     }
+    let norm_q = expand_cardinal_digits(query);
     let book_name = lookup_book(&scope.book).map(|b| b.name).unwrap_or(&scope.book);
     let scoped_query = match (scope.chapter, scope.end_chapter) {
-        (Some(ch), None) => format!("{book_name} {ch} {query}"),
-        (Some(ch), Some(end_ch)) if ch == end_ch => format!("{book_name} {ch} {query}"),
-        _ => format!("{book_name} {query}"),
+        (Some(ch), None) => format!("{book_name} {ch} {norm_q}"),
+        (Some(ch), Some(end_ch)) if ch == end_ch => format!("{book_name} {ch} {norm_q}"),
+        _ => format!("{book_name} {norm_q}"),
     };
     let res = search.search_response(corpus, &scoped_query, active_tr, 15, false);
     let in_scope: Vec<&ScriptureSearchHit> = res
@@ -488,7 +594,7 @@ fn search_refine_in_scope(
         Some(t2) if t2.score > 0.0 => s1.score / t2.score,
         _ => 2.0,
     };
-    let overlap = count_verse_content_overlap(query, &s1.text);
+    let overlap = count_verse_content_overlap(&norm_q, &s1.text);
     if res.pack_loaded {
         if overlap >= 1 && ((s1.score >= 22.0 && ratio >= 1.22) || s1.score >= 55.0) {
             return Some(s1.canonical_ref.clone());
@@ -514,6 +620,14 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
         }
     };
 
+    let dummy_ctx = ParsedRef {
+        book: "GEN".to_string(),
+        chapter: Some(1),
+        end_chapter: None,
+        verse_start: None,
+        verse_end: None,
+        canonical: "GEN.1".to_string(),
+    };
     for &raw in body_lines {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -527,10 +641,10 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
             items.push(DraftItem::Bullet(raw.trim_end().to_string()));
             continue;
         }
-        // Standalone ref header, explicit ref-prefixed line, or explicit xref line stands alone
-        let is_standalone_special = parse_standalone_ref_header(trimmed, None).is_some()
-            || split_leading_ref_prefix(trimmed, None).is_some()
-            || parse_explicit_xref_line(trimmed, None).is_some();
+        // Standalone ref header, explicit/relative ref-prefixed line, or explicit xref line stands alone
+        let is_standalone_special = parse_standalone_ref_header(trimmed, Some(&dummy_ctx)).is_some()
+            || split_leading_ref_prefix(trimmed, Some(&dummy_ctx)).is_some()
+            || parse_explicit_xref_line(trimmed, Some(&dummy_ctx)).is_some();
         if is_standalone_special {
             flush_para(&mut cur_para, &mut items);
             items.push(DraftItem::Paragraph(vec![raw.trim_end().to_string()]));
@@ -540,6 +654,331 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
     }
     flush_para(&mut cur_para, &mut items);
     items
+}
+
+fn ends_with_sentence_abbrev(piece: &str) -> bool {
+    let Some(before_dot) = piece.trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let tail = before_dot
+        .rsplit(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    if tail.is_empty() {
+        return false;
+    }
+    let low = tail.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "cf" | "v"
+            | "vv"
+            | "ch"
+            | "st"
+            | "mr"
+            | "mrs"
+            | "dr"
+            | "ps"
+            | "gen"
+            | "rom"
+            | "isa"
+            | "sam"
+            | "cor"
+            | "pet"
+            | "tim"
+            | "thess"
+    )
+}
+
+/// Quote-safe sentence splitter: never breaks inside `"..."` or `“...”`, respects common
+/// Scripture abbreviations (`cf.`, `v.`, `Rom.`), and preserves verbatim substrings.
+fn split_sentences_quote_safe(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let n = chars.len();
+    let mut out: Vec<&str> = Vec::new();
+    let mut start_byte = 0usize;
+    let mut in_double_quote = false;
+    let mut idx = 0usize;
+
+    let try_split_at = |end_idx: usize, start_b: usize| -> Option<(usize, usize)> {
+        if end_idx >= n || !chars[end_idx].1.is_whitespace() {
+            return None;
+        }
+        let end_byte = chars[end_idx].0;
+        let piece = text[start_b..end_byte].trim();
+        if piece.is_empty() || ends_with_sentence_abbrev(piece) {
+            return None;
+        }
+        let mut next_idx = end_idx;
+        while next_idx < n && chars[next_idx].1.is_whitespace() {
+            next_idx += 1;
+        }
+        if next_idx >= n {
+            return None;
+        }
+        let nc = chars[next_idx].1;
+        if nc.is_uppercase()
+            || nc.is_ascii_digit()
+            || matches!(nc, '"' | '\u{201c}' | '\u{2018}' | '(')
+        {
+            Some((end_byte, next_idx))
+        } else {
+            None
+        }
+    };
+
+    while idx < n {
+        let (_, ch) = chars[idx];
+        if matches!(ch, '"' | '\u{201c}' | '\u{201d}') {
+            let was_in = in_double_quote;
+            if ch == '\u{201c}' {
+                in_double_quote = true;
+            } else if ch == '\u{201d}' {
+                in_double_quote = false;
+            } else {
+                in_double_quote = !in_double_quote;
+            }
+            if was_in
+                && !in_double_quote
+                && idx > 0
+                && matches!(chars[idx - 1].1, '.' | '!' | '?')
+            {
+                if let Some((end_b, next_idx)) = try_split_at(idx + 1, start_byte) {
+                    out.push(text[start_byte..end_b].trim());
+                    start_byte = chars[next_idx].0;
+                    idx = next_idx;
+                    continue;
+                }
+            }
+            idx += 1;
+            continue;
+        }
+        if in_double_quote {
+            idx += 1;
+            continue;
+        }
+        if matches!(ch, '.' | '!' | '?') {
+            let mut end_idx = idx + 1;
+            while end_idx < n && matches!(chars[end_idx].1, '"' | '\u{201d}' | ')') {
+                if matches!(chars[end_idx].1, '"' | '\u{201d}') {
+                    in_double_quote = false;
+                }
+                end_idx += 1;
+            }
+            if let Some((end_b, next_idx)) = try_split_at(end_idx, start_byte) {
+                out.push(text[start_byte..end_b].trim());
+                start_byte = chars[next_idx].0;
+                idx = next_idx;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+
+    let tail = text[start_byte..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+const DISCOURSE_PIVOTS: &[&str] = &[
+    "on another note",
+    "also remember",
+    "also note",
+    "and also",
+    "oh and",
+];
+
+fn match_pivot_at(text: &str, byte_pos: usize) -> Option<&'static str> {
+    let rest = &text[byte_pos..];
+    for &pivot in DISCOURSE_PIVOTS {
+        if rest.len() >= pivot.len() && rest.is_char_boundary(pivot.len()) {
+            let head = &rest[..pivot.len()];
+            if head.eq_ignore_ascii_case(pivot) {
+                let after_ok = match rest[pivot.len()..].chars().next() {
+                    None => true,
+                    Some(c) => !c.is_alphanumeric(),
+                };
+                if after_ok {
+                    return Some(pivot);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Splits unpunctuated voice / rough run-on notes on explicit topic-shift pivots
+/// (`"and also"`, `"oh and"`, `"on another note"`, `"also remember"`, `"also note"`)
+/// outside quotes while keeping 100% of verbatim text intact.
+fn split_discourse_pivots(text: &str) -> Vec<(&str, bool)> {
+    let trimmed = text.trim();
+    if trimmed.len() <= 55 {
+        return if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![(trimmed, false)]
+        };
+    }
+
+    let mut out: Vec<(&str, bool)> = Vec::new();
+    let mut seg_start = 0usize;
+    let mut seg_from_pivot = false;
+    let mut in_double_quote = false;
+    let mut prev_ws = false;
+
+    for (byte_idx, ch) in trimmed.char_indices() {
+        if matches!(ch, '"' | '\u{201c}' | '\u{201d}') {
+            if ch == '\u{201c}' {
+                in_double_quote = true;
+            } else if ch == '\u{201d}' {
+                in_double_quote = false;
+            } else {
+                in_double_quote = !in_double_quote;
+            }
+            prev_ws = false;
+            continue;
+        }
+        if ch.is_whitespace() {
+            prev_ws = true;
+            continue;
+        }
+        if !in_double_quote && prev_ws && byte_idx > seg_start {
+            if match_pivot_at(trimmed, byte_idx).is_some() {
+                let left = trimmed[seg_start..byte_idx].trim();
+                let right = trimmed[byte_idx..].trim();
+                if word_count(left) >= 4 && word_count(right) >= 4 {
+                    out.push((left, seg_from_pivot));
+                    seg_start = byte_idx;
+                    seg_from_pivot = true;
+                }
+            }
+        }
+        prev_ws = false;
+    }
+
+    let tail = trimmed[seg_start..].trim();
+    if !tail.is_empty() {
+        out.push((tail, seg_from_pivot));
+    }
+    out
+}
+
+/// Closed-class English pronouns and conjunctions that grammatically continue a preceding thought.
+fn is_dependent_continuation(sentence: &str) -> bool {
+    let first = sentence
+        .trim()
+        .split(|c: char| !c.is_ascii_alphabetic() && c != '\'' && c != '\u{2019}')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "and" | "but" | "so" | "yet" | "or" | "nor" | "because" | "however" | "therefore"
+            | "instead" | "otherwise" | "still" | "then" | "hence" | "thus"
+            | "this" | "that" | "these" | "those" | "it" | "its" | "it's" | "it\u{2019}s"
+            | "he" | "him" | "his" | "she" | "her" | "they" | "them" | "their"
+            | "there" | "here" | "which" | "who"
+    )
+}
+
+fn simple_word_root(w: &str) -> &str {
+    for suffix in ["ning", "ting", "ping", "ming", "ing", "ied", "ed", "es", "s"] {
+        if let Some(stem) = w.strip_suffix(suffix) {
+            if stem.len() >= 4 {
+                return stem;
+            }
+        }
+    }
+    w
+}
+
+fn shares_content_stem(a: &str, b: &str) -> bool {
+    let aw = extract_content_words(a);
+    let bw = extract_content_words(b);
+    aw.iter().any(|w| {
+        if bw.contains(w) {
+            return true;
+        }
+        let rw = simple_word_root(w);
+        bw.iter()
+            .any(|o| rw == simple_word_root(o) || (w.len() >= 5 && o.starts_with(&w[..5])))
+    })
+}
+
+struct DraftClause {
+    text: String,
+    from_pivot: bool,
+}
+
+fn split_paragraph_into_clauses(item_lines: &[String]) -> Vec<DraftClause> {
+    let joined = item_lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut clauses: Vec<DraftClause> = Vec::new();
+    for sent in split_sentences_quote_safe(&joined) {
+        for (part, from_pivot) in split_discourse_pivots(sent) {
+            if !part.is_empty() {
+                clauses.push(DraftClause {
+                    text: part.to_string(),
+                    from_pivot,
+                });
+            }
+        }
+    }
+    clauses
+}
+
+/// Resolves a single prose clause into an optional verse-specific canonical ref and optional
+/// inline allusion cross-reference (`"... which reminds me of ..."`).
+fn resolve_clause(
+    query_raw: &str,
+    scope_ctx: Option<&ParsedRef>,
+    corpus: Option<&CorpusIndex>,
+    search: &mut Option<&mut SearchEngineCache>,
+    tr: &str,
+) -> (Option<String>, Option<(String, &'static str)>) {
+    let mut main_query = query_raw;
+    let mut inline_xref: Option<(String, &'static str)> = None;
+    if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+        if let Some((before, xclause, rel)) = split_inline_allusion(query_raw) {
+            if let Some(xref_ref) = search_ground_global(xclause, c, s, tr, true) {
+                inline_xref = Some((xref_ref, rel));
+                main_query = before;
+            }
+        }
+    }
+    if let Some(first_inline) = extract_inline_refs(query_raw).first() {
+        if let Some(p) = parse_ref(first_inline) {
+            return (Some(p.canonical), inline_xref);
+        }
+    }
+    let resolved = if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+        if let Some(sc) = scope_ctx {
+            if is_verse_level(sc) {
+                Some(sc.canonical.clone())
+            } else {
+                search_refine_in_scope(main_query, sc, c, s, tr)
+            }
+        } else {
+            search_ground_global(main_query, c, s, tr, false)
+        }
+    } else {
+        None
+    };
+    (resolved, inline_xref)
+}
+
+enum ClauseGroup {
+    Anchored {
+        ref_str: String,
+        texts: Vec<String>,
+        xrefs: Vec<(String, &'static str)>,
+    },
+    Unmatched(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -820,102 +1259,178 @@ pub fn convert_draft_blocks_with_hint(
                     continue;
                 }
 
-                // Prepare prose query text (strip leading bullet marker for search only; keep text verbatim)
-                let query_raw = if is_bullet {
-                    joined
-                        .trim_start()
-                        .strip_prefix("- ")
-                        .or_else(|| joined.trim_start().strip_prefix("* "))
-                        .unwrap_or(&joined)
-                        .trim()
+                // 4. Unified clause resolution & grouping (handles bullets, single-sentence,
+                // multi-sentence paragraphs, and unpunctuated voice pivots in one pipeline)
+                let scope_ctx = section_ref.as_ref().or(effective_scope.as_ref());
+                let clauses: Vec<DraftClause> = if !is_bullet && corpus.is_some() && search.is_some() {
+                    let split = split_paragraph_into_clauses(&item_lines);
+                    if split.len() >= 2 {
+                        split
+                    } else {
+                        vec![DraftClause { text: joined.trim().to_string(), from_pivot: false }]
+                    }
                 } else {
-                    joined.trim()
+                    let q_text = if is_bullet {
+                        joined
+                            .trim_start()
+                            .strip_prefix("- ")
+                            .or_else(|| joined.trim_start().strip_prefix("* "))
+                            .unwrap_or(&joined)
+                            .trim()
+                            .to_string()
+                    } else {
+                        joined.trim().to_string()
+                    };
+                    vec![DraftClause { text: q_text, from_pivot: false }]
                 };
 
-                // Optional inline allusion extraction (`"... which reminds me of ..."`)
-                let mut main_query = query_raw;
-                let mut inline_xref: Option<(String, &'static str)> = None;
-                if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
-                    if let Some((before, clause, rel)) = split_inline_allusion(query_raw) {
-                        if let Some(xref_ref) = search_ground_global(clause, c, s, tr, true) {
-                            inline_xref = Some((xref_ref, rel));
-                            main_query = before;
-                        }
+                let mut clause_hits: Vec<(Option<String>, Option<(String, &'static str)>)> =
+                    Vec::with_capacity(clauses.len());
+                let mut grounded_count = 0usize;
+                for cl in &clauses {
+                    let hit = resolve_clause(&cl.text, scope_ctx, corpus, &mut search, tr);
+                    if hit.0.is_some() {
+                        grounded_count += 1;
                     }
+                    clause_hits.push(hit);
                 }
 
-                // 4. Resolve anchor ref: explicit `[[REF]]` -> explicit section ref -> fence scope -> v6-Det global
-                let mut resolved_ref: Option<String> = None;
-
-                let inline_refs = extract_inline_refs(query_raw);
-                if let Some(first_inline) = inline_refs.first() {
-                    if let Some(p) = parse_ref(first_inline) {
-                        resolved_ref = Some(p.canonical);
-                    }
-                }
-
-                if resolved_ref.is_none() {
-                    if let Some(ref sref) = section_ref {
-                        if !is_verse_level(sref) {
-                            if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
-                                resolved_ref = search_refine_in_scope(main_query, sref, c, s, tr);
-                            }
-                        }
-                        if resolved_ref.is_none() {
-                            resolved_ref = Some(sref.canonical.clone());
-                        }
-                    }
-                }
-
-                if resolved_ref.is_none() {
-                    if let Some(ref fscope) = effective_scope {
-                        if is_verse_level(fscope) {
-                            resolved_ref = Some(fscope.canonical.clone());
-                        } else {
-                            if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
-                                resolved_ref =
-                                    search_refine_in_scope(main_query, fscope, c, s, tr);
-                            }
-                            if resolved_ref.is_none() {
-                                resolved_ref = Some(fscope.canonical.clone());
-                            }
-                        }
-                    }
-                }
-
-                if resolved_ref.is_none() {
-                    if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
-                        resolved_ref = search_ground_global(main_query, c, s, tr, false);
-                    }
-                }
-
-                if let Some(canon_ref) = resolved_ref {
-                    if let Some(p) = parse_ref(&canon_ref) {
-                        active_ref = Some(p);
-                    }
-                    let tags = merge_tag_slices(&effective_tags, &section_tags);
-                    let note_lines: Vec<String> = if is_bullet {
-                        vec![item_lines[0].trim().to_string()]
+                let tags = merge_tag_slices(&effective_tags, &section_tags);
+                if clauses.len() == 1 || grounded_count == 0 {
+                    let (mut resolved_ref, inline_xref) = if clauses.len() == 1 {
+                        clause_hits.into_iter().next().unwrap_or((None, None))
                     } else {
-                        item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        (None, None)
                     };
-                    emitted.push(EmittedStmt::Note {
-                        ref_str: canon_ref.clone(),
-                        tags,
-                        lines: note_lines,
-                    });
-                    if let Some((xref_target, xref_rel)) = inline_xref {
-                        if xref_target != canon_ref {
-                            emitted.push(EmittedStmt::Xref {
-                                from: canon_ref,
-                                bidirectional: false,
-                                rel: xref_rel,
-                                targets: vec![xref_target],
-                            });
+                    if resolved_ref.is_none() {
+                        if let Some(sc) = scope_ctx {
+                            resolved_ref = Some(sc.canonical.clone());
                         }
+                    }
+                    if let Some(canon_ref) = resolved_ref {
+                        if let Some(p) = parse_ref(&canon_ref) {
+                            active_ref = Some(p);
+                        }
+                        let note_lines: Vec<String> = if is_bullet {
+                            vec![item_lines[0].trim().to_string()]
+                        } else {
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        };
+                        emitted.push(EmittedStmt::Note {
+                            ref_str: canon_ref.clone(),
+                            tags,
+                            lines: note_lines,
+                        });
+                        if let Some((xref_target, xref_rel)) = inline_xref {
+                            if xref_target != canon_ref {
+                                emitted.push(EmittedStmt::Xref {
+                                    from: canon_ref,
+                                    bidirectional: false,
+                                    rel: xref_rel,
+                                    targets: vec![xref_target],
+                                });
+                            }
+                        }
+                    } else {
+                        unmatched_chunks.push(item_lines);
                     }
                 } else {
-                    unmatched_chunks.push(item_lines);
+                    let mut groups: Vec<ClauseGroup> = Vec::new();
+                    let mut para_seen = String::new();
+                    for (cl, (cl_ref, cl_xref)) in clauses.into_iter().zip(clause_hits) {
+                        if let Some(canon_ref) = cl_ref {
+                            let merge_same = !cl.from_pivot
+                                && matches!(
+                                    groups.last(),
+                                    Some(ClauseGroup::Anchored { ref_str, .. }) if ref_str == &canon_ref
+                                );
+                            if merge_same {
+                                if let Some(ClauseGroup::Anchored { texts, xrefs, .. }) = groups.last_mut() {
+                                    texts.push(cl.text.clone());
+                                    if let Some(xr) = cl_xref {
+                                        if xr.0 != canon_ref && !xrefs.contains(&xr) {
+                                            xrefs.push(xr);
+                                        }
+                                    }
+                                }
+                            } else {
+                                let xrefs = cl_xref.into_iter().filter(|xr| xr.0 != canon_ref).collect();
+                                groups.push(ClauseGroup::Anchored {
+                                    ref_str: canon_ref,
+                                    texts: vec![cl.text.clone()],
+                                    xrefs,
+                                });
+                            }
+                        } else {
+                            let can_attach = !cl.from_pivot
+                                && matches!(groups.last(), Some(ClauseGroup::Anchored { .. }))
+                                && (is_dependent_continuation(&cl.text)
+                                    || shares_content_stem(&para_seen, &cl.text));
+                            if can_attach {
+                                if let Some(ClauseGroup::Anchored { texts, .. }) = groups.last_mut() {
+                                    texts.push(cl.text.clone());
+                                }
+                            } else if let Some(sc) = scope_ctx.filter(|_| !cl.from_pivot) {
+                                let sc_ref = sc.canonical.clone();
+                                let merge_scope = matches!(
+                                    groups.last(),
+                                    Some(ClauseGroup::Anchored { ref_str, .. }) if ref_str == &sc_ref
+                                );
+                                if merge_scope {
+                                    if let Some(ClauseGroup::Anchored { texts, .. }) = groups.last_mut() {
+                                        texts.push(cl.text.clone());
+                                    }
+                                } else {
+                                    groups.push(ClauseGroup::Anchored {
+                                        ref_str: sc_ref,
+                                        texts: vec![cl.text.clone()],
+                                        xrefs: Vec::new(),
+                                    });
+                                }
+                            } else if let Some(ClauseGroup::Unmatched(us)) = groups.last_mut() {
+                                us.push(cl.text.clone());
+                            } else {
+                                groups.push(ClauseGroup::Unmatched(vec![cl.text.clone()]));
+                            }
+                        }
+                        if !para_seen.is_empty() {
+                            para_seen.push(' ');
+                        }
+                        para_seen.push_str(&cl.text);
+                    }
+
+                    let single_intact = groups.len() == 1
+                        && matches!(groups.first(), Some(ClauseGroup::Anchored { .. }));
+                    for g in groups {
+                        match g {
+                            ClauseGroup::Anchored { ref_str, texts, xrefs } => {
+                                if let Some(p) = parse_ref(&ref_str) {
+                                    active_ref = Some(p);
+                                }
+                                let note_lines = if single_intact {
+                                    item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                                } else {
+                                    vec![texts.join(" ")]
+                                };
+                                emitted.push(EmittedStmt::Note {
+                                    ref_str: ref_str.clone(),
+                                    tags: tags.clone(),
+                                    lines: note_lines,
+                                });
+                                for (xt, xr) in xrefs {
+                                    if xt != ref_str {
+                                        emitted.push(EmittedStmt::Xref {
+                                            from: ref_str.clone(),
+                                            bidirectional: false,
+                                            rel: xr,
+                                            targets: vec![xt],
+                                        });
+                                    }
+                                }
+                            }
+                            ClauseGroup::Unmatched(us) => unmatched_chunks.push(us),
+                        }
+                    }
                 }
             }
 
@@ -1302,5 +1817,69 @@ by human:dylan
         let hinted_chapter = "by human:dylan\n\n@HAG.1.14\n  mark gold\n\n::: Hag 1 #sermon\ntestin\n:::\n";
         let hslice = crate::mutations::extract_scoped_script(hinted_chapter, "chapter", "HAG.1");
         assert!(hslice.text.contains("::: Hag 1 #sermon\ntestin\n:::"), "hinted draft should match chapter scope:\n{}", hslice.text);
+    }
+
+    #[test]
+    fn splits_multi_thought_paragraphs_and_discourse_pivots_safely() {
+        // Quote-safe splitter preserves multi-sentence quotes intact and respects abbreviations
+        let quoted = "\"It may be that the LORD will work for us. Nothing can hinder the LORD.\" Next reflection.";
+        let qs = split_sentences_quote_safe(quoted);
+        assert_eq!(qs.len(), 2, "got: {qs:?}");
+        assert_eq!(qs[1], "Next reflection.");
+
+        let abbrev = "See cf. Rom. 8:1 for context. Then read v. 28 carefully.";
+        let asents = split_sentences_quote_safe(abbrev);
+        assert_eq!(asents.len(), 2, "got: {asents:?}");
+
+        // Discourse-pivot splitter breaks run-on transcripts cleanly without dropping verbatim words
+        let voice = "no condemnation in Christ Jesus and also the Lord is my shepherd I shall not want oh and buy coffee filters after church";
+        let pivots = split_discourse_pivots(voice);
+        assert_eq!(pivots.len(), 3, "got: {pivots:?}");
+        assert!(!pivots[0].1 && pivots[1].1 && pivots[2].1);
+
+        // Multi-thought conversion splits two verses + isolates trailing errand without leaking it
+        let corpus = mini_corpus();
+        let mut search = SearchEngineCache::new();
+        let src = "\
+by human:dylan
+
+:::
+There is now no condemnation for those who are in Christ Jesus. Buy coffee filters after church.
+:::
+
+:::
+The LORD is my shepherd I shall not want and also for God so loved the world that He gave His one and only Son oh and buy milk tomorrow morning
+:::
+";
+        let res = convert_draft_blocks(src, Some(&corpus), Some(&mut search), "BSB", "2026-12-21");
+        assert!(res.changed);
+        assert_eq!(res.remaining_blocks, 2, "src:\n{}", res.source);
+        assert!(res.source.contains("@ROM.8.1"), "src:\n{}", res.source);
+        assert!(res.source.contains("@PSA.23.1"), "src:\n{}", res.source);
+        assert!(res.source.contains("@JHN.3.16"), "src:\n{}", res.source);
+        assert!(res.source.contains(":::\nBuy coffee filters after church.\n:::"), "src:\n{}", res.source);
+        assert!(res.source.contains(":::\noh and buy milk tomorrow morning\n:::"), "src:\n{}", res.source);
+
+        // Consecutive relative verse lines do not merge into one paragraph
+        let rel_src = "by human:dylan\n\n:::\n@ROM.8\nv. 1 - No condemnation.\nv. 28 - All things work for good.\n:::\n";
+        let rel_res = convert_draft_blocks(rel_src, None, None, "BSB", "2026-12-21");
+        assert!(rel_res.source.contains("@ROM.8.1\n") && rel_res.source.contains("@ROM.8.28\n"), "src:\n{}", rel_res.source);
+
+        // Orthographic digit folding expands standalone small cardinals without touching book/verse refs
+        assert_eq!(
+            expand_cardinal_digits("reminds me of when paul pleads 3 times to God"),
+            "reminds me of when paul pleads three times to God"
+        );
+        assert_eq!(
+            expand_cardinal_digits("read 2 Corinthians 12 and verse 8"),
+            "read 2 Corinthians 12 and verse 8"
+        );
+        assert_eq!(
+            max_verbatim_ngram(
+                "No matter what we're going through, we can do all things through Christ.",
+                "I can do all things through Christ who gives me strength."
+            ),
+            6
+        );
     }
 }

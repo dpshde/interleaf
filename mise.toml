@@ -131,6 +131,11 @@ description = "Verify zero-ML v6-Det search golden parity against vectors/search
 depends = ["wasm"]
 run = "bun run scripts/verify-search.ts"
 
+[tasks."check:convert"]
+description = "Benchmark & verify offline convert_draft_blocks accuracy, zero-FP noise guards, and latency against vectors/convert-draft.json (supports -- --report)"
+depends = ["wasm"]
+run = "bun run scripts/verify-convert.ts"
+
 [tasks."pipe:leaf"]
 description = "Fetch & export open commentaries, creeds, unfoldingWord TN, and patristic works into validated, idempotent .leaf layers (outputs to gitignored exports/leaf/)"
 depends = ["wasm"]
@@ -212,8 +217,8 @@ depends = ["publish:crates", "publish:npm", "publish:embed"]
 run = 'echo "Published interleaf-core, interleaf-import (crates.io), interleaf, and interleaf-embed (npm)."'
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, search parity, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:convert", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
