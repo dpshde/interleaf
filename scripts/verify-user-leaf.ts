@@ -2172,6 +2172,138 @@ async function run() {
     "MCP leaf_put must commit full document with matching If-Match ETag",
   );
 
+  // Catastrophic-shrink guard (>=20 entries & >=25% drop) on PUT /v1/leaf + MCP leaf_put + pinned pre-shrink backup
+  const preGuardRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", { headers: { authorization: `Bearer ${writePat.token}` } }),
+    workerEnv,
+  );
+  const preGuardEtag = preGuardRes.headers.get("etag")!;
+  const preGuardBody = await preGuardRes.text();
+  const bulkAdditions = Array.from({ length: 24 }, (_, i) => `@PSA.119.${i + 1}\n  mark gold\n`).join("\n");
+  const bulkLeaf = `${preGuardBody.trimEnd()}\n\n${bulkAdditions}`;
+  const bulkPut = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${writePat.token}`,
+        "content-type": "text/plain; charset=utf-8",
+        "if-match": preGuardEtag,
+      },
+      body: bulkLeaf,
+    }),
+    workerEnv,
+  );
+  assert(bulkPut.status === 200, "expanding archive by 24 marks via PUT /v1/leaf must succeed");
+  const bulkEtag = bulkPut.headers.get("etag")!;
+
+  // Truncated PUT without X-Leaf-Allow-Shrink must be rejected with 409 SHRINK_GUARD
+  const truncatedLeaf = 'title "Dylan"\nv11n eng\nby human:Dylan\n\n@JAS.1.5\n  mark gold\n';
+  const shrinkBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${writePat.token}`,
+        "content-type": "text/plain; charset=utf-8",
+        "if-match": bulkEtag,
+      },
+      body: truncatedLeaf,
+    }),
+    workerEnv,
+  );
+  assert(
+    shrinkBlocked.status === 409 && shrinkBlocked.headers.get("etag") === bulkEtag,
+    `unconfirmed catastrophic shrink must return 409 + current ETag (got ${shrinkBlocked.status})`,
+  );
+  const shrinkBlockedJson = (await shrinkBlocked.json()) as {
+    ok: boolean;
+    code?: string;
+    previousCount?: number;
+    incomingCount?: number;
+    droppedCount?: number;
+  };
+  assert(
+    shrinkBlockedJson.ok === false &&
+      shrinkBlockedJson.code === "SHRINK_GUARD" &&
+      (shrinkBlockedJson.droppedCount ?? 0) >= 24 &&
+      shrinkBlockedJson.incomingCount === 1,
+    `409 response must carry SHRINK_GUARD telemetry (got ${JSON.stringify(shrinkBlockedJson)})`,
+  );
+
+  // MCP leaf_put must also block catastrophic shrink when allow_shrink is omitted
+  const mcpShrinkBlocked = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 16,
+      method: "tools/call",
+      params: { name: "leaf_put", arguments: { source: truncatedLeaf, if_match: bulkEtag } },
+    })
+  ).json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+  assert(
+    mcpShrinkBlocked.result.isError === true && mcpShrinkBlocked.result.content[0]!.text.includes("SHRINK_GUARD"),
+    "MCP leaf_put without allow_shrink must reject catastrophic shrink",
+  );
+
+  // Explicit allow_shrink: true commits the shrink AND pins the pre-shrink snapshot outside the sliding ring buffer
+  const mcpShrinkAllowed = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 17,
+      method: "tools/call",
+      params: { name: "leaf_put", arguments: { source: truncatedLeaf, if_match: bulkEtag, allow_shrink: true } },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { ok: boolean; etag: string } } };
+  assert(
+    !mcpShrinkAllowed.result.isError && mcpShrinkAllowed.result.structuredContent.ok,
+    "MCP leaf_put with allow_shrink: true must succeed",
+  );
+  let curShrinkEtag = mcpShrinkAllowed.result.structuredContent.etag;
+  const pinnedRightAfter = userEngine.getPreShrinkBackup();
+  assert(
+    pinnedRightAfter !== null &&
+      pinnedRightAfter.entryCount >= 25 &&
+      pinnedRightAfter.nextEntryCount === 1 &&
+      pinnedRightAfter.source.includes("@PSA.119.24"),
+    "UserLeafDO must pin pre-shrink backup snapshot on catastrophic shrink",
+  );
+
+  // Perform 6 subsequent edits (exceeding MIN_LEAF_REV_HISTORY = 4); pinned pre-shrink backup must survive intact
+  for (let i = 1; i <= 6; i++) {
+    const stepPut = await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${writePat.token}`,
+          "content-type": "text/plain; charset=utf-8",
+          "if-match": curShrinkEtag,
+        },
+        body: `${truncatedLeaf}\n@PRO.3.${i}\n  mark blue\n`,
+      }),
+      workerEnv,
+    );
+    assert(stepPut.status === 200, `follow-up edit ${i} after shrink must succeed`);
+    curShrinkEtag = stepPut.headers.get("etag")!;
+  }
+  const pinnedAfterSixEdits = userEngine.getPreShrinkBackup();
+  assert(
+    pinnedAfterSixEdits !== null && pinnedAfterSixEdits.source.includes("@PSA.119.24"),
+    "pinned pre-shrink backup must survive beyond sliding leaf_revs edits",
+  );
+
+  // Restore preGuardBody so downstream assertions see the expected study state
+  const restorePut = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${writePat.token}`,
+        "content-type": "text/plain; charset=utf-8",
+        "if-match": curShrinkEtag,
+      },
+      body: preGuardBody,
+    }),
+    workerEnv,
+  );
+  assert(restorePut.status === 200, "restoring pre-shrink study via PUT /v1/leaf must succeed");
+
   // Revoke PATs cleanly
   const revokeReadPat = await workerDefault.fetch(
     new Request(`https://account.route.bible/api/me/grants/${readPat.id}`, {

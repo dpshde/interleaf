@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,8 +62,11 @@ func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, remoteRev))
+			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
-			w.Header().Set("ETag", `"2"`)
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, remoteRev))
 			_, _ = io.WriteString(w, remoteText)
 		case http.MethodPatch:
 			body, _ := io.ReadAll(r.Body)
@@ -71,8 +75,20 @@ func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {
 				remoteRev++
 				remoteText = leaf.Format(merged)
 			}
-			w.Header().Set("ETag", `"2"`)
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, remoteRev))
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "rev": remoteRev, "changed": added > 0, "added": added, "strategy": "union"})
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "TINY_SHRINK") && r.Header.Get("X-Leaf-Allow-Shrink") != "true" {
+				w.Header().Set("ETag", fmt.Sprintf(`"%d"`, remoteRev))
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "SHRINK_GUARD", "error": "Blocked catastrophic shrink"})
+				return
+			}
+			remoteRev++
+			remoteText = string(body)
+			w.Header().Set("ETag", fmt.Sprintf(`"%d"`, remoteRev))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "rev": remoteRev, "changed": true, "merged": false, "strategy": "fast-forward"})
 		}
 	}))
 	defer srv.Close()
@@ -91,6 +107,18 @@ func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {
 	pulled := string(pulledBytes)
 	if !strings.Contains(pulled, "@PSA.23.1") || !strings.Contains(pulled, "@ROM.8.28") || !strings.Contains(pulled, "@GEN.1") {
 		t.Fatalf("expected merged remote + local artifacts in pulled.leaf:\n%s", pulled)
+	}
+
+	// 3. `push` without `--force` respects 409 shrink guard; `push --force` sends X-Leaf-Allow-Shrink: true
+	shrinkPath := filepath.Join(dir, "shrink.leaf")
+	if err := os.WriteFile(shrinkPath, []byte("by human:dylan\n# TINY_SHRINK\n@PSA.23.1\n  mark gold\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"--origin", srv.URL, "--token", "sv2.cli.test", "push", shrinkPath}); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("expected push without --force to fail on shrink guard, got %v", err)
+	}
+	if err := run([]string{"--origin", srv.URL, "--token", "sv2.cli.test", "push", "--force", shrinkPath}); err != nil {
+		t.Fatalf("push --force failed: %v", err)
 	}
 }
 

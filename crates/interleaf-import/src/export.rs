@@ -1,6 +1,6 @@
 use interleaf_core::{
-    compare_canonical_ref, human_ref_label, lookup_book, parse_document, parse_ref, Artifact,
-    Blame, ChainDef, ParsedDocument, RuleDef,
+    compare_canonical_ref, format_document, human_ref_label, lookup_book, parse_document,
+    parse_ref, serialize_document, Artifact, Blame, ChainDef, ParsedDocument, RuleDef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1106,7 +1106,17 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-fn render_inline_html(raw: &str) -> String {
+fn resolve_html_ref_href(
+    canon_ref: &str,
+    local_anchors: &BTreeMap<String, String>,
+) -> Option<String> {
+    if let Some(anchor) = local_anchors.get(canon_ref) {
+        return Some(anchor.clone());
+    }
+    route_bible_url(canon_ref)
+}
+
+fn render_inline_html(raw: &str, local_anchors: &BTreeMap<String, String>) -> String {
     let mut out = String::with_capacity(raw.len() + 32);
     let mut rest = raw;
     while let Some(open) = rest.find("[[") {
@@ -1116,7 +1126,7 @@ fn render_inline_html(raw: &str) -> String {
             let inner = after[..close].trim();
             if let Some((canon, _)) = crate::normalize_external_ref(inner) {
                 let label = human_ref_label(&canon);
-                if let Some(url) = route_bible_url(&canon) {
+                if let Some(url) = resolve_html_ref_href(&canon, local_anchors) {
                     out.push_str(&format!(
                         "<a class=\"ref-link\" href=\"{}\">{}</a>",
                         escape_html(&url),
@@ -1138,7 +1148,11 @@ fn render_inline_html(raw: &str) -> String {
     out
 }
 
-fn render_note_body_html(out: &mut String, text: &str) {
+fn render_note_body_html(
+    out: &mut String,
+    text: &str,
+    local_anchors: &BTreeMap<String, String>,
+) {
     let mut in_list = false;
     let mut para_buf: Vec<String> = Vec::new();
 
@@ -1151,7 +1165,7 @@ fn render_note_body_html(out: &mut String, text: &str) {
             if i > 0 {
                 dst.push_str("<br>");
             }
-            dst.push_str(&render_inline_html(line));
+            dst.push_str(&render_inline_html(line, local_anchors));
         }
         dst.push_str("</p>\n");
         buf.clear();
@@ -1186,7 +1200,7 @@ fn render_note_body_html(out: &mut String, text: &str) {
                 out.push_str("<ul class=\"note-list\">\n");
                 in_list = true;
             }
-            out.push_str(&format!("<li>{}</li>\n", render_inline_html(item)));
+            out.push_str(&format!("<li>{}</li>\n", render_inline_html(item, local_anchors)));
         } else {
             if in_list {
                 out.push_str("</ul>\n");
@@ -1234,11 +1248,17 @@ fn style_class_safe(style: &str) -> &'static str {
 }
 
 /// Exports a `.leaf` document into a single self-contained, zero-dependency HTML5 file
-/// with book typography and `@media print` rules for saving as PDF or printing and binding.
+/// with book typography, `@media print` rules for saving as PDF or printing and binding,
+/// local `#passage` anchor resolution for intra-study links, and an embedded print-hidden
+/// canonical `.leaf` source block for 100% lossless round-trip re-import.
 pub fn export_to_html(source: &str, include_rules: bool) -> String {
-    let doc = parse_document(source);
+    let mut doc = parse_document(source);
     let sections = collect_sections(&doc);
     let by_book = group_refs_by_book(&sections);
+    let local_anchors: BTreeMap<String, String> = sections
+        .keys()
+        .map(|r| (r.clone(), format!("#{}", gfm_slug(&human_ref_label(r)))))
+        .collect();
     let total_passages: usize = by_book.values().map(|(_, _, refs)| refs.len()).sum();
     let has_rules = include_rules && !doc.rules.is_empty();
     let title = doc
@@ -1331,6 +1351,10 @@ a:hover{border-bottom-color:var(--accent);}\n\
 .chain-item h3{margin:0 0 .25rem;font-size:1.02rem;}\n\
 .rule-list{padding-left:1.25rem;font-size:.9rem;}\n\
 .rule-list code{font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.82rem;background:var(--subtle);padding:.08rem .3rem;border-radius:3px;}\n\
+.raw-leaf{margin-top:2.5rem;border:1px solid var(--rule);border-radius:4px;background:var(--subtle);}\n\
+.raw-leaf summary{cursor:pointer;padding:.65rem .9rem;font-family:-apple-system,BlinkMacSystemFont,\"Source Sans 3\",sans-serif;font-size:.82rem;font-weight:600;color:var(--soft);user-select:none;}\n\
+.raw-leaf summary:hover{color:var(--ink);}\n\
+.raw-leaf pre{margin:0;padding:1rem 1.1rem;overflow-x:auto;background:#1d1c1a;color:#e8e4dc;font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.78rem;line-height:1.55;border-top:1px solid var(--rule);border-radius:0 0 3px 3px;white-space:pre;}\n\
 .colophon{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.74rem;color:var(--soft);}\n\
 @page{margin:18mm 16mm;}\n\
 @media (max-width:600px){.toc ul{columns:1;}}\n\
@@ -1437,7 +1461,7 @@ a:hover{border-bottom-color:var(--accent);}\n\
             // Margin notes
             for (text, tags, blame) in &sec.notes {
                 out.push_str("<div class=\"note\">\n");
-                render_note_body_html(&mut out, text);
+                render_note_body_html(&mut out, text, &local_anchors);
                 let mut foot: Vec<String> = Vec::new();
                 if !tags.is_empty() {
                     let t_html: Vec<String> = tags
@@ -1465,7 +1489,7 @@ a:hover{border-bottom-color:var(--accent);}\n\
                     let (to, bidir, rel, blame) = sec.xrefs[0];
                     let arrow = if bidir { "↔" } else { "→" };
                     let to_label = human_ref_label(to);
-                    let to_html = match route_bible_url(to) {
+                    let to_html = match resolve_html_ref_href(to, &local_anchors) {
                         Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&to_label)),
                         None => escape_html(&to_label),
                     };
@@ -1486,7 +1510,7 @@ a:hover{border-bottom-color:var(--accent);}\n\
                     for (to, bidir, rel, blame) in &sec.xrefs {
                         let arrow = if *bidir { "↔" } else { "→" };
                         let to_label = human_ref_label(to);
-                        let to_html = match route_bible_url(to) {
+                        let to_html = match resolve_html_ref_href(to, &local_anchors) {
                             Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&to_label)),
                             None => escape_html(&to_label),
                         };
@@ -1547,7 +1571,7 @@ a:hover{border-bottom-color:var(--accent);}\n\
                 .iter()
                 .map(|r| {
                     let lbl = human_ref_label(r);
-                    match route_bible_url(r) {
+                    match resolve_html_ref_href(r, &local_anchors) {
                         Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&lbl)),
                         None => escape_html(&lbl),
                     }
@@ -1602,7 +1626,19 @@ a:hover{border-bottom-color:var(--accent);}\n\
         out.push_str("</ul>\n</section>\n");
     }
 
-    out.push_str("<footer class=\"colophon\">Interleaf (.leaf) · Self-contained archival HTML — opens in any browser, prints cleanly to paper or PDF.</footer>\n</body>\n</html>\n");
+    let canonical_source = if !include_rules && !doc.rules.is_empty() {
+        doc.rules.clear();
+        format_document(&serialize_document(&doc))
+    } else {
+        format_document(source)
+    };
+    if !canonical_source.trim().is_empty() {
+        out.push_str("<details class=\"raw-leaf no-print\">\n<summary>Raw .leaf source (lossless archive)</summary>\n<pre id=\"interleaf-source\" data-format=\"interleaf-v1\">");
+        out.push_str(&escape_html(&canonical_source));
+        out.push_str("</pre>\n</details>\n");
+    }
+
+    out.push_str("<footer class=\"colophon\">Interleaf (.leaf) · Self-contained archival HTML — opens offline in any browser, prints cleanly to paper or PDF, and embeds the lossless .leaf source for re-import.</footer>\n</body>\n</html>\n");
     out
 }
 

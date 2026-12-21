@@ -448,6 +448,10 @@ func (s *RemoteStore) SaveDocument(ctx context.Context, doc *leaf.Document) (*le
 }
 
 func (s *RemoteStore) SaveRaw(ctx context.Context, raw string) (*leaf.Document, string, error) {
+	return s.SaveRawWithShrink(ctx, raw, false)
+}
+
+func (s *RemoteStore) SaveRawWithShrink(ctx context.Context, raw string, allowShrink bool) (*leaf.Document, string, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		s.mu.Lock()
 		ifMatch := s.etag
@@ -460,7 +464,7 @@ func (s *RemoteStore) SaveRaw(ctx context.Context, raw string) (*leaf.Document, 
 			ifMatch = s.etag
 			s.mu.Unlock()
 		}
-		res, err := s.cli.Put(ctx, raw, ifMatch, "")
+		res, err := s.cli.PutWithShrink(ctx, raw, ifMatch, "", allowShrink)
 		if errors.Is(err, client.ErrPreconditionFailed) && attempt == 0 {
 			// Refresh ETag and retry cleanly once
 			if _, _, lerr := s.Load(ctx); lerr != nil {

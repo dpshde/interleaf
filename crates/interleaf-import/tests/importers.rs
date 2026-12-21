@@ -715,17 +715,55 @@ rule "Grace highlights"
     assert!(html_out.contains("Seed of the Woman"));
     assert!(html_out.contains("Grace highlights"));
 
-    // Re-importing Interleaf archival HTML produces valid .leaf with no errors
-    let html_back = import_to_leaf(
-        &html_out,
-        &ImportOptions {
-            filename: Some("study.html".into()),
-            ..Default::default()
-        },
-    );
+    // Re-importing Interleaf archival HTML recovers the exact canonical .leaf losslessly
+    // (including without a filename hint, proving embedded .leaf never mis-detects as raw leaf)
+    let html_back = import_to_leaf(&html_out, &ImportOptions::default());
     assert_eq!(html_back.format, "html");
-    assert!(html_back.imported_marks >= 1 && html_back.imported_notes >= 1);
+    assert_eq!(
+        html_back.source,
+        interleaf_core::format_document(rich_leaf),
+        "archival HTML round-trip must be byte-for-byte lossless:\n{}",
+        html_back.source
+    );
+    assert_eq!(html_back.imported_marks, 1);
+    assert_eq!(html_back.imported_notes, 1);
+    assert_eq!(html_back.imported_xrefs, 4); // 2 direct xrefs + 2 chain hops
+    assert_eq!(html_back.imported_reads, 1);
     assert!(parse_document(&html_back.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // Intra-study xrefs, [[REF]] links, and chain hops link locally to `#passage` anchors first,
+    // and include_rules=false omits rules from both rendered view and embedded lossless archive.
+    let linked_leaf = r#"title "Intra-Study Links"
+v11n eng
+by human:dylan
+
+@ROM.8.1-2
+  xref -> ISA.53.5 [rel fulfills]
+  note:
+    See [[ISA.53.5]] and external [[ROM.5.16]].
+    Literal closing tag test: </pre> survives round-trip.
+
+@ISA.53.5
+  mark gold "wounded for our transgressions"
+
+chain "Acquittal"
+  ISA.53.5 -> ROM.8.1-2 -> JHN.3.18
+
+rule "Gold"
+  where text ~ "grace"
+  mark gold
+"#;
+    let linked_html = export_to_html(linked_leaf, false);
+    assert!(linked_html.contains("id=\"isaiah-535\"") && linked_html.contains("href=\"#isaiah-535\""), "in-study xref/link must resolve to local anchor");
+    assert!(linked_html.contains("id=\"romans-812\"") && linked_html.contains("href=\"#romans-812\""), "in-study chain hop must resolve to local anchor");
+    assert!(linked_html.contains("href=\"https://route.bible/rom.5.16\""), "out-of-study ref keeps route.bible link");
+    assert!(linked_html.contains("href=\"https://route.bible/jhn.3.18\""), "out-of-study chain hop keeps route.bible link");
+    assert!(!linked_html.contains("rule \"Gold\""), "include_rules=false must omit rules from embedded archive too");
+    let linked_back = import_to_leaf(&linked_html, &ImportOptions::default());
+    assert_eq!(linked_back.format, "html");
+    assert!(linked_back.source.contains("Literal closing tag test: </pre> survives round-trip."), "escaped </pre> inside note must survive round-trip");
+    assert!(linked_back.source.contains("mark gold \"wounded for our transgressions\""));
+    assert!(parse_document(&linked_back.source).diagnostics.iter().all(|d| d.severity != "error"));
 
     // 5. CSV export + round-trip re-import (preserving marks, notes, bidirectional xrefs, reads & verified blame)
     let csv_out = export_to_csv(rich_leaf);

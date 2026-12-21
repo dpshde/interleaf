@@ -117,6 +117,7 @@ const PRECACHE_URLS = [
 const OFFLINE_DATA_URLS = [
   "/pack/corpus-web.ilpack?v=${corpusVersion}",
   "/data/rb-suggestions.json",
+  "/SPEC.md",
 ];
 
 self.addEventListener("install", (event) => {
@@ -212,6 +213,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/pack/") ||
     url.pathname.startsWith("/data/") ||
     url.pathname.startsWith("/skills/") ||
+    url.pathname === "/SPEC.md" ||
     url.pathname.endsWith(".wasm") ||
     url.pathname.endsWith(".woff2") ||
     url.pathname.endsWith(".webp") ||

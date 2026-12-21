@@ -49,7 +49,7 @@ CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 # Sync between local .leaf and remote /v1/leaf
 ./leaf pull study.leaf
 ./leaf push study.leaf --patch   # additive union merge
-./leaf push study.leaf           # full PUT with If-Match
+./leaf push study.leaf           # full PUT with If-Match (pass --force for intentional large shrinks)
 ```
 
 ### Stdio MCP Server (local offline or remote)

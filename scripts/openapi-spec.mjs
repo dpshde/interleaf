@@ -227,7 +227,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "putLeaf",
           summary: "Replace or edit the .leaf document with optimistic concurrency",
           description:
-            "Commits a full `.leaf` document requiring `If-Match: \"<leaf_rev>\"` (`428` if missing). Fast-forwards at current `leaf_rev`, performs a server-side Rust WASM 3-way semantic merge across the byte-budgeted revision ring buffer (up to 64 revisions), or returns `412 Precondition Failed` with current `.leaf` source and `ETag`.",
+            "Commits a full `.leaf` document requiring `If-Match: \"<leaf_rev>\"` (`428` if missing). Fast-forwards at current `leaf_rev`, performs a server-side Rust WASM 3-way semantic merge across the byte-budgeted revision ring buffer (up to 64 revisions), blocks accidental catastrophic shrinks (`>= 20` entries and `>= 25%` drop) with `409 Conflict` unless `X-Leaf-Allow-Shrink: true` is sent (pinning one pre-shrink recovery snapshot outside the sliding window), or returns `412 Precondition Failed` with current `.leaf` source and `ETag`.",
           security: [{ bearerAuth: [] }, { oauth2: ["leaf:write"] }],
           parameters: [
             {
@@ -242,6 +242,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
               in: "header",
               required: false,
               schema: { type: "string" },
+            },
+            {
+              name: "X-Leaf-Allow-Shrink",
+              in: "header",
+              required: false,
+              description: "Set to `true` to explicitly confirm a catastrophic shrink (dropping >=20 entries and >=25% of the study).",
+              schema: { type: "string", enum: ["true", "1"] },
             },
             {
               name: "Accept",
@@ -270,8 +277,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             },
             "401": { description: "Unauthorized." },
             "403": { description: "Requires `leaf:write` scope." },
+            "409": {
+              description: "Catastrophic shrink blocked (`code: SHRINK_GUARD`). Re-send with `X-Leaf-Allow-Shrink: true` if the large deletion is intentional.",
+              headers: { ETag: { schema: { type: "string" } } },
+              content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+            },
             "412": {
-              description: "Base revision outside 16-rev merge window. Response body contains current `.leaf` text and `ETag` header.",
+              description: "Base revision outside the byte-budgeted revision merge window. Response body contains current `.leaf` text and `ETag` header.",
               headers: { ETag: { schema: { type: "string" } } },
               content: { "text/plain": { schema: { type: "string" } } },
             },

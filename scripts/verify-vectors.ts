@@ -404,14 +404,18 @@ assert(rbRes.source.includes("@GEN.4-7") && rbRes.source.includes('read 2026-01-
 assert(!rbRes.source.includes("@GEN.1-3"), "unchecked schedule day excluded");
 assert(parseDocument(rbRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "route-bible import valid .leaf");
 
-// 9. Zero-dependency Git v2 bundle export verified against real `git clone` & `git fsck --full`
+// 9. Zero-dependency Git v2 bundle export (with Rosetta SPEC.md blob deduplication) verified against real `git clone` & `git fsck --full`
+const specMd = fs.readFileSync(path.resolve(import.meta.dir, "../SPEC.md"), "utf8");
 const bundle = await buildGitBundle([
   {
     message: "Initial study commit",
     timestampSec: 1797379200,
     authorName: "dylan",
     authorEmail: "dylan@interleaf.local",
-    files: [{ path: "study.leaf", content: layerPersonal }],
+    files: [
+      { path: "study.leaf", content: layerPersonal },
+      { path: "SPEC.md", content: specMd },
+    ],
   },
   {
     message: "Add TSK overlay layer",
@@ -420,11 +424,13 @@ const bundle = await buildGitBundle([
     authorEmail: "dylan@interleaf.local",
     files: [
       { path: "study.leaf", content: layerPersonal },
+      { path: "SPEC.md", content: specMd },
       { path: "tsk.leaf", content: layerTsk },
     ],
   },
 ]);
-assert(bundle.commitCount === 2 && /^[0-9a-f]{40}$/.test(bundle.headSha), "git bundle metadata valid");
+// 2 commits + 2 trees + 3 unique blobs (study.leaf, SPEC.md, tsk.leaf) = 7 objects (SPEC.md stored once)
+assert(bundle.commitCount === 2 && bundle.objectCount === 7 && /^[0-9a-f]{40}$/.test(bundle.headSha), `git bundle metadata valid (objects=${bundle.objectCount})`);
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-git-bundle-"));
 try {
   const bundlePath = path.join(tmpDir, "study.bundle");
@@ -435,6 +441,7 @@ try {
   const logOut = execFileSync("git", ["-C", cloneDir, "log", "--format=%s"], { encoding: "utf8" }).trim();
   assert(logOut === "Add TSK overlay layer\nInitial study commit", `git log mismatch: ${logOut}`);
   assert(fs.readFileSync(path.join(cloneDir, "study.leaf"), "utf8") === layerPersonal, "cloned study.leaf exact match");
+  assert(fs.readFileSync(path.join(cloneDir, "SPEC.md"), "utf8") === specMd, "cloned SPEC.md Rosetta Stone exact match");
   assert(fs.readFileSync(path.join(cloneDir, "tsk.leaf"), "utf8") === layerTsk, "cloned tsk.leaf exact match");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

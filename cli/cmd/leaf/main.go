@@ -858,6 +858,7 @@ func cmdPull(g globalOpts, args []string) error {
 func cmdPush(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("push", flag.ContinueOnError)
 	patchMode := fs.Bool("patch", false, "Additive union merge via PATCH /v1/leaf instead of PUT")
+	forceShrink := fs.Bool("force", false, "Allow catastrophic shrink (>=20 entries & >=25% drop) via X-Leaf-Allow-Shrink: true")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
@@ -892,7 +893,7 @@ func cmdPush(g globalOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := cli.Put(ctx, string(raw), etag, "")
+	res, err := cli.PutWithShrink(ctx, string(raw), etag, "", *forceShrink)
 	if err != nil {
 		return err
 	}
@@ -1081,7 +1082,7 @@ Usage:
   leaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
   leaf edit [file.leaf]                             Open in $EDITOR (with ETag/If-Match on remote)
   leaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
-  leaf push [in.leaf] [--patch]                     Push local .leaf file to remote /v1/leaf
+  leaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
   leaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
   leaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
   leaf logout | status                              Manage remote credentials and inspect active source

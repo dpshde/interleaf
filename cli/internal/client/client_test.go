@@ -109,6 +109,12 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 				return
 			}
 			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "SHRINK_TEST") && r.Header.Get("X-Leaf-Allow-Shrink") != "true" {
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "SHRINK_GUARD", "error": "Blocked catastrophic shrink"})
+				return
+			}
 			rev++
 			source = string(raw)
 			newEtag := `"` + string(rune('0'+rev)) + `"`
@@ -149,7 +155,7 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 		t.Fatalf("unexpected Markdown: %q err=%v", md, err)
 	}
 
-	// 4. PUT with stale If-Match -> 412, then fresh If-Match -> 200
+	// 4. PUT with stale If-Match -> 412, fresh If-Match -> 200, shrink guard -> 409 without allowShrink and 200 with allowShrink
 	_, err = c.Put(ctx, source, `"1"`, "")
 	if !errors.Is(err, ErrPreconditionFailed) {
 		t.Fatalf("expected ErrPreconditionFailed, got %v", err)
@@ -157,6 +163,13 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 	putRes, err := c.Put(ctx, source+"\n@JHN.3.16\n  mark blue\n", `"2"`, "")
 	if err != nil || putRes.Rev != 3 {
 		t.Fatalf("unexpected Put: %+v err=%v", putRes, err)
+	}
+	if _, err := c.Put(ctx, "by human:dylan\n# SHRINK_TEST\n", `"3"`, ""); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("expected 409 shrink guard error without allowShrink, got %v", err)
+	}
+	putForced, err := c.PutWithShrink(ctx, source+"\n# SHRINK_TEST\n", `"3"`, "", true)
+	if err != nil || putForced.Rev != 4 {
+		t.Fatalf("expected PutWithShrink(allowShrink=true) to succeed, got res=%+v err=%v", putForced, err)
 	}
 
 	// 5. WebSocket poke stream (`interleaf-poke-v1`)
@@ -167,17 +180,17 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 
 	select {
 	case got := <-gotPoke:
-		if got != 3 {
-			t.Fatalf("expected initial poke rev 3, got %d", got)
+		if got != 4 {
+			t.Fatalf("expected initial poke rev 4, got %d", got)
 		}
 	case <-wsCtx.Done():
 		t.Fatal("timed out waiting for initial poke")
 	}
-	pokeNotify <- 4
+	pokeNotify <- 5
 	select {
 	case got := <-gotPoke:
-		if got != 4 {
-			t.Fatalf("expected updated poke rev 4, got %d", got)
+		if got != 5 {
+			t.Fatalf("expected updated poke rev 5, got %d", got)
 		}
 	case <-wsCtx.Done():
 		t.Fatal("timed out waiting for live poke")

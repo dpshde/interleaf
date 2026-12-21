@@ -1320,6 +1320,23 @@ export function downloadBlobFile(filename: string, data: string | Uint8Array, mi
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+let cachedRosettaSpec: string | null = null;
+
+async function loadRosettaSpecMarkdown(): Promise<string | null> {
+  if (cachedRosettaSpec !== null) return cachedRosettaSpec;
+  if (typeof fetch !== "function") return null;
+  try {
+    const res = await fetch("/SPEC.md", { cache: "force-cache" });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.trimStart().startsWith("# Interleaf Specification")) return null;
+    cachedRosettaSpec = text;
+    return text;
+  } catch {
+    return null;
+  }
+}
+
 export async function exportGitBundleFile(args: {
   readonly filename: string;
   readonly authorName: string;
@@ -1327,12 +1344,16 @@ export async function exportGitBundleFile(args: {
   readonly currentSource: string;
   readonly currentLayers: readonly SavedOverlayLayer[];
 }): Promise<number> {
-  const { buildGitBundle } = await import("./core/git-bundle");
+  const [{ buildGitBundle }, specMarkdown] = await Promise.all([
+    import("./core/git-bundle"),
+    loadRosettaSpecMarkdown(),
+  ]);
   const cleanAuthor = args.authorName.replace(/^human:/, "").trim() || "Interleaf User";
   const authorEmail = `${cleanAuthor.toLowerCase().replace(/[^a-z0-9._-]+/g, "") || "study"}@interleaf.local`;
 
   const toFiles = (src: string, layers: readonly SavedOverlayLayer[]) => [
     { path: "study.leaf", content: src },
+    ...(specMarkdown ? [{ path: "SPEC.md", content: specMarkdown }] : []),
     ...layers.map((l) => ({
       path: l.name.endsWith(".leaf") ? l.name : `${l.name}.leaf`,
       content: l.source,

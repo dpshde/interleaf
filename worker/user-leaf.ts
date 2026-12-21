@@ -76,8 +76,28 @@ const MAX_COMPAT_EVENTS = 5_000;
 const MAX_LEAF_REV_HISTORY = 64;
 const MIN_LEAF_REV_HISTORY = 4;
 const MAX_LEAF_REV_BYTES = 4 * 1024 * 1024;
+/** Catastrophic-shrink guard thresholds: drop >= 20 entries AND >= 25% of existing entries. */
+export const SHRINK_GUARD_MIN_DROP = 20;
+export const SHRINK_GUARD_RATIO_DENOM = 4;
+const PRE_SHRINK_BACKUP_SOURCE_KEY = "pre_shrink_backup_source";
+const PRE_SHRINK_BACKUP_META_KEY = "pre_shrink_backup_meta";
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
+
+export interface PreShrinkBackup {
+  rev: number;
+  entryCount: number;
+  nextEntryCount: number;
+  savedAt: number;
+  actor: string;
+  reason: string;
+  source: string;
+}
+
+export function isCatastrophicShrink(prevCount: number, nextCount: number): boolean {
+  const dropped = prevCount - nextCount;
+  return prevCount > 0 && dropped >= SHRINK_GUARD_MIN_DROP && dropped * SHRINK_GUARD_RATIO_DENOM >= prevCount;
+}
 
 function countParsedEntries(doc: WorkerParsedDoc): number {
   let count = 0;
@@ -435,7 +455,59 @@ export class UserLeafEngine {
 
   private getLeafRevSource(rev: number): string | null {
     const rows = this.sql.exec("SELECT source FROM leaf_revs WHERE rev = ?1", rev).toArray();
-    return typeof rows[0]?.source === "string" ? rows[0].source : null;
+    if (typeof rows[0]?.source === "string") return rows[0].source;
+    const pinned = this.getPreShrinkBackup();
+    if (pinned && pinned.rev === rev) return pinned.source;
+    return null;
+  }
+
+  /**
+   * Pins one protected pre-shrink snapshot in `leaf_meta` outside the 4 MB / 4-rev
+   * sliding `leaf_revs` ring buffer whenever a write drops a large fraction of the
+   * archive (`>= 20` entries AND `>= 25%`), so subsequent small edits never evict it.
+   */
+  private maybePinPreShrinkBackup(input: {
+    prevRev: number;
+    prevSource: string;
+    prevEntryCount: number;
+    nextEntryCount: number;
+    actor: string;
+    reason: string;
+  }): void {
+    if (!isCatastrophicShrink(input.prevEntryCount, input.nextEntryCount)) return;
+    this.setMeta(PRE_SHRINK_BACKUP_SOURCE_KEY, input.prevSource);
+    this.setMeta(
+      PRE_SHRINK_BACKUP_META_KEY,
+      JSON.stringify({
+        rev: input.prevRev,
+        entryCount: input.prevEntryCount,
+        nextEntryCount: input.nextEntryCount,
+        savedAt: this.now(),
+        actor: input.actor,
+        reason: input.reason,
+      }),
+    );
+  }
+
+  public getPreShrinkBackup(): PreShrinkBackup | null {
+    this.ensureSchema();
+    const source = this.getMeta(PRE_SHRINK_BACKUP_SOURCE_KEY);
+    const rawMeta = this.getMeta(PRE_SHRINK_BACKUP_META_KEY);
+    if (!source || !rawMeta) return null;
+    try {
+      const meta = JSON.parse(rawMeta) as Partial<Omit<PreShrinkBackup, "source">>;
+      return {
+        rev: typeof meta.rev === "number" ? meta.rev : 0,
+        entryCount: typeof meta.entryCount === "number" ? meta.entryCount : 0,
+        nextEntryCount: typeof meta.nextEntryCount === "number" ? meta.nextEntryCount : 0,
+        savedAt: typeof meta.savedAt === "number" ? meta.savedAt : 0,
+        actor: typeof meta.actor === "string" ? meta.actor : "",
+        reason: typeof meta.reason === "string" ? meta.reason : "",
+        source,
+      };
+    } catch {
+      return null;
+    }
   }
 
   private ensureCurrentRevCached(userId: string): { rev: number; source: string } {
@@ -1009,9 +1081,20 @@ export class UserLeafEngine {
       this.setMeta("actor", parsedNext.header.by.trim());
     }
 
+    const prevLeafRev = this.currentLeafRev();
+    const prevEntryCount = countParsedEntries(prevDoc);
+    const entryCount = countParsedEntries(parsedNext);
+    this.maybePinPreShrinkBackup({
+      prevRev: prevLeafRev,
+      prevSource: currentSource,
+      prevEntryCount,
+      nextEntryCount: entryCount,
+      actor,
+      reason: input.kind || "sync",
+    });
+
     const rev = this.bumpRev();
     const leafRev = this.bumpLeafRev();
-    const entryCount = countParsedEntries(parsedNext);
     this.setMeta("source", nextSource);
     this.cacheParsedDoc(nextSource, parsedNext);
     this.recordLeafRev(leafRev, nextSource);
@@ -1087,10 +1170,20 @@ export class UserLeafEngine {
       }
       const parsedNext = res.source === currentSource ? prevDoc : parseDocumentWasm(res.source);
       if (res.changed) {
+        const prevLeafRev = this.currentLeafRev();
+        const prevEntryCount = countParsedEntries(prevDoc);
+        const entryCount = countParsedEntries(parsedNext);
+        this.maybePinPreShrinkBackup({
+          prevRev: prevLeafRev,
+          prevSource: currentSource,
+          prevEntryCount,
+          nextEntryCount: entryCount,
+          actor,
+          reason: "mutate",
+        });
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
-        const entryCount = countParsedEntries(parsedNext);
         this.setMeta("source", res.source);
         this.cacheParsedDoc(res.source, parsedNext);
         this.recordLeafRev(leafRev, res.source);
@@ -2105,6 +2198,29 @@ export class UserLeafEngine {
         );
       }
 
+      const prevEntryCount = countParsedEntries(prevDoc);
+      const entryCount = countParsedEntries(parsedNext);
+      const allowShrink = /^(?:1|true|yes)$/i.test(
+        (request.headers.get("x-leaf-allow-shrink") ?? "").trim(),
+      );
+      if (isCatastrophicShrink(prevEntryCount, entryCount) && !allowShrink) {
+        const droppedCount = prevEntryCount - entryCount;
+        const pct = Math.round((droppedCount / prevEntryCount) * 100);
+        return jsonResp(
+          {
+            ok: false,
+            code: "SHRINK_GUARD",
+            error: `Blocked catastrophic shrink: this PUT would drop ${droppedCount} of ${prevEntryCount} study entries (${pct}%). Re-send with header 'X-Leaf-Allow-Shrink: true' (or 'leaf push --force') if this large deletion is intentional.`,
+            previousCount: prevEntryCount,
+            incomingCount: entryCount,
+            droppedCount,
+            rev: currentLeafRev,
+          },
+          409,
+          { etag: formatLeafEtag(currentLeafRev) },
+        );
+      }
+
       if (parsedNext.header.title?.trim()) {
         this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
       }
@@ -2112,10 +2228,18 @@ export class UserLeafEngine {
         this.setMeta("actor", parsedNext.header.by.trim());
       }
 
+      const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+      this.maybePinPreShrinkBackup({
+        prevRev: currentLeafRev,
+        prevSource: currentSource,
+        prevEntryCount,
+        nextEntryCount: entryCount,
+        actor,
+        reason: "v1-put",
+      });
+
       const nextRev = this.bumpRev();
       const nextLeafRev = this.bumpLeafRev();
-      const entryCount = countParsedEntries(parsedNext);
-      const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
       const opId = idempotencyKey || `v1-put-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       this.setMeta("source", nextSource);

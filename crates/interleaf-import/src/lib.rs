@@ -520,6 +520,14 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
     if ext == "leaf" {
         return "leaf".into();
     }
+    let head_low = head.to_ascii_lowercase();
+    if ext == "html"
+        || ext == "htm"
+        || head_low.starts_with("<!doctype html")
+        || head_low.starts_with("<html")
+    {
+        return "html".into();
+    }
     if (head.contains("by human:") || head.contains("by source:") || head.contains("by ai:") || head.contains("by group:"))
         && content.lines().any(|l| l.starts_with('@'))
     {
@@ -760,6 +768,39 @@ fn extract_ref_from_href(href: &str) -> Option<String> {
         if let Some((canon, _)) = normalize_external_ref(&clean) {
             return Some(canon);
         }
+    }
+    None
+}
+
+/// Extracts the verbatim `.leaf` source embedded by `export_to_html` inside
+/// `<pre id="interleaf-source" ...>...</pre>` for 100% lossless round-trip import.
+pub fn extract_embedded_leaf_from_html(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel_open) = lower[search_from..].find("<pre") {
+        let open_idx = search_from + rel_open;
+        let after_pre = open_idx + 4;
+        if let Some(next_byte) = lower.as_bytes().get(after_pre) {
+            if !next_byte.is_ascii_whitespace() && *next_byte != b'>' {
+                search_from = after_pre;
+                continue;
+            }
+        }
+        let rel_gt = lower[after_pre..].find('>')?;
+        let tag_attrs = &lower[after_pre..after_pre + rel_gt];
+        let content_start = after_pre + rel_gt + 1;
+        if tag_attrs.contains("id=\"interleaf-source\"")
+            || tag_attrs.contains("id='interleaf-source'")
+        {
+            let rel_close = lower[content_start..].find("</pre>")?;
+            let raw_inner = &html[content_start..content_start + rel_close];
+            let decoded = decode_html_entities(raw_inner);
+            if !decoded.trim().is_empty() {
+                return Some(decoded);
+            }
+            return None;
+        }
+        search_from = content_start;
     }
     None
 }
@@ -4620,12 +4661,18 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         }
     }
 
-    if fmt == "leaf" {
+    let embedded_html_leaf = if fmt == "html" {
+        extract_embedded_leaf_from_html(content)
+    } else {
+        None
+    };
+    if fmt == "leaf" || embedded_html_leaf.is_some() {
+        let leaf_src = embedded_html_leaf.as_deref().unwrap_or(content);
         let formatted = if !extra_tags.is_empty() || opts.by.is_some() || opts.title.is_some() {
             combine_documents_to_source(
                 &[LeafSourceFile {
                     name: opts.filename.clone().unwrap_or_else(|| "imported.leaf".into()),
-                    source: content.to_string(),
+                    source: leaf_src.to_string(),
                 }],
                 &CombineOptions {
                     title: opts.title.clone(),
@@ -4639,11 +4686,11 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
             )
             .source
         } else {
-            format_document(content)
+            format_document(leaf_src)
         };
         let doc = parse_document(&formatted);
         return ImportResult {
-            format: "leaf".into(),
+            format: fmt,
             source: formatted,
             imported_marks: doc.artifacts.iter().filter(|a| matches!(a, Artifact::Mark { .. })).count(),
             imported_notes: doc.artifacts.iter().filter(|a| matches!(a, Artifact::Note { .. })).count(),

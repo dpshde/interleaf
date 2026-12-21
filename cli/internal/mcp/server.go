@@ -315,7 +315,16 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 				return toolErr(fmt.Sprintf("Precondition failed: if_match %s does not match current ETag %s. Re-read with leaf_read before retrying.", want, cur))
 			}
 		}
-		doc, _, err := s.store.SaveRaw(tctx, src)
+		allowShrink, _ := args["allow_shrink"].(bool)
+		var (
+			doc *leaf.Document
+			err error
+		)
+		if rs, ok := s.store.(*store.RemoteStore); ok && allowShrink {
+			doc, _, err = rs.SaveRawWithShrink(tctx, src, true)
+		} else {
+			doc, _, err = s.store.SaveRaw(tctx, src)
+		}
 		if err != nil {
 			return toolErr(err.Error())
 		}
@@ -580,11 +589,15 @@ func toolSpecs() []map[string]any {
 		},
 		{
 			"name":        "leaf_put",
-			"description": "Replace or edit the full .leaf document.",
+			"description": "Replace or edit the full .leaf document. Pass allow_shrink=true only to explicitly confirm a catastrophic shrink (>=20 entries & >=25% dropped).",
 			"inputSchema": map[string]any{
-				"type":       "object",
-				"required":   []string{"source"},
-				"properties": map[string]any{"source": map[string]any{"type": "string"}, "if_match": map[string]any{"type": "string"}},
+				"type":     "object",
+				"required": []string{"source"},
+				"properties": map[string]any{
+					"source":       map[string]any{"type": "string"},
+					"if_match":     map[string]any{"type": "string"},
+					"allow_shrink": map[string]any{"type": "boolean"},
+				},
 			},
 		},
 	}

@@ -321,6 +321,12 @@ type PutResult struct {
 
 // Put replaces the `.leaf` document with optimistic concurrency (`If-Match`).
 func (c *Client) Put(ctx context.Context, source, ifMatch, idempotencyKey string) (*PutResult, error) {
+	return c.PutWithShrink(ctx, source, ifMatch, idempotencyKey, false)
+}
+
+// PutWithShrink replaces the `.leaf` document with optimistic concurrency (`If-Match`),
+// optionally setting `X-Leaf-Allow-Shrink: true` to confirm intentional large deletions.
+func (c *Client) PutWithShrink(ctx context.Context, source, ifMatch, idempotencyKey string, allowShrink bool) (*PutResult, error) {
 	req, err := c.newRequest(ctx, http.MethodPut, "/v1/leaf", strings.NewReader(source))
 	if err != nil {
 		return nil, err
@@ -330,6 +336,9 @@ func (c *Client) Put(ctx context.Context, source, ifMatch, idempotencyKey string
 	req.Header.Set("If-Match", ifMatch)
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	if allowShrink {
+		req.Header.Set("X-Leaf-Allow-Shrink", "true")
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {

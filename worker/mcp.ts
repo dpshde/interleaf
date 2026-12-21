@@ -188,7 +188,7 @@ const MCP_TOOLS = [
   {
     name: "leaf_put",
     description:
-      "Replace or edit the full `.leaf` document via PUT /v1/leaf with optimistic concurrency (`if_match` ETag required; requires `leaf:write`). Performs server-side 3-way semantic merge across the byte-budgeted revision window (up to 64 revisions) or returns 412 conflict details.",
+      "Replace or edit the full `.leaf` document via PUT /v1/leaf with optimistic concurrency (`if_match` ETag required; requires `leaf:write`). Performs server-side 3-way semantic merge across the byte-budgeted revision window (up to 64 revisions) or returns 412 conflict details. Catastrophic shrinks (dropping >=20 entries and >=25% of the study) return 409 unless `allow_shrink: true` is explicitly passed.",
     inputSchema: {
       type: "object",
       required: ["source", "if_match"],
@@ -196,6 +196,11 @@ const MCP_TOOLS = [
         source: { type: "string", minLength: 1, description: "Complete UTF-8 .leaf document." },
         if_match: { type: "string", minLength: 1, description: 'Quoted ETag from leaf_summary or leaf_read (e.g. `"14"`).' },
         idempotency_key: { type: "string" },
+        allow_shrink: {
+          type: "boolean",
+          default: false,
+          description: "Set true only to explicitly confirm a catastrophic shrink (>=20 entries and >=25% dropped).",
+        },
       },
       additionalProperties: false,
     },
@@ -456,6 +461,9 @@ async function handleToolCall(
     if (typeof args.idempotency_key === "string" && args.idempotency_key.trim()) {
       extra["idempotency-key"] = args.idempotency_key.trim();
     }
+    if (args.allow_shrink === true) {
+      extra["x-leaf-allow-shrink"] = "true";
+    }
     const res = await stub.fetch(
       new Request(`${origin}/v1/leaf`, {
         method: "PATCH",
@@ -479,6 +487,9 @@ async function handleToolCall(
     };
     if (typeof args.idempotency_key === "string" && args.idempotency_key.trim()) {
       extra["idempotency-key"] = args.idempotency_key.trim();
+    }
+    if (args.allow_shrink === true) {
+      extra["x-leaf-allow-shrink"] = "true";
     }
     const res = await stub.fetch(
       new Request(`${origin}/v1/leaf`, {
@@ -505,6 +516,9 @@ async function handleToolCall(
     };
     if (typeof args.idempotency_key === "string" && args.idempotency_key.trim()) {
       extra["idempotency-key"] = args.idempotency_key.trim();
+    }
+    if (args.allow_shrink === true) {
+      extra["x-leaf-allow-shrink"] = "true";
     }
     const res = await stub.fetch(
       new Request(`${origin}/v1/leaf`, {
