@@ -720,6 +720,30 @@ export function spliceQueryScript(
   });
 }
 
+export interface ScopedFormatResult {
+  readonly text: string;
+  readonly changed: boolean;
+  readonly preserveLines: boolean;
+  readonly hasConvertDrafts: boolean;
+}
+
+export function formatScopedScript(
+  fullSource: string,
+  sliceText: string,
+  mode: "recent" | "canonical" | "chronological",
+): ScopedFormatResult {
+  const json = callMutation({
+    op: "formatScopedScript",
+    source: fullSource,
+    sliceText,
+    mode,
+  });
+  if (!json) {
+    return { text: sliceText, changed: false, preserveLines: false, hasConvertDrafts: false };
+  }
+  return JSON.parse(json) as ScopedFormatResult;
+}
+
 // ---------------------------------------------------------------------------
 // Whole-Work Leaf Atlas (book / chapter / hotspot passage graph + layout)
 // ---------------------------------------------------------------------------

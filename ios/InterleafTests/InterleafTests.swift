@@ -3161,4 +3161,123 @@ chain "Gospel Spine" [rel fulfills, by ai:gemini-4-neon]
         XCTAssertNil(store.pendingJumpAfterTriage)
         XCTAssertEqual(store.currentChapter, "ROM.8")
     }
+
+    @MainActor
+    func testScopedFormatAndConvertOnlyApplyToActiveView() {
+        let store = ReaderStore()
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+        store.layers = []
+        store.viewMode = .raw
+        store.orderMode = .canonical
+
+        let seed = """
+title "Scoped Study"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+@GEN.1.1
+  mark   gold   #z #a
+  :::
+  Untouched Genesis draft
+  :::
+
+@HAG.1.14
+  mark gold [by human:dylan, date 2026-12-18]
+@HAG.1.1
+  mark   blue   #b #a
+
+@ROM.8.1
+  mark gold
+"""
+        store.source = seed
+
+        // 1. Clean chapter (ROM.8) reports neither dirty format nor convertible drafts
+        store.rawScope = .chapter
+        store.currentChapter = "ROM.8"
+        let romSlice = LeafMutations.extractScopedScriptSlice(
+            source: store.source,
+            scopeKind: "chapter",
+            scopeRef: "ROM.8",
+            translation: .bsb
+        ).text
+        XCTAssertFalse(ReaderStore.hasConvertDrafts(in: romSlice))
+        XCTAssertFalse(LeafMutations.formatScopedScript(fullSource: store.source, sliceText: romSlice, mode: .canonical).changed)
+        XCTAssertFalse(store.formatSource(), "Formatting clean chapter must be a no-op and leave GEN.1.1 untouched")
+        XCTAssertEqual(store.source, seed)
+
+        // 2. Messy chapter (HAG.1) formats & orders ONLY HAG.1 while leaving GEN.1.1 untouched byte-for-byte
+        store.currentChapter = "HAG.1"
+        let hagSlice = LeafMutations.extractScopedScriptSlice(
+            source: store.source,
+            scopeKind: "chapter",
+            scopeRef: "HAG.1",
+            translation: .bsb
+        ).text
+        XCTAssertTrue(LeafMutations.formatScopedScript(fullSource: store.source, sliceText: hagSlice, mode: .canonical).changed)
+        XCTAssertTrue(store.formatSource())
+        XCTAssertTrue(
+            store.source.contains("@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::"),
+            "Scoped Format in HAG.1 must leave GEN.1.1 untouched: \(store.source)"
+        )
+        XCTAssertTrue(
+            store.source.contains("@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold"),
+            "Scoped Format in HAG.1 must format & canonically sort HAG.1: \(store.source)"
+        )
+        XCTAssertFalse(store.formatSource(), "Second scoped Format in HAG.1 must be idempotent")
+
+        // 3. Scoped Convert in HAG.1 converts ONLY HAG.1's draft (preserving GEN.1.1's draft byte-for-byte)
+        store.source = """
+by human:dylan
+
+@GEN.1.1
+  :::
+  Untouched Genesis draft
+  :::
+
+@HAG.1.14
+  mark gold
+  :::
+  Sermon takeaway on stirred spirits
+  :::
+"""
+        store.rawScope = .chapter
+        store.currentChapter = "HAG.1"
+        let hagDraftSlice = LeafMutations.extractScopedScriptSlice(
+            source: store.source,
+            scopeKind: "chapter",
+            scopeRef: "HAG.1",
+            translation: .bsb
+        ).text
+        XCTAssertTrue(ReaderStore.hasConvertDrafts(in: hagDraftSlice))
+
+        store.prepareConvertDraftBlocks()
+        XCTAssertNotNil(store.pendingConvert)
+        XCTAssertNotNil(store.pendingConvert?.scopedTarget)
+        XCTAssertTrue(store.pendingConvert?.preview.contains("Sermon takeaway on stirred spirits") == true)
+        XCTAssertFalse(store.pendingConvert?.preview.contains("Untouched Genesis draft") == true)
+
+        store.updatePendingConvertHint("#sermon")
+        XCTAssertTrue(store.pendingConvert?.preview.contains("#sermon") == true)
+        XCTAssertFalse(store.pendingConvert?.preview.contains("Untouched Genesis draft") == true)
+
+        XCTAssertTrue(store.applyPendingConvert())
+        XCTAssertTrue(
+            store.source.contains("@GEN.1.1\n  :::\n  Untouched Genesis draft\n  :::"),
+            "Scoped Convert in HAG.1 must leave GEN.1.1 draft untouched: \(store.source)"
+        )
+        XCTAssertTrue(
+            store.source.contains("@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert"),
+            "Scoped Convert in HAG.1 must convert HAG.1.14 draft in place: \(store.source)"
+        )
+
+        // 4. Switching to All scope converts remaining GEN.1.1 draft across full file
+        store.rawScope = .all
+        store.prepareConvertDraftBlocks()
+        XCTAssertNil(store.pendingConvert?.scopedTarget)
+        XCTAssertTrue(store.pendingConvert?.preview.contains("Untouched Genesis draft") == true)
+        XCTAssertTrue(store.applyPendingConvert())
+        XCTAssertFalse(store.source.contains(":::"), "All-scope Convert should convert remaining Genesis draft")
+    }
 }

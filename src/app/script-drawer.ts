@@ -24,8 +24,10 @@ import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
   deleteLinesFromSource,
+  formatScopedScript,
   type ParsedDocument,
   parseDocument,
+  type ScopedFormatResult,
   todayIsoDate,
   verifyLineInSource,
 } from "../core/parser";
@@ -52,6 +54,7 @@ import {
   Msg,
   type OrderModeVal,
   type OverlayLayer,
+  type PendingConvertScope,
   persistCmd,
   persistSourceCmds,
   RAW_WINDOW_CHAR_THRESHOLD,
@@ -173,6 +176,184 @@ function computeNeedsFormat(source: string, mode: OrderModeVal, preserveLines: b
   cachedFmtPreserve = preserveLines;
   cachedNeedsFormat = dirty;
   return dirty;
+}
+
+let cachedScopedFmtFull = "";
+let cachedScopedFmtSlice = "";
+let cachedScopedFmtMode: OrderModeVal = "recent";
+let cachedScopedFmtRes: ScopedFormatResult = {
+  text: "",
+  changed: false,
+  preserveLines: false,
+  hasConvertDrafts: false,
+};
+
+function computeScopedFormat(
+  fullSource: string,
+  sliceText: string,
+  mode: OrderModeVal,
+): ScopedFormatResult {
+  if (
+    fullSource === cachedScopedFmtFull &&
+    sliceText === cachedScopedFmtSlice &&
+    mode === cachedScopedFmtMode
+  ) {
+    return cachedScopedFmtRes;
+  }
+  let res: ScopedFormatResult = {
+    text: sliceText,
+    changed: false,
+    preserveLines: false,
+    hasConvertDrafts: false,
+  };
+  if (sliceText.trim().length > 0) {
+    try {
+      res = formatScopedScript(fullSource, sliceText, mode);
+    } catch {
+      res = { text: sliceText, changed: false, preserveLines: false, hasConvertDrafts: false };
+    }
+  }
+  cachedScopedFmtFull = fullSource;
+  cachedScopedFmtSlice = sliceText;
+  cachedScopedFmtMode = mode;
+  cachedScopedFmtRes = res;
+  return res;
+}
+
+function scopedViewDisplayLabel(model: Model): string | null {
+  if (model.scriptScope === "all") return null;
+  if (model.scriptScope === "chapter") return humanRefLabel(model.currentChapter);
+  if (model.scriptScope === "book") return currentBookName(model.currentChapter);
+  return activeSavedView(model)?.name || "current view";
+}
+
+function resolveScopedSpliceBase(
+  model: Model,
+  activeText: string,
+  viewQuery: string | null,
+): string {
+  const extracted = extractScopedScript(
+    model.source,
+    model.scriptScope,
+    model.currentChapter,
+    viewQuery,
+    model.translation,
+  ).text;
+  if (activeText !== extracted) {
+    const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
+    if (
+      model.chapterEditorDraft &&
+      model.chapterEditorDraft.chapter === key &&
+      model.chapterEditorDraft.sourceSnapshot === model.source
+    ) {
+      return model.chapterEditorDraft.baseSource;
+    }
+  }
+  return model.source;
+}
+
+function runFormatSource($: AppUpdate) {
+  if (!isPrimarySoloRaw($.model)) {
+    return $.evolve({
+      rawFormatNotice: "Read-only view — switch to My notes solo to format study.leaf",
+    }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
+  }
+  const nextOpenPanel = $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
+  const isScoped = $.model.viewMode === "raw" && $.model.scriptScope !== "all";
+  const scopeLabel = isScoped ? scopedViewDisplayLabel($.model) : null;
+  if (isScoped) {
+    const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+    const activeText = getActiveEditorText($.model);
+    const spliceBase = resolveScopedSpliceBase($.model, activeText, viewQuery);
+    try {
+      const res = formatScopedScript($.model.source, activeText, $.model.orderMode);
+      const nextSource = res.changed
+        ? spliceScopedScript(
+            spliceBase,
+            $.model.scriptScope,
+            $.model.currentChapter,
+            res.text,
+            viewQuery,
+            $.model.translation,
+          )
+        : $.model.source;
+      return applyFormattedSource($, nextSource, nextOpenPanel, res.preserveLines, scopeLabel);
+    } catch {
+      return $.run(
+        FormatWithWasm.make({
+          source: $.model.source,
+          mode: $.model.orderMode,
+          sliceText: activeText,
+          scope: $.model.scriptScope,
+          currentChapter: $.model.currentChapter,
+          viewQuery,
+          translation: $.model.translation,
+          spliceBase,
+        }).pipe(Command.map((source) => Msg.FormattedSource({ source }))),
+      );
+    }
+  }
+  try {
+    const parsed = parseDocument($.model.source);
+    const preserveLines =
+      parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
+    const nextSource = preserveLines
+      ? formatDocument($.model.source)
+      : orderDocument($.model.source, $.model.orderMode);
+    return applyFormattedSource($, nextSource, nextOpenPanel, preserveLines, null);
+  } catch {
+    return $.run(
+      FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
+        Command.map((source) => Msg.FormattedSource({ source })),
+      ),
+    );
+  }
+}
+
+function runConvertDraftBlocks($: AppUpdate) {
+  if (!isPrimarySoloRaw($.model)) {
+    return $.evolve({
+      rawFormatNotice: "Read-only view — switch to My notes solo to convert drafts",
+    }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
+  }
+  const isScoped = $.model.viewMode === "raw" && $.model.scriptScope !== "all";
+  let snap = $.model.source;
+  let scopedTarget: PendingConvertScope | null = null;
+  if (isScoped) {
+    const scope = $.model.scriptScope as "chapter" | "book" | "view";
+    const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+    snap = getActiveEditorText($.model);
+    const spliceBase = resolveScopedSpliceBase($.model, snap, viewQuery);
+    scopedTarget = {
+      scope,
+      currentChapter: $.model.currentChapter,
+      viewQuery,
+      translation: $.model.translation,
+      headerSource: $.model.source,
+      spliceBase,
+    };
+  }
+  return $.run(
+    ConvertDraftsWithWasm.make({
+      source: snap,
+      activeTranslation: $.model.translation,
+      today: todayIsoDate(),
+      hint: "",
+      headerSource: scopedTarget?.headerSource ?? null,
+    }).pipe(
+      Command.map((res) =>
+        Msg.ConvertPreviewReady({
+          mode: "inline",
+          filename: null,
+          rawSource: snap,
+          hint: "",
+          keepProse: false,
+          scopedTarget,
+          ...res,
+        }),
+      ),
+    ),
+  );
 }
 
 function countRefBlocks(text: string): number {
@@ -361,6 +542,7 @@ function applyFormattedSource(
   nextSource: string,
   openPanel = $.model.openPanel,
   preserveLines = false,
+  scopeLabel: string | null = null,
 ) {
   const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
     Command.map(() => Msg.ClearRawFormatNotice()),
@@ -368,7 +550,9 @@ function applyFormattedSource(
   if (nextSource === $.model.source) {
     return $.evolve({
       openPanel,
-      rawFormatNotice: "Already formatted (indentation & order)",
+      rawFormatNotice: scopeLabel
+        ? `${scopeLabel} already formatted`
+        : "Already formatted (indentation & order)",
     }).run(clearNoticeCmd);
   }
   const liveScrollEl =
@@ -408,9 +592,13 @@ function applyFormattedSource(
     editorCursor: nextCur,
     editorCursors: [],
     openPanel,
-    rawFormatNotice: preserveLines
-      ? "Formatted indentation & syntax"
-      : "Formatted indentation & order",
+    rawFormatNotice: scopeLabel
+      ? preserveLines
+        ? `Formatted ${scopeLabel} (indentation & syntax)`
+        : `Formatted ${scopeLabel} (indentation & order)`
+      : preserveLines
+        ? "Formatted indentation & syntax"
+        : "Formatted indentation & order",
   };
   const extraCmds: AppCmd[] =
     savedScrollTop !== null
@@ -644,33 +832,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fix = item?.fixes.find((f) => f.id === fixId) ?? item?.fixes[0];
     if (!fix) return $.model;
     if (fix.kind === "format") {
-      return $.run(
-        FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
-          Command.map((source) => Msg.FormattedSource({ source })),
-        ),
-      );
+      return runFormatSource($);
     }
     if (fix.kind === "convert") {
-      const snap = $.model.source;
-      return $.run(
-        ConvertDraftsWithWasm.make({
-          source: snap,
-          activeTranslation: $.model.translation,
-          today: todayIso,
-          hint: "",
-        }).pipe(
-          Command.map((res) =>
-            Msg.ConvertPreviewReady({
-              mode: "inline",
-              filename: null,
-              rawSource: snap,
-              hint: "",
-              keepProse: false,
-              ...res,
-            }),
-          ),
-        ),
-      );
+      return runConvertDraftBlocks($);
     }
     const fixedSource = tools.applyGuideFix($.model.source, fix, undefined, todayIso);
     const prevActive = getActiveEditorText($.model);
@@ -1234,58 +1399,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           rawUrlHover: $.model.viewMode === "raw" && $.model.editorCursors.length <= 1 ? url : null,
           ...(url !== null ? { rawRefHover: null } : {}),
         }),
-  FormatSource: ($) => {
-    if (!isPrimarySoloRaw($.model)) {
-      return $.evolve({
-        rawFormatNotice: "Read-only view — switch to My notes solo to format study.leaf",
-      }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
-    }
-    try {
-      const parsed = parseDocument($.model.source);
-      const preserveLines =
-        parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
-      const nextSource = preserveLines
-        ? formatDocument($.model.source)
-        : orderDocument($.model.source, $.model.orderMode);
-      const nextOpenPanel =
-        $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
-      return applyFormattedSource($, nextSource, nextOpenPanel, preserveLines);
-    } catch {
-      return $.run(
-        FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
-          Command.map((source) => Msg.FormattedSource({ source })),
-        ),
-      );
-    }
-  },
-  FormattedSource: ($, { source: nextSource }) => applyFormattedSource($, nextSource),
-  ConvertDraftBlocks: ($) => {
-    if (!isPrimarySoloRaw($.model)) {
-      return $.evolve({
-        rawFormatNotice: "Read-only view — switch to My notes solo to convert drafts",
-      }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
-    }
-    const snap = $.model.source;
-    return $.run(
-      ConvertDraftsWithWasm.make({
-        source: snap,
-        activeTranslation: $.model.translation,
-        today: todayIsoDate(),
-        hint: "",
-      }).pipe(
-        Command.map((res) =>
-          Msg.ConvertPreviewReady({
-            mode: "inline",
-            filename: null,
-            rawSource: snap,
-            hint: "",
-            keepProse: false,
-            ...res,
-          }),
-        ),
-      ),
-    );
-  },
+  FormatSource: ($) => runFormatSource($),
+  FormattedSource: ($, { source: nextSource }) =>
+    applyFormattedSource(
+      $,
+      nextSource,
+      $.model.openPanel,
+      false,
+      $.model.viewMode === "raw" ? scopedViewDisplayLabel($.model) : null,
+    ),
+  ConvertDraftBlocks: ($) => runConvertDraftBlocks($),
   ConvertPreviewReady: ($, payload) =>
     $.evolve({
       pendingConvert: {
@@ -1301,6 +1424,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         remainingBlocks: payload.remainingBlocks,
         changed: payload.changed,
         hasElidedProse: payload.hasElidedProse,
+        scopedTarget: payload.scopedTarget ?? null,
       },
     }),
   SetConvertHint: ($, { value }) => {
@@ -1308,12 +1432,14 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!p) return $.model;
     const inputSource =
       p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
+    const headerSource = p.mode === "inline" ? (p.scopedTarget?.headerSource ?? undefined) : undefined;
     try {
       const res = convertDraftBlocksWasm(inputSource, {
         activeTranslation: $.model.translation,
         today: todayIsoDate(),
         hint: value,
         keepProse: p.keepProse,
+        headerSource,
       });
       return $.evolve({
         pendingConvert: {
@@ -1336,6 +1462,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           today: todayIsoDate(),
           hint: value,
           keepProse: p.keepProse,
+          headerSource: headerSource ?? null,
         }).pipe(
           Command.map((res) =>
             Msg.ConvertPreviewReady({
@@ -1344,6 +1471,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               rawSource: p.rawSource,
               hint: value,
               keepProse: p.keepProse,
+              scopedTarget: p.scopedTarget ?? null,
               ...res,
             }),
           ),
@@ -1357,12 +1485,14 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextKeep = !p.keepProse;
     const inputSource =
       p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
+    const headerSource = p.mode === "inline" ? (p.scopedTarget?.headerSource ?? undefined) : undefined;
     try {
       const res = convertDraftBlocksWasm(inputSource, {
         activeTranslation: $.model.translation,
         today: todayIsoDate(),
         hint: p.hint,
         keepProse: nextKeep,
+        headerSource,
       });
       return $.evolve({
         pendingConvert: {
@@ -1385,6 +1515,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           today: todayIsoDate(),
           hint: p.hint,
           keepProse: nextKeep,
+          headerSource: headerSource ?? null,
         }).pipe(
           Command.map((res) =>
             Msg.ConvertPreviewReady({
@@ -1393,6 +1524,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               rawSource: p.rawSource,
               hint: p.hint,
               keepProse: nextKeep,
+              scopedTarget: p.scopedTarget ?? null,
               ...res,
             }),
           ),
@@ -1404,8 +1536,20 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
     if (p.mode === "inline") {
+      const scoped = p.scopedTarget;
+      const targetSource =
+        p.changed && scoped
+          ? spliceScopedScript(
+              scoped.spliceBase,
+              scoped.scope,
+              scoped.currentChapter,
+              p.nextSource,
+              scoped.viewQuery,
+              scoped.translation,
+            )
+          : p.nextSource;
       return applyConvertedDraftBlocks($, {
-        source: p.nextSource,
+        source: targetSource,
         convertedBlocks: p.convertedBlocks,
         convertedArtifacts: p.convertedArtifacts,
         remainingBlocks: p.remainingBlocks,
@@ -1596,11 +1740,19 @@ export function computeScriptDrawerState(
           model.editorCompleteManual,
         )
       : { context: "none", label: "", items: [] };
+  const scopedFmt =
+    isScriptSourceOpen && model.scriptScope !== "all"
+      ? computeScopedFormat(model.source, activeEditorText, model.orderMode)
+      : null;
   const needsCanonicalFormat = isScriptSourceOpen
-    ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0 || hasEmptyRefBlock(model.source))
+    ? scopedFmt !== null
+      ? scopedFmt.changed
+      : computeNeedsFormat(model.source, model.orderMode, errorCount > 0 || hasEmptyRefBlock(model.source))
     : false;
   const hasConvertDrafts = isScriptSourceOpen
-    ? primaryDoc.diagnostics.some((d) => d.code === "W007")
+    ? scopedFmt !== null
+      ? scopedFmt.hasConvertDrafts
+      : primaryDoc.diagnostics.some((d) => d.code === "W007")
     : false;
   return {
     isScriptSourceOpen,
@@ -1638,13 +1790,20 @@ export function renderRawTopPill(
   const canConvert = !isReadOnly && hasConvertDrafts;
   const canFormat = !isReadOnly && !canConvert && needsCanonicalFormat;
   const fmtShortcut = formatShortcutCombo("alt+shift+f");
+  const scopeLabel = scopedViewDisplayLabel(model);
   const fmtTitle = isReadOnly
     ? "Read-only view — switch to My notes solo to format study.leaf"
     : canConvert
-      ? "Convert fenced draft blocks into proposed @REF entries"
+      ? scopeLabel
+        ? `Convert draft blocks in ${scopeLabel} into proposed @REF entries`
+        : "Convert fenced draft blocks into proposed @REF entries"
       : canFormat
-        ? `Format .leaf indentation & order (${fmtShortcut})`
-        : `Already formatted (${fmtShortcut})`;
+        ? scopeLabel
+          ? `Format ${scopeLabel} indentation & order (${fmtShortcut})`
+          : `Format .leaf indentation & order (${fmtShortcut})`
+        : scopeLabel
+          ? `${scopeLabel} already formatted (${fmtShortcut})`
+          : `Already formatted (${fmtShortcut})`;
 
   return h.div
     .class("raw-pill-dock", orderOpen && "has-popover")

@@ -12,8 +12,8 @@ use crate::parser::{
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps, BOOKS};
 use crate::workspace::{
-    combine_documents_to_source, normalize_tag, tag_from_filename, CombineOptions, LeafSourceFile,
-    OrderMode,
+    combine_documents_to_source, normalize_tag, order_document, tag_from_filename, CombineOptions,
+    LeafSourceFile, OrderMode,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -2848,6 +2848,146 @@ fn leaf_header_prefix(source: &str) -> String {
     out.join("\n")
 }
 
+pub(crate) fn wrap_slice_with_header(full_source: &str, slice_text: &str) -> String {
+    let hdr = leaf_header_prefix(full_source);
+    let has_by = hdr
+        .lines()
+        .any(|l| l.trim().to_ascii_lowercase().starts_with("by "));
+    let eff_hdr = if hdr.is_empty() {
+        "by human:reader".to_string()
+    } else if has_by {
+        hdr
+    } else {
+        format!("{hdr}\nby human:reader")
+    };
+    format!("{eff_hdr}\n\n{slice_text}\n")
+}
+
+pub(crate) fn strip_header_directives_only(source: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_header = true;
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if in_header {
+            let trimmed = line.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if low.starts_with("title ")
+                || low.starts_with("v11n ")
+                || low.starts_with("by ")
+                || low.starts_with("date ")
+            {
+                continue;
+            }
+            if trimmed.is_empty() && out.is_empty() {
+                continue;
+            }
+            if line.starts_with('@')
+                || crate::parser::draft_fence_open_col0(line).is_some()
+                || low.starts_with("chain ")
+                || low.starts_with("rule ")
+            {
+                in_header = false;
+            }
+        }
+        out.push(line);
+    }
+    out.join("\n").trim_end().to_string()
+}
+
+fn has_empty_ref_block(source: &str) -> bool {
+    let mut open_ref = false;
+    let mut has_body = false;
+    for raw in source.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_top_level = !line.starts_with(' ') && !line.starts_with('\t');
+        if is_top_level {
+            if open_ref
+                && trimmed
+                    .strip_prefix('-')
+                    .is_some_and(|r| (r.starts_with(' ') || r.starts_with('\t')) && !r.trim().is_empty())
+            {
+                has_body = true;
+                continue;
+            }
+            if open_ref && !has_body {
+                return true;
+            }
+            open_ref = trimmed.starts_with('@');
+            has_body = false;
+        } else if open_ref {
+            has_body = true;
+        }
+    }
+    open_ref && !has_body
+}
+
+#[derive(Debug, Clone)]
+pub struct ScopedFormatResult {
+    pub text: String,
+    pub changed: bool,
+    pub preserve_lines: bool,
+    pub has_convert_drafts: bool,
+}
+
+impl ScopedFormatResult {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.text.len() + 96);
+        out.push_str("{\"text\":");
+        push_json_escaped(&mut out, &self.text);
+        out.push_str(",\"changed\":");
+        out.push_str(if self.changed { "true" } else { "false" });
+        out.push_str(",\"preserveLines\":");
+        out.push_str(if self.preserve_lines { "true" } else { "false" });
+        out.push_str(",\"hasConvertDrafts\":");
+        out.push_str(if self.has_convert_drafts { "true" } else { "false" });
+        out.push('}');
+        out
+    }
+}
+
+/// Formats and orders ONLY `slice_text` (a scoped chapter/book/query editor view) using the
+/// document's real header directives (`title`/`v11n`/`by`/`date`) from `full_source` so blame
+/// and date elision stay consistent with full-file formatting without touching blocks outside
+/// the active view.
+pub fn format_scoped_slice(
+    full_source: &str,
+    slice_text: &str,
+    mode: OrderMode,
+) -> ScopedFormatResult {
+    let slice_norm = slice_text.replace("\r\n", "\n");
+    if slice_norm.trim().is_empty() {
+        return ScopedFormatResult {
+            text: String::new(),
+            changed: false,
+            preserve_lines: false,
+            has_convert_drafts: false,
+        };
+    }
+    let wrapped = wrap_slice_with_header(full_source, &slice_norm);
+    let doc = parse_document(&wrapped);
+    let has_convert_drafts = doc.diagnostics.iter().any(|d| d.code == "W007");
+    let preserve_lines = doc.diagnostics.iter().any(|d| d.severity == "error")
+        || has_empty_ref_block(&slice_norm);
+    let formatted = if preserve_lines {
+        format_document(&slice_norm)
+            .trim_end_matches('\n')
+            .to_string()
+    } else {
+        strip_header_directives_only(&order_document(&wrapped, mode))
+    };
+    let changed = slice_norm.trim() != formatted.trim();
+    ScopedFormatResult {
+        text: formatted,
+        changed,
+        preserve_lines,
+        has_convert_drafts,
+    }
+}
+
 fn strip_leaf_header_prefix(source: &str) -> String {
     let mut byte_offset = 0usize;
     for raw_line in source.split('\n') {
@@ -5555,6 +5695,12 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
             splice_scoped_script_with_corpus(
                 source, scope_kind, scope_ref, edited, active_tr, corpus,
             )
+        }
+        "formatScopedScript" => {
+            let slice_text = val.get("sliceText").and_then(JsonVal::as_str).unwrap_or("");
+            let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("recent");
+            let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Recent);
+            format_scoped_slice(source, slice_text, mode).to_json()
         }
         "passageTouchHistory" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");

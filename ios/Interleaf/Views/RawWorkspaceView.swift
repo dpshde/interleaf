@@ -147,7 +147,12 @@ struct RawWorkspaceView: View {
                 Spacer(minLength: 4)
 
                 // Quiet borderless utility actions (Import/Drop, Find, self-describing Format / Convert, and Docs)
-                let hasConvertDrafts = !isReadOnly && diags.contains(where: { $0.code == "W007" })
+                let activeTextForBadges = currentActiveText()
+                let hasConvertDrafts = !isReadOnly && (
+                    store.rawScope == .all
+                        ? diags.contains(where: { $0.code == "W007" })
+                        : ReaderStore.hasConvertDrafts(in: activeTextForBadges)
+                )
                 let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
                 HStack(spacing: 2) {
                     if let onRequestImportFile {
@@ -641,12 +646,21 @@ struct RawWorkspaceView: View {
         }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
+            scheduleFormatCheck(immediate: true)
         }
         .onChange(of: store.rawScope) { _, _ in
             syncChapterDraft(force: true)
+            scheduleFormatCheck(immediate: true)
         }
         .onChange(of: store.activeViewId) { _, _ in
             syncChapterDraft(force: true)
+            scheduleFormatCheck(immediate: true)
+        }
+        .onChange(of: store.translation) { _, _ in
+            if store.rawScope == .view {
+                syncChapterDraft(force: true)
+                scheduleFormatCheck(immediate: true)
+            }
         }
         .onChange(of: store.workspaceRevision) { _, _ in
             if !store.isPrimarySolo {
@@ -691,13 +705,13 @@ struct RawWorkspaceView: View {
                 : Color.clear
         let fgColor = hasConvertDrafts ? p.ai : showFormatDirty ? p.accentInk : p.inkSoft
         let bgColor = hasConvertDrafts ? p.aiSoft : showFormatDirty ? p.selTint : Color.clear
-        let a11yLabel = isReadOnly
-            ? "Read-only view — switch to My notes solo to format"
-            : hasConvertDrafts
-                ? "Convert fenced draft blocks into proposed @REF entries"
-                : showFormatDirty
-                    ? "Format .leaf indentation and order"
-                    : "Already formatted"
+        let copy = formatToolbarCopy(
+            isReadOnly: isReadOnly,
+            hasConvertDrafts: hasConvertDrafts,
+            showFormatDirty: showFormatDirty
+        )
+        let a11yLabel = copy.a11y
+        let helpText = copy.help
 
         Button {
             if hasConvertDrafts {
@@ -740,7 +754,7 @@ struct RawWorkspaceView: View {
         }
         .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
         .hoverEffect(.highlight)
-        .help(hasConvertDrafts ? "Convert draft blocks into proposed @REF entries" : "Format .leaf document (⌥⇧F)")
+        .help(helpText)
         .disabled(!isActive)
         .fixedSize(horizontal: true, vertical: false)
         .animation(reduceMotion ? nil : InterleafMotion.snap, value: hasConvertDrafts)
@@ -748,9 +762,58 @@ struct RawWorkspaceView: View {
         .accessibilityLabel(a11yLabel)
     }
 
+    private func formatToolbarCopy(
+        isReadOnly: Bool,
+        hasConvertDrafts: Bool,
+        showFormatDirty: Bool
+    ) -> (a11y: String, help: String) {
+        let label = currentScopeDisplayLabel()
+        let a11y: String
+        if isReadOnly {
+            a11y = "Read-only view — switch to My notes solo to format"
+        } else if hasConvertDrafts {
+            a11y = label.map { "Convert draft blocks in \($0) into proposed @REF entries" }
+                ?? "Convert fenced draft blocks into proposed @REF entries"
+        } else if showFormatDirty {
+            a11y = label.map { "Format \($0) indentation and order" }
+                ?? "Format .leaf indentation and order"
+        } else {
+            a11y = label.map { "\($0) already formatted" } ?? "Already formatted"
+        }
+
+        let help: String
+        if hasConvertDrafts {
+            help = label.map { "Convert draft blocks in \($0) into proposed @REF entries" }
+                ?? "Convert draft blocks into proposed @REF entries"
+        } else {
+            help = label.map { "Format \($0) (⌥⇧F)" } ?? "Format .leaf document (⌥⇧F)"
+        }
+        return (a11y, help)
+    }
+
+    private func currentScopeDisplayLabel() -> String? {
+        switch store.rawScope {
+        case .all:
+            return nil
+        case .chapter:
+            return BibleCanon.humanRefLabel(store.currentChapter)
+        case .book:
+            let bookCode = String(store.currentChapter.split(separator: ".").first ?? "")
+            return BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
+        case .view:
+            guard let name = store.activeSavedView?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { return "current view" }
+            return name
+        }
+    }
+
     private func applyConvertPreservingPosition() {
         editorBridge.resignFirstResponder()
-        store.prepareConvertDraftBlocks()
+        if store.rawScope == .all {
+            store.prepareConvertDraftBlocks()
+        } else {
+            store.prepareConvertDraftBlocks(activeSlice: chapterDraft, baseSource: chapterBaseSource)
+        }
     }
 
     private func handleRawDrop(providers: [NSItemProvider]) -> Bool {
@@ -807,7 +870,10 @@ struct RawWorkspaceView: View {
 
     private func applyFormatPreservingPosition() {
         let prevText = currentActiveText()
-        if store.formatSource() {
+        let didFormat = store.rawScope == .all
+            ? store.formatSource()
+            : store.formatSource(activeSlice: chapterDraft, baseSource: chapterBaseSource)
+        if didFormat {
             syncChapterDraft(force: true)
             let nextText = currentActiveText()
             cursorUTF16 = Self.mapCursorAcrossFormat(from: prevText, cursorUTF16: cursorUTF16, to: nextText)
@@ -915,6 +981,9 @@ struct RawWorkspaceView: View {
         }
         let src = store.source
         let mode = store.orderMode
+        let scopeKey = currentScopeKey()
+        let isAll = store.rawScope == .all
+        let activeSlice = isAll ? src : chapterDraft
         let hasErrors = store.primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
         formatCheckTask = Task {
             if !immediate {
@@ -922,12 +991,22 @@ struct RawWorkspaceView: View {
             }
             guard !Task.isCancelled else { return }
             let dirty = await Task.detached(priority: .utility) {
-                let preserveLines = hasErrors || ReaderStore.hasEmptyRefBlock(src)
-                return ReaderStore.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines)
+                if isAll {
+                    let preserveLines = hasErrors || ReaderStore.hasEmptyRefBlock(src)
+                    return ReaderStore.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines)
+                }
+                guard !activeSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return false
+                }
+                return LeafMutations.formatScopedScript(fullSource: src, sliceText: activeSlice, mode: mode).changed
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if store.source == src && store.orderMode == mode {
+                if store.source == src
+                    && store.orderMode == mode
+                    && currentScopeKey() == scopeKey
+                    && (isAll || chapterDraft == activeSlice)
+                {
                     needsFormat = dirty
                 }
             }
@@ -1053,6 +1132,7 @@ struct RawWorkspaceView: View {
                 )
                 chapterLineMap = slice.lineMap
                 sliceBlockCount = slice.blockCount
+                scheduleFormatCheck(immediate: false)
             }
         )
     }

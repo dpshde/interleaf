@@ -896,11 +896,31 @@ export const FormatWithWasm = Command.make(
     args: {
       source: Schema.String,
       mode: Schema.Literals(["recent", "canonical", "chronological"]),
+      sliceText: Schema.optional(Schema.NullOr(Schema.String)),
+      scope: Schema.optional(Schema.Literals(["chapter", "book", "all", "view"])),
+      currentChapter: Schema.optional(Schema.String),
+      viewQuery: Schema.optional(Schema.NullOr(Schema.String)),
+      translation: Schema.optional(Schema.Literals(["BSB", "KJV"])),
+      spliceBase: Schema.optional(Schema.NullOr(Schema.String)),
     },
   },
-  ({ source, mode }) =>
+  ({ source, mode, sliceText, scope, currentChapter, viewQuery, translation, spliceBase }) =>
     Effect.promise(async () => {
       const tools = await ensureWasmReady();
+      if (scope && scope !== "all" && sliceText !== undefined && sliceText !== null) {
+        const { formatScopedScript, spliceBookScript, spliceChapterScript, spliceQueryScript } =
+          await import("./core/parser");
+        const res = formatScopedScript(source, sliceText, mode);
+        if (!res.changed) return source;
+        const base = spliceBase ?? source;
+        if (scope === "view") {
+          const q = (viewQuery ?? "").trim();
+          return q ? spliceQueryScript(base, q, res.text, translation ?? "BSB") : source;
+        }
+        return scope === "book"
+          ? spliceBookScript(base, currentChapter ?? "ROM.8", res.text)
+          : spliceChapterScript(base, currentChapter ?? "ROM.8", res.text);
+      }
       const hasErrors = parseDocument(source).diagnostics.some((d) => d.severity === "error");
       return hasErrors ? tools.formatDocument(source) : tools.orderDocument(source, mode);
     }),
@@ -915,9 +935,10 @@ export const ConvertDraftsWithWasm = Command.make(
       today: Schema.String,
       hint: Schema.optional(Schema.String),
       keepProse: Schema.optional(Schema.Boolean),
+      headerSource: Schema.optional(Schema.NullOr(Schema.String)),
     },
   },
-  ({ source, activeTranslation, today, hint, keepProse }) =>
+  ({ source, activeTranslation, today, hint, keepProse, headerSource }) =>
     Effect.promise(async () => {
       await ensureWasmReady();
       await ensureMainThreadSearchReady();
@@ -926,6 +947,7 @@ export const ConvertDraftsWithWasm = Command.make(
         today,
         hint: hint ?? "",
         keepProse: Boolean(keepProse),
+        headerSource: headerSource ?? undefined,
       });
     }),
 );

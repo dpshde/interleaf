@@ -620,6 +620,7 @@ export function convertDraftBlocksWasm(
     readonly today?: string;
     readonly hint?: string;
     readonly keepProse?: boolean;
+    readonly headerSource?: string;
   } = {},
 ): ConvertDraftResult {
   const raw = callWasm(
@@ -630,6 +631,7 @@ export function convertDraftBlocksWasm(
       today: options.today ?? "",
       hint: options.hint ?? "",
       keepProse: Boolean(options.keepProse),
+      ...(options.headerSource ? { headerSource: options.headerSource } : {}),
     }),
   );
   if (!raw) {

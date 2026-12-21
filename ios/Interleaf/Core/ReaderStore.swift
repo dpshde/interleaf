@@ -1742,11 +1742,98 @@ final class ReaderStore {
         return dirty
     }
 
+    nonisolated static func hasConvertDrafts(in sliceText: String) -> Bool {
+        guard sliceText.contains(":::") else { return false }
+        return InterleafFFI.parseDocument(sliceText).diagnostics.contains(where: { $0.code == "W007" })
+    }
+
+    private func activeRawScopeDescriptor() -> (kind: String, ref: String, label: String)? {
+        guard viewMode == .raw else { return nil }
+        switch rawScope {
+        case .all:
+            return nil
+        case .chapter:
+            return ("chapter", currentChapter, BibleCanon.humanRefLabel(currentChapter))
+        case .book:
+            let bookCode = String(currentChapter.split(separator: ".").first ?? "")
+            let bookName = BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
+            return ("book", currentChapter, bookName)
+        case .view:
+            guard let view = activeSavedView else { return nil }
+            let q = view.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { return nil }
+            return ("query", q, view.name.isEmpty ? "current view" : view.name)
+        }
+    }
+
+    private func resolveScopedSpliceBase(
+        scopeKind: String,
+        scopeRef: String,
+        activeSlice: String,
+        baseSource: String?
+    ) -> String {
+        let extracted = LeafMutations.extractScopedScriptSlice(
+            source: source,
+            scopeKind: scopeKind,
+            scopeRef: scopeRef,
+            translation: translation
+        ).text
+        if activeSlice != extracted, let baseSource, !baseSource.isEmpty {
+            return baseSource
+        }
+        return source
+    }
+
     @discardableResult
-    func formatSource() -> Bool {
+    func formatSource(activeSlice: String? = nil, baseSource: String? = nil) -> Bool {
         guard isPrimarySolo else {
             InterleafHaptics.soft()
             showToast("Switch to My notes solo to format study.leaf")
+            return false
+        }
+        if let scope = activeRawScopeDescriptor() {
+            if scope.kind == "query" {
+                InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+            }
+            let sliceText = activeSlice ?? LeafMutations.extractScopedScriptSlice(
+                source: source,
+                scopeKind: scope.kind,
+                scopeRef: scope.ref,
+                translation: translation
+            ).text
+            let res = LeafMutations.formatScopedScript(
+                fullSource: source,
+                sliceText: sliceText,
+                mode: orderMode
+            )
+            if res.changed {
+                let spliceBase = resolveScopedSpliceBase(
+                    scopeKind: scope.kind,
+                    scopeRef: scope.ref,
+                    activeSlice: sliceText,
+                    baseSource: baseSource
+                )
+                let spliced = LeafMutations.spliceScopedScript(
+                    fullSource: spliceBase,
+                    scopeKind: scope.kind,
+                    scopeRef: scope.ref,
+                    editedText: res.text,
+                    translation: translation
+                )
+                if !spliced.isEmpty && spliced != source {
+                    if !isAccountWorkspace { presetId = "saved" }
+                    source = spliced
+                    InterleafHaptics.success()
+                    showToast(
+                        res.preserveLines
+                            ? "Formatted \(scope.label) (indentation & syntax)"
+                            : "Formatted \(scope.label) (indentation & order)"
+                    )
+                    return true
+                }
+            }
+            InterleafHaptics.soft()
+            showToast("\(scope.label) already formatted")
             return false
         }
         let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
@@ -1792,7 +1879,8 @@ final class ReaderStore {
 
     /// Evaluates closed `::: ... :::` draft containers offline and opens the Convert Preview sheet
     /// so the user can inspect the proposed `.leaf` syntax (and optionally add a hint) before applying.
-    func prepareConvertDraftBlocks() {
+    /// Scoped strictly to the active Raw view unless viewing the full file (`rawScope == .all`).
+    func prepareConvertDraftBlocks(activeSlice: String? = nil, baseSource: String? = nil) {
         guard isPrimarySolo else {
             InterleafHaptics.soft()
             showToast("Read-only view — switch to My notes solo to convert")
@@ -1800,12 +1888,39 @@ final class ReaderStore {
         }
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
         corpus.ensureLocalSearchPackLoaded()
-        let snap = source
+        let snap: String
+        let scopedTarget: PendingConvertScope?
+        if let scope = activeRawScopeDescriptor() {
+            let sliceText = activeSlice ?? LeafMutations.extractScopedScriptSlice(
+                source: source,
+                scopeKind: scope.kind,
+                scopeRef: scope.ref,
+                translation: translation
+            ).text
+            let spliceBase = resolveScopedSpliceBase(
+                scopeKind: scope.kind,
+                scopeRef: scope.ref,
+                activeSlice: sliceText,
+                baseSource: baseSource
+            )
+            snap = sliceText
+            scopedTarget = PendingConvertScope(
+                scopeKind: scope.kind,
+                scopeRef: scope.ref,
+                translation: translation,
+                headerSource: source,
+                spliceBase: spliceBase
+            )
+        } else {
+            snap = source
+            scopedTarget = nil
+        }
         let res = InterleafFFI.convertDraftBlocks(
             source: snap,
             activeTranslation: translation.rawValue,
             today: LeafMutations.todayISO(),
-            hint: ""
+            hint: "",
+            headerSource: scopedTarget?.headerSource
         )
         InterleafHaptics.tap()
         pendingConvert = PendingConvertState(
@@ -1820,7 +1935,8 @@ final class ReaderStore {
             convertedArtifacts: res.convertedArtifacts,
             remainingBlocks: res.remainingBlocks,
             changed: res.changed,
-            hasElidedProse: res.hasElidedProse
+            hasElidedProse: res.hasElidedProse,
+            scopedTarget: scopedTarget
         )
     }
 
@@ -1844,7 +1960,8 @@ final class ReaderStore {
             activeTranslation: translation.rawValue,
             today: LeafMutations.todayISO(),
             hint: hint,
-            keepProse: keepProse
+            keepProse: keepProse,
+            headerSource: pending.mode == .inline ? pending.scopedTarget?.headerSource : nil
         )
         pending.hint = hint
         pending.keepProse = keepProse
@@ -1863,13 +1980,28 @@ final class ReaderStore {
         guard let pending = pendingConvert else { return false }
         let targetSource: String
         if pending.mode == .inline {
-            guard pending.changed, pending.nextSource != source else {
+            let candidateSource: String
+            if pending.changed, let scoped = pending.scopedTarget {
+                if scoped.scopeKind == "query" {
+                    InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+                }
+                candidateSource = LeafMutations.spliceScopedScript(
+                    fullSource: scoped.spliceBase,
+                    scopeKind: scoped.scopeKind,
+                    scopeRef: scoped.scopeRef,
+                    editedText: pending.nextSource,
+                    translation: scoped.translation
+                )
+            } else {
+                candidateSource = pending.nextSource
+            }
+            guard pending.changed, candidateSource != source else {
                 pendingConvert = nil
                 InterleafHaptics.soft()
                 showToast("Could not match passage — add a hint like ::: Rom 8")
                 return false
             }
-            targetSource = pending.nextSource
+            targetSource = candidateSource
         } else {
             let snippet = pending.preview.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !snippet.isEmpty else {

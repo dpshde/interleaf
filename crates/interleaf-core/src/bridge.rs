@@ -162,6 +162,28 @@ impl SearchEngineCache {
             .get("keepProse")
             .and_then(JsonVal::as_bool)
             .unwrap_or(false);
+        let header_source = val
+            .get("headerSource")
+            .and_then(JsonVal::as_str)
+            .filter(|s| !s.is_empty());
+        if let Some(full_source) = header_source {
+            let wrapped = crate::mutations::wrap_slice_with_header(full_source, source);
+            let mut res = convert_draft_blocks_with_options(
+                &wrapped,
+                corpus,
+                Some(self),
+                active_tr,
+                today,
+                hint,
+                keep_prose,
+            );
+            if res.changed {
+                res.source = crate::mutations::strip_header_directives_only(&res.source);
+            } else {
+                res.source = source.to_string();
+            }
+            return res.to_json();
+        }
         convert_draft_blocks_with_options(source, corpus, Some(self), active_tr, today, hint, keep_prose)
             .to_json()
     }
@@ -574,5 +596,113 @@ mod tests {
         let mut cache = SearchEngineCache::new();
         assert_eq!(cache.load_pack_json(""), r#"{"ok":true,"v":0,"n":0}"#);
         assert!(cache.search_json(None, r#"{"query":"grace"}"#).contains("Corpus not loaded"));
+    }
+
+    #[test]
+    fn scoped_format_and_convert_only_touch_active_view() {
+        use crate::mutations::{
+            extract_scoped_script, format_scoped_slice, splice_scoped_script,
+        };
+
+        let full = "\
+title \"Study\"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+@GEN.1.1
+  mark   gold   #z #a
+  :::
+  Untouched draft in Genesis
+  :::
+
+@HAG.1.14
+  mark gold [by human:dylan, date 2026-12-18]
+@HAG.1.1
+  mark   blue   #b #a
+
+@ROM.8.1
+  mark gold
+";
+
+        // 1. Clean chapter (ROM.8) reports neither dirty format nor convertible drafts
+        let rom_slice = extract_scoped_script(full, "chapter", "ROM.8");
+        let rom_fmt = format_scoped_slice(full, &rom_slice.text, OrderMode::Canonical);
+        assert!(!rom_fmt.changed, "clean chapter should not report dirty: {:?}", rom_fmt);
+        assert!(!rom_fmt.has_convert_drafts, "ROM.8 has no drafts");
+
+        // 2. Messy chapter (HAG.1) formats & orders ONLY HAG.1 while eliding file-header by/date
+        //    and leaving GEN.1.1's messy spacing + draft completely untouched byte-for-byte.
+        let hag_slice = extract_scoped_script(full, "chapter", "HAG.1");
+        let hag_fmt = format_scoped_slice(full, &hag_slice.text, OrderMode::Canonical);
+        assert!(hag_fmt.changed);
+        assert!(!hag_fmt.preserve_lines);
+        assert!(!hag_fmt.has_convert_drafts);
+        assert!(!hag_fmt.text.contains("by human:dylan"), "must not leak borrowed header:\n{}", hag_fmt.text);
+        assert!(
+            hag_fmt.text.starts_with("@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold"),
+            "unexpected formatted slice:\n{}",
+            hag_fmt.text
+        );
+        // Idempotent on second run
+        let hag_fmt2 = format_scoped_slice(full, &hag_fmt.text, OrderMode::Canonical);
+        assert!(!hag_fmt2.changed);
+        assert_eq!(hag_fmt2.text, hag_fmt.text);
+
+        let after_hag_fmt = splice_scoped_script(full, "chapter", "HAG.1", &hag_fmt.text);
+        assert!(
+            after_hag_fmt.contains("@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched draft in Genesis\n  :::"),
+            "GEN.1.1 must remain untouched byte-for-byte:\n{after_hag_fmt}"
+        );
+        assert!(after_hag_fmt.contains("@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold"));
+
+        // 3. Block comments at top of a scoped slice survive scoped format cleanly
+        let with_comment = "by human:dylan\n\n@GEN.1.1\n  mark   gold\n\n# Haggai intro\n@HAG.1.1\n  mark   blue\n";
+        let c_slice = extract_scoped_script(with_comment, "chapter", "HAG.1");
+        let c_fmt = format_scoped_slice(with_comment, &c_slice.text, OrderMode::Canonical);
+        assert_eq!(c_fmt.text, "# Haggai intro\n@HAG.1.1\n  mark blue");
+
+        // 4. Scoped convert via headerSource converts ONLY the active chapter's draft,
+        //    leaving Genesis's draft untouched when spliced back into study.leaf.
+        let both_drafts = "\
+by human:dylan
+
+@GEN.1.1
+  :::
+  Untouched draft in Genesis
+  :::
+
+@HAG.1.14
+  mark gold
+  :::
+  Sermon takeaway on stirred spirits
+  :::
+";
+        let hag_draft_slice = extract_scoped_script(both_drafts, "chapter", "HAG.1");
+        assert!(format_scoped_slice(both_drafts, &hag_draft_slice.text, OrderMode::Recent).has_convert_drafts);
+        let mut req = String::from("{\"source\":");
+        push_json_escaped(&mut req, &hag_draft_slice.text);
+        req.push_str(",\"headerSource\":");
+        push_json_escaped(&mut req, both_drafts);
+        req.push_str(",\"activeTranslation\":\"BSB\",\"today\":\"2026-12-21\",\"hint\":\"\",\"keepProse\":false}");
+        let mut cache = SearchEngineCache::new();
+        let out_json = cache.convert_draft_blocks_json(None, &req);
+        let val = parse_json(&out_json).expect("valid json");
+        assert_eq!(val.get("changed").and_then(JsonVal::as_bool), Some(true));
+        let converted_slice = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        let preview = val.get("preview").and_then(JsonVal::as_str).unwrap_or("");
+        assert!(!converted_slice.contains("by human:dylan"), "converted slice must not include header:\n{converted_slice}");
+        assert!(preview.contains("Sermon takeaway on stirred spirits"));
+        assert!(!preview.contains("Untouched draft in Genesis"), "preview must exclude out-of-scope drafts:\n{preview}");
+
+        let after_hag_conv = splice_scoped_script(both_drafts, "chapter", "HAG.1", converted_slice);
+        assert!(
+            after_hag_conv.contains("@GEN.1.1\n  :::\n  Untouched draft in Genesis\n  :::"),
+            "GEN.1.1 draft must remain untouched:\n{after_hag_conv}"
+        );
+        assert!(
+            after_hag_conv.contains("@HAG.1.14\n  mark gold\n  note: [via tool:convert, date 2026-12-21]\n    Sermon takeaway on stirred spirits"),
+            "HAG.1.14 draft should be converted in place:\n{after_hag_conv}"
+        );
     }
 }

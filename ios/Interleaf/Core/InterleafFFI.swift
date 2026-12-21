@@ -595,15 +595,19 @@ enum InterleafFFI {
         activeTranslation: String = "BSB",
         today: String = "",
         hint: String = "",
-        keepProse: Bool = false
+        keepProse: Bool = false,
+        headerSource: String? = nil
     ) -> CoreConvertDraftResult {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "source": source,
             "activeTranslation": activeTranslation,
             "today": today,
             "hint": hint,
             "keepProse": keepProse,
         ]
+        if let headerSource, !headerSource.isEmpty {
+            payload["headerSource"] = headerSource
+        }
         guard let str = encodeJSON(payload) else {
             return CoreConvertDraftResult(
                 source: source,
@@ -630,6 +634,12 @@ enum InterleafFFI {
             )
         }
         return res
+    }
+    struct ScopedFormatResponse: Codable, Sendable, Hashable {
+        let text: String
+        let changed: Bool
+        let preserveLines: Bool
+        let hasConvertDrafts: Bool
     }
 }
 

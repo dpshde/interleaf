@@ -502,6 +502,14 @@ struct PendingImportState: Sendable, Identifiable {
     let warnings: [String]
 }
 
+struct PendingConvertScope: Sendable, Equatable {
+    let scopeKind: String
+    let scopeRef: String
+    let translation: BibleTranslation
+    let headerSource: String
+    let spliceBase: String
+}
+
 struct PendingConvertState: Sendable, Identifiable, Equatable {
     enum Mode: Sendable, Equatable {
         case inline
@@ -521,4 +529,5 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var remainingBlocks: Int
     var changed: Bool
     var hasElidedProse: Bool
+    var scopedTarget: PendingConvertScope? = nil
 }

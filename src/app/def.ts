@@ -147,6 +147,16 @@ export const PendingImport = Schema.Struct({
   hint: Schema.NullOr(Schema.String),
 });
 
+export const PendingConvertScope = Schema.Struct({
+  scope: Schema.Literals(["chapter", "book", "view"]),
+  currentChapter: Schema.String,
+  viewQuery: Schema.NullOr(Schema.String),
+  translation: Schema.Literals(["BSB", "KJV"]),
+  headerSource: Schema.String,
+  spliceBase: Schema.String,
+});
+export type PendingConvertScope = typeof PendingConvertScope.Type;
+
 export const PendingConvert = Schema.Struct({
   mode: Schema.Literals(["inline", "file"]),
   filename: Schema.NullOr(Schema.String),
@@ -160,6 +170,7 @@ export const PendingConvert = Schema.Struct({
   remainingBlocks: Schema.Number,
   changed: Schema.Boolean,
   hasElidedProse: Schema.Boolean,
+  scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
 });
 export type PendingConvert = typeof PendingConvert.Type;
 
@@ -989,6 +1000,7 @@ export const Msg = UiSchema.TaggedEnum({
     remainingBlocks: Schema.Number,
     changed: Schema.Boolean,
     hasElidedProse: Schema.Boolean,
+    scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
   },
   SetConvertHint: { value: Schema.String },
   ToggleConvertKeepProse: {},

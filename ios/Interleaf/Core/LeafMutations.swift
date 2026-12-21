@@ -547,6 +547,30 @@ enum LeafMutations {
         ])
     }
 
+    nonisolated static func formatScopedScript(
+        fullSource: String,
+        sliceText: String,
+        mode: OrderMode
+    ) -> InterleafFFI.ScopedFormatResponse {
+        let json = InterleafFFI.applyMutation([
+            "op": "formatScopedScript",
+            "source": fullSource,
+            "sliceText": sliceText,
+            "mode": mode.rawValue,
+        ])
+        guard let data = json.data(using: .utf8),
+              let res = try? JSONDecoder().decode(InterleafFFI.ScopedFormatResponse.self, from: data)
+        else {
+            return InterleafFFI.ScopedFormatResponse(
+                text: sliceText,
+                changed: false,
+                preserveLines: false,
+                hasConvertDrafts: false
+            )
+        }
+        return res
+    }
+
     // MARK: - Touch History & Chains
 
     static func passageTouchHistory(doc: ParsedDocument, ref: String) -> [TouchDateSummary] {

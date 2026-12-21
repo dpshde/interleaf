@@ -3343,4 +3343,142 @@ assert(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Scoped Format & Convert strictly target the active Raw view (not full file)
+// ---------------------------------------------------------------------------
+{
+  const multiChapSrc = `title "Scoped Test"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+@GEN.1.1
+  mark   gold   #z #a
+  :::
+  Untouched Genesis draft
+  :::
+
+@HAG.1.14
+  mark gold [by human:dylan, date 2026-12-18]
+@HAG.1.1
+  mark   blue   #b #a
+
+@ROM.8.1
+  mark gold
+`;
+  const baseScoped: AppModel = {
+    ...booted.model,
+    source: multiChapSrc,
+    presetId: "saved",
+    layers: [],
+    primaryEnabled: true,
+    viewMode: "raw",
+    orderMode: "canonical",
+    scriptScope: "chapter",
+    currentChapter: "ROM.8",
+    chapterEditorDraft: null,
+  };
+
+  // 1. Clean chapter (ROM.8) stays quiet — neither Format nor Convert lights up despite messy GEN.1.1 & HAG.1
+  const romWs = getDerivedWorkspace(baseScoped.source, baseScoped.layers, baseScoped.translation, true, ["ROM.8"]);
+  const romState = computeScriptDrawerState(baseScoped, romWs, "2026-12-21", null);
+  assert(!romState.needsCanonicalFormat, "Clean chapter ROM.8 must not light up Format button");
+  assert(!romState.hasConvertDrafts, "Clean chapter ROM.8 must not light up Convert button for GEN.1.1 draft");
+
+  // 2. Messy chapter (HAG.1) lights up Format (not Convert), formats/orders ONLY HAG.1, leaves GEN.1.1 untouched byte-for-byte
+  const hagModel: AppModel = { ...baseScoped, currentChapter: "HAG.1" };
+  const hagWs = getDerivedWorkspace(hagModel.source, hagModel.layers, hagModel.translation, true, ["HAG.1"]);
+  const hagBefore = computeScriptDrawerState(hagModel, hagWs, "2026-12-21", null);
+  assert(hagBefore.needsCanonicalFormat, "Messy chapter HAG.1 must light up Format button");
+  assert(!hagBefore.hasConvertDrafts, "HAG.1 has no drafts so Convert must stay off");
+
+  const afterHagFmt = step(hagModel, { _tag: "FormatSource" }).model;
+  assert(
+    afterHagFmt.source.includes("@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::"),
+    `Scoped Format in HAG.1 must leave GEN.1.1 messy spacing & draft untouched:\n${afterHagFmt.source}`,
+  );
+  assert(
+    afterHagFmt.source.includes("@HAG.1.1\n  mark blue #a #b\n\n@HAG.1.14\n  mark gold"),
+    `Scoped Format in HAG.1 must format & canonically order HAG.1:\n${afterHagFmt.source}`,
+  );
+  const hagWsAfter = getDerivedWorkspace(afterHagFmt.source, afterHagFmt.layers, afterHagFmt.translation, true, ["HAG.1"]);
+  const hagAfterState = computeScriptDrawerState(afterHagFmt, hagWsAfter, "2026-12-21", null);
+  assert(!hagAfterState.needsCanonicalFormat, "Formatted HAG.1 must report clean immediately after Format");
+
+  // 3. Scoped Convert converts ONLY the active chapter's draft, leaving GEN.1.1's draft untouched
+  const bothDraftsSrc = `by human:dylan
+
+@GEN.1.1
+  :::
+  Untouched Genesis draft
+  :::
+
+@HAG.1.14
+  mark gold
+  :::
+  Sermon takeaway on stirred spirits
+  :::
+`;
+  const hagDraftModel: AppModel = {
+    ...baseScoped,
+    source: bothDraftsSrc,
+    scriptScope: "chapter",
+    currentChapter: "HAG.1",
+  };
+  const hdWs = getDerivedWorkspace(hagDraftModel.source, [], hagDraftModel.translation, true, ["HAG.1"]);
+  const hdState = computeScriptDrawerState(hagDraftModel, hdWs, "2026-12-21", null);
+  assert(hdState.hasConvertDrafts, "HAG.1 with indented ::: draft must light up Convert");
+
+  const { convertDraftBlocksWasm } = await import("../src/core/wasm-bridge");
+  const convRes = convertDraftBlocksWasm(hdState.activeEditorText, {
+    activeTranslation: "BSB",
+    today: "2026-12-21",
+    hint: "",
+    keepProse: false,
+    headerSource: hagDraftModel.source,
+  });
+  assert(convRes.changed && !convRes.preview.includes("Untouched Genesis draft"), "Scoped Convert preview must exclude GEN.1.1 draft");
+
+  let cm = step(hagDraftModel, {
+    _tag: "ConvertPreviewReady",
+    mode: "inline",
+    filename: null,
+    rawSource: hdState.activeEditorText,
+    hint: "",
+    keepProse: false,
+    scopedTarget: {
+      scope: "chapter",
+      currentChapter: "HAG.1",
+      viewQuery: null,
+      translation: "BSB",
+      headerSource: hagDraftModel.source,
+      spliceBase: hagDraftModel.source,
+    },
+    ...convRes,
+  }).model;
+  // Live hint update preserves scoped target and never pulls in GEN.1.1
+  cm = step(cm, { _tag: "SetConvertHint", value: "#sermon" }).model;
+  assert(
+    cm.pendingConvert !== null &&
+      cm.pendingConvert.preview.includes("#sermon") &&
+      !cm.pendingConvert.preview.includes("Untouched Genesis draft"),
+    "Live SetConvertHint must stay scoped to HAG.1",
+  );
+  cm = step(cm, { _tag: "ApplyPendingConvert" }).model;
+  assert(
+    cm.source.includes("@GEN.1.1\n  :::\n  Untouched Genesis draft\n  :::"),
+    `Applying scoped Convert in HAG.1 must leave GEN.1.1 draft untouched:\n${cm.source}`,
+  );
+  assert(
+    cm.source.includes("@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert, date 2026-12-21]\n    Sermon takeaway on stirred spirits"),
+    `Applying scoped Convert in HAG.1 must convert HAG.1.14 draft in place:\n${cm.source}`,
+  );
+
+  // 4. Switching to All scope detects remaining GEN.1.1 draft and formats full file
+  const allModel: AppModel = { ...cm, scriptScope: "all" };
+  const allWs = getDerivedWorkspace(allModel.source, [], allModel.translation, true, ["HAG.1"]);
+  const allState = computeScriptDrawerState(allModel, allWs, "2026-12-21", null);
+  assert(allState.hasConvertDrafts, "All scope must detect remaining GEN.1.1 draft");
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);
