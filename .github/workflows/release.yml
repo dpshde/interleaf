@@ -95,17 +95,6 @@ jobs:
           path: packages/interleaf/interleaf_wasm.wasm
           retention-days: 1
 
-      - name: Upload verified Obsidian plugin bundle
-        if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_OBSIDIAN == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: interleaf-obsidian-dist
-          path: |
-            editors/obsidian/dist/main.js
-            editors/obsidian/dist/manifest.json
-            editors/obsidian/dist/styles.css
-          retention-days: 1
-
       - name: Smoke-test linux/amd64 release binary
         run: |
           smoke_dir="$(mktemp -d)"
@@ -608,18 +597,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Download verified Obsidian plugin bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: interleaf-obsidian-dist
-          path: obsidian-dist
-
-      - name: Publish standalone Obsidian mirror & bare semver release
+      - name: Publish standalone Obsidian mirror & trigger attested release
         env:
           GH_TOKEN: ${{ secrets.OBSIDIAN_MIRROR_TOKEN }}
         run: |
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "ERROR: PUBLISH_OBSIDIAN=true requires secret OBSIDIAN_MIRROR_TOKEN with contents:write on dpshde/obsidian-interleaf." >&2
+            echo "ERROR: PUBLISH_OBSIDIAN=true requires secret OBSIDIAN_MIRROR_TOKEN with contents:write + workflows:write on dpshde/obsidian-interleaf." >&2
             exit 1
           fi
-          node scripts/sync-obsidian-repo.mjs --publish --repo dpshde/obsidian-interleaf --assets-dir obsidian-dist
+          node scripts/sync-obsidian-repo.mjs --publish --repo dpshde/obsidian-interleaf

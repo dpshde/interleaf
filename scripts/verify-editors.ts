@@ -466,9 +466,23 @@ checks += 5;
 const mirrorTmp = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-obs-mirror-check-"));
 try {
   stageStandaloneObsidianRepo(mirrorTmp);
-  for (const reqFile of ["manifest.json", "versions.json", "styles.css", "README.md", "LICENSE", "package.json", "build.mjs", "src/main.ts"]) {
+  for (const reqFile of [
+    "manifest.json",
+    "versions.json",
+    "styles.css",
+    "README.md",
+    "LICENSE",
+    "package.json",
+    "build.mjs",
+    "src/main.ts",
+    ".github/workflows/release.yml",
+  ]) {
     assert(fs.existsSync(path.join(mirrorTmp, reqFile)), `Standalone Obsidian mirror missing ${reqFile}`);
   }
+  const mirrorCss = fs.readFileSync(path.join(mirrorTmp, "styles.css"), "utf8");
+  assert(!mirrorCss.includes("!important"), "Obsidian styles.css must not contain !important");
+  assert(!mirrorCss.includes("box-decoration-break"), "Obsidian styles.css must not use box-decoration-break");
+  assert(!/text-decoration-(?:color|thickness|style)/.test(mirrorCss), "Obsidian styles.css must not use unsupported text-decoration-* subproperties");
   for (const f of fs.readdirSync(path.join(mirrorTmp, "src")).filter((x) => x.endsWith(".ts"))) {
     const body = fs.readFileSync(path.join(mirrorTmp, "src", f), "utf8");
     assert(!body.includes("../../../packages/interleaf"), `Standalone mirror src/${f} leaked monorepo relative import`);

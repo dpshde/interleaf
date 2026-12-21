@@ -12,7 +12,14 @@ fs.mkdirSync(DIST_DIR, { recursive: true });
 fs.rmSync(path.join(DIST_DIR, "interleaf_wasm.wasm"), { force: true });
 
 const wasmSrcPath = path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm");
-const wasmGzB64 = zlib.gzipSync(fs.readFileSync(wasmSrcPath), { level: 9 }).toString("base64");
+const wasmGz = zlib.gzipSync(fs.readFileSync(wasmSrcPath), { level: 9 });
+// Zero gzip mtime (bytes 4..7) & OS byte (byte 9) for cross-OS byte-for-byte determinism
+wasmGz[4] = 0;
+wasmGz[5] = 0;
+wasmGz[6] = 0;
+wasmGz[7] = 0;
+wasmGz[9] = 0xff;
+const wasmGzB64 = wasmGz.toString("base64");
 
 for (const [src, dest] of [
   [path.join(PLUGIN_DIR, "manifest.json"), path.join(DIST_DIR, "manifest.json")],

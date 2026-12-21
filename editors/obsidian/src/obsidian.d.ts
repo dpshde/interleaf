@@ -194,11 +194,72 @@ declare module "obsidian" {
     addButton(cb: (button: ButtonComponent) => unknown): this;
   }
 
+  export interface SettingControlBase<V, K extends string = string> {
+    key: K;
+    defaultValue?: V;
+    disabled?: boolean | (() => boolean);
+  }
+
+  export interface SettingTextControl<K extends string = string> extends SettingControlBase<string, K> {
+    type: "text";
+    placeholder?: string;
+  }
+
+  export interface SettingDropdownControl<K extends string = string> extends SettingControlBase<string, K> {
+    type: "dropdown";
+    options: Record<string, string>;
+  }
+
+  export type SettingControl<K extends string = string> =
+    | SettingTextControl<K>
+    | SettingDropdownControl<K>;
+
+  export interface SettingDefinitionBase {
+    name: string;
+    id?: string;
+    desc?: string | DocumentFragment;
+    aliases?: string[];
+    searchable?: boolean | (() => boolean);
+    visible?: boolean | (() => boolean);
+  }
+
+  export interface SettingDefinitionControl<K extends string = string> extends SettingDefinitionBase {
+    control: SettingControl<K>;
+    action?: never;
+    render?: never;
+  }
+
+  export interface SettingDefinitionRender extends SettingDefinitionBase {
+    control?: never;
+    action?: never;
+    render: (setting: Setting, group?: unknown) => void | (() => void);
+  }
+
+  export type SettingDefinition<K extends string = string> =
+    | SettingDefinitionControl<K>
+    | SettingDefinitionRender;
+
+  export interface SettingDefinitionGroup<K extends string = string> {
+    type: "group";
+    id?: string;
+    heading?: string;
+    items?: SettingDefinition<K>[];
+    visible?: boolean | (() => boolean);
+  }
+
+  export type SettingDefinitionItem<K extends string = string> =
+    | SettingDefinition<K>
+    | SettingDefinitionGroup<K>;
+
   export abstract class PluginSettingTab {
     readonly app: App;
     readonly plugin: Plugin;
     readonly containerEl: HTMLElement;
     constructor(app: App, plugin: Plugin);
+    getSettingDefinitions?(): SettingDefinitionItem[];
+    getControlValue?(key: string): unknown;
+    setControlValue?(key: string, value: unknown): void | Promise<void>;
+    update?(): void;
     abstract display(): void;
     hide(): void;
   }

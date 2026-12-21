@@ -1,7 +1,7 @@
 /* Interleaf for Obsidian — Calm Swiss/Tufte Canon Ledger & Native CodeMirror 6 */
 
-.interleaf-view {
-  padding: 0 !important;
+.workspace-leaf-content .view-content.interleaf-view {
+  padding: 0;
   overflow: hidden;
 }
 
@@ -63,9 +63,10 @@
   padding-bottom: 0.25rem;
 }
 
-.il-doc-title {
-  margin-top: 0 !important;
-  margin-bottom: 0.2rem !important;
+.markdown-preview-view .il-canon-root .il-doc-title,
+.markdown-rendered .il-canon-root .il-doc-title {
+  margin-top: 0;
+  margin-bottom: 0.2rem;
 }
 
 .il-doc-byline {
@@ -503,8 +504,6 @@ mark.il-hl-wash {
   padding: 0.06em 0.32em;
   font-size: 0.96rem;
   line-height: 1.45;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
 }
 
 mark.il-hl-wash[data-il-style="gold"] { background-color: rgba(var(--color-yellow-rgb, 224, 172, 0), 0.24); }
@@ -515,16 +514,13 @@ mark.il-hl-wash[data-il-style="purple"] { background-color: rgba(var(--color-pur
 mark.il-hl-wash[data-il-style="orange"] { background-color: rgba(var(--color-orange-rgb, 236, 117, 0), 0.21); }
 mark.il-hl-wash[data-il-style="underline"] {
   background-color: transparent;
-  padding: 0 0.05em;
-  text-decoration: underline;
-  text-decoration-color: var(--text-normal);
-  text-decoration-thickness: 1.6px;
-  text-underline-offset: 3px;
+  border-radius: 0;
+  padding: 0 0.05em 0.05em;
+  border-bottom: 1.5px solid var(--text-normal);
 }
 
 mark.il-hl-wash.is-ai-proposed {
-  text-decoration: underline dotted var(--color-purple);
-  text-underline-offset: 3px;
+  border-bottom: 1.5px dotted var(--color-purple);
 }
 
 .il-swatch {
@@ -572,12 +568,14 @@ mark.il-hl-wash.is-ai-proposed {
   color: var(--text-muted);
 }
 
-.il-note-prose > :first-child {
-  margin-top: 0 !important;
+.markdown-preview-view .il-canon-root .il-note-prose > :first-child,
+.markdown-rendered .il-canon-root .il-note-prose > :first-child {
+  margin-top: 0;
 }
 
-.il-note-prose > :last-child {
-  margin-bottom: 0 !important;
+.markdown-preview-view .il-canon-root .il-note-prose > :last-child,
+.markdown-rendered .il-canon-root .il-note-prose > :last-child {
+  margin-bottom: 0;
 }
 
 .il-note-prose ul {
@@ -585,25 +583,26 @@ mark.il-hl-wash.is-ai-proposed {
 }
 
 /* Strong's definition hyperlink (calm neutral pill, accented on hover, no external-link icon clutter) */
-.il-canon-root a.il-strongs {
+.markdown-preview-view .il-canon-root a.il-strongs,
+.markdown-rendered .il-canon-root a.il-strongs,
+.il-canon-root a.il-strongs.external-link {
   display: inline-block;
   font-family: var(--font-monospace);
   font-size: 0.8em;
   font-variant-numeric: tabular-nums;
   padding: 0.03em 0.32em;
+  padding-inline-end: 0.32em;
   border-radius: 3px;
-  background: var(--background-secondary);
+  background-color: var(--background-secondary);
+  background-image: none;
   color: var(--text-muted);
   text-decoration: none;
-  background-image: none !important;
-  padding-inline-end: 0.32em !important;
 }
 
 .il-canon-root a.il-strongs:hover {
-  background: var(--background-modifier-hover);
+  background-color: var(--background-modifier-hover);
   color: var(--interactive-accent);
   text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .il-note-prov-row {
@@ -617,14 +616,13 @@ mark.il-hl-wash.is-ai-proposed {
 .il-canon-root a.il-ref-link {
   color: var(--text-normal);
   font-weight: 500;
-  text-decoration: underline;
-  text-decoration-color: var(--background-modifier-border-hover, var(--background-modifier-border));
-  text-underline-offset: 2px;
+  text-decoration: none;
+  border-bottom: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border));
 }
 
 .il-canon-root a.il-ref-link:hover {
   color: var(--interactive-accent);
-  text-decoration-color: var(--interactive-accent);
+  border-bottom-color: var(--interactive-accent);
 }
 
 .il-xref-list {
@@ -909,7 +907,7 @@ mark.il-hl-wash.is-ai-proposed {
 .il-tok-mark-quote-pink { color: var(--text-normal); background: rgba(var(--color-pink-rgb, 213, 57, 132), 0.18); border-radius: 3px; padding: 0 2px; }
 .il-tok-mark-quote-purple { color: var(--text-normal); background: rgba(var(--color-purple-rgb, 120, 82, 238), 0.18); border-radius: 3px; padding: 0 2px; }
 .il-tok-mark-quote-orange { color: var(--text-normal); background: rgba(var(--color-orange-rgb, 236, 117, 0), 0.2); border-radius: 3px; padding: 0 2px; }
-.il-tok-mark-quote-underline { color: var(--text-normal); text-decoration: underline; text-decoration-color: var(--il-syn-anchor); text-underline-offset: 3px; }
+.il-tok-mark-quote-underline { color: var(--text-normal); border-bottom: 1.5px solid var(--il-syn-anchor); }
 
 /* Indented note-body Markdown accents */
 .il-tok-bullet { color: var(--il-syn-anchor); font-weight: 700; }
