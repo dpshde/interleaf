@@ -71,7 +71,7 @@ const BUMP_RANK = { none: 0, patch: 1, minor: 2, major: 3 };
 function usage(exitCode = 1) {
   console.error(
     [
-      "Usage: mise run release -- <plan|notes|auto|patch|minor|major|X.Y.Z> [--dry-run] [--no-watch] [--allow-breaking] [--allow-underbump] [--base <ref>] [--tag <vX.Y.Z>]",
+      "Usage: mise run release -- <plan|notes|auto|patch|minor|major|X.Y.Z> [--dry-run] [--no-watch] [--allow-breaking] [--allow-major] [--allow-underbump] [--base <ref>] [--tag <vX.Y.Z>]",
       "",
       "Examples:",
       "  mise run release -- plan              # inspect diff since last tag and print exact recommended SemVer bump",
@@ -89,6 +89,7 @@ function parseArgs(argv) {
   let dryRun = false;
   let watch = true;
   let allowBreaking = false;
+  let allowMajor = false;
   let allowUnderbump = false;
   let baseRef = null;
   let tagRef = null;
@@ -97,6 +98,7 @@ function parseArgs(argv) {
     if (a === "--dry-run" || a === "-n") dryRun = true;
     else if (a === "--no-watch") watch = false;
     else if (a === "--allow-breaking") allowBreaking = true;
+    else if (a === "--allow-major") allowMajor = true;
     else if (a === "--allow-underbump") allowUnderbump = true;
     else if (a === "--base") baseRef = argv[++i] ?? "";
     else if (a.startsWith("--base=")) baseRef = a.slice("--base=".length);
@@ -110,7 +112,7 @@ function parseArgs(argv) {
     }
   }
   if (!spec) usage(1);
-  return { spec, dryRun, watch, allowBreaking, allowUnderbump, baseRef, tagRef };
+  return { spec, dryRun, watch, allowBreaking, allowMajor, allowUnderbump, baseRef, tagRef };
 }
 
 function parseSemverTuple(ver) {
@@ -476,7 +478,7 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-const { spec: rawSpec, dryRun, watch, allowBreaking, allowUnderbump, baseRef, tagRef } = parseArgs(process.argv.slice(2));
+const { spec: rawSpec, dryRun, watch, allowBreaking, allowMajor, allowUnderbump, baseRef, tagRef } = parseArgs(process.argv.slice(2));
 const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const currentVersion = rootPkg.version;
 
@@ -519,6 +521,11 @@ const [cMaj, cMin, cPat] = parseSemverTuple(currentVersion);
 const [tMaj, tMin, tPat] = parseSemverTuple(nextVersion);
 if (tMaj < cMaj || (tMaj === cMaj && tMin < cMin) || (tMaj === cMaj && tMin === cMin && tPat < cPat)) {
   fail(`Target version ${nextVersion} is lower than current version ${currentVersion}.`);
+}
+if (tMaj > cMaj && !allowMajor) {
+  fail(
+    `Refusing major upgrade (v${currentVersion} -> v${nextVersion}): all X.0.0 major upgrades require explicit human approval. Obtain explicit approval first, then pass --allow-major.`,
+  );
 }
 if (plan.isBreaking && !allowBreaking) {
   fail(

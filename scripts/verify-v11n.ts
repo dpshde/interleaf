@@ -902,8 +902,11 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
 
   // 5f-3. Go CLI submodule tagging (`cli/vX.Y.Z`), packslip OIDC signing, Nix/jdix flake invariants, and fail-closed installer checksums.
   assert(
-    releaseMjs.includes("cli/v${nextVersion}") && releaseMjs.includes("buildReleaseNotes"),
-    "scripts/release.mjs must emit Go submodule cli/vX.Y.Z tags and commit-based release notes",
+    releaseMjs.includes("cli/v${nextVersion}") &&
+      releaseMjs.includes("buildReleaseNotes") &&
+      releaseMjs.includes("--allow-major") &&
+      releaseMjs.includes("tMaj > cMaj && !allowMajor"),
+    "scripts/release.mjs must emit Go submodule cli/vX.Y.Z tags, commit-based release notes, and refuse major X.0.0 upgrades without --allow-major",
   );
   assert(
     releaseYml.includes("jdx/packslip@") &&
