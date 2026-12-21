@@ -721,6 +721,15 @@ func (m Model) handleOmniboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
+		if len(m.omniItems) > 0 && m.omniCursor < len(m.omniItems) && m.omniItems[m.omniCursor].kind == omniQuerySuggest {
+			suggested := m.omniItems[m.omniCursor].queryText
+			m.omniInput.SetValue(suggested)
+			m.omniInput.CursorEnd()
+			m.omniCursor = 0
+			m.omniPreviewScroll = 0
+			m.rebuildOmniItems()
+			return m, nil
+		}
 		m.mode = modeBrowse
 		m.omniPullMode = false
 		m.omniInput.Blur()

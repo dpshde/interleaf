@@ -630,7 +630,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 ("word =", "word = ", "Whole-word match (e.g. word = \"sin\")", false),
                 ("strongs =", "strongs = ", "Strong's code (G5485, H2617…)", true),
                 ("entity =", "entity = ", "Biblical person or place (\"David\", \"Paul\")", true),
-                ("text ~ \"\"", "text ~ \"\"", "Substring match on active translation", false),
+                ("text contains \"\"", "text contains \"\"", "Substring match on active translation", false),
                 ("text ~ //i", "text ~ //i", "Regex on active translation", false),
                 ("has", "has ", "note | mark | xref | read | tag | quote | ai | no …", true),
                 ("tag =", "tag = #", "Match artifact #tag", true),

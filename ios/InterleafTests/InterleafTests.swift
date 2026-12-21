@@ -3502,4 +3502,43 @@ by human:dylan
         XCTAssertTrue(pending.preview.contains("date 2026-12-20"), "Expected note date stamped in preview:\n\(pending.preview)")
         XCTAssertTrue(pending.preview.contains("@ROM.8.1"), "Expected @ROM.8.1 in preview:\n\(pending.preview)")
     }
+
+    @MainActor
+    func testSingleSourceQueryPartsGuideAndZeroMatchHints() {
+        // 1. Single-source `parseQueryParts` parses targetless, group by, order by, and limit
+        let parts = InterleafFFI.parseQueryParts("NT -> OT group by rel order by ref desc limit 5")
+        XCTAssertTrue(parts.isStructured)
+        XCTAssertEqual(parts.target, "xrefs")
+        XCTAssertEqual(parts.groupBy, "rel")
+        XCTAssertEqual(parts.orderBy?.field, "ref")
+        XCTAssertEqual(parts.orderBy?.direction, "desc")
+        XCTAssertEqual(parts.limit, 5)
+
+        // 2. Single-source `guideQuery` handles mid-typing values, casual shorthands, and natural-language lift
+        let styleGuide = InterleafFFI.guideQuery("marks where style = ", activeActor: "human:dylan")
+        XCTAssertEqual(styleGuide.tone, "typing")
+        XCTAssertTrue(styleGuide.chips.contains(where: { $0.query == "marks where style = gold" }))
+
+        let liftGuide = InterleafFFI.guideQuery("unread chapters in romans", activeActor: "human:dylan")
+        XCTAssertEqual(liftGuide.lifted?.query, "chapters where ref in ROM and has no read")
+
+        let normGuide = InterleafFFI.guideQuery("notes where by me", activeActor: "human:sarah")
+        XCTAssertEqual(normGuide.normalized?.query, "notes where by = human:sarah")
+
+        // 3. Partial dates, leading-zero Strong's, and silent 0-match hints
+        let corpus = BibleCorpus()
+        let doc = InterleafFFI.parseDocument("by human:dylan\n@ROM.8.1\n  read 2026-06-15\n  note:\n    No condemnation.\n")
+        let yearRes = InterleafFFI.evaluateQuery("reads where date = 2026", doc: doc, verses: corpus.verses, activeTranslation: .bsb)
+        XCTAssertTrue(yearRes.ok)
+        XCTAssertEqual(yearRes.items.count, 1)
+
+        let eqScopeRes = InterleafFFI.evaluateQuery("verses where ref = ROM.8", doc: doc, verses: corpus.verses, activeTranslation: .bsb)
+        XCTAssertTrue(eqScopeRes.ok)
+        XCTAssertTrue(eqScopeRes.items.isEmpty)
+        XCTAssertEqual(eqScopeRes.hintQuery, "verses where ref in ROM.8")
+
+        // 4. Targetless IntelliSense completion works via FFI
+        let tlComp = InterleafFFI.completeLeaf(mode: "query", text: "ref in ", cursor: 7)
+        XCTAssertTrue(tlComp.items.contains(where: { $0.label == "OT" && $0.replaceStart == 7 }))
+    }
 }

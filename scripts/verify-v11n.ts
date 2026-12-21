@@ -126,6 +126,29 @@ for (const forbidden of [
     `src/core/query.ts must not duplicate Rust query/search engine (found '${forbidden}')`,
   );
 }
+const tsGuide = readRepoFile("src/core/guide.ts");
+for (const forbidden of [
+  "QUERY_FIELD_SYNONYMS",
+  "QUERY_KNOWN_FIELDS",
+  "QUERY_HAS_SYNONYMS",
+  "function starterChipsForTarget",
+  "function fieldValueChips",
+]) {
+  assert(
+    !tsGuide.includes(forbidden),
+    `src/core/guide.ts must delegate QL coaching/normalization to Rust wasm_guide_query (found '${forbidden}')`,
+  );
+}
+const swiftOmnibox = readRepoFile("ios/Interleaf/Views/OmniboxView.swift");
+for (const forbidden of [
+  "func parseStructuredQuery",
+  "verses where in ",
+]) {
+  assert(
+    !swiftOmnibox.includes(forbidden),
+    `ios/Interleaf/Views/OmniboxView.swift must delegate query parts parsing to Rust interleaf_parse_query_parts and emit valid 'ref in' book filters (found '${forbidden}')`,
+  );
+}
 const swiftQuery = readRepoFile("ios/Interleaf/Core/StudyQueryEngine.swift");
 for (const forbidden of [
   "enum VerseClause",

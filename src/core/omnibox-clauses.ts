@@ -23,7 +23,7 @@ export const QUERY_TARGETS = [
   "chains",
 ] as const;
 
-export const GROUP_BY_FIELDS = ["book", "by", "rel", "tag", "style", "date"] as const;
+export const GROUP_BY_FIELDS = ["book", "chapter", "by", "via", "rel", "tag", "style", "plan", "date", "file"] as const;
 export const QUERY_HAS_VALUES = [
   "note",
   "question",
@@ -223,6 +223,16 @@ export function parseEnumClause(
       label: formatActorDisplay(v),
     }));
     customLabel = "+ Custom author…";
+  } else if (field === "via" && op !== "in") {
+    const mediators = new Set<string>(["tool:convert", "tool:capture", "ai:*", "none"]);
+    for (const a of ctx.doc.artifacts) {
+      if (a.blame.via) mediators.add(a.blame.via);
+    }
+    rawOptions = Array.from(mediators).map((v) => ({
+      value: v === "none" || v.includes("*") ? v : formatActor(v),
+      label: v === "none" ? "direct (none)" : formatActorDisplay(v),
+    }));
+    customLabel = "+ Custom mediator…";
   } else if (field === "verified" && op !== "in") {
     const verifiers = new Set<string>(["none", ctx.activeActor, "human:*"]);
     for (const a of ctx.doc.artifacts) {
@@ -431,7 +441,7 @@ export function describeQuickRule(
   if (draft.phrase) {
     const clean = draft.phrase.trim().replace(/"/g, "'");
     if (!clean) return null;
-    const coreClause = `text ~ "${clean}"`;
+    const coreClause = `text contains "${clean}"`;
     const where = scopeClause ? `${scopeClause} and ${coreClause}` : coreClause;
     const needle = clean.toLowerCase();
     const matchCount = provider.verses.filter(

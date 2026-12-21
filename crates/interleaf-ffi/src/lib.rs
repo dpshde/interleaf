@@ -9,9 +9,9 @@ use interleaf_core::bridge::{
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
-    eng_verse_counts_json, format_document, human_ref_label, lift_query, parse_document,
-    parse_query_parts_json, safe_canonicalize_document, search_error_json, CorpusIndex,
-    LayerIndexStore,
+    eng_verse_counts_json, format_document, guide_query_json, human_ref_label, lift_query,
+    parse_document, parse_query_parts_json, safe_canonicalize_document, search_error_json,
+    CorpusIndex, LayerIndexStore,
 };
 use interleaf_import::bridge::{export_html_json, export_markdown_json, import_to_leaf_json};
 use interleaf_import::{export_to_csv, export_to_json};
@@ -170,6 +170,11 @@ pub extern "C" fn interleaf_lift_query(raw: *const c_char) -> *mut c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_parse_query_parts(raw: *const c_char) -> *mut c_char {
     string_to_cptr(parse_query_parts_json(cstr_to_str(raw)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_guide_query(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(guide_query_json(cstr_to_str(input_json)))
 }
 
 #[unsafe(no_mangle)]

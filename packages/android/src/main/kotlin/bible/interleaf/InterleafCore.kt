@@ -29,6 +29,7 @@ internal object InterleafNative {
     @JvmStatic external fun validateWhere(input: ByteArray): ByteArray
     @JvmStatic external fun liftQuery(input: ByteArray): ByteArray
     @JvmStatic external fun parseQueryParts(input: ByteArray): ByteArray
+    @JvmStatic external fun guideQuery(input: ByteArray): ByteArray
     @JvmStatic external fun applyMutation(input: ByteArray): ByteArray
     @JvmStatic external fun parseRef(input: ByteArray): ByteArray
     @JvmStatic external fun expandRef(input: ByteArray): ByteArray
@@ -444,6 +445,8 @@ object InterleafCore {
     }
 
     fun parseQueryPartsJson(raw: String): String = str(InterleafNative.parseQueryParts(utf8(raw)))
+
+    fun guideQueryJson(requestJson: String): String = str(InterleafNative.guideQuery(utf8(requestJson)))
 
     fun loadSearchPack(packJson: String): SearchPackLoadResult {
         val out = str(InterleafNative.loadSearchPack(utf8(packJson)))

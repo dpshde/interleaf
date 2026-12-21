@@ -269,26 +269,44 @@ type RawQueryItem struct {
 
 // RawQueryResult mirrors the JSON emitted by Rust's `wasm_evaluate_query` and `GET /v1/leaf?q=`.
 type RawQueryResult struct {
-	OK      bool           `json:"ok"`
-	Error   string         `json:"error,omitempty"`
-	Target  string         `json:"target"`
-	GroupBy *string        `json:"groupBy"`
-	Total   int            `json:"total"`
-	Count   int            `json:"count"`
-	Items   []RawQueryItem `json:"items"`
+	OK        bool           `json:"ok"`
+	Error     string         `json:"error,omitempty"`
+	Hint      string         `json:"hint,omitempty"`
+	HintQuery string         `json:"hintQuery,omitempty"`
+	Target    string         `json:"target"`
+	GroupBy   *string        `json:"groupBy"`
+	Total     int            `json:"total"`
+	Count     int            `json:"count"`
+	Items     []RawQueryItem `json:"items"`
 }
 
 // QueryResult is the resolved artifact query result used by the TUI, CLI, MCP, and client.
 type QueryResult struct {
-	OK      bool           `json:"ok"`
-	Query   string         `json:"query,omitempty"`
-	Count   int            `json:"count"`
-	Total   int            `json:"total,omitempty"`
-	Target  string         `json:"target,omitempty"`
-	GroupBy *string        `json:"groupBy,omitempty"`
-	Items   []Artifact     `json:"items"`
-	Raw     []RawQueryItem `json:"-"`
-	Error   string         `json:"error,omitempty"`
+	OK        bool           `json:"ok"`
+	Query     string         `json:"query,omitempty"`
+	Count     int            `json:"count"`
+	Total     int            `json:"total,omitempty"`
+	Target    string         `json:"target,omitempty"`
+	GroupBy   *string        `json:"groupBy,omitempty"`
+	Items     []Artifact     `json:"items"`
+	Raw       []RawQueryItem `json:"-"`
+	Error     string         `json:"error,omitempty"`
+	Hint      string         `json:"hint,omitempty"`
+	HintQuery string         `json:"hintQuery,omitempty"`
+}
+
+// QueryGuideChip is a clickable/suggested canonical query repair emitted by Rust `wasm_guide_query`.
+type QueryGuideChip struct {
+	Label string `json:"label"`
+	Query string `json:"query"`
+}
+
+// QueryGuideResult mirrors the JSON emitted by Rust `wasm_guide_query`.
+type QueryGuideResult struct {
+	Tone          string           `json:"tone"`
+	Message       string           `json:"message"`
+	Chips         []QueryGuideChip `json:"chips"`
+	ShowFilterTip bool             `json:"showFilterTip"`
 }
 
 // ValidStyles lists canonical highlight styles per SPEC.md.
@@ -680,6 +698,31 @@ func LiftQuery(expr string) (string, bool) {
 	return lifted, true
 }
 
+// GuideQuery returns calm, single-source Rust coaching and repair suggestions for a query.
+func GuideQuery(query, errMsg, activeActor string) QueryGuideResult {
+	payload, err := json.Marshal(struct {
+		Query       string `json:"query"`
+		Error       string `json:"error,omitempty"`
+		ActiveActor string `json:"activeActor,omitempty"`
+	}{
+		Query:       query,
+		Error:       errMsg,
+		ActiveActor: activeActor,
+	})
+	if err != nil {
+		return QueryGuideResult{}
+	}
+	out, err := callWasm("wasm_guide_query", string(payload))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return QueryGuideResult{}
+	}
+	var res QueryGuideResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return QueryGuideResult{}
+	}
+	return res
+}
+
 // EvaluateQueryRaw runs Rust's full Part II query engine on a single source or multi-file set.
 func EvaluateQueryRaw(source string, files []SourceFile, expr string) (RawQueryResult, string, error) {
 	q := strings.TrimSpace(expr)
@@ -740,14 +783,16 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 
 	if rawRes.Target == "verses" || rawRes.Target == "chapters" || rawRes.Target == "chains" {
 		return QueryResult{
-			OK:      true,
-			Query:   expr,
-			Count:   len(rawRes.Items),
-			Total:   rawRes.Total,
-			Target:  rawRes.Target,
-			GroupBy: rawRes.GroupBy,
-			Items:   []Artifact{},
-			Raw:     rawRes.Items,
+			OK:        true,
+			Query:     expr,
+			Count:     len(rawRes.Items),
+			Total:     rawRes.Total,
+			Target:    rawRes.Target,
+			GroupBy:   rawRes.GroupBy,
+			Items:     []Artifact{},
+			Raw:       rawRes.Items,
+			Hint:      rawRes.Hint,
+			HintQuery: rawRes.HintQuery,
 		}
 	}
 
@@ -768,14 +813,16 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 	}
 
 	return QueryResult{
-		OK:      true,
-		Query:   expr,
-		Count:   len(items),
-		Total:   rawRes.Total,
-		Target:  rawRes.Target,
-		GroupBy: rawRes.GroupBy,
-		Items:   items,
-		Raw:     rawRes.Items,
+		OK:        true,
+		Query:     expr,
+		Count:     len(items),
+		Total:     rawRes.Total,
+		Target:    rawRes.Target,
+		GroupBy:   rawRes.GroupBy,
+		Items:     items,
+		Raw:       rawRes.Items,
+		Hint:      rawRes.Hint,
+		HintQuery: rawRes.HintQuery,
 	}
 }
 

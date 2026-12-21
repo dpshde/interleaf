@@ -1228,7 +1228,7 @@ enum LeafHighlighter {
     ]
     private static let qlFields: Set<String> = [
         "ref", "from", "to", "links", "scope", "strongs", "has", "text", "word", "entity",
-        "testament", "section", "book", "by", "actor", "verified", "trusted", "style",
+        "testament", "section", "book", "by", "via", "actor", "verified", "trusted", "style",
         "tag", "rel", "plan", "tr", "date", "kind", "file", "bidirectional",
     ]
     private static let qlBookCodes: Set<String> = Set(BibleCanon.books.map(\.code))
@@ -1240,7 +1240,7 @@ enum LeafHighlighter {
     )
 
     private static let queryStartRegex = try! NSRegularExpression(
-        pattern: #"^\s*(?:verses|marks|xrefs|notes|reads|artifacts|chains|chapters|where|has|contains)\b|(<->|->|!=|!~|>=|<=|[=~])"#,
+        pattern: #"^\s*(?:verses|marks|xrefs|notes|reads|artifacts|chains|chapters|where|all)\b|^\s*(?:not\s+)?(?:has|contains)\s+|^\s*(?:ref|from|to|links)\s+(?:not\s+)?in\b|(<->|->|--|!=|!~|>=|<=|[=~])"#,
         options: [.caseInsensitive]
     )
 

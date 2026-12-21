@@ -116,6 +116,7 @@ _FFI_STR1_FUNCS: tuple[str, ...] = (
     "interleaf_validate_where",
     "interleaf_lift_query",
     "interleaf_parse_query_parts",
+    "interleaf_guide_query",
     "interleaf_apply_mutation",
     "interleaf_parse_ref",
     "interleaf_expand_ref",
@@ -473,6 +474,10 @@ class InterleafEngine:
 
     def parse_query_parts(self, raw: str) -> dict[str, Any]:
         return json.loads(self._call1("interleaf_parse_query_parts", raw))
+
+    def guide_query(self, request: Union[str, Mapping[str, Any]]) -> dict[str, Any]:
+        payload = {"query": request} if isinstance(request, str) else dict(request)
+        return json.loads(self._call_json("interleaf_guide_query", payload))
 
     def load_search_pack(self, pack_json: Union[str, bytes]) -> dict[str, Any]:
         out = self._call1("interleaf_load_search_pack", pack_json)

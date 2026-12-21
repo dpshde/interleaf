@@ -90,12 +90,35 @@ pub struct QueryResultItem {
 pub struct QueryResult {
     pub ok: bool,
     pub error: Option<String>,
+    pub hint: Option<String>,
+    pub hint_query: Option<String>,
     pub target: String,
     pub group_by: Option<String>,
     pub order_by: Option<QueryOrderBy>,
     pub limit: Option<usize>,
     pub total_before_limit: usize,
     pub items: Vec<QueryResultItem>,
+}
+
+/// Normalizes a Strong's code to canonical uppercase with leading zeros stripped
+/// (`g0026` -> `G26`, `H02617` -> `H2617`, preserving `*` wildcards like `G41*`).
+pub(crate) fn normalize_strongs_code(raw: &str) -> String {
+    let t = raw.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'G' | b'g' | b'H' | b'h') {
+        return t.to_ascii_uppercase();
+    }
+    let prefix = (bytes[0] as char).to_ascii_uppercase();
+    let rest = &t[1..];
+    if rest.ends_with('*') {
+        return format!("{prefix}{}", rest.to_ascii_uppercase());
+    }
+    if rest.chars().all(|c| c.is_ascii_digit()) {
+        let stripped = rest.trim_start_matches('0');
+        let num = if stripped.is_empty() { "0" } else { stripped };
+        return format!("{prefix}{num}");
+    }
+    t.to_ascii_uppercase()
 }
 
 fn match_keyword_ci(rest: &str, kw: &str) -> Option<usize> {
@@ -606,11 +629,7 @@ impl CorpusVerse {
                 for part in strongs_raw.split(',') {
                     let trimmed = part.trim();
                     if !trimmed.is_empty() {
-                        if trimmed.bytes().all(|b| !b.is_ascii_lowercase()) {
-                            list.push(trimmed.to_string());
-                        } else {
-                            list.push(trimmed.to_ascii_uppercase());
-                        }
+                        list.push(normalize_strongs_code(trimmed));
                     }
                 }
                 list
@@ -698,14 +717,11 @@ impl CorpusIndex {
             }
             verse_coords.push(coord);
             for s in &v.strongs {
-                if s.bytes().all(|b| !b.is_ascii_lowercase()) {
-                    if let Some(list) = by_strongs.get_mut(s.as_str()) {
-                        list.push(i);
-                    } else {
-                        by_strongs.insert(s.clone(), vec![i]);
-                    }
+                let norm = normalize_strongs_code(s);
+                if let Some(list) = by_strongs.get_mut(norm.as_str()) {
+                    list.push(i);
                 } else {
-                    by_strongs.entry(s.to_ascii_uppercase()).or_default().push(i);
+                    by_strongs.insert(norm, vec![i]);
                 }
             }
         }
@@ -1346,20 +1362,81 @@ fn eval_ref_list(refs: &[String], op: CompareOp, rhs: &RhsValue) -> bool {
     }
 }
 
+fn date_match_scalar(actual: &str, expected: &str) -> bool {
+    if expected.ends_with('*') {
+        return match_wildcard(actual, expected);
+    }
+    let e = expected.trim();
+    if e.len() == 4 && e.bytes().all(|b| b.is_ascii_digit()) {
+        return actual == e || (actual.len() > 4 && actual.starts_with(e) && actual.as_bytes()[4] == b'-');
+    }
+    if e.len() == 7
+        && e.as_bytes()[4] == b'-'
+        && e[..4].bytes().all(|b| b.is_ascii_digit())
+        && e[5..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return actual == e || (actual.len() > 7 && actual.starts_with(e) && actual.as_bytes()[7] == b'-');
+    }
+    actual.eq_ignore_ascii_case(e)
+}
+
+fn date_lower_bound(s: &str) -> String {
+    let e = s.trim();
+    if e.len() == 4 && e.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{e}-01-01")
+    } else if e.len() == 7 && e.as_bytes()[4] == b'-' {
+        format!("{e}-01")
+    } else {
+        e.to_string()
+    }
+}
+
+fn date_upper_bound(s: &str) -> String {
+    let e = s.trim();
+    if e.len() == 4 && e.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{e}-12-31")
+    } else if e.len() == 7 && e.as_bytes()[4] == b'-' {
+        format!("{e}-31")
+    } else {
+        e.to_string()
+    }
+}
+
 fn compare_date(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
     if actual.is_empty() {
         return match_nullable_scalar(None, op, rhs);
     }
     match op {
-        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
+        CompareOp::Lt => {
             let RhsValue::Scalar(s) = rhs else { return false };
-            match (op, actual.cmp(s.as_str())) {
-                (CompareOp::Lt, Ordering::Less) => true,
-                (CompareOp::Le, Ordering::Less | Ordering::Equal) => true,
-                (CompareOp::Gt, Ordering::Greater) => true,
-                (CompareOp::Ge, Ordering::Greater | Ordering::Equal) => true,
+            actual < date_lower_bound(s).as_str()
+        }
+        CompareOp::Ge => {
+            let RhsValue::Scalar(s) = rhs else { return false };
+            actual >= date_lower_bound(s).as_str()
+        }
+        CompareOp::Le => {
+            let RhsValue::Scalar(s) = rhs else { return false };
+            actual <= date_upper_bound(s).as_str()
+        }
+        CompareOp::Gt => {
+            let RhsValue::Scalar(s) = rhs else { return false };
+            actual > date_upper_bound(s).as_str()
+        }
+        CompareOp::Eq | CompareOp::Ne => {
+            let hit = match rhs {
+                RhsValue::Scalar(s) => date_match_scalar(actual, s),
                 _ => false,
-            }
+            };
+            if op == CompareOp::Ne { !hit } else { hit }
+        }
+        CompareOp::In | CompareOp::NotIn => {
+            let hit = match rhs {
+                RhsValue::List(vs) => vs.iter().any(|v| date_match_scalar(actual, v)),
+                RhsValue::Scalar(s) => date_match_scalar(actual, s),
+                RhsValue::Regex { .. } => false,
+            };
+            if op == CompareOp::NotIn { !hit } else { hit }
         }
         _ => match_scalar_op(actual, op, rhs),
     }
@@ -1868,21 +1945,26 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
             _ => false,
         },
         "strongs" => {
+            let norm_codes = |codes: &[String]| -> Vec<String> {
+                codes.iter().map(|c| normalize_strongs_code(c)).collect()
+            };
             if let Some(v) = ctx.verse {
-                return match_set_op(&v.strongs, op, rhs, |s| s.to_ascii_uppercase());
+                let actuals = norm_codes(&v.strongs);
+                return match_set_op(&actuals, op, rhs, normalize_strongs_code);
             }
             if let Some(corpus) = ctx.corpus {
                 if let Some(v) = corpus.get(ctx.ref_str) {
-                    return match_set_op(&v.strongs, op, rhs, |s| s.to_ascii_uppercase());
+                    let actuals = norm_codes(&v.strongs);
+                    return match_set_op(&actuals, op, rhs, normalize_strongs_code);
                 }
                 let mut collected = Vec::new();
                 for vr in expand_ref_to_verses(ctx.ref_str) {
                     if let Some(v) = corpus.get(&vr) {
-                        collected.extend(v.strongs.iter().cloned());
+                        collected.extend(v.strongs.iter().map(|c| normalize_strongs_code(c)));
                     }
                 }
                 if !collected.is_empty() {
-                    return match_set_op(&collected, op, rhs, |s| s.to_ascii_uppercase());
+                    return match_set_op(&collected, op, rhs, normalize_strongs_code);
                 }
             }
             matches!(op, CompareOp::Ne | CompareOp::NotIn)
@@ -2187,7 +2269,7 @@ fn extract_required_strongs_code(ast: &WhereAst) -> Option<String> {
             if field.eq_ignore_ascii_case("strongs") && *op == CompareOp::Eq {
                 if let RhsValue::Scalar(s) = rhs {
                     if !s.ends_with('*') {
-                        return Some(s.to_ascii_uppercase());
+                        return Some(normalize_strongs_code(s));
                     }
                 }
             }
@@ -2217,7 +2299,7 @@ fn extract_strongs_codes_from_expr(expr: &str) -> Vec<String> {
             if (1..=5).contains(&digits)
                 && (j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_'))
             {
-                let code = expr[i..j].to_ascii_uppercase();
+                let code = normalize_strongs_code(&expr[i..j]);
                 if !out.contains(&code) {
                     out.push(code);
                 }
@@ -2506,6 +2588,8 @@ pub fn evaluate_query_with_index(
             return QueryResult {
                 ok: false,
                 error: Some(e),
+                hint: None,
+                hint_query: None,
                 target: "unknown".into(),
                 group_by: None,
                 order_by: None,
@@ -2522,6 +2606,8 @@ pub fn evaluate_query_with_index(
             return QueryResult {
                 ok: false,
                 error: Some(e),
+                hint: None,
+                hint_query: None,
                 target: parsed.target,
                 group_by: parsed.group_by,
                 order_by: parsed.order_by,
@@ -2542,6 +2628,8 @@ pub fn evaluate_query_with_index(
                 error: Some(
                     "Target 'verses' requires a loaded Bible corpus (use 'chapters', 'artifacts', 'notes', 'marks', 'xrefs', 'reads', or 'chains' in corpus-free CLI mode).".into(),
                 ),
+                hint: None,
+                hint_query: None,
                 target: parsed.target,
                 group_by: parsed.group_by,
                 order_by: parsed.order_by,
@@ -2611,9 +2699,16 @@ pub fn evaluate_query_with_index(
         if let Some(lim) = parsed.limit {
             items.truncate(lim);
         }
+        let (hint, hint_query) = if items.is_empty() {
+            crate::query_guide::detect_zero_match_hint(raw_query, &parsed, &ast)
+        } else {
+            (None, None)
+        };
         return QueryResult {
             ok: true,
             error: None,
+            hint,
+            hint_query,
             target: parsed.target,
             group_by: parsed.group_by,
             order_by: parsed.order_by,
@@ -3048,9 +3143,17 @@ pub fn evaluate_query_with_index(
         items.truncate(lim);
     }
 
+    let (hint, hint_query) = if items.is_empty() {
+        crate::query_guide::detect_zero_match_hint(raw_query, &parsed, &ast)
+    } else {
+        (None, None)
+    };
+
     QueryResult {
         ok: true,
         error: None,
+        hint,
+        hint_query,
         target: parsed.target,
         group_by: parsed.group_by,
         order_by: parsed.order_by,
@@ -3219,6 +3322,12 @@ impl QueryResult {
         out.push_str(&format!("  \"ok\": {},\n", self.ok));
         if let Some(ref err) = self.error {
             out.push_str(&format!("  \"error\": {},\n", json_escape(err)));
+        }
+        if let Some(ref hint) = self.hint {
+            out.push_str(&format!("  \"hint\": {},\n", json_escape(hint)));
+        }
+        if let Some(ref hq) = self.hint_query {
+            out.push_str(&format!("  \"hintQuery\": {},\n", json_escape(hq)));
         }
         out.push_str(&format!("  \"target\": {},\n", json_escape(&self.target)));
         out.push_str(&format!("  \"groupBy\": {},\n", json_opt_str(self.group_by.as_deref())));

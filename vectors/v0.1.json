@@ -394,6 +394,26 @@
       "minHits": 1
     },
     {
+      "id": "reads-by-year-partial",
+      "query": "reads where date = 2026",
+      "minHits": 1
+    },
+    {
+      "id": "reads-by-year-month-partial",
+      "query": "reads where date = 2026-12",
+      "minHits": 1
+    },
+    {
+      "id": "reads-by-year-upper-bound",
+      "query": "reads where date <= 2025",
+      "exactHits": 2
+    },
+    {
+      "id": "strongs-leading-zero-normalized",
+      "query": "verses where ref in ROM.8 and strongs = G04151",
+      "minHits": 1
+    },
+    {
       "id": "verses-has-read",
       "query": "verses where ref in ROM.8 and has read",
       "minHits": 10

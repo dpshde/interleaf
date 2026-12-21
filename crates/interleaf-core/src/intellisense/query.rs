@@ -12,7 +12,6 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("word =", "word = ", "whole-word or wildcard match (e.g. word = faith*)"),
             ("strongs =", "strongs = ", "filter by Strong's code (G5485, H2617…)"),
             ("entity =", "entity = ", "filter by biblical person or place"),
-            ("text ~ \"\"", "text ~ \"\"", "match verse text in active translation"),
             ("has", "has ", "filter by study state (note | question | mark | xref | read | no …)"),
             ("testament =", "testament = ", "OT | NT | DC"),
             ("section =", "section = ", "Torah | Wisdom | Prophets | Gospels | Epistles"),
@@ -28,6 +27,7 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("NT -> OT", "NT -> OT ", "New Testament links pointing to Old Testament"),
             ("rel =", "rel = ", "quotes | alludes | fulfills | parallel | contrasts"),
             ("by =", "by = ", "filter by author (human:*, source:tsk, ai:*)"),
+            ("via =", "via = ", "filter by mediating tool or AI (tool:convert, ai:*, none)"),
             ("verified =", "verified = ", "filter verification state (none | human:*)"),
             ("trusted =", "trusted = ", "true | false"),
             ("bidirectional =", "bidirectional = ", "true | false"),
@@ -38,7 +38,8 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("style =", "style = ", "gold | blue | green | pink | purple | orange | underline"),
             ("tag =", "tag = #", "filter by #tag"),
             ("by =", "by = ", "filter by author"),
-            ("quote ~ \"\"", "quote ~ \"\"", "match highlighted phrase"),
+            ("via =", "via = ", "filter by mediating tool or AI (tool:convert, none)"),
+            ("contains \"\"", "contains \"\"", "match highlighted phrase or verse text"),
             ("tr =", "tr = ", "filter by translation tag (BSB, KJV, ESV…)"),
             ("date >=", "date >= ", "filter by ISO date"),
             ("has", "has ", "quote | tag | date | tr | no …"),
@@ -46,9 +47,10 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
         "notes" => &[
             ("ref in", "ref in ", "limit to book, chapter, or testament"),
             ("tag =", "tag = #", "filter by #tag"),
-            ("text ~ \"\"", "text ~ \"\"", "search note body text"),
+            ("contains \"\"", "contains \"\"", "search note body text"),
             ("links in", "links in ", "notes referencing a passage via [[REF]]"),
             ("by =", "by = ", "filter by author"),
+            ("via =", "via = ", "filter by mediating tool or AI (tool:convert, none)"),
             ("date >=", "date >= ", "filter by ISO date"),
             ("has", "has ", "question | tag | date | no …"),
         ],
@@ -70,9 +72,10 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
             ("kind =", "kind = ", "mark | xref | note | read"),
             ("tag =", "tag = #", "filter by #tag"),
             ("by =", "by = ", "filter by strict-blame author"),
+            ("via =", "via = ", "filter by mediating tool or AI (tool:convert, none)"),
             ("verified =", "verified = ", "none | human:*"),
             ("trusted =", "trusted = ", "true | false"),
-            ("text ~ \"\"", "text ~ \"\"", "search text or note content"),
+            ("contains \"\"", "contains \"\"", "search text or note content"),
             ("date >=", "date >= ", "filter by ISO date"),
             ("has", "has ", "note | question | mark | xref | read | tag | no …"),
         ],
@@ -251,15 +254,39 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
         };
     }
 
-    // Must start with a valid QL target (ignoring leading ASCII or Unicode whitespace)
+    // Must start with a valid QL target — or an unambiguous targetless QL clause (`ref in `,
+    // `strongs = `, `NT -> `, `has no `, `where `, `by = `, etc.) which delegates via a virtual
+    // `artifacts where ` prefix with exact UTF-16 offset rebasing.
     let leading_ws = before.len() - before.trim_start().len();
     let trimmed_before = &before[leading_ws..];
     let first_word = trimmed_before.split_whitespace().next().unwrap_or("");
-    let target = first_word.to_ascii_lowercase();
+    let raw_target = first_word.to_ascii_lowercase();
+    let target = if raw_target == "all" {
+        "artifacts".to_string()
+    } else {
+        raw_target
+    };
     if !matches!(
         target.as_str(),
         "artifacts" | "marks" | "xrefs" | "notes" | "reads" | "verses" | "chapters" | "chains"
     ) {
+        if let Some(virtual_prefix) = targetless_virtual_prefix(trimmed_before) {
+            let leading_ws_u16 = before[..leading_ws].encode_utf16().count();
+            let prefix_u16 = virtual_prefix.encode_utf16().count();
+            let mut v_text = String::with_capacity(virtual_prefix.len() + query.len());
+            v_text.push_str(virtual_prefix);
+            v_text.push_str(&query[leading_ws..]);
+            let mut v_req = req.clone();
+            v_req.text = v_text;
+            v_req.cursor_utf16 = prefix_u16 + cursor_u16.saturating_sub(leading_ws_u16);
+            let mut v_res = complete_query_mode(&v_req);
+            for item in &mut v_res.items {
+                item.replace_start = item.replace_start.saturating_sub(prefix_u16) + leading_ws_u16;
+                item.replace_end = item.replace_end.saturating_sub(prefix_u16) + leading_ws_u16;
+                item.caret_offset = item.caret_offset.saturating_sub(prefix_u16) + leading_ws_u16;
+            }
+            return v_res;
+        }
         return IntelliSenseResult::empty();
     }
     let after_target = &trimmed_before[first_word.len()..];
@@ -698,6 +725,20 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     true,
                     false,
                 ),
+                "via" => [
+                    ("tool:convert", "converted from ::: draft block"),
+                    ("tool:capture", "captured via Interleaf Capture"),
+                    ("ai:*", "mediated by any AI model"),
+                    ("source:*", "mediated by a curated source"),
+                    ("none", "no mediation (direct entry)"),
+                ]
+                .iter()
+                .filter(|(k, _)| k.to_ascii_lowercase().contains(&q))
+                .map(|(k, d)| {
+                    IntelliSenseItem::new(*k, format!("{} ", k), *d, "actor", rep_start, cursor_u16)
+                        .with_chain(false)
+                })
+                .collect(),
                 "verified" => {
                     let me = if req.active_actor.is_empty() {
                         "human:reader".to_string()
@@ -884,12 +925,26 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 let ops: Vec<(&str, &str, &str, bool)> = if matches!(f.as_str(), "ref" | "from" | "to" | "links") {
                     vec![
                         ("in", "in ", "inside book, chapter, testament, or pericope", true),
-                        ("!=", "!= ", "outside scope", true),
+                        ("not in", "not in ", "outside scope", true),
+                        ("=", "= ", "exact canonical reference", true),
                     ]
-                } else if f.starts_with("text") || f == "quote" {
+                } else if f.starts_with("text") {
                     vec![
-                        ("~ \"\"", "~ \"\"", "case-insensitive substring match", false),
+                        ("contains \"\"", "contains \"\"", "case-insensitive substring match", false),
                         ("~ //i", "~ //i", "regex match", false),
+                    ]
+                } else if f.starts_with("word") {
+                    vec![
+                        ("=", "= ", "whole-word or prefix* match", true),
+                        ("in ()", "in ()", "match any word in list", false),
+                        ("!=", "!= ", "exclude whole word", true),
+                    ]
+                } else if f == "date" {
+                    vec![
+                        ("=", "= ", "exact date, year (2026), or wildcard (2026-*)", true),
+                        (">=", ">= ", "on or after ISO date", true),
+                        ("<=", "<= ", "on or before ISO date", true),
+                        ("!=", "!= ", "not on date", true),
                     ]
                 } else {
                     vec![
@@ -955,8 +1010,8 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         })
                         .collect(),
                     _ if f.starts_with("text") => vec![IntelliSenseItem::new(
-                        format!("~ \"{}\"", raw_val),
-                        format!("~ \"{}\" ", raw_val),
+                        format!("contains \"{}\"", raw_val),
+                        format!("contains \"{}\" ", raw_val),
                         "case-insensitive text match",
                         "quote",
                         rep_start,
@@ -1043,7 +1098,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
 }
 
 pub(super) fn parse_field_op_val_tail(clause: &str) -> Option<(String, String, &str)> {
-    // Parse `<field> (=|!=|~|in) <rawVal>` where rawVal has no whitespace or parens
+    // Parse `<field> (=|!=|~|in|>=|<=|>|<) <rawVal>` where rawVal has no whitespace or parens
     let trimmed = clause.trim_start();
     let mut f_end = 0;
     let bytes = trimmed.as_bytes();
@@ -1061,10 +1116,18 @@ pub(super) fn parse_field_op_val_tail(clause: &str) -> Option<(String, String, &
     let rest = trimmed[f_end..].trim_start();
     let (op, after_op) = if let Some(r) = rest.strip_prefix("!=") {
         ("!=", r)
+    } else if let Some(r) = rest.strip_prefix(">=") {
+        (">=", r)
+    } else if let Some(r) = rest.strip_prefix("<=") {
+        ("<=", r)
     } else if let Some(r) = rest.strip_prefix('=') {
         ("=", r)
     } else if let Some(r) = rest.strip_prefix('~') {
         ("~", r)
+    } else if let Some(r) = rest.strip_prefix('>') {
+        (">", r)
+    } else if let Some(r) = rest.strip_prefix('<') {
+        ("<", r)
     } else if rest.as_bytes().get(..2).is_some_and(|b| b.eq_ignore_ascii_case(b"in"))
         && (rest.len() == 2 || rest.as_bytes()[2].is_ascii_whitespace())
     {
@@ -1084,4 +1147,90 @@ pub(super) fn parse_field_op_val_tail(clause: &str) -> Option<(String, String, &
         return None;
     }
     Some((field, op.to_string(), val))
+}
+
+fn targetless_virtual_prefix(trimmed_before: &str) -> Option<&'static str> {
+    let low = trimmed_before.to_ascii_lowercase();
+    if low.starts_with("where ") {
+        return Some("artifacts ");
+    }
+    if low.starts_with("->") || low.starts_with("<->") || low.starts_with("--")
+        || trimmed_before.contains("->")
+        || trimmed_before.contains("--")
+    {
+        return Some("xrefs where ");
+    }
+    if let Some(after_has) = low
+        .strip_prefix("not has ")
+        .or_else(|| low.strip_prefix("has "))
+    {
+        let a = after_has.trim_start();
+        if a.is_empty()
+            || a.starts_with('(')
+            || a == "no"
+            || a.starts_with("no ")
+            || HAS_VALUES.iter().any(|(k, _)| k.starts_with(a) || a.starts_with(k))
+        {
+            return Some("artifacts where ");
+        }
+        return None;
+    }
+    if low.starts_with("contains \"") || low.starts_with("not contains \"") {
+        return Some("verses where ");
+    }
+    // Check `<known-field>` followed by explicit operator or unambiguous field + space
+    let mut f_end = 0usize;
+    let bytes = low.as_bytes();
+    while f_end < bytes.len()
+        && (bytes[f_end].is_ascii_alphanumeric()
+            || matches!(bytes[f_end], b'_' | b'-' | b'[' | b']'))
+    {
+        f_end += 1;
+    }
+    if f_end == 0 {
+        return None;
+    }
+    let field = &low[..f_end];
+    let is_known = ALL_QUERY_FIELDS.iter().any(|f| f.eq_ignore_ascii_case(field))
+        || field.starts_with("text[")
+        || field.starts_with("word[");
+    if !is_known {
+        return None;
+    }
+    let after = &low[f_end..];
+    let after_trim = after.trim_start();
+    let has_explicit_op = after_trim.starts_with('=')
+        || after_trim.starts_with("!=")
+        || after_trim.starts_with('~')
+        || after_trim.starts_with("!~")
+        || after_trim.starts_with("<=")
+        || after_trim.starts_with(">=")
+        || after_trim.starts_with('<')
+        || after_trim.starts_with('>')
+        || after_trim == "in"
+        || after_trim.starts_with("in ")
+        || after_trim.starts_with("not in")
+        || after_trim.starts_with("contains ")
+        || after_trim.starts_with("not contains ");
+    let is_unambiguous_field_space = !after.is_empty()
+        && after.starts_with(char::is_whitespace)
+        && matches!(
+            field,
+            "ref" | "strongs" | "verified" | "trusted" | "bidirectional" | "testament"
+        );
+    if has_explicit_op || is_unambiguous_field_space || field.starts_with("text[") || field.starts_with("word[") {
+        let target_prefix = if field == "strongs" || field == "entity" || field.starts_with("text") || field.starts_with("word") {
+            "verses where "
+        } else if matches!(field, "from" | "to" | "rel" | "bidirectional") {
+            "xrefs where "
+        } else if field == "style" {
+            "marks where "
+        } else if field == "plan" {
+            "reads where "
+        } else {
+            "artifacts where "
+        };
+        return Some(target_prefix);
+    }
+    None
 }

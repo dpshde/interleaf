@@ -335,7 +335,7 @@ func cmdQuery(g globalOpts, args []string) error {
 			return err
 		}
 		if !rawRes.OK {
-			return errors.New(rawRes.Error)
+			return formatQueryErrorWithGuide(expr, rawRes.Error)
 		}
 		if *countOnly {
 			fmt.Println(rawRes.Count)
@@ -346,6 +346,13 @@ func cmdQuery(g globalOpts, args []string) error {
 			return nil
 		}
 		printRawQueryItems(rawRes)
+		if len(rawRes.Items) == 0 && rawRes.Hint != "" {
+			if rawRes.HintQuery != "" {
+				fmt.Fprintf(os.Stderr, "hint: %s (try: %s)\n", rawRes.Hint, rawRes.HintQuery)
+			} else {
+				fmt.Fprintf(os.Stderr, "hint: %s\n", rawRes.Hint)
+			}
+		}
 		return nil
 	}
 
@@ -358,7 +365,7 @@ func cmdQuery(g globalOpts, args []string) error {
 
 	res, err := st.Query(ctx, expr)
 	if err != nil {
-		return err
+		return formatQueryErrorWithGuide(expr, err.Error())
 	}
 	if *countOnly {
 		fmt.Println(res.Count)
@@ -379,6 +386,13 @@ func cmdQuery(g globalOpts, args []string) error {
 			Items:   res.Raw,
 		})
 		return nil
+	}
+	if len(res.Items) == 0 && len(res.Raw) == 0 && res.Hint != "" {
+		if res.HintQuery != "" {
+			fmt.Fprintf(os.Stderr, "hint: %s (try: %s)\n", res.Hint, res.HintQuery)
+		} else {
+			fmt.Fprintf(os.Stderr, "hint: %s\n", res.Hint)
+		}
 	}
 	for _, a := range res.Items {
 		prov := ""
@@ -410,6 +424,17 @@ func cmdQuery(g globalOpts, args []string) error {
 		}
 	}
 	return nil
+}
+
+func formatQueryErrorWithGuide(expr, errMsg string) error {
+	guide := leaf.GuideQuery(expr, errMsg, "")
+	if guide.Message == "" && len(guide.Chips) == 0 {
+		return errors.New(errMsg)
+	}
+	if len(guide.Chips) > 0 && guide.Chips[0].Query != "" {
+		return fmt.Errorf("%s\n  hint: %s (try: %s)", errMsg, guide.Message, guide.Chips[0].Query)
+	}
+	return fmt.Errorf("%s\n  hint: %s", errMsg, guide.Message)
 }
 
 func printRawQueryItems(res leaf.RawQueryResult) {

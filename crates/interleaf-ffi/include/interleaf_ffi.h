@@ -27,6 +27,7 @@ char *interleaf_apply_tag_rules(const char *input_json);
 char *interleaf_validate_where(const char *expr);
 char *interleaf_lift_query(const char *raw);
 char *interleaf_parse_query_parts(const char *raw);
+char *interleaf_guide_query(const char *input_json);
 char *interleaf_apply_mutation(const char *input_json);
 char *interleaf_books_catalog(void);
 char *interleaf_parse_ref(const char *raw);

@@ -137,7 +137,7 @@ enum StudyQueryEngine {
 
         if let phrase = draft.phrase?.trimmingCharacters(in: .whitespacesAndNewlines), !phrase.isEmpty {
             let escaped = phrase.replacingOccurrences(of: "\"", with: "\\\"")
-            let predicate = "text ~ \"\(escaped)\""
+            let predicate = "text contains \"\(escaped)\""
             let whereExpr = scopeClause.map { "\($0) and \(predicate)" } ?? predicate
             let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc)
             let ruleName: String

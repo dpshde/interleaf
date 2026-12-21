@@ -27,7 +27,9 @@ struct OmniboxView: View {
     @State private var saveViewAlertOpen: Bool = false
     @State private var saveViewNameDraft: String = ""
     @State private var saveViewQueryDraft: String = ""
-    @State private var cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil)
+    @State private var cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil, guide: nil)
+    @State private var cachedQueryParts: CoreQueryParts = .empty
+    @State private var cachedCompletions: [LeafIntelliSenseItem] = []
     @State private var cachedSaveableQuery: String? = nil
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
@@ -35,8 +37,10 @@ struct OmniboxView: View {
     var body: some View {
         let p = store.palette
         let results = cachedResults
-        let structured = parseStructuredQuery(store.omniInput)
+        let structured: CoreQueryParts? = cachedQueryParts.isStructured ? cachedQueryParts : nil
         let saveableQuery = results.error == nil ? cachedSaveableQuery : nil
+        let isCompletedQuery = structured != nil && results.totalMatches > 0 && !store.omniInput.hasSuffix(" ")
+        let showCompletions = !cachedCompletions.isEmpty && !isCompletedQuery && !store.omniInput.trimmingCharacters(in: .whitespaces).hasPrefix("#")
 
         VStack(spacing: 0) {
             // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber (compact)
@@ -46,9 +50,15 @@ struct OmniboxView: View {
                 .padding(.top, isDesktopSheet ? 16 : 24)
                 .padding(.bottom, 10)
 
-            // Interactive QL Token Bar (when a structured or saveable query is active)
-            if (structured != nil || saveableQuery != nil), !store.filterPickerOpen {
-                tokenBar(structured: structured, saveableQuery: saveableQuery, resultCount: results.totalMatches, palette: p)
+            // Interactive QL Token Bar (structured clauses, live completions, Pin as Rule, Save view)
+            if (structured != nil || showCompletions || saveableQuery != nil), !store.filterPickerOpen {
+                tokenBar(
+                    structured: structured,
+                    completions: showCompletions ? cachedCompletions : [],
+                    saveableQuery: saveableQuery,
+                    resultCount: results.totalMatches,
+                    palette: p
+                )
             }
 
             // Body: Filter Builder, Calm Study Index Launchpad, or Grouped Results
@@ -185,9 +195,7 @@ struct OmniboxView: View {
                             let idx = max(0, min(selectedFilterIndex, choices.count - 1))
                             if choices.indices.contains(idx) {
                                 InterleafHaptics.select()
-                                store.omniInput = choices[idx].query
-                                store.filterPickerOpen = false
-                                store.filterSearch = ""
+                                applyFilterChoice(choices[idx])
                             }
                         } else if !results.entries.isEmpty {
                             let idx = max(0, min(selectedIndex, results.entries.count - 1))
@@ -281,39 +289,67 @@ struct OmniboxView: View {
         .accessibilityLabel("Clear")
     }
 
-    // MARK: - Unified Query Token Bar
+    // MARK: - Unified Query Token Bar (Single-Source Rust `parse_query_parts` + `complete_leaf`)
 
-    private struct StructuredQuery {
-        let target: String
-        let whereExpr: String?
-        let clauses: [String]
+    private func resolveQueryParts(_ input: String) -> CoreQueryParts {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        let parsed = InterleafFFI.parseQueryParts(trimmed)
+        if parsed.isStructured {
+            return parsed
+        }
+        // Keep the target pill visible mid-typing (e.g. `verses where `)
+        let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
+        if Self.queryTargets.contains(first) {
+            return CoreQueryParts(
+                ok: false,
+                isStructured: true,
+                target: first,
+                whereExpr: "",
+                clauses: [],
+                groupBy: nil,
+                orderBy: nil,
+                limit: nil
+            )
+        }
+        return .empty
     }
 
-    private func parseStructuredQuery(_ input: String) -> StructuredQuery? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard let first = parts.first else { return nil }
-        let target = String(first).lowercased()
-        guard Self.queryTargets.contains(target) else { return nil }
+    private func rebuildQuery(
+        target: String,
+        clauses: [String],
+        groupBy: String?,
+        orderBy: CoreQueryOrderBy?,
+        limit: Int?
+    ) -> String {
+        var out = target
+        if !clauses.isEmpty {
+            out += " where \(clauses.joined(separator: " and "))"
+        }
+        if let groupBy, !groupBy.isEmpty {
+            out += " group by \(groupBy)"
+        }
+        if let orderBy {
+            out += " order by \(orderBy.field)\(orderBy.direction == "desc" ? " desc" : "")"
+        }
+        if let limit {
+            out += " limit \(limit)"
+        }
+        return out
+    }
 
-        guard parts.count > 1 else {
-            return StructuredQuery(target: target, whereExpr: nil, clauses: [])
-        }
-        let rest = String(parts[1]).trimmingCharacters(in: .whitespaces)
-        let lowRest = rest.lowercased()
-        if lowRest.hasPrefix("where ") {
-            let wherePart = String(rest.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-            let clauses = wherePart.components(separatedBy: " and ")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            return StructuredQuery(target: target, whereExpr: wherePart.isEmpty ? nil : wherePart, clauses: clauses)
-        }
-        return StructuredQuery(target: target, whereExpr: nil, clauses: [])
+    private func applyCompletion(_ item: LeafIntelliSenseItem) {
+        let ns = store.omniInput as NSString
+        let safeStart = max(0, min(item.replaceStart, ns.length))
+        let safeEnd = max(safeStart, min(item.replaceEnd, ns.length))
+        let next = ns.replacingCharacters(in: NSRange(location: safeStart, length: safeEnd - safeStart), with: item.insertText)
+        store.omniInput = next
     }
 
     @ViewBuilder
     private func tokenBar(
-        structured: StructuredQuery?,
+        structured: CoreQueryParts?,
+        completions: [LeafIntelliSenseItem],
         saveableQuery: String?,
         resultCount: Int,
         palette p: ThemePalette
@@ -330,11 +366,13 @@ struct OmniboxView: View {
                             ForEach(Self.queryTargets, id: \.self) { t in
                                 Button(t) {
                                     InterleafHaptics.select()
-                                    if let w = structured.whereExpr {
-                                        store.omniInput = "\(t) where \(w)"
-                                    } else {
-                                        store.omniInput = t
-                                    }
+                                    store.omniInput = rebuildQuery(
+                                        target: t,
+                                        clauses: structured.clauses,
+                                        groupBy: structured.groupBy,
+                                        orderBy: structured.orderBy,
+                                        limit: structured.limit
+                                    )
                                 }
                             }
                         } label: {
@@ -370,10 +408,63 @@ struct OmniboxView: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        if let gb = structured.groupBy, !gb.isEmpty {
+                            Button {
+                                InterleafHaptics.soft()
+                                store.omniInput = rebuildQuery(
+                                    target: structured.target,
+                                    clauses: structured.clauses,
+                                    groupBy: nil,
+                                    orderBy: structured.orderBy,
+                                    limit: structured.limit
+                                )
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("group: \(gb)")
+                                        .font(InterleafFonts.mono(11.5, weight: .medium))
+                                        .foregroundStyle(p.inkSoft)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(p.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Live Rust IntelliSense completion pills while composing a query
+                    if !completions.isEmpty {
+                        if structured != nil {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        ForEach(Array(completions.prefix(5))) { item in
+                            Button {
+                                InterleafHaptics.select()
+                                applyCompletion(item)
+                            } label: {
+                                Text(item.label)
+                                    .font(InterleafFonts.mono(11.5, weight: .medium))
+                                    .foregroundStyle(p.accentInk)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 28)
+                                    .background(p.subtle, in: Capsule())
+                                    .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help(item.detail)
+                        }
                     }
 
                     // Pin as Rule swatches for `verses where ...`
-                    if let structured, structured.target == "verses", let whereExpr = structured.whereExpr, resultCount > 0 {
+                    if let structured, structured.target == "verses", !structured.whereExpr.isEmpty, resultCount > 0 {
+                        let whereExpr = structured.whereExpr
                         HStack(spacing: 6) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 11, weight: .semibold))
@@ -468,13 +559,15 @@ struct OmniboxView: View {
         .padding(.bottom, 10)
     }
 
-    private func removeClause(_ clause: String, from structured: StructuredQuery) {
+    private func removeClause(_ clause: String, from structured: CoreQueryParts) {
         let remaining = structured.clauses.filter { $0 != clause }
-        if remaining.isEmpty {
-            store.omniInput = structured.target
-        } else {
-            store.omniInput = "\(structured.target) where \(remaining.joined(separator: " and "))"
-        }
+        store.omniInput = rebuildQuery(
+            target: structured.target,
+            clauses: remaining,
+            groupBy: structured.groupBy,
+            orderBy: structured.orderBy,
+            limit: structured.limit
+        )
     }
 
     // MARK: - Searchable Filter Builder
@@ -484,7 +577,75 @@ struct OmniboxView: View {
         let category: String
         let label: String
         let detail: String
+        let defaultTarget: String
+        let clause: String?
+        let groupBy: String?
         let query: String
+
+        init(
+            id: String,
+            category: String,
+            label: String,
+            detail: String,
+            defaultTarget: String,
+            clause: String? = nil,
+            groupBy: String? = nil
+        ) {
+            self.id = id
+            self.category = category
+            self.label = label
+            self.detail = detail
+            self.defaultTarget = defaultTarget
+            self.clause = clause
+            self.groupBy = groupBy
+            if let groupBy {
+                self.query = "\(defaultTarget) group by \(groupBy)"
+            } else if let clause {
+                self.query = "\(defaultTarget) where \(clause)"
+            } else {
+                self.query = defaultTarget
+            }
+        }
+    }
+
+    private func applyFilterChoice(_ choice: FilterChoice) {
+        let parts = InterleafFFI.parseQueryParts(store.omniInput)
+        if let groupBy = choice.groupBy {
+            if parts.isStructured {
+                let nextGroup = parts.groupBy?.lowercased() == groupBy.lowercased() ? nil : groupBy
+                store.omniInput = rebuildQuery(
+                    target: parts.target,
+                    clauses: parts.clauses,
+                    groupBy: nextGroup,
+                    orderBy: parts.orderBy,
+                    limit: parts.limit
+                )
+            } else {
+                store.omniInput = choice.query
+            }
+        } else if let clause = choice.clause {
+            if parts.isStructured {
+                var clauses = parts.clauses
+                if let idx = clauses.firstIndex(where: { $0.lowercased() == clause.lowercased() }) {
+                    clauses.remove(at: idx)
+                } else {
+                    clauses.append(clause)
+                }
+                store.omniInput = rebuildQuery(
+                    target: parts.target,
+                    clauses: clauses,
+                    groupBy: parts.groupBy,
+                    orderBy: parts.orderBy,
+                    limit: parts.limit
+                )
+            } else {
+                store.omniInput = choice.query
+            }
+        } else {
+            store.omniInput = choice.query
+        }
+        store.filterPickerOpen = false
+        store.filterSearch = ""
     }
 
     @ViewBuilder
@@ -507,9 +668,7 @@ struct OmniboxView: View {
                             let isHovered = hoveredRowId == "flt:\(opt.id)"
                             Button {
                                 InterleafHaptics.select()
-                                store.omniInput = opt.query
-                                store.filterPickerOpen = false
-                                store.filterSearch = ""
+                                applyFilterChoice(opt)
                             } label: {
                                 HStack(spacing: 10) {
                                     Text(opt.category)
@@ -576,18 +735,21 @@ struct OmniboxView: View {
         let q = store.filterSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let me = store.activeHumanActor
         var all: [FilterChoice] = [
-            FilterChoice(id: "st:G5485", category: "STRONG'S", label: "grace · G5485", detail: "charis (χάρις)", query: "verses where strongs = G5485"),
-            FilterChoice(id: "st:G4151", category: "STRONG'S", label: "Spirit · G4151", detail: "pneuma (πνεῦμα)", query: "verses where strongs = G4151"),
-            FilterChoice(id: "st:H2617", category: "STRONG'S", label: "loving devotion · H2617", detail: "chesed (חֶסֶד)", query: "verses where strongs = H2617"),
-            FilterChoice(id: "b:ai", category: "BLAME", label: "Unverified AI", detail: "ai:* · proposed", query: "artifacts where by = ai:* and verified = none"),
-            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), query: "artifacts where by = \(LeafMutations.formatActor(me))"),
-            FilterChoice(id: "b:tsk", category: "BLAME", label: "Treasury of Scripture Knowledge", detail: "TSK", query: "xrefs where by = source:tsk"),
-            FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", query: "xrefs where NT -> OT"),
-            FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", query: "xrefs where OT -> NT"),
-            FilterChoice(id: "h:note", category: "HAS", label: "Has note", detail: "notes", query: "verses where has note"),
-            FilterChoice(id: "h:question", category: "HAS", label: "Has study question", detail: "notes with ?", query: "notes where has question"),
-            FilterChoice(id: "h:mark", category: "HAS", label: "Has highlight", detail: "marks", query: "verses where has mark"),
-            FilterChoice(id: "r:all", category: "READ", label: "Reading log", detail: "reads", query: "reads"),
+            FilterChoice(id: "st:G5485", category: "STRONG'S", label: "grace · G5485", detail: "charis (χάρις)", defaultTarget: "verses", clause: "strongs = G5485"),
+            FilterChoice(id: "st:G4151", category: "STRONG'S", label: "Spirit · G4151", detail: "pneuma (πνεῦμα)", defaultTarget: "verses", clause: "strongs = G4151"),
+            FilterChoice(id: "st:H2617", category: "STRONG'S", label: "loving devotion · H2617", detail: "chesed (חֶסֶד)", defaultTarget: "verses", clause: "strongs = H2617"),
+            FilterChoice(id: "b:ai", category: "BLAME", label: "Unverified AI", detail: "ai:* · proposed", defaultTarget: "artifacts", clause: "by = ai:* and verified = none"),
+            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), defaultTarget: "artifacts", clause: "by = \(LeafMutations.formatActor(me))"),
+            FilterChoice(id: "b:tsk", category: "BLAME", label: "Treasury of Scripture Knowledge", detail: "TSK", defaultTarget: "xrefs", clause: "by = source:tsk"),
+            FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", defaultTarget: "xrefs", clause: "NT -> OT"),
+            FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", defaultTarget: "xrefs", clause: "OT -> NT"),
+            FilterChoice(id: "h:note", category: "HAS", label: "Has note", detail: "notes", defaultTarget: "verses", clause: "has note"),
+            FilterChoice(id: "h:question", category: "HAS", label: "Has study question", detail: "notes with ?", defaultTarget: "notes", clause: "has question"),
+            FilterChoice(id: "h:mark", category: "HAS", label: "Has highlight", detail: "marks", defaultTarget: "verses", clause: "has mark"),
+            FilterChoice(id: "h:unread", category: "HAS", label: "Unread chapters", detail: "has no read", defaultTarget: "chapters", clause: "has no read"),
+            FilterChoice(id: "g:book", category: "GROUP", label: "Group by Book", detail: "group by book", defaultTarget: "artifacts", groupBy: "book"),
+            FilterChoice(id: "g:by", category: "GROUP", label: "Group by Author", detail: "group by by", defaultTarget: "artifacts", groupBy: "by"),
+            FilterChoice(id: "r:all", category: "READ", label: "Reading log", detail: "reads", defaultTarget: "reads"),
         ]
         for item in store.allTags.prefix(10) {
             all.append(FilterChoice(
@@ -595,7 +757,8 @@ struct OmniboxView: View {
                 category: "TAG",
                 label: item.tag,
                 detail: "\(item.count)",
-                query: "artifacts where tag = \(item.tag)"
+                defaultTarget: "artifacts",
+                clause: "tag = \(item.tag)"
             ))
         }
         for bk in BibleCanon.books {
@@ -604,7 +767,8 @@ struct OmniboxView: View {
                 category: bk.testament.rawValue,
                 label: bk.name,
                 detail: bk.code,
-                query: "verses where in \(bk.code)"
+                defaultTarget: "verses",
+                clause: "ref in \(bk.code)"
             ))
         }
         if q.isEmpty {
@@ -625,7 +789,8 @@ struct OmniboxView: View {
                         category: "STRONG'S",
                         label: "\(s.gloss) · \(s.code)",
                         detail: "\(s.translit) (\(s.lemma))",
-                        query: "verses where strongs = \(s.code)"
+                        defaultTarget: "verses",
+                        clause: "strongs = \(s.code)"
                     ), at: 0)
                 }
             }
@@ -984,6 +1149,14 @@ struct OmniboxView: View {
         let entries: [OmniEntry]
         let totalMatches: Int
         let error: String?
+        let guide: CoreQueryGuideResult?
+
+        init(entries: [OmniEntry], totalMatches: Int, error: String?, guide: CoreQueryGuideResult? = nil) {
+            self.entries = entries
+            self.totalMatches = totalMatches
+            self.error = error
+            self.guide = guide
+        }
     }
 
     private struct ResultSectionGroup: Identifiable {
@@ -1050,7 +1223,64 @@ struct OmniboxView: View {
                         .buttonStyle(.plain)
                     }
 
-                    if let err = results.error {
+                    if let guide = results.guide {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(p.guide)
+                                    .padding(.top, 1)
+                                Text(guide.message)
+                                    .font(InterleafFonts.ui(13.5))
+                                    .foregroundStyle(p.inkSoft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !guide.chips.isEmpty || guide.showFilterTip {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(guide.chips) { chip in
+                                            Button {
+                                                InterleafHaptics.select()
+                                                store.omniInput = chip.query
+                                            } label: {
+                                                Text(Self.formatReadableText(chip.label))
+                                                    .font(InterleafFonts.mono(12, weight: .medium))
+                                                    .foregroundStyle(p.ink)
+                                                    .padding(.horizontal, 10)
+                                                    .frame(height: 28)
+                                                    .background(p.cardBg, in: Capsule())
+                                                    .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        if guide.showFilterTip {
+                                            Button {
+                                                InterleafHaptics.tap()
+                                                withAnimation(InterleafMotion.snap) {
+                                                    store.filterPickerOpen = true
+                                                }
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "line.3.horizontal.decrease")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                    Text("Filters")
+                                                        .font(InterleafFonts.ui(12, weight: .semibold))
+                                                }
+                                                .foregroundStyle(p.accentInk)
+                                                .padding(.horizontal, 10)
+                                                .frame(height: 28)
+                                                .background(p.accentSoft, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.guideSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else if let err = results.error {
                         HStack(spacing: 8) {
                             Image(systemName: "info.circle")
                                 .foregroundStyle(p.guide)
@@ -1063,7 +1293,7 @@ struct OmniboxView: View {
                         .background(p.guideSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    if results.entries.isEmpty && results.error == nil {
+                    if results.entries.isEmpty && results.error == nil && results.guide == nil {
                         VStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 22))
@@ -1240,82 +1470,207 @@ struct OmniboxView: View {
     // MARK: - Query Evaluation & Human Formatting
 
     private func refreshCachedResults() {
+        let input = store.omniInput
+        cachedQueryParts = resolveQueryParts(input)
         let res = computeResults()
         cachedResults = res
-        cachedSaveableQuery = res.error == nil ? ReaderStore.resolveSaveableQuery(store.omniInput) : nil
+        cachedCompletions = computeQueryCompletions(for: input)
+        cachedSaveableQuery = (res.error == nil && res.guide == nil) ? ReaderStore.resolveSaveableQuery(input) : nil
+    }
+
+    private func strongsHints(for query: String) -> [[String: String]] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let lower = trimmed.lowercased()
+        let term: String
+        if let range = lower.range(of: #"\bstrongs\s*(?:=|!=|\s)\s*"?([^\s"()]+)"#, options: .regularExpression) {
+            let sub = String(trimmed[range])
+            term = sub.split(whereSeparator: { $0.isWhitespace || $0 == "=" || $0 == "!" || $0 == "\"" }).last.map(String.init) ?? ""
+        } else if lower.range(of: #"\bstrongs\s*(?:=|!=)\s*$"#, options: .regularExpression) != nil {
+            term = ""
+        } else if let inRange = lower.range(of: " in ", options: .backwards) {
+            term = String(trimmed[..<inRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+        } else {
+            term = trimmed
+        }
+        let hits = store.corpus.searchStrongsLexicon(term, limit: 4)
+        return hits.map { ["code": $0.code, "translit": $0.translit, "gloss": $0.gloss] }
+    }
+
+    private func computeQueryCompletions(for input: String) -> [LeafIntelliSenseItem] {
+        let trimmed = input.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return [] }
+        let strongsPayload: [[String: Any]] = input.lowercased().contains("strongs")
+            ? strongsHints(for: input).map { h in
+                let code = h["code"] ?? ""
+                let entry = store.corpus.strongs(code)
+                return [
+                    "code": code,
+                    "lemma": entry?.lemma ?? "",
+                    "translit": h["translit"] ?? "",
+                    "gloss": h["gloss"] ?? "",
+                ]
+            }
+            : []
+        let tagsPayload: [[String: Any]] = store.allTags.prefix(20).map { ["tag": $0.tag, "count": $0.count] }
+        var loadedChapters: [String] = [store.currentChapter]
+        for ch in store.corpus.versesByChapter.keys where ch != store.currentChapter {
+            loadedChapters.append(ch)
+            if loadedChapters.count >= 12 { break }
+        }
+        let provider: [String: Any] = [
+            "activeTranslation": store.translation.rawValue,
+            "loadedChapters": loadedChapters,
+            "tags": tagsPayload,
+            "strongs": strongsPayload,
+        ]
+        return InterleafFFI.completeLeaf(
+            mode: "query",
+            text: input,
+            cursor: input.utf16.count,
+            manual: false,
+            activeActor: store.activeHumanActor,
+            source: store.source,
+            provider: provider
+        ).items
+    }
+
+    private func formatGroupHeader(_ groupKey: String) -> String {
+        if groupKey.hasPrefix("human:") || groupKey.hasPrefix("source:") || groupKey.hasPrefix("group:") {
+            return BibleCanon.formatActorDisplay(groupKey)
+        }
+        return groupKey
+    }
+
+    private func mapQueryItems(_ coreRes: CoreQueryResult) -> [OmniEntry] {
+        let grouped = coreRes.groupBy != nil
+        return coreRes.items.prefix(60).map { item -> OmniEntry in
+            let blame: Blame? = item.blame.map { b in
+                let kind: ActorKind = b.by.hasPrefix("ai:") ? .ai : (b.by.hasPrefix("source:") ? .source : (b.by.hasPrefix("rule:") ? .rule : .human))
+                return Blame(
+                    by: b.by,
+                    actorKind: kind,
+                    actorId: BibleCanon.formatActorDisplay(b.by),
+                    status: b.status == "proposed" ? .proposed : .verified,
+                    verifiedBy: b.verifiedBy,
+                    verifiedDate: nil,
+                    date: item.date
+                )
+            }
+            let icon: String
+            switch item.kind {
+            case "mark": icon = "highlighter"
+            case "xref": icon = "arrow.right"
+            case "note": icon = "text.quote"
+            case "read": icon = "checkmark.circle"
+            default: icon = "book"
+            }
+
+            // Format human-readable titles (never raw ASCII `ROM.8.1-2 -> ISA.53.5`)
+            let formattedTitle: String
+            if item.kind == "xref", let toRef = item.toRef, !toRef.isEmpty {
+                let arrow = item.title.contains("<->") ? "↔" : "→"
+                formattedTitle = "\(BibleCanon.humanRefLabel(item.ref)) \(arrow) \(BibleCanon.humanRefLabel(toRef))"
+            } else if !item.ref.isEmpty {
+                formattedTitle = BibleCanon.humanRefLabel(item.ref)
+            } else {
+                formattedTitle = Self.formatReadableText(item.title)
+            }
+
+            // Format clean subtitle (expanding `[[GAL.4.6]]` and cleaning raw `rel ...`)
+            let cleanedSnippet: String?
+            let rawSnip = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+            if item.kind == "xref", rawSnip.hasPrefix("rel ") {
+                cleanedSnippet = String(rawSnip.dropFirst(4)).capitalized
+            } else {
+                cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
+            }
+
+            let sectionTitle = grouped ? formatGroupHeader(item.groupKey) : coreRes.target.capitalized
+            return OmniEntry(
+                id: "q:\(item.id)",
+                section: sectionTitle,
+                icon: icon,
+                title: formattedTitle,
+                subtitle: cleanedSnippet,
+                isSerifSubtitle: item.kind == "note" || item.kind == "verse",
+                blame: blame,
+                line: item.line,
+                action: .jump(item.ref)
+            )
+        }
     }
 
     private func computeResults() -> OmniResults {
         let raw = store.omniInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil) }
+        guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil, guide: nil) }
         let lower = raw.lowercased()
+        let meActor = store.activeHumanActor
+        let tagList = store.allTags.map(\.tag)
 
-        // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, etc.)
-        let effectiveQuery: String? = parseStructuredQuery(raw) != nil ? raw : InterleafFFI.liftQuery(raw)
-        if let queryText = effectiveQuery {
+        // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, `ref in ...`, etc.)
+        let firstWord = lower.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        let isExplicitTarget = Self.queryTargets.contains(firstWord)
+        let liftedTargetless = isExplicitTarget ? nil : InterleafFFI.liftQuery(raw)
+        let isStructuredInput = isExplicitTarget || liftedTargetless != nil || LeafHighlighter.isStructuredQueryLike(raw)
+        if isStructuredInput {
+            let queryText = liftedTargetless ?? raw
             InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
             let files = store.activeLeafFiles
-            let coreRes = InterleafFFI.evaluateQuery(
+            var coreRes = InterleafFFI.evaluateQuery(
                 queryText,
                 files: files,
                 activeTranslation: store.translation,
                 includeComputedRules: true
             )
-            let entries = coreRes.items.prefix(60).map { item -> OmniEntry in
-                let blame: Blame? = item.blame.map { b in
-                    let kind: ActorKind = b.by.hasPrefix("ai:") ? .ai : (b.by.hasPrefix("source:") ? .source : (b.by.hasPrefix("rule:") ? .rule : .human))
-                    return Blame(
-                        by: b.by,
-                        actorKind: kind,
-                        actorId: BibleCanon.formatActorDisplay(b.by),
-                        status: b.status == "proposed" ? .proposed : .verified,
-                        verifiedBy: b.verifiedBy,
-                        verifiedDate: nil,
-                        date: item.date
-                    )
-                }
-                let icon: String
-                switch item.kind {
-                case "mark": icon = "highlighter"
-                case "xref": icon = "arrow.right"
-                case "note": icon = "text.quote"
-                case "read": icon = "checkmark.circle"
-                default: icon = "book"
-                }
-
-                // Format human-readable titles (never raw ASCII `ROM.8.1-2 -> ISA.53.5`)
-                let formattedTitle: String
-                if item.kind == "xref", let toRef = item.toRef, !toRef.isEmpty {
-                    let arrow = item.title.contains("<->") ? "↔" : "→"
-                    formattedTitle = "\(BibleCanon.humanRefLabel(item.ref)) \(arrow) \(BibleCanon.humanRefLabel(toRef))"
-                } else if !item.ref.isEmpty {
-                    formattedTitle = BibleCanon.humanRefLabel(item.ref)
-                } else {
-                    formattedTitle = Self.formatReadableText(item.title)
-                }
-
-                // Format clean subtitle (expanding `[[GAL.4.6]]` and cleaning raw `rel ...`)
-                let cleanedSnippet: String?
-                let rawSnip = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-                if item.kind == "xref", rawSnip.hasPrefix("rel ") {
-                    cleanedSnippet = String(rawSnip.dropFirst(4)).capitalized
-                } else {
-                    cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
-                }
-
-                return OmniEntry(
-                    id: "q:\(item.id)",
-                    section: coreRes.target.capitalized,
-                    icon: icon,
-                    title: formattedTitle,
-                    subtitle: cleanedSnippet,
-                    isSerifSubtitle: item.kind == "note" || item.kind == "verse",
-                    blame: blame,
-                    line: item.line,
-                    action: .jump(item.ref)
+            var prefixEntries: [OmniEntry] = []
+            if !coreRes.ok || coreRes.items.isEmpty {
+                let guide = InterleafFFI.guideQuery(
+                    queryText,
+                    error: coreRes.error,
+                    activeActor: meActor,
+                    tags: tagList,
+                    strongs: strongsHints(for: queryText)
                 )
+                if let norm = guide.normalized {
+                    let fixedRes = InterleafFFI.evaluateQuery(
+                        norm.query,
+                        files: files,
+                        activeTranslation: store.translation,
+                        includeComputedRules: true
+                    )
+                    if fixedRes.ok && (!coreRes.ok || fixedRes.items.count > coreRes.items.count) {
+                        prefixEntries.append(OmniEntry(
+                            id: "fix:\(norm.query)",
+                            section: "Queries",
+                            icon: "sparkles",
+                            title: Self.formatReadableText(norm.query),
+                            subtitle: "\(norm.summary) · \(fixedRes.total) match\(fixedRes.total == 1 ? "" : "es")",
+                            isSerifSubtitle: false,
+                            blame: nil,
+                            line: nil,
+                            action: .query(norm.query)
+                        ))
+                        coreRes = fixedRes
+                    }
+                }
+                if !coreRes.ok {
+                    return OmniResults(entries: prefixEntries, totalMatches: 0, error: coreRes.error, guide: guide)
+                }
             }
-            return OmniResults(entries: entries, totalMatches: coreRes.total, error: coreRes.ok ? nil : coreRes.error)
+            let zeroMatchGuide: CoreQueryGuideResult? = {
+                guard coreRes.items.isEmpty, let hint = coreRes.hint, let hq = coreRes.hintQuery else { return nil }
+                return CoreQueryGuideResult(
+                    tone: "suggestion",
+                    message: hint,
+                    chips: [CoreQueryGuideChip(label: hq, query: hq)],
+                    showFilterTip: false,
+                    normalized: nil,
+                    lifted: nil
+                )
+            }()
+            let mapped = prefixEntries + mapQueryItems(coreRes)
+            return OmniResults(entries: mapped, totalMatches: coreRes.total, error: nil, guide: zeroMatchGuide)
         }
 
         var entries: [OmniEntry] = []
@@ -1682,6 +2037,38 @@ struct OmniboxView: View {
                         line: nil,
                         action: .jump(v.ref)
                     ))
+                }
+            }
+        }
+
+        // 4b. Single-source Rust natural-language shorthand lift (`unread in ROM`, `my notes`,
+        // `study questions`, `backlinks Isa 53`, `grace in romans`)
+        if parsedDirectRef == nil && !raw.hasPrefix("#") && !raw.hasPrefix("@") && raw.count >= 3 {
+            let guideLift = InterleafFFI.guideQuery(
+                raw,
+                activeActor: meActor,
+                tags: tagList,
+                strongs: strongsHints(for: raw)
+            )
+            if let lifted = guideLift.lifted {
+                let alreadyListed = entries.contains(where: {
+                    if case .query(let q) = $0.action {
+                        return q.lowercased() == lifted.query.lowercased()
+                    }
+                    return false
+                })
+                if !alreadyListed {
+                    entries.insert(OmniEntry(
+                        id: "lift:\(lifted.query)",
+                        section: "Queries",
+                        icon: "play.fill",
+                        title: lifted.label,
+                        subtitle: Self.formatReadableText(lifted.query),
+                        isSerifSubtitle: false,
+                        blame: nil,
+                        line: nil,
+                        action: .query(lifted.query)
+                    ), at: 0)
                 }
             }
         }

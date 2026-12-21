@@ -190,13 +190,13 @@ enum InterleafFFI {
             "includeComputedRules": includeComputedRules,
         ]
         guard let str = encodeJSON(payload) else {
-            return CoreQueryResult(ok: false, error: "Encoding error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+            return CoreQueryResult(ok: false, error: "Encoding error", hint: nil, hintQuery: nil, target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
         let out = str.withCString { takeString(interleaf_evaluate_query($0)) }
         guard let outData = out.data(using: .utf8),
               let res = try? decoder.decode(CoreQueryResult.self, from: outData)
         else {
-            return CoreQueryResult(ok: false, error: "Decode error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+            return CoreQueryResult(ok: false, error: "Decode error", hint: nil, hintQuery: nil, target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
         return res
     }
@@ -218,13 +218,13 @@ enum InterleafFFI {
                   "includeComputedRules": includeComputedRules,
               ])
         else {
-            return CoreQueryResult(ok: false, error: "Encoding error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+            return CoreQueryResult(ok: false, error: "Encoding error", hint: nil, hintQuery: nil, target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
         let out = str.withCString { takeString(interleaf_evaluate_query($0)) }
         guard let outData = out.data(using: .utf8),
               let res = try? decoder.decode(CoreQueryResult.self, from: outData)
         else {
-            return CoreQueryResult(ok: false, error: "Decode error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+            return CoreQueryResult(ok: false, error: "Decode error", hint: nil, hintQuery: nil, target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
         return res
     }
@@ -282,6 +282,58 @@ enum InterleafFFI {
     static func liftQuery(_ raw: String) -> String? {
         let lifted = raw.withCString { takeString(interleaf_lift_query($0)) }
         return lifted.isEmpty ? nil : lifted
+    }
+
+    static func parseQueryParts(_ raw: String) -> CoreQueryParts {
+        let out = raw.withCString { takeString(interleaf_parse_query_parts($0)) }
+        guard let data = out.data(using: .utf8),
+              let parsed = try? decoder.decode(CoreQueryParts.self, from: data)
+        else {
+            return .empty
+        }
+        return parsed
+    }
+
+    static func guideQuery(
+        _ query: String,
+        error: String? = nil,
+        activeActor: String = "human:reader",
+        tags: [String] = [],
+        strongs: [[String: String]] = []
+    ) -> CoreQueryGuideResult {
+        var payload: [String: Any] = [
+            "query": query,
+            "activeActor": activeActor,
+            "tags": tags,
+            "strongs": strongs,
+        ]
+        if let error, !error.isEmpty {
+            payload["error"] = error
+        }
+        guard let str = encodeJSON(payload) else {
+            return CoreQueryGuideResult(
+                tone: "suggestion",
+                message: "Try a filter below, or open Filter to build one step by step.",
+                chips: [],
+                showFilterTip: true,
+                normalized: nil,
+                lifted: nil
+            )
+        }
+        let out = str.withCString { takeString(interleaf_guide_query($0)) }
+        guard let data = out.data(using: .utf8),
+              let parsed = try? decoder.decode(CoreQueryGuideResult.self, from: data)
+        else {
+            return CoreQueryGuideResult(
+                tone: "suggestion",
+                message: "Try a filter below, or open Filter to build one step by step.",
+                chips: [],
+                showFilterTip: true,
+                normalized: nil,
+                lifted: nil
+            )
+        }
+        return parsed
     }
 
     // MARK: - Canonical Books, References & Mutations

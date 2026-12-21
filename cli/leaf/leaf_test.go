@@ -341,4 +341,23 @@ func TestWasmBackedHumanRefAndScope(t *testing.T) {
 	if len(allSpans) != 2 || allSpans[0].Start != 4 || allSpans[1].Start != 16 {
 		t.Fatalf("FindPhraseSpans all = %+v, want 2 whole-word spans", allSpans)
 	}
+
+	// Single-source query guide & zero-match hints via Rust WASM
+	qDoc := Parse(sampleLeaf)
+	qPartialDate := EvaluateQuery(qDoc, "reads where date = 2026")
+	if !qPartialDate.OK || qPartialDate.Count != 1 {
+		t.Fatalf("partial year date query failed: %+v", qPartialDate)
+	}
+	qTrap := EvaluateQuery(qDoc, "notes where ref = ROM.8")
+	if !qTrap.OK || qTrap.Count != 0 || qTrap.HintQuery != "notes where ref in ROM.8" {
+		t.Fatalf("expected ref = ROM.8 zero-match hintQuery, got: %+v", qTrap)
+	}
+	qIncomplete := EvaluateQuery(qDoc, "marks where style = ")
+	if qIncomplete.OK {
+		t.Fatalf("expected incomplete query to fail, got: %+v", qIncomplete)
+	}
+	guide := GuideQuery("marks where style = ", qIncomplete.Error, "human:dylan")
+	if len(guide.Chips) == 0 || guide.Chips[0].Query != "marks where style = gold" {
+		t.Fatalf("expected mid-typing style guide chips, got: %+v", guide)
+	}
 }

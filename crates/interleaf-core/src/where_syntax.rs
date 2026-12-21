@@ -8,7 +8,7 @@ use crate::refs::{is_valid_section_name, lookup_book, parse_ref};
 
 const REF_FIELDS: &[&str] = &["ref", "from", "to", "links"];
 const RANGE_FIELDS: &[&str] = &["date", "ref", "from", "to"];
-const KNOWN_SCALAR_FIELDS: &[&str] = &[
+pub(crate) const KNOWN_SCALAR_FIELDS: &[&str] = &[
     "ref",
     "from",
     "to",
@@ -37,7 +37,7 @@ const KNOWN_SCALAR_FIELDS: &[&str] = &[
     "strongs",
     "entity",
 ];
-const HAS_VALUES: &[&str] = &[
+pub(crate) const HAS_VALUES: &[&str] = &[
     "any",
     "artifact",
     "mark",
@@ -56,9 +56,9 @@ const HAS_VALUES: &[&str] = &[
     "date",
     "tr",
 ];
-const STYLE_VALUES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline"];
-const REL_VALUES: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see", "none"];
-const KIND_VALUES: &[&str] = &["mark", "note", "xref", "read", "chain"];
+pub(crate) const STYLE_VALUES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline"];
+pub(crate) const REL_VALUES: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see", "none"];
+pub(crate) const KIND_VALUES: &[&str] = &["mark", "note", "xref", "read", "chain"];
 const SCOPE_VALUES: &[&str] = &["book", "chapter", "verse", "range"];
 const TESTAMENT_VALUES: &[&str] = &["ot", "nt", "dc"];
 const ACTOR_VALUES: &[&str] = &["human", "source", "ai", "tool", "group", "rule"];
@@ -1042,7 +1042,7 @@ fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(),
     let f = field.to_ascii_lowercase();
     if !is_known_field(field) {
         return Err(format!(
-            "Unknown query field '{field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], word, word[<TR>], strongs, entity."
+            "Unknown query field '{field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, via, verified, trusted, style, tag, rel, plan, tr, date, kind, file, has, bidirectional, text, text[<TR>], word, word[<TR>], strongs, entity."
         ));
     }
     if let RhsValue::Regex { pattern, flags, .. } = rhs {

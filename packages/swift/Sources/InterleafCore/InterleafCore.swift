@@ -312,6 +312,11 @@ public enum InterleafCore {
         raw.withCString { takeString(interleaf_parse_query_parts($0)) }
     }
 
+    public static func guideQueryJSON(_ request: [String: Any]) -> String {
+        guard let json = encodeJSON(request) else { return "{}" }
+        return json.withCString { takeString(interleaf_guide_query($0)) }
+    }
+
     @discardableResult
     public static func loadSearchPack(_ packJSON: String) -> SearchPackLoadResult {
         let out = packJSON.withCString { takeString(interleaf_load_search_pack($0)) }

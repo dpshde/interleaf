@@ -15,6 +15,7 @@ const (
 	omniArtifact
 	omniBibleHit
 	omniFilterTab
+	omniQuerySuggest
 )
 
 type omniItem struct {
@@ -34,6 +35,7 @@ type omniItem struct {
 	pulled    *bible.PulledPassage
 	artifact  *leaf.Artifact
 	tab       Tab
+	queryText string
 }
 
 func (m *Model) rebuildOmniItems() {
@@ -228,7 +230,33 @@ func (m *Model) rebuildOmniItems() {
 					} else {
 						leafMatches = res.Items
 					}
+					if len(res.Items) == 0 && len(res.Raw) == 0 && res.Hint != "" && res.HintQuery != "" {
+						items = append(items, omniItem{
+							kind:      omniQuerySuggest,
+							category:  "QUERY HINT",
+							title:     res.HintQuery,
+							subtitle:  res.Hint,
+							badge:     "try",
+							queryText: res.HintQuery,
+						})
+					}
 				} else {
+					actor := ""
+					if m.doc != nil && m.doc.Header.By != nil {
+						actor = *m.doc.Header.By
+					}
+					guide := leaf.GuideQuery(q, res.Error, actor)
+					for ci := 0; ci < len(guide.Chips) && ci < 3; ci++ {
+						ch := guide.Chips[ci]
+						items = append(items, omniItem{
+							kind:      omniQuerySuggest,
+							category:  "QUERY HINT",
+							title:     ch.Query,
+							subtitle:  guide.Message,
+							badge:     guide.Tone,
+							queryText: ch.Query,
+						})
+					}
 					leafMatches = filterSubstring(m.doc.VisibleArtifacts(), q)
 				}
 			} else if strings.EqualFold(q, "proposed") {

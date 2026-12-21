@@ -9,8 +9,9 @@ use interleaf_core::bridge::{
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
-    eng_verse_counts_json, format_document, human_ref_label, lift_query, parse_document,
-    parse_query_parts_json, safe_canonicalize_document, CorpusIndex, LayerIndexStore,
+    eng_verse_counts_json, format_document, guide_query_json, human_ref_label, lift_query,
+    parse_document, parse_query_parts_json, safe_canonicalize_document, CorpusIndex,
+    LayerIndexStore,
 };
 use interleaf_import::bridge::{
     detect_import_format_json, export_html_json, export_markdown_json, export_obsidian_json,
@@ -96,6 +97,11 @@ pub extern "C" fn wasm_lift_query(ptr: *const u8, len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_parse_query_parts(ptr: *const u8, len: usize) -> *mut u8 {
     write_output(&parse_query_parts_json(read_input(ptr, len)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_guide_query(ptr: *const u8, len: usize) -> *mut u8 {
+    write_output(&guide_query_json(read_input(ptr, len)))
 }
 
 #[unsafe(no_mangle)]

@@ -28,11 +28,11 @@ Target and `where` are optional in interactive search (`ref in Rom 8 contains "c
 
 | Operator | Behavior | Examples |
 | --- | --- | --- |
-| `=` / `!=` | Exact, trailing `*` wildcard, or `none` | `by = ai:*`, `tag = #just*`, `date = 2026-*`, `plan = none` |
+| `=` / `!=` | Exact, partial ISO year/month, trailing `*` wildcard, or `none` (leading zeros on Strong's normalized: `G0026` = `G26`) | `by = ai:*`, `tag = #just*`, `date = 2026`, `plan = none` |
 | `in` / `not in` | Scope overlap (USFM, human ref, section) or `(a, b)` list | `ref in Rom 8`, `ref in "Pauline Epistles"`, `tag in (#grace, #law)` |
-| `contains` / `not contains`, `~` / `!~` | Case-insensitive substring `"..."` or `/regex/i` (prefix defaults to `text`) | `ref in ROM.8 contains "spirit"`, `text !~ /draft/i` |
-| `<`, `<=`, `>`, `>=` | ISO date or canonical Scripture order | `date >= 2026-01-01`, `ref <= ROM.8.17` |
-| `has` / `has no` | Existence join on passage or metadata | `has no read`, `has question`, `has (note, mark)`, `has no tag` |
+| `contains` / `not contains`, `~` / `!~` | Case-insensitive substring `"..."` (preferred: `contains`) or `/regex/i` (`~`); prefix defaults to `text` | `ref in ROM.8 contains "spirit"`, `text !~ /draft/i` |
+| `<`, `<=`, `>`, `>=` | ISO date (`2026` spans `2026-01-01`..`2026-12-31`) or canonical Scripture order | `date >= 2026-01-01`, `date <= 2026`, `ref <= ROM.8.17` |
+| `has` / `has no` | Existence join on passage or metadata; `(a, b)` matches **any** (`a` or `b`), `has no (a, b)` matches **neither** | `has no read`, `has question`, `has (note, mark)`, `has no tag` |
 | `->`, `<->`, `--` | Directed (includes `<->`), bidirectional, or either-way xrefs | `NT -> OT`, `GAL.4 <-> ROM.8`, `ROM.8 -- *` |
 
 ## Fields

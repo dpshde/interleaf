@@ -353,11 +353,73 @@ struct CoreQueryItem: Codable, Sendable, Hashable, Identifiable {
 struct CoreQueryResult: Codable, Sendable {
     let ok: Bool
     let error: String?
+    let hint: String?
+    let hintQuery: String?
     let target: String
     let groupBy: String?
     let total: Int
     let count: Int
     let items: [CoreQueryItem]
+}
+
+struct CoreQueryOrderBy: Codable, Sendable, Hashable {
+    let field: String
+    let direction: String
+}
+
+struct CoreQueryParts: Codable, Sendable, Hashable {
+    let ok: Bool
+    let isStructured: Bool
+    let target: String
+    let whereExpr: String
+    let clauses: [String]
+    let groupBy: String?
+    let orderBy: CoreQueryOrderBy?
+    let limit: Int?
+
+    static let empty = CoreQueryParts(
+        ok: false,
+        isStructured: false,
+        target: "verses",
+        whereExpr: "",
+        clauses: [],
+        groupBy: nil,
+        orderBy: nil,
+        limit: nil
+    )
+}
+
+struct CoreQueryGuideChip: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(label):\(query)" }
+    let label: String
+    let query: String
+}
+
+struct CoreQueryClauseCorrection: Codable, Sendable, Hashable {
+    let field: String
+    let rawVal: String
+    let correctedClause: String
+    let label: String
+}
+
+struct CoreNormalizedQuery: Codable, Sendable, Hashable {
+    let query: String
+    let summary: String
+    let corrections: [CoreQueryClauseCorrection]
+}
+
+struct CoreLiftedShorthand: Codable, Sendable, Hashable {
+    let label: String
+    let query: String
+}
+
+struct CoreQueryGuideResult: Codable, Sendable, Hashable {
+    let tone: String
+    let message: String
+    let chips: [CoreQueryGuideChip]
+    let showFilterTip: Bool
+    let normalized: CoreNormalizedQuery?
+    let lifted: CoreLiftedShorthand?
 }
 
 struct ImportLeafResult: Codable, Sendable {

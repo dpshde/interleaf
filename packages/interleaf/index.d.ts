@@ -359,6 +359,8 @@ export interface QueryResultItem {
 export interface QueryResult {
   readonly ok: boolean;
   readonly error?: string;
+  readonly hint?: string;
+  readonly hintQuery?: string;
   readonly target: string;
   readonly groupBy: string | null;
   readonly orderBy: QueryOrderBy | null;
@@ -367,6 +369,29 @@ export interface QueryResult {
   readonly totalBeforeLimit?: number;
   readonly count: number;
   readonly items: readonly QueryResultItem[];
+}
+
+export interface QueryGuideChip {
+  readonly label: string;
+  readonly query: string;
+}
+
+export interface QueryGuideResult {
+  readonly tone: "typing" | "suggestion";
+  readonly message: string;
+  readonly chips: readonly QueryGuideChip[];
+  readonly showFilterTip: boolean;
+  readonly normalized: {
+    readonly query: string;
+    readonly summary: string;
+    readonly corrections: readonly {
+      readonly field: string;
+      readonly rawVal: string;
+      readonly correctedClause: string;
+      readonly label: string;
+    }[];
+  } | null;
+  readonly lifted: { readonly label: string; readonly query: string } | null;
 }
 
 export type BatchLineAction = "addTag" | "removeTag" | "addMark" | "addXref" | "stampDate";
@@ -709,6 +734,17 @@ export interface InterleafEngine {
   validateWhere(expr: string): string | null;
   liftQuery(raw: string): string | null;
   parseQueryParts(raw: string): QueryParts;
+  guideQuery(
+    request:
+      | string
+      | {
+          readonly query: string;
+          readonly error?: string;
+          readonly activeActor?: string;
+          readonly tags?: readonly string[];
+          readonly strongs?: readonly { readonly code: string; readonly translit: string; readonly gloss: string }[];
+        },
+  ): QueryGuideResult;
   loadCorpus(tsvOrVerses: string | readonly CorpusVerseInput[]): number;
   loadSearchPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): SearchPackLoadResult;
   searchScripture(query: string, options?: ScriptureSearchOptions): ScriptureSearchResponse;

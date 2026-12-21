@@ -212,7 +212,7 @@ const phraseRule = describeQuickRule(
   demoStudyProvider,
 );
 assert(
-  phraseRule !== null && phraseRule.where === 'ref in ROM.8 and text ~ "condemnation"' && phraseRule.matchCount >= 1,
+  phraseRule !== null && phraseRule.where === 'ref in ROM.8 and text contains "condemnation"' && phraseRule.matchCount >= 1,
   `unexpected phrase quick rule: ${JSON.stringify(phraseRule)}`,
 );
 

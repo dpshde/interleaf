@@ -252,6 +252,10 @@ function buildEngine(instance) {
     parseQueryParts(raw) {
       return JSON.parse(call("wasm_parse_query_parts", String(raw ?? "")));
     },
+    guideQuery(request) {
+      const payload = typeof request === "string" ? { query: request } : (request ?? {});
+      return JSON.parse(call("wasm_guide_query", JSON.stringify(payload)));
+    },
     loadCorpus(tsvOrVerses) {
       const tsv = serializeCorpusInput(tsvOrVerses);
       return Number(call("wasm_load_corpus", tsv)) || 0;

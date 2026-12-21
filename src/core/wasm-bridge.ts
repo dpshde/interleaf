@@ -24,6 +24,7 @@ interface InterleafWasmExports {
   wasm_validate_where(ptr: number, len: number): number;
   wasm_lift_query(ptr: number, len: number): number;
   wasm_parse_query_parts(ptr: number, len: number): number;
+  wasm_guide_query(ptr: number, len: number): number;
   wasm_load_corpus(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
   wasm_evaluate_rules(ptr: number, len: number): number;
@@ -180,6 +181,7 @@ export type WasmFnName =
   | "wasm_validate_where"
   | "wasm_lift_query"
   | "wasm_parse_query_parts"
+  | "wasm_guide_query"
   | "wasm_load_corpus"
   | "wasm_evaluate_query"
   | "wasm_evaluate_rules"

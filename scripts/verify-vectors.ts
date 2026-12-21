@@ -845,6 +845,37 @@ for (const [badQ, expectChip] of [
   const fixedRes = evaluateQuery(expectChip, baseDoc, baseRules, "BSB", demoStudyProvider);
   assert(fixedRes.ok, `suggested query '${expectChip}' evaluates cleanly`);
 }
+// Mid-typing field value & unclosed paren & targetless coaches via single-source Rust `wasm_guide_query`
+const styleTyping = guideQuery("marks where style = ", "Expected comparison value after 'style ='", demoStudyProvider);
+assert(
+  styleTyping.tone === "typing" && styleTyping.chips.some((c) => c.query === "marks where style = gold"),
+  `marks where style =  surfaces style value chips (got: ${styleTyping.chips.map((c) => c.query).join(", ")})`,
+);
+const parenTyping = guideQuery("verses where (ref in ROM.8", "Missing closing ')'", demoStudyProvider);
+assert(
+  parenTyping.tone === "typing" && parenTyping.chips.some((c) => c.query === "verses where (ref in ROM.8)"),
+  "unclosed paren surfaces closing ')' chip",
+);
+const targetlessTyping = guideQuery("ref in ", "Unknown query target 'ref'.", demoStudyProvider);
+assert(
+  targetlessTyping.tone === "typing" && targetlessTyping.chips.some((c) => c.query === "ref in ROM.8"),
+  "targetless 'ref in ' coaches passage scopes instead of target error",
+);
+const zeroTrapRes = evaluateQuery("verses where ref = ROM.8", baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(
+  zeroTrapRes.ok && zeroTrapRes.items.length === 0 && zeroTrapRes.hintQuery === "verses where ref in ROM.8",
+  `verses where ref = ROM.8 emits calm zero-match hintQuery (got: ${zeroTrapRes.hintQuery})`,
+);
+const tlRefAc = completeQuery("ref in ", "ref in ".length, demoStudyProvider);
+assert(
+  tlRefAc.some((c) => c.label === "OT" && c.replaceStart === 7),
+  `targetless 'ref in ' autocompletes scopes (got: ${tlRefAc.map((c) => c.label).join(", ")})`,
+);
+const marksAc = completeQuery("marks where ", "marks where ".length, demoStudyProvider);
+assert(
+  !marksAc.some((c) => c.label.startsWith("quote")) && marksAc.some((c) => c.label === "via ="),
+  "marks where omits invalid 'quote' field and includes 'via ='",
+);
 // Unquoted human multi-token refs & arrows now succeed natively!
 const nativeArrow = evaluateQuery("xrefs where rom 8 -> isa 53", baseDoc, baseRules, "BSB", demoStudyProvider);
 assert(nativeArrow.ok && nativeArrow.items.length === 1, "xrefs where rom 8 -> isa 53 works natively");

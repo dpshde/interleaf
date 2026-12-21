@@ -20,6 +20,8 @@ pub mod parser;
 pub mod phrase;
 #[cfg(feature = "full")]
 pub mod query;
+#[cfg(feature = "full")]
+pub mod query_guide;
 pub mod refs;
 #[cfg(feature = "full")]
 pub mod search;
@@ -79,6 +81,12 @@ pub use query::{
     evaluate_query_with_corpus, evaluate_query_with_index, evaluate_rules_with_corpus, lift_query,
     parse_query_parts_json, parse_top_level_query, split_top_level_and, ComputedRuleMark,
     CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
+};
+#[cfg(feature = "full")]
+pub use query_guide::{
+    guide_query, guide_query_json, lift_shorthand_query, normalize_query_clauses, LiftedShorthand,
+    NormalizedQuery, QueryClauseCorrection, QueryGuideRequest, QueryGuideResult,
+    QuerySuggestionChip, StrongsHint,
 };
 pub use refs::{
     book_matches_section, book_sections, book_short_label, books_catalog_json, build_verse_range,

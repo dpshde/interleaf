@@ -161,6 +161,63 @@ fn query_mode_covers_has_arrows_and_active_actor() {
         ..Default::default()
     });
     assert_eq!(actor_res.items[0].label, "human:sarah");
+
+    // `marks where ` must never suggest invalid `quote`, and must include `via =` & `contains ""`
+    let marks_fields = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "marks where ".into(),
+        cursor_utf16: 12,
+        ..Default::default()
+    });
+    assert!(!marks_fields.items.iter().any(|i| i.label.starts_with("quote")), "marks must not suggest invalid field 'quote'");
+    assert!(marks_fields.items.iter().any(|i| i.label == "via ="));
+    assert!(marks_fields.items.iter().any(|i| i.label == "contains \"\""));
+
+    // `via = ` completes mediation actors
+    let via_vals = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "notes where via = ".into(),
+        cursor_utf16: 18,
+        ..Default::default()
+    });
+    assert!(via_vals.items.iter().any(|i| i.label == "tool:convert"));
+
+    // Targetless shorthand completion (`ref in `, `NT -> `, `has no `, `by = `) works with exact offsets
+    let tl_ref = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "ref in ".into(),
+        cursor_utf16: 7,
+        ..Default::default()
+    });
+    assert!(tl_ref.items.iter().any(|i| i.label == "OT" && i.replace_start == 7 && i.replace_end == 7));
+
+    let tl_arrow = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "NT -> ".into(),
+        cursor_utf16: 6,
+        ..Default::default()
+    });
+    assert!(tl_arrow.items.iter().any(|i| i.label == "OT" && i.replace_start == 6));
+
+    let tl_has_no = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Query,
+        text: "has no ".into(),
+        cursor_utf16: 7,
+        ..Default::default()
+    });
+    assert_eq!(tl_has_no.items[0].label, "read");
+    assert_eq!(tl_has_no.items[0].replace_start, 7);
+
+    // Plain English phrases must NOT trigger targetless QL completion
+    for plain in ["by faith", "word of God", "book of life", "plan of salvation"] {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Query,
+            text: plain.into(),
+            cursor_utf16: plain.encode_utf16().count(),
+            ..Default::default()
+        });
+        assert!(res.items.is_empty(), "plain search '{plain}' must stay silent, got {:?}", res.items);
+    }
 }
 
 #[test]

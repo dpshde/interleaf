@@ -1654,7 +1654,15 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.JumpToRef({ ref: item.ref }),
       });
     }
-    return { entries, queryGuide: null, isGrouped: res.groupBy !== null, resultCount: res.items.length, isEmpty: false };
+    const zeroMatchGuide =
+      res.items.length === 0 && res.hint && res.hintQuery
+        ? {
+            tone: "suggestion" as const,
+            message: res.hint,
+            chips: [{ label: res.hintQuery, query: res.hintQuery }],
+          }
+        : null;
+    return { entries, queryGuide: zeroMatchGuide, isGrouped: res.groupBy !== null, resultCount: res.items.length, isEmpty: false };
   }
 
   return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };

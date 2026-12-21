@@ -1,6 +1,5 @@
 import {
   BOOK_BY_CODE,
-  parseRef,
   refInScope,
   type StrongsEntry,
   type Translation,
@@ -47,6 +46,7 @@ export const VALID_GROUP_BY_FIELDS = new Set([
   "section",
   "by",
   "actor",
+  "via",
   "verified",
   "trusted",
   "style",
@@ -63,6 +63,7 @@ export const VALID_ORDER_BY_FIELDS = new Set([
   "ref",
   "date",
   "by",
+  "via",
   "book",
   "kind",
   "line",
@@ -95,6 +96,8 @@ export interface QueryOrderBy {
 export interface QueryResult {
   readonly ok: boolean;
   readonly error?: string;
+  readonly hint?: string;
+  readonly hintQuery?: string;
   readonly target: string;
   readonly groupBy: string | null;
   readonly orderBy: QueryOrderBy | null;
@@ -168,14 +171,14 @@ export function looksLikeTargetlessQuery(raw: string): boolean {
   if (/(?:<->|->|--)/.test(s)) return true;
   if (/^(?:not\s+)?contains\s+["/]/i.test(s)) return true;
   if (
-    /^(?:not\s+)?has\s+(?:no(?:\s|$)|\(|(?:any|artifact|mark|highlight|note|xref|read|ai|unverified|backlink|chain|tag|quote|plan|date|tr)\b)/i.test(
+    /^(?:not\s+)?has\s+(?:no(?:\s|$)|\(|(?:any|artifact|mark|highlight|note|question|xref|read|ai|unverified|backlink|chain|tag|quote|plan|date|tr)\b)/i.test(
       s,
     )
   ) {
     return true;
   }
   if (
-    /^(?:ref|from|to|links|scope|book|testament|section|by|actor|verified|trusted|style|tag|rel|plan|tr|date|kind|file|bidirectional|text(?:\[[A-Za-z0-9_-]{2,12}\])?|word(?:\[[A-Za-z0-9_-]{2,12}\])?|strongs|entity)\s*(?:!=|!~|<=|>=|=|~|<|>|\b(?:in|not\s+in|contains|not\s+contains)\b)/i.test(
+    /^(?:ref|from|to|links|scope|book|testament|section|by|actor|via|verified|trusted|style|tag|rel|plan|tr|date|kind|file|bidirectional|text(?:\[[A-Za-z0-9_-]{2,12}\])?|word(?:\[[A-Za-z0-9_-]{2,12}\])?|strongs|entity)\s*(?:!=|!~|<=|>=|=|~|<|>|\b(?:in|not\s+in|contains|not\s+contains)\b)/i.test(
       s,
     )
   ) {
@@ -932,6 +935,98 @@ export function matchStrongsForPhrase(
   return null;
 }
 
+export interface WasmQueryGuideChip {
+  readonly label: string;
+  readonly query: string;
+}
+
+export interface WasmQueryClauseCorrection {
+  readonly field: string;
+  readonly rawVal: string;
+  readonly correctedClause: string;
+  readonly label: string;
+}
+
+export interface WasmNormalizedQuery {
+  readonly query: string;
+  readonly summary: string;
+  readonly corrections: readonly WasmQueryClauseCorrection[];
+}
+
+export interface WasmQueryGuideResult {
+  readonly tone: "typing" | "suggestion";
+  readonly message: string;
+  readonly chips: readonly WasmQueryGuideChip[];
+  readonly showFilterTip: boolean;
+  readonly normalized: WasmNormalizedQuery | null;
+  readonly lifted: { readonly label: string; readonly query: string } | null;
+}
+
+export function extractStrongsHintsForQuery(
+  raw: string,
+  provider: StudyProvider = emptyStudyProvider,
+): readonly { readonly code: string; readonly translit: string; readonly gloss: string }[] {
+  const s = raw.trim();
+  if (!s || provider.strongsLexicon.length === 0) return [];
+  const toHints = (entries: readonly StrongsEntry[]) =>
+    entries.map((e) => ({ code: e.code, translit: e.translit, gloss: e.gloss }));
+
+  const strClause =
+    /\bstrongs\s*(?:=|!=|\s)\s*("[^"]+"|[^\s()]+)\s*$/i.exec(s) ??
+    /\bstrongs\s*(?:=|!=)\s*("[^"]+"|[^\s()]+)/i.exec(s);
+  if (strClause) {
+    const term = strClause[1].replace(/^"|"$/g, "").trim();
+    if (term && !/^[GH]\d+$/i.test(term)) {
+      return toHints(searchStrongsLexicon(term, provider, 4));
+    }
+    return toHints(searchStrongsLexicon("", provider, 4));
+  }
+  if (/\bstrongs\s*(?:=|!=)\s*$/i.test(s)) {
+    return toHints(searchStrongsLexicon("", provider, 4));
+  }
+  const inM = /^(.+?)\s+in\s+.+$/i.exec(s);
+  const term = (inM ? inM[1] : s)
+    .replace(/^(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+/i, "")
+    .trim();
+  if (term.length >= 2 && !/[=~<>()!]/.test(term)) {
+    return toHints(searchStrongsLexicon(term, provider, 4));
+  }
+  return [];
+}
+
+export function callGuideQueryWasm(
+  rawQuery: string,
+  options: {
+    readonly error?: string;
+    readonly activeActor?: string;
+    readonly tags?: readonly string[];
+    readonly provider?: StudyProvider;
+  } = {},
+): WasmQueryGuideResult {
+  const strongs = extractStrongsHintsForQuery(rawQuery, options.provider ?? emptyStudyProvider);
+  const out = callWasm(
+    "wasm_guide_query",
+    JSON.stringify({
+      query: rawQuery,
+      ...(options.error ? { error: options.error } : {}),
+      activeActor: options.activeActor ?? "human:reader",
+      tags: options.tags ?? [],
+      strongs,
+    }),
+  );
+  if (!out) {
+    return {
+      tone: "suggestion",
+      message: "Try a filter below, or open Filter to build one step by step.",
+      chips: [],
+      showFilterTip: true,
+      normalized: null,
+      lifted: null,
+    };
+  }
+  return JSON.parse(out) as WasmQueryGuideResult;
+}
+
 export function liftShorthandToQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
@@ -939,106 +1034,5 @@ export function liftShorthandToQuery(
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
   if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(s)) return null;
-  const lower = s.toLowerCase();
-
-  if (/\bunverified\b|\bai\s*(draft|proposed|suggestions?)\b/.test(lower)) {
-    return { label: "Unverified AI suggestions", query: "artifacts where by = ai:* and verified = none" };
-  }
-  if (/\b(my\s+reads?|reading\s+log|read\s+history)\b/.test(lower)) {
-    return { label: "Reading history", query: "reads order by date desc" };
-  }
-  const unreadM = /^unread(?:\s+chapters)?\s+in\s+(.+)$/i.exec(s);
-  if (unreadM) {
-    const scopeRaw = unreadM[1].trim();
-    const up = scopeRaw.toUpperCase();
-    const scope = up === "OT" || up === "NT" || up === "DC" ? up : parseRef(scopeRaw)?.canonical ?? null;
-    if (scope) {
-      return {
-        label: `Unread chapters in ${scope}`,
-        query: `chapters where ref in ${scope} and has no read`,
-      };
-    }
-  }
-  const questionsInM = /^(?:study\s+|my\s+)?questions?\s+in\s+(.+)$/i.exec(s);
-  if (questionsInM) {
-    const scopeRaw = questionsInM[1].trim();
-    const up = scopeRaw.toUpperCase();
-    const scope = up === "OT" || up === "NT" || up === "DC" ? up : parseRef(scopeRaw)?.canonical ?? null;
-    if (scope) {
-      return {
-        label: `Study questions in ${scope}`,
-        query: `notes where ref in ${scope} and has question`,
-      };
-    }
-  }
-  if (/^my\s+questions?$/i.test(s)) {
-    return { label: "My study questions", query: `notes where by = ${activeActor} and has question` };
-  }
-  if (/^(?:study\s+)?questions$/i.test(s)) {
-    return { label: "Study questions", query: "notes where has question" };
-  }
-  const backlinksM = /^(?:backlinks|links\s+to)\s+(.+)$/i.exec(s);
-  if (backlinksM) {
-    const p = parseRef(backlinksM[1].trim());
-    if (p) {
-      return {
-        label: `Artifacts linking to ${p.canonical}`,
-        query: `artifacts where links in ${p.canonical}`,
-      };
-    }
-  }
-  const yearRead = /^read\s+in\s+(\d{4})$/i.exec(s);
-  if (yearRead) {
-    return { label: `Passages read in ${yearRead[1]}`, query: `reads where date = ${yearRead[1]}-*` };
-  }
-  if (/\bnt\s*(->|to)\s*ot\b/.test(lower)) {
-    return { label: "NT → OT cross-references", query: "xrefs where NT -> OT" };
-  }
-  if (/\bot\s*(->|to)\s*nt\b/.test(lower)) {
-    return { label: "OT → NT cross-references", query: "xrefs where OT -> NT" };
-  }
-  if (/\bmy\s+(highlights?|marks?)\b/.test(lower)) {
-    return { label: "My highlights", query: `marks where by = ${activeActor}` };
-  }
-  if (/\bmy\s+notes?\b/.test(lower)) {
-    return { label: "My margin notes", query: `notes where by = ${activeActor}` };
-  }
-
-  const inMatch = /^(.+?)\s+in\s+(.+)$/i.exec(s);
-  const term = (inMatch ? inMatch[1] : s).trim().toLowerCase();
-  const scopeRaw = inMatch ? inMatch[2].trim() : null;
-
-  let scopeClause: string | null = null;
-  let scopeLabel = "";
-  if (scopeRaw) {
-    const up = scopeRaw.toUpperCase();
-    if (up === "OT" || up === "NT" || up === "DC") {
-      scopeClause = `ref in ${up}`;
-      scopeLabel = up;
-    } else {
-      const p = parseRef(scopeRaw);
-      if (p) {
-        scopeClause = `ref in ${p.canonical}`;
-        scopeLabel = p.canonical;
-      }
-    }
-  }
-
-  const matchedStrongs = searchStrongsLexicon(term, provider, 1)[0];
-  if (matchedStrongs && term.length >= 2) {
-    const clauses = [...(scopeClause ? [scopeClause] : []), `strongs = ${matchedStrongs.code}`];
-    return {
-      label: `${matchedStrongs.gloss.split(",")[0].trim()} · ${matchedStrongs.code} (${matchedStrongs.translit})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
-      query: `verses where ${clauses.join(" and ")}`,
-    };
-  }
-
-  if (scopeClause && term.length >= 2) {
-    return {
-      label: `"${term}" in ${scopeLabel}`,
-      query: `verses where ${scopeClause} and text ~ "${term.replace(/"/g, "")}"`,
-    };
-  }
-
-  return null;
+  return callGuideQueryWasm(s, { activeActor, provider }).lifted;
 }
