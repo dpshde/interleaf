@@ -2883,14 +2883,32 @@ by human:dylan
         XCTAssertTrue(try XCTUnwrap(store.layers.first(where: { $0.id == pauls.id })).source.contains("Paul's Letters note"))
         XCTAssertEqual(store.source, personalSource)
 
-        // Toggle My notes OFF, then Paul's Letters OFF, then Sermon Prep OFF -> clean fallback to My notes
+        // Toggle My notes OFF, then Paul's Letters OFF, then Sermon Prep OFF while Spaces sheet is open -> sheet stays open
+        store.openPanel = .spaces
         store.togglePrimaryOverlay()
         XCTAssertFalse(store.primaryEnabled)
+        XCTAssertEqual(store.openPanel, .spaces, "Toggling My notes keeps Spaces sheet open")
         store.toggleLayer(pauls.id)
         XCTAssertEqual(store.enabledLayers.map(\.id), [sermon.id])
+        XCTAssertEqual(store.openPanel, .spaces, "Toggling a custom space keeps Spaces sheet open")
         store.toggleLayer(sermon.id)
         XCTAssertTrue(store.primaryEnabled)
         XCTAssertTrue(store.enabledLayers.isEmpty)
+        XCTAssertEqual(store.openPanel, .spaces, "Toggling the last custom space keeps Spaces sheet open")
+        store.openPanel = .none
+
+        // Deletion summary reports exact artifact/annotation counts for manually created spaces (populated + empty)
+        let sermonDeleteSummary = try XCTUnwrap(store.spaceDeletionSummary(for: sermon.id))
+        XCTAssertEqual(sermonDeleteSummary.title, "Sermon Prep")
+        XCTAssertEqual(sermonDeleteSummary.total, 3)
+        XCTAssertEqual(sermonDeleteSummary.marks, 1)
+        XCTAssertEqual(sermonDeleteSummary.notes, 2)
+        XCTAssertEqual(sermonDeleteSummary.message, "3 annotations (1 mark, 2 notes) will be permanently deleted.")
+
+        let emptyDeleteSummary = try XCTUnwrap(store.spaceDeletionSummary(for: sermon2.id))
+        XCTAssertEqual(emptyDeleteSummary.total, 0)
+        XCTAssertEqual(emptyDeleteSummary.breakdown, "0 annotations")
+        XCTAssertEqual(emptyDeleteSummary.message, "This space has 0 annotations and cannot be undone.")
 
         // Deferred Omnibox handoff to New Space opens Spaces sheet with pendingCreateSpace = true
         store.pendingSheetAction = .openNewSpace

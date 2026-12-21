@@ -8562,18 +8562,30 @@ body.is-dock-dragging * {
 }
 
 .library-book-select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 32px;
   min-width: 0;
-  flex: 0 1 148px;
-  max-width: 168px;
-  padding: 0 9px;
+  flex: 0 1 168px;
+  max-width: 188px;
+  padding: 0 28px 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
-  background: var(--subtle);
+  background-color: var(--subtle);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 12 12' fill='none' stroke='%235c5851' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 11px 11px;
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.theme-ink .library-book-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 12 12' fill='none' stroke='%23a8a094' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
 }
 
 .library-book-select:focus-visible {
@@ -8853,15 +8865,26 @@ body.is-dock-dragging * {
 }
 
 .merge-select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 26px 0 9px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-strong);
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 12 12' fill='none' stroke='%235c5851' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 11px 11px;
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 11.5px;
   min-width: 0;
+  cursor: pointer;
+}
+
+.theme-ink .merge-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 12 12' fill='none' stroke='%23a8a094' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
 }
 
 .merge-select:focus-visible {
@@ -9550,12 +9573,6 @@ body.is-dock-dragging * {
   gap: 2px;
 }
 
-.space-quick-btn {
-  min-height: 32px;
-  padding: 2px 8px;
-  font-size: 13px;
-}
-
 .spaces-quick-divider {
   height: 1px;
   background: var(--border);
@@ -9734,7 +9751,7 @@ body.is-dock-dragging * {
   width: 30px;
   height: 17px;
   padding: 2px;
-  margin-right: 6px;
+  margin-right: 8px;
   border: none;
   border-radius: var(--radius-pill);
   background: var(--border-strong);
@@ -9834,16 +9851,26 @@ body.is-dock-dragging * {
 }
 
 .dock-space-select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 24px 0 8px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none' stroke='%235c5851' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 10px 10px;
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.theme-ink .dock-space-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none' stroke='%23a8a094' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
 }
 
 .dock-space-select:focus-visible {
@@ -9971,6 +9998,54 @@ body.is-dock-dragging * {
   transition: background var(--dur-fast) var(--ease);
 }
 
+.space-row-toggle {
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.space-quick-row {
+  min-height: 32px;
+  padding: 2px 8px;
+  font-size: 13px;
+}
+
+.space-row-toggle .space-row-label {
+  flex: 1 1 auto;
+}
+
+.space-row-toggle .space-switch {
+  margin-right: 0;
+  pointer-events: none;
+}
+
+.space-row-toggle.is-active {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.space-row-toggle:disabled {
+  cursor: default;
+}
+
+.space-row-toggle:disabled .space-switch {
+  opacity: 0.45;
+}
+
+.space-row-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .space-row-primary {
   background: var(--subtle);
 }
@@ -9979,7 +10054,8 @@ body.is-dock-dragging * {
   background: var(--hover);
 }
 
-.space-row.is-active {
+.space-row.is-active,
+.space-row.is-active:hover {
   background: var(--accent-soft);
 }
 
@@ -10065,6 +10141,42 @@ body.is-dock-dragging * {
 .space-row-remove:hover {
   background: var(--accent-soft);
   color: var(--accent-ink);
+}
+
+.space-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  margin: 2px 0 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.space-delete-confirm-msg {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.space-delete-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.drop-pill.is-danger {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.drop-pill.is-danger:hover {
+  filter: brightness(0.95);
 }
 
 .space-work-card {

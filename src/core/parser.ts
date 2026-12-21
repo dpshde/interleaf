@@ -849,3 +849,54 @@ export function buildLeafAtlas(source: string, maxPassages = 900): LeafAtlas {
       );
   return JSON.parse(json) as LeafAtlas;
 }
+
+export interface SpaceDeletionSummary {
+  readonly total: number;
+  readonly marks: number;
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly reads: number;
+  readonly chains: number;
+  readonly rules: number;
+  readonly breakdown: string;
+}
+
+/**
+ * Counts all annotations/artifacts inside a `.leaf` space via the single-source Rust parser
+ * so permanent-deletion confirmations always report exact counts.
+ */
+export function summarizeSpaceDeletion(source: string): SpaceDeletionSummary {
+  const doc = parseDocument(source);
+  let marks = 0;
+  let notes = 0;
+  let xrefs = 0;
+  let reads = 0;
+  for (const a of doc.artifacts) {
+    if (a.kind === "mark") marks++;
+    else if (a.kind === "note") notes++;
+    else if (a.kind === "xref") xrefs++;
+    else if (a.kind === "read") reads++;
+  }
+  const chains = doc.chains.length;
+  const rules = doc.rules.length;
+  const total = doc.artifacts.length + chains + rules;
+  const parts: string[] = [];
+  if (marks > 0) parts.push(`${marks} ${marks === 1 ? "mark" : "marks"}`);
+  if (notes > 0) parts.push(`${notes} ${notes === 1 ? "note" : "notes"}`);
+  if (xrefs > 0) parts.push(`${xrefs} ${xrefs === 1 ? "cross-ref" : "cross-refs"}`);
+  if (reads > 0) parts.push(`${reads} ${reads === 1 ? "read" : "reads"}`);
+  if (chains > 0) parts.push(`${chains} ${chains === 1 ? "chain" : "chains"}`);
+  if (rules > 0) parts.push(`${rules} ${rules === 1 ? "rule" : "rules"}`);
+  const breakdown =
+    total === 0
+      ? "0 annotations"
+      : `${total} ${total === 1 ? "annotation" : "annotations"} (${parts.join(", ")})`;
+  return { total, marks, notes, xrefs, reads, chains, rules, breakdown };
+}
+
+export function formatSpaceDeletePrompt(title: string, summary: SpaceDeletionSummary): string {
+  if (summary.total === 0) {
+    return `Permanently delete “${title}”? This space has 0 annotations and cannot be undone.`;
+  }
+  return `Permanently delete “${title}”? ${summary.breakdown} will be permanently deleted.`;
+}

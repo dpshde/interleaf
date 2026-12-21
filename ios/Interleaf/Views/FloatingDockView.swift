@@ -66,15 +66,15 @@ struct FloatingDockView: View {
                     // Vermilion Interleaf brand mark -> minimal Liquid Glass quick picker
                     // (hard-capped to My notes + up to 3 recent spaces with live ON/OFF toggles + New Space & All Spaces)
                     Menu {
-                        Toggle(
-                            "My notes",
-                            isOn: Binding(
-                                get: { store.isPrimaryEffectivelyEnabled },
-                                set: { _ in
-                                    store.togglePrimaryOverlay()
-                                }
-                            )
-                        )
+                        Button {
+                            store.togglePrimaryOverlay()
+                        } label: {
+                            if store.isPrimaryEffectivelyEnabled {
+                                Label("My notes", systemImage: "checkmark")
+                            } else {
+                                Text("My notes")
+                            }
+                        }
                         .disabled(store.isPrimarySolo)
                         .menuActionDismissBehavior(.disabled)
 
@@ -87,15 +87,15 @@ struct FloatingDockView: View {
                                 source: layer.source,
                                 editable: layer.isEditable
                             )
-                            Toggle(
-                                label,
-                                isOn: Binding(
-                                    get: { layer.enabled },
-                                    set: { _ in
-                                        store.toggleLayer(layer.id)
-                                    }
-                                )
-                            )
+                            Button {
+                                store.toggleLayer(layer.id)
+                            } label: {
+                                if layer.enabled {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
                             .menuActionDismissBehavior(.disabled)
                         }
 
@@ -109,6 +109,7 @@ struct FloatingDockView: View {
                         } label: {
                             Label("New .leaf space…", systemImage: "plus")
                         }
+                        .menuActionDismissBehavior(.enabled)
 
                         Button {
                             InterleafHaptics.tap()
@@ -123,18 +124,19 @@ struct FloatingDockView: View {
                                 Label("All Spaces…", systemImage: "square.stack")
                             }
                         }
+                        .menuActionDismissBehavior(.enabled)
                     } label: {
                         ZStack {
-                            if !store.isPrimarySolo {
-                                Circle()
-                                    .fill(p.accentSoft)
-                                    .frame(width: 34, height: 34)
-                            }
+                            Circle()
+                                .fill(p.accentSoft)
+                                .frame(width: 34, height: 34)
+                                .opacity(store.isPrimarySolo ? 0 : 1)
                             InterleafBrandMark(size: 22)
                         }
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                     }
+                    .menuActionDismissBehavior(.disabled)
                     .hoverEffect(.highlight)
                     .help("Spaces & Library (⌘L)")
                     .accessibilityLabel(store.isPrimarySolo ? "Spaces" : "Spaces, external space active")

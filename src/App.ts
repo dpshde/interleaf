@@ -226,6 +226,7 @@ export const App = AppDef.make({
       spacesExpandedGroups: [],
       newSpaceOpen: false,
       newSpaceDraft: "",
+      pendingDeleteSpaceId: null,
       activeWriteSpaceId: null,
       libraryLoading: false,
       libraryReady: false,
@@ -573,8 +574,10 @@ export const App = AppDef.make({
                                 ? Msg.CloseScriptFind()
                                 : model.openPanel === "triage"
                                   ? Msg.CloseTriage()
-                                  : model.openPanel !== "none"
-                                    ? Msg.ClosePanels()
+                                  : model.pendingDeleteSpaceId !== null
+                                    ? Msg.CancelDeleteSpace()
+                                    : model.openPanel !== "none"
+                                      ? Msg.ClosePanels()
                                     : model.viewMode === "raw"
                                       ? Msg.RawEscape({})
                                       : Msg.ClearSelection(),

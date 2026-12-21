@@ -3133,6 +3133,76 @@ final class ReaderStore {
         InterleafHaptics.select()
     }
 
+    struct SpaceDeletionSummary: Equatable, Sendable {
+        let layerId: String
+        let title: String
+        let filename: String
+        let total: Int
+        let marks: Int
+        let notes: Int
+        let xrefs: Int
+        let reads: Int
+        let chains: Int
+        let rules: Int
+
+        var breakdown: String {
+            guard total > 0 else { return "0 annotations" }
+            var parts: [String] = []
+            if marks > 0 { parts.append("\(marks) \(marks == 1 ? "mark" : "marks")") }
+            if notes > 0 { parts.append("\(notes) \(notes == 1 ? "note" : "notes")") }
+            if xrefs > 0 { parts.append("\(xrefs) \(xrefs == 1 ? "cross-ref" : "cross-refs")") }
+            if reads > 0 { parts.append("\(reads) \(reads == 1 ? "read" : "reads")") }
+            if chains > 0 { parts.append("\(chains) \(chains == 1 ? "chain" : "chains")") }
+            if rules > 0 { parts.append("\(rules) \(rules == 1 ? "rule" : "rules")") }
+            let noun = total == 1 ? "annotation" : "annotations"
+            return "\(total) \(noun) (\(parts.joined(separator: ", ")))"
+        }
+
+        var message: String {
+            if total == 0 {
+                return "This space has 0 annotations and cannot be undone."
+            }
+            return "\(breakdown) will be permanently deleted."
+        }
+    }
+
+    /// Parses a `.leaf` space via the single-source Rust core to report exact artifact counts
+    /// before permanently deleting a manually created space.
+    func spaceDeletionSummary(for id: String, title: String? = nil) -> SpaceDeletionSummary? {
+        guard let layer = layers.first(where: { $0.id == id }) else { return nil }
+        let doc = InterleafFFI.parseDocument(layer.source)
+        var marks = 0
+        var notes = 0
+        var xrefs = 0
+        var reads = 0
+        for artifact in doc.artifacts {
+            switch artifact {
+            case .mark: marks += 1
+            case .note: notes += 1
+            case .xref: xrefs += 1
+            case .read: reads += 1
+            }
+        }
+        let chains = doc.chains.count
+        let rules = doc.rules.count
+        let total = doc.artifacts.count + chains + rules
+        let resolvedTitle = title
+            ?? SpaceGrouping.extractSpaceTitle(from: layer.source)
+            ?? Self.spaceDisplayName(layer.name)
+        return SpaceDeletionSummary(
+            layerId: layer.id,
+            title: resolvedTitle,
+            filename: layer.name,
+            total: total,
+            marks: marks,
+            notes: notes,
+            xrefs: xrefs,
+            reads: reads,
+            chains: chains,
+            rules: rules
+        )
+    }
+
     func removeLayer(_ id: String) {
         isBatchingLayerUpdate = true
         layers.removeAll { $0.id == id }

@@ -30,7 +30,12 @@ import {
   listAllLeafFiles,
   PRIMARY_LEAF_ID,
 } from "../core/leaf-merge";
-import { parseDocument, todayIsoDate } from "../core/parser";
+import {
+  formatSpaceDeletePrompt,
+  parseDocument,
+  summarizeSpaceDeletion,
+  todayIsoDate,
+} from "../core/parser";
 import { normalizeTag, tagFromFilename } from "../core/workspace";
 import {
   CopySkillFromUrl,
@@ -123,6 +128,8 @@ export type ScriptImportExportMsgTag =
   | "ViewLeafSolo"
   | "TogglePrimaryOverlay"
   | "ToggleLayer"
+  | "RequestRemoveLayer"
+  | "CancelDeleteSpace"
   | "RemoveLayer"
   | "FoldLayerIntoPrimary"
   | "ExportLayerLeaf"
@@ -295,6 +302,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       spacesExpandedGroups: [],
       newSpaceOpen: false,
       newSpaceDraft: "",
+      pendingDeleteSpaceId: null,
       libraryQuery: "",
       libraryLoading: !hasCatalog,
       libraryReady: hasCatalog,
@@ -315,6 +323,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       spacesExpandedGroups: [],
       newSpaceOpen: true,
       newSpaceDraft: "",
+      pendingDeleteSpaceId: null,
       libraryQuery: "",
       libraryLoading: !hasCatalog,
       libraryReady: hasCatalog,
@@ -351,6 +360,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       activeWriteSpaceId: layerId,
       newSpaceOpen: false,
       newSpaceDraft: "",
+      pendingDeleteSpaceId: null,
       chapterEditorDraft: null,
       rawWindowStart: 0,
       openPanel: "none" as const,
@@ -363,6 +373,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
       spacesTab: tab,
+      pendingDeleteSpaceId: null,
       ...(tab === "library" ? { newSpaceOpen: false, libraryLoading: !hasCatalog, libraryReady: hasCatalog, libraryError: null } : {}),
     });
     if (tab === "library" && !hasCatalog) {
@@ -707,6 +718,33 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     };
     return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
+  RequestRemoveLayer: ($, { id }) => {
+    const target = $.model.layers.find((l) => l.id === id);
+    if (!target) return $.model;
+    if (target.editable) {
+      return $.evolve({ pendingDeleteSpaceId: id, newSpaceOpen: false });
+    }
+    const nextLayers = $.model.layers.filter((l) => l.id !== id);
+    const nextPrimaryEnabled = $.model.primaryEnabled || !nextLayers.some((l) => l.enabled);
+    const nextMerge =
+      $.model.mergeConfig &&
+      ($.model.mergeConfig.sourceId === id || $.model.mergeConfig.targetId === id)
+        ? nextLayers.length > 0
+          ? defaultLeafMergeConfig(nextLayers)
+          : null
+        : $.model.mergeConfig;
+    return commitSourceChange($, {
+      layers: nextLayers,
+      primaryEnabled: nextPrimaryEnabled,
+      ...($.model.activeWriteSpaceId === id ? { activeWriteSpaceId: null } : {}),
+      pendingDeleteSpaceId: $.model.pendingDeleteSpaceId === id ? null : $.model.pendingDeleteSpaceId,
+      chapterEditorDraft: null,
+      rawWindowStart: 0,
+      mergeConfig: nextMerge,
+      ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
+    });
+  },
+  CancelDeleteSpace: ($) => $.evolve({ pendingDeleteSpaceId: null }),
   RemoveLayer: ($, { id }) => {
     const nextLayers = $.model.layers.filter((l) => l.id !== id);
     const nextPrimaryEnabled = $.model.primaryEnabled || !nextLayers.some((l) => l.enabled);
@@ -721,6 +759,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
       ...($.model.activeWriteSpaceId === id ? { activeWriteSpaceId: null } : {}),
+      pendingDeleteSpaceId: $.model.pendingDeleteSpaceId === id ? null : $.model.pendingDeleteSpaceId,
       chapterEditorDraft: null,
       rawWindowStart: 0,
       mergeConfig: nextMerge,
@@ -1120,6 +1159,13 @@ export function renderPendingImportBar(
   );
 }
 
+function renderSpaceSwitchVisual(h: Html.H<Msg>, on: boolean) {
+  return h.span
+    .class("space-switch", on && "is-on")
+    .attr("aria-hidden", "true")
+    .children(h.span.class("space-switch-thumb"));
+}
+
 function renderSpaceSwitch(
   h: Html.H<Msg>,
   opts: {
@@ -1162,41 +1208,42 @@ export function renderSpacesQuickPicker(h: Html.H<Msg>, model: Model) {
     .attr("aria-label", "Quick spaces picker")
     .children(
       h.div.class("spaces-quick-list").children(
-        h.div.class("space-row", effectivePrimary && "is-active").children(
-          h.button
-            .class("space-row-main space-quick-btn")
-            .attr("type", "button")
-            .attr("title", "Focus My notes solo (study.leaf)")
-            .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
-            .children(h.span.class("space-row-label").children("My notes")),
-          renderSpaceSwitch(h, {
-            on: effectivePrimary,
-            disabled: isPrimarySolo,
-            label: effectivePrimary ? "Hide My notes" : "Show My notes",
-            title: isPrimarySolo
+        h.button
+          .class("space-row space-row-toggle space-quick-row", effectivePrimary && "is-active")
+          .attr("type", "button")
+          .attr("role", "switch")
+          .attr("aria-checked", effectivePrimary ? "true" : "false")
+          .attr("disabled", isPrimarySolo ? "true" : undefined)
+          .attr(
+            "title",
+            isPrimarySolo
               ? "Turn on another space to hide My notes"
               : effectivePrimary
-                ? "Toggle My notes off"
-                : "Toggle My notes on",
-            onToggle: Msg.TogglePrimaryOverlay(),
-          }),
-        ),
+                ? "Toggle My notes off (study.leaf)"
+                : "Toggle My notes on (study.leaf)",
+          )
+          .on("click", Msg.TogglePrimaryOverlay())
+          .children(
+            h.span.class("space-row-label").children("My notes"),
+            renderSpaceSwitchVisual(h, effectivePrimary),
+          ),
         ...recentSpaces.map((layer) => {
           const label = quickSpaceLabel(layer.name, catalog, layer.source, layer.editable);
-          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
-            h.button
-              .class("space-row-main space-quick-btn")
-              .attr("type", "button")
-              .attr("title", `Focus ${label} solo (${layer.name})`)
-              .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
-              .children(h.span.class("space-row-label").children(label)),
-            renderSpaceSwitch(h, {
-              on: layer.enabled,
-              label: layer.enabled ? `Hide ${label}` : `Show ${label}`,
-              title: layer.enabled ? `Toggle ${label} off` : `Toggle ${label} on`,
-              onToggle: Msg.ToggleLayer({ id: layer.id }),
-            }),
-          );
+          return h.button
+            .key(layer.id)
+            .class("space-row space-row-toggle space-quick-row", layer.enabled && "is-active")
+            .attr("type", "button")
+            .attr("role", "switch")
+            .attr("aria-checked", layer.enabled ? "true" : "false")
+            .attr(
+              "title",
+              layer.enabled ? `Toggle ${label} off (${layer.name})` : `Toggle ${label} on (${layer.name})`,
+            )
+            .on("click", Msg.ToggleLayer({ id: layer.id }))
+            .children(
+              h.span.class("space-row-label").children(label),
+              renderSpaceSwitchVisual(h, layer.enabled),
+            );
         }),
       ),
       h.div.class("spaces-quick-divider"),
@@ -1355,28 +1402,26 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
             // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
             showMyNotes
               ? h.div.class("spaces-pinned-section").children(
-                  h.div.class("space-row space-row-primary", effectivePrimary && "is-active").children(
-                    h.button
-                      .class("space-row-main")
-                      .attr("type", "button")
-                      .attr("title", "Focus My notes solo (study.leaf)")
-                      .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
-                      .children(
-                        h.span.class("space-row-label").children("My notes"),
-                        h.span.class("space-row-meta").children("Personal"),
-                      ),
-                    renderSpaceSwitch(h, {
-                      on: effectivePrimary,
-                      disabled: isPrimarySolo,
-                      label: effectivePrimary ? "Hide My notes" : "Show My notes",
-                      title: isPrimarySolo
+                  h.button
+                    .class("space-row space-row-primary space-row-toggle", effectivePrimary && "is-active")
+                    .attr("type", "button")
+                    .attr("role", "switch")
+                    .attr("aria-checked", effectivePrimary ? "true" : "false")
+                    .attr("disabled", isPrimarySolo ? "true" : undefined)
+                    .attr(
+                      "title",
+                      isPrimarySolo
                         ? "Turn on another space to hide My notes"
                         : effectivePrimary
-                          ? "Toggle My notes off"
-                          : "Toggle My notes on",
-                      onToggle: Msg.TogglePrimaryOverlay(),
-                    }),
-                  ),
+                          ? "Toggle My notes off (study.leaf)"
+                          : "Toggle My notes on (study.leaf)",
+                    )
+                    .on("click", Msg.TogglePrimaryOverlay())
+                    .children(
+                      h.span.class("space-row-label").children("My notes"),
+                      h.span.class("space-row-meta").children("Personal"),
+                      renderSpaceSwitchVisual(h, effectivePrimary),
+                    ),
                 )
               : null,
 
@@ -1388,87 +1433,129 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                   h.span.class("spaces-group-count").children(`${group.totalWorks}`),
                 ),
                 h.div.class("spaces-group-list").children(
-                  ...group.works.map((work) => {
+                  ...group.works.flatMap((work) => {
                     if (work.entries.length === 1) {
                       const entry = work.entries[0];
-                      return h.div
-                        .key(entry.id)
-                        .class("space-row", entry.enabled && "is-active")
-                        .children(
-                          h.button
-                            .class("space-row-main")
-                            .attr("type", "button")
-                            .attr("title", `Focus ${work.title} solo (${entry.name})`)
-                            .on("click", Msg.ViewLeafSolo({ id: entry.id, closePanel: true }))
-                            .children(
-                              h.span.class("space-row-label").children(work.title),
-                              entry.scopeLabel
-                                ? h.span.class("space-row-scope").children(entry.scopeLabel)
-                                : entry.editable
-                                  ? h.span.class("space-row-scope").children(entry.name)
-                                  : null,
-                            ),
-                          entry.editable
-                            ? h.button
-                                .class("space-row-export")
-                                .attr("type", "button")
-                                .attr("aria-label", `Download ${entry.name}`)
-                                .attr("title", `Download ${entry.name}`)
-                                .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
-                                .children(icon(h, I.download, 12))
-                            : null,
-                          h.button
-                            .class("space-row-remove")
-                            .attr("type", "button")
-                            .attr("aria-label", `Remove ${work.title}`)
-                            .attr("title", `Remove ${work.title}`)
-                            .on("click", Msg.RemoveLayer({ id: entry.id }))
-                            .children(icon(h, I.close, 12)),
-                          renderSpaceSwitch(h, {
-                            on: entry.enabled,
-                            label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
-                            title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
-                            onToggle: Msg.ToggleLayer({ id: entry.id }),
-                          }),
-                        );
+                      const isConfirmingDelete = Boolean(
+                        entry.editable && model.pendingDeleteSpaceId === entry.id,
+                      );
+                      const deleteSource = isConfirmingDelete
+                        ? (model.layers.find((l) => l.id === entry.id)?.source ?? "")
+                        : null;
+                      const deleteSummary =
+                        deleteSource !== null ? summarizeSpaceDeletion(deleteSource) : null;
+                      return [
+                        h.div
+                          .key(entry.id)
+                          .class("space-row", entry.enabled && "is-active")
+                          .children(
+                            h.button
+                              .class("space-row-main")
+                              .attr("type", "button")
+                              .attr("aria-pressed", entry.enabled ? "true" : "false")
+                              .attr(
+                                "title",
+                                entry.enabled
+                                  ? `Toggle ${work.title} off (${entry.name})`
+                                  : `Toggle ${work.title} on (${entry.name})`,
+                              )
+                              .on("click", Msg.ToggleLayer({ id: entry.id }))
+                              .children(
+                                h.span.class("space-row-label").children(work.title),
+                                entry.scopeLabel
+                                  ? h.span.class("space-row-scope").children(entry.scopeLabel)
+                                  : entry.editable
+                                    ? h.span.class("space-row-scope").children(entry.name)
+                                    : null,
+                              ),
+                            entry.editable
+                              ? h.button
+                                  .class("space-row-export")
+                                  .attr("type", "button")
+                                  .attr("aria-label", `Download ${entry.name}`)
+                                  .attr("title", `Download ${entry.name}`)
+                                  .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                  .children(icon(h, I.download, 12))
+                              : null,
+                            h.button
+                              .class("space-row-remove")
+                              .attr("type", "button")
+                              .attr("aria-label", entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`)
+                              .attr("title", entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`)
+                              .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
+                              .children(icon(h, I.close, 12)),
+                            renderSpaceSwitch(h, {
+                              on: entry.enabled,
+                              label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
+                              title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
+                              onToggle: Msg.ToggleLayer({ id: entry.id }),
+                            }),
+                          ),
+                        deleteSummary
+                          ? h.div
+                              .key(`del:${entry.id}`)
+                              .class("space-delete-confirm")
+                              .attr("role", "alertdialog")
+                              .attr("aria-label", `Confirm permanent deletion of ${work.title}`)
+                              .children(
+                                h.p
+                                  .class("space-delete-confirm-msg")
+                                  .children(formatSpaceDeletePrompt(work.title, deleteSummary)),
+                                h.div.class("space-delete-confirm-actions").children(
+                                  h.button
+                                    .class("drop-pill")
+                                    .attr("type", "button")
+                                    .on("click", Msg.CancelDeleteSpace())
+                                    .children("Cancel"),
+                                  h.button
+                                    .class("drop-pill is-danger")
+                                    .attr("type", "button")
+                                    .on("click", Msg.RemoveLayer({ id: entry.id }))
+                                    .children("Delete"),
+                                ),
+                              )
+                          : null,
+                      ];
                     }
 
                     // Multi-shard work collapsed into ONE grouped work card with toggleable scope chips
-                    return h.div
-                      .key(work.key)
-                      .class("space-work-card", work.hasActive && "is-active")
-                      .children(
-                        h.div.class("space-work-head").children(
-                          h.span.class("space-work-title").children(work.title),
-                          h.span.class("space-work-count").children(`${work.entries.length} scopes`),
+                    return [
+                      h.div
+                        .key(work.key)
+                        .class("space-work-card", work.hasActive && "is-active")
+                        .children(
+                          h.div.class("space-work-head").children(
+                            h.span.class("space-work-title").children(work.title),
+                            h.span.class("space-work-count").children(`${work.entries.length} scopes`),
+                          ),
+                          h.div.class("space-shard-rail").children(
+                            ...work.entries.map((entry) => {
+                              const chipLabel = entry.scopeLabel ?? spaceDisplayName(entry.name);
+                              return h.div
+                                .key(entry.id)
+                                .class("space-shard-chip", entry.enabled && "is-active")
+                                .children(
+                                  h.button
+                                    .class("space-shard-open")
+                                    .attr("type", "button")
+                                    .attr("aria-pressed", entry.enabled ? "true" : "false")
+                                    .attr("title", `Toggle ${work.title} — ${chipLabel} ${entry.enabled ? "off" : "on"}`)
+                                    .on("click", Msg.ToggleLayer({ id: entry.id }))
+                                    .children(
+                                      entry.enabled ? icon(h, I.check, 11) : null,
+                                      h.span.children(chipLabel),
+                                    ),
+                                  h.button
+                                    .class("space-shard-remove")
+                                    .attr("type", "button")
+                                    .attr("aria-label", `Remove ${work.title} ${chipLabel}`)
+                                    .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
+                                    .children(icon(h, I.close, 10)),
+                                );
+                            }),
+                          ),
                         ),
-                        h.div.class("space-shard-rail").children(
-                          ...work.entries.map((entry) => {
-                            const chipLabel = entry.scopeLabel ?? spaceDisplayName(entry.name);
-                            return h.div
-                              .key(entry.id)
-                              .class("space-shard-chip", entry.enabled && "is-active")
-                              .children(
-                                h.button
-                                  .class("space-shard-open")
-                                  .attr("type", "button")
-                                  .attr("aria-pressed", entry.enabled ? "true" : "false")
-                                  .attr("title", `Toggle ${work.title} — ${chipLabel} ${entry.enabled ? "off" : "on"}`)
-                                  .on("click", Msg.ToggleLayer({ id: entry.id }))
-                                  .children(
-                                    entry.enabled ? icon(h, I.check, 11) : null,
-                                    h.span.children(chipLabel),
-                                  ),
-                                h.button
-                                  .class("space-shard-remove")
-                                  .attr("type", "button")
-                                  .attr("aria-label", `Remove ${work.title} ${chipLabel}`)
-                                  .on("click", Msg.RemoveLayer({ id: entry.id }))
-                                  .children(icon(h, I.close, 10)),
-                              );
-                          }),
-                        ),
-                      );
+                    ];
                   }),
                   group.hiddenCount > 0
                     ? h.button

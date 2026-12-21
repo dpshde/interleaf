@@ -3079,12 +3079,85 @@ assert(
     windingDown = step(windingDown, { _tag: "ToggleLayer", id: sermonId }).model;
     assert(windingDown.primaryEnabled && windingDown.layers.every((l) => !l.enabled), "Toggling the last active custom space OFF falls back cleanly to My notes");
 
-    // Quick picker renders toggle switches and New .leaf space action
+    // Quick picker & Spaces sheet keep the popover open when toggling any space row or switch
     const multiNoSel = step(multiActive, { _tag: "ClearSelection" }).model;
-    const quickCustomJson = JSON.stringify(App.view(step(multiNoSel, { _tag: "TogglePanel", panel: "spaces" }).model, {}));
+    const quickOpenModel = step(multiNoSel, { _tag: "TogglePanel", panel: "spaces" }).model;
+    const quickCustomJson = JSON.stringify(App.view(quickOpenModel, {}));
     assert(
-      quickCustomJson.includes("New .leaf space…") && quickCustomJson.includes('role":"switch"'),
-      "Quick spaces picker exposes ON/OFF toggle switches and New .leaf space action",
+      quickCustomJson.includes("New .leaf space…") &&
+        quickCustomJson.includes('role":"switch"') &&
+        !quickCustomJson.includes("ViewLeafSolo"),
+      "Quick spaces picker exposes ON/OFF toggle switches and New .leaf space action without solo-closing clicks",
+    );
+    const afterQuickToggleLayer = step(quickOpenModel, { _tag: "ToggleLayer", id: paulsId }).model;
+    const afterQuickTogglePrimary = step(afterQuickToggleLayer, { _tag: "TogglePrimaryOverlay" }).model;
+    assert(
+      afterQuickToggleLayer.openPanel === "spaces" && afterQuickTogglePrimary.openPanel === "spaces",
+      "Toggling spaces in the Quick picker keeps the popover open",
+    );
+
+    const sheetOpenModel = step(quickOpenModel, { _tag: "OpenSpacesSheet", tab: "spaces" }).model;
+    const sheetSpacesJson = JSON.stringify(App.view(sheetOpenModel, {}));
+    assert(
+      !sheetSpacesJson.includes("ViewLeafSolo"),
+      "Spaces sheet rows toggle spaces in place without ViewLeafSolo closePanel clicks",
+    );
+    const afterSheetToggleLayer = step(sheetOpenModel, { _tag: "ToggleLayer", id: paulsId }).model;
+    const afterSheetTogglePrimary = step(afterSheetToggleLayer, { _tag: "TogglePrimaryOverlay" }).model;
+    assert(
+      afterSheetToggleLayer.openPanel === "spaces-sheet" &&
+        afterSheetTogglePrimary.openPanel === "spaces-sheet",
+      "Toggling spaces in the Spaces sheet keeps the sheet open",
+    );
+
+    // Deleting a manually created editable space requires confirmation with exact artifact counts
+    const reqDeleteCustom = step(sheetOpenModel, { _tag: "RequestRemoveLayer", id: sermonId }).model;
+    assert(
+      reqDeleteCustom.pendingDeleteSpaceId === sermonId &&
+        reqDeleteCustom.layers.some((l) => l.id === sermonId),
+      "RequestRemoveLayer on a manually created space stages confirmation instead of deleting immediately",
+    );
+    const confirmDeleteJson = JSON.stringify(App.view(reqDeleteCustom, {}));
+    assert(
+      confirmDeleteJson.includes("space-delete-confirm") &&
+        confirmDeleteJson.includes("3 annotations (1 mark, 2 notes) will be permanently deleted."),
+      "Deletion confirmation states the exact count and breakdown of annotations to be permanently deleted",
+    );
+    const cancelledDelete = step(reqDeleteCustom, { _tag: "CancelDeleteSpace" }).model;
+    assert(
+      cancelledDelete.pendingDeleteSpaceId === null &&
+        cancelledDelete.layers.some((l) => l.id === sermonId),
+      "Cancelling space deletion preserves the custom space untouched",
+    );
+    // Empty custom space also requires confirmation explicitly reporting 0 annotations
+    const emptyCustomId = "layer:sermon-prep-2.leaf";
+    const expandedSheet = step(sheetOpenModel, { _tag: "ToggleSpacesGroup", group: "custom" }).model;
+    const reqDeleteEmpty = step(expandedSheet, { _tag: "RequestRemoveLayer", id: emptyCustomId }).model;
+    const confirmEmptyJson = JSON.stringify(App.view(reqDeleteEmpty, {}));
+    assert(
+      reqDeleteEmpty.pendingDeleteSpaceId === emptyCustomId &&
+        confirmEmptyJson.includes("0 annotations"),
+      "Deleting an empty manually created space also requires confirmation stating 0 annotations",
+    );
+    const confirmedDelete = step(reqDeleteCustom, { _tag: "RemoveLayer", id: sermonId }).model;
+    assert(
+      confirmedDelete.pendingDeleteSpaceId === null &&
+        !confirmedDelete.layers.some((l) => l.id === sermonId),
+      "Confirming deletion permanently removes the custom space",
+    );
+    // Read-only imported/library spaces remove immediately without nagging confirmation
+    const withReadOnlyPack = {
+      ...sheetOpenModel,
+      layers: [
+        ...sheetOpenModel.layers,
+        { id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: 'title "Geneva"\n@ROM.8.1\n  note:\n    x\n', enabled: false },
+      ],
+    };
+    const removedReadOnly = step(withReadOnlyPack, { _tag: "RequestRemoveLayer", id: "layer:geneva-rom.leaf" }).model;
+    assert(
+      removedReadOnly.pendingDeleteSpaceId === null &&
+        !removedReadOnly.layers.some((l) => l.id === "layer:geneva-rom.leaf"),
+      "RequestRemoveLayer removes read-only library/imported spaces immediately",
     );
   }
 

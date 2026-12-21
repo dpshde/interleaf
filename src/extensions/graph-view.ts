@@ -63,8 +63,10 @@ import {
 import {
   buildLeafAtlas,
   extractScopedLeafDocument,
+  formatSpaceDeletePrompt,
   getLayerScopeIndex,
   parseDocument,
+  summarizeSpaceDeletion,
   type LayerScopeIndex,
   type LeafAtlas,
   type MarkArtifact,
@@ -185,6 +187,7 @@ interface ViewState {
   spacesTab: SpacesSheetTab;
   spacesQuery: string;
   spacesExpandedGroups: Set<string>;
+  pendingDeleteLayerId: string | null;
   libraryCatalog: LibraryCatalog | null;
   libraryLoading: boolean;
   libraryError: string | null;
@@ -514,6 +517,7 @@ export function mountGraphView(root: HTMLElement): void {
     spacesTab: "spaces",
     spacesQuery: "",
     spacesExpandedGroups: new Set<string>(),
+    pendingDeleteLayerId: null,
     libraryCatalog: getCachedLibraryCatalog(),
     libraryLoading: false,
     libraryError: null,
@@ -2054,6 +2058,7 @@ export function mountGraphView(root: HTMLElement): void {
     };
 
     const removeLayer = (id: string, title: string) => {
+      state.pendingDeleteLayerId = null;
       const nextLayers = layers.filter((l) => l.id !== id);
       patchWorkspace({ layers: nextLayers });
       if (state.sourceId === id || activeData.layer?.id === id) {
@@ -2179,12 +2184,38 @@ export function mountGraphView(root: HTMLElement): void {
               }
               const rmBtn = el("button", "gp-space-remove");
               rmBtn.type = "button";
-              rmBtn.setAttribute("aria-label", `Remove ${work.title}`);
-              rmBtn.title = `Remove ${work.title}`;
+              rmBtn.setAttribute("aria-label", entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`);
+              rmBtn.title = entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`;
               rmBtn.append(svgIcon("M4 4l8 8M12 4l-8 8", 11));
-              rmBtn.onclick = () => removeLayer(entry.id, work.title);
+              rmBtn.onclick = () => {
+                if (entry.editable) {
+                  state.pendingDeleteLayerId = entry.id;
+                  renderSpacesSheetBody();
+                } else {
+                  removeLayer(entry.id, work.title);
+                }
+              };
               row.append(rmBtn);
               list.append(row);
+              if (entry.editable && state.pendingDeleteLayerId === entry.id) {
+                const layerSource = layers.find((l) => l.id === entry.id)?.source ?? "";
+                const summary = summarizeSpaceDeletion(layerSource);
+                const confirmBox = el("div", "gp-space-delete-confirm");
+                confirmBox.setAttribute("role", "alertdialog");
+                confirmBox.append(
+                  el("p", "gp-space-delete-msg", formatSpaceDeletePrompt(work.title, summary)),
+                );
+                const actions = el("div", "gp-space-delete-actions");
+                actions.append(
+                  btn("gp-space-delete-cancel", "Cancel", () => {
+                    state.pendingDeleteLayerId = null;
+                    renderSpacesSheetBody();
+                  }),
+                  btn("gp-space-delete-go", "Delete", () => removeLayer(entry.id, work.title)),
+                );
+                confirmBox.append(actions);
+                list.append(confirmBox);
+              }
             } else {
               // Multi-shard work collapsed into one work card with compact book chips
               const card = el("div", `gp-space-work-card${work.hasActive ? " is-active" : ""}`);

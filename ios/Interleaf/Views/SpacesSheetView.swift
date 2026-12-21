@@ -26,6 +26,7 @@ struct SpacesSheetView: View {
     @State private var exportPayload: LeafExportPayload?
     @State private var isCreatingSpace = false
     @State private var newSpaceName = ""
+    @State private var pendingDeleteSpace: ReaderStore.SpaceDeletionSummary?
     @FocusState private var newSpaceFocused: Bool
 
     private var currentBookCode: String {
@@ -199,6 +200,24 @@ struct SpacesSheetView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .alert(
+            pendingDeleteSpace.map { "Delete “\($0.title)”?" } ?? "Delete space?",
+            isPresented: Binding(
+                get: { pendingDeleteSpace != nil },
+                set: { if !$0 { pendingDeleteSpace = nil } }
+            ),
+            presenting: pendingDeleteSpace
+        ) { summary in
+            Button("Delete Permanently", role: .destructive) {
+                store.removeLayer(summary.layerId)
+                pendingDeleteSpace = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteSpace = nil
+            }
+        } message: { summary in
+            Text(summary.message)
+        }
     }
 
     // MARK: - Spaces Tab (Pinned My Notes + Auto-Grouped Works + Cross-Search)
@@ -267,9 +286,7 @@ struct SpacesSheetView: View {
                 Section {
                     HStack(spacing: 10) {
                         Button {
-                            InterleafHaptics.select()
-                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                            store.openPanel = .none
+                            store.togglePrimaryOverlay()
                         } label: {
                             HStack(spacing: 8) {
                                 Text("My notes")
@@ -285,6 +302,7 @@ struct SpacesSheetView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(store.isPrimarySolo)
 
                         Toggle(
                             "",
@@ -301,6 +319,15 @@ struct SpacesSheetView: View {
                         .accessibilityLabel(store.isPrimaryEffectivelyEnabled ? "Hide My notes" : "Show My notes")
                     }
                     .listRowBackground(store.isPrimaryEffectivelyEnabled ? p.accentSoft : p.cardBg)
+                    .contextMenu {
+                        Button {
+                            InterleafHaptics.select()
+                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                            store.openPanel = .none
+                        } label: {
+                            Label("Focus My notes solo", systemImage: "eye")
+                        }
+                    }
                 }
             }
 
@@ -472,9 +499,7 @@ struct SpacesSheetView: View {
     private func singleSpaceRow(work: LoadedSpaceWork, entry: LoadedSpaceEntry, palette p: ThemePalette) -> some View {
         HStack(spacing: 10) {
             Button {
-                InterleafHaptics.select()
-                store.viewLeafSolo(id: entry.id)
-                store.openPanel = .none
+                store.toggleLayer(entry.id)
             } label: {
                 HStack(spacing: 8) {
                     Text(work.title)
@@ -514,11 +539,43 @@ struct SpacesSheetView: View {
             .accessibilityLabel(entry.enabled ? "Hide \(work.title)" : "Show \(work.title)")
         }
         .listRowBackground(entry.enabled ? p.accentSoft : p.cardBg)
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                store.removeLayer(entry.id)
+        .contextMenu {
+            Button {
+                InterleafHaptics.select()
+                store.viewLeafSolo(id: entry.id)
+                store.openPanel = .none
             } label: {
-                Label("Remove", systemImage: "trash")
+                Label("Focus \(work.title) solo", systemImage: "eye")
+            }
+            if entry.editable {
+                Button {
+                    InterleafHaptics.tap()
+                    exportLocalSpace(id: entry.id)
+                } label: {
+                    Label("Share .leaf", systemImage: "square.and.arrow.up")
+                }
+            }
+            Button(role: .destructive) {
+                if entry.editable {
+                    InterleafHaptics.warning()
+                    pendingDeleteSpace = store.spaceDeletionSummary(for: entry.id, title: work.title)
+                } else {
+                    store.removeLayer(entry.id)
+                }
+            } label: {
+                Label(entry.editable ? "Delete \(work.title)" : "Remove \(work.title)", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: !entry.editable) {
+            Button(role: .destructive) {
+                if entry.editable {
+                    InterleafHaptics.warning()
+                    pendingDeleteSpace = store.spaceDeletionSummary(for: entry.id, title: work.title)
+                } else {
+                    store.removeLayer(entry.id)
+                }
+            } label: {
+                Label(entry.editable ? "Delete" : "Remove", systemImage: "trash")
             }
             if entry.editable {
                 Button {

@@ -423,6 +423,55 @@
   background: var(--hover);
 }
 
+.gp-space-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  margin: 2px 0 4px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.gp-space-delete-msg {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.gp-space-delete-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.gp-space-delete-cancel,
+.gp-space-delete-go {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill, 999px);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gp-space-delete-cancel {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.gp-space-delete-go {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
 .gp-space-row.is-active {
   background: var(--accent-soft);
 }
