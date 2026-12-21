@@ -140,8 +140,10 @@ build_abi() {
   env \
     "CARGO_TARGET_${env_target}_LINKER=$clang_cc" \
     "CARGO_TARGET_${env_target}_AR=$ar_bin" \
+    CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 \
     RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
-    cargo build --release --lib --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
+    cargo rustc --release --lib --crate-type staticlib --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
       --target "$rust_target" --target-dir "$abi_tdir"
 
   local static_lib="$abi_tdir/$rust_target/release/libinterleaf_ffi.a"

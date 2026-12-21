@@ -69,14 +69,15 @@ jobs:
         if: steps.release-wasm-cache.outputs.cache-hit == 'true'
         run: touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
 
-      - name: Verify suite, crates.io packaging & cross-compile leaf tarballs in parallel
-        # Python wheels & native cdylibs are built and verified across 4 OS/arch pairs
-        # concurrently by `build-python`, so `release` skips redundant host `ffi:host` / `check:python`
-        # and runs `tui:cross` in parallel with checks right after shared `wasm` finishes.
+      - name: Verify published packages & cross-compile leaf tarballs in parallel
+        # Web/Capture/API/crates.io dry-run suites already run in ci.yml on the release commit;
+        # keep the tag critical path focused strictly on published artifacts (WASM, npm, embed,
+        # editors, Android JNI syntax, Go CLI tests + cross-compiled release tarballs) so
+        # CPU-sensitive web UI micro-benchmarks never contend with fat-LTO WASM or block publishes.
         env:
           LEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
         run: |
-          LEAF_VERSION="${LEAF_VERSION#v}" mise run check:web ::: check:capture ::: check:api ::: tui:test ::: check:android-jni ::: check:editors ::: check:crates ::: tui:cross
+          LEAF_VERSION="${LEAF_VERSION#v}" mise run check:v11n ::: check:pkg ::: check:embed ::: check:editors ::: check:android-jni ::: tui:test ::: tui:cross
           cat cli/dist/checksums.txt
 
       - name: Upload verified npm WASM artifact
@@ -148,8 +149,10 @@ jobs:
             HOST_HOME="$(cygpath -w "$HOST_HOME")"
             WORK_DIR="$(cygpath -w "$WORK_DIR")"
           fi
+          CARGO_PROFILE_RELEASE_LTO=thin \
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
           RUSTFLAGS="--remap-path-prefix=${SYSROOT}=/rustc --remap-path-prefix=${HOST_HOME}=/home/build --remap-path-prefix=${WORK_DIR}=/interleaf" \
-            cargo build --release --manifest-path crates/Cargo.toml -p interleaf-ffi
+            cargo rustc --release --manifest-path crates/Cargo.toml -p interleaf-ffi --lib --crate-type cdylib
           python scripts/verify-python-pkg.py
           python scripts/build-python-wheel.py --out-dir packages/python/dist
           ls -lh packages/python/dist/*.whl

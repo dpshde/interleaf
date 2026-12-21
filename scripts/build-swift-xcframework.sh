@@ -43,8 +43,10 @@ if [[ "$MODE" == "local" ]]; then
   fi
   MAC_TDIR="$TARGET_DIR/swift-$MAC_TARGET"
   echo "Building interleaf-ffi staticlib for $MAC_TARGET (fast local SwiftPM test XCFramework)..."
+  CARGO_PROFILE_RELEASE_LTO=thin \
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
   RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
-    cargo build --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
+    cargo rustc --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --lib --crate-type staticlib \
       --target "$MAC_TARGET" --target-dir "$MAC_TDIR"
   MAC_LIB="$MAC_TDIR/$MAC_TARGET/release/libinterleaf_ffi.a"
   check_no_host_path_leak "$MAC_LIB"
@@ -72,13 +74,33 @@ if has_target x86_64-apple-darwin; then
   HAS_X86_MAC=1
 fi
 
+HOST_ARCH="$(uname -m)"
+if [[ "$HOST_ARCH" == "arm64" ]]; then
+  HOST_TARGET="aarch64-apple-darwin"
+else
+  HOST_TARGET="x86_64-apple-darwin"
+fi
+
 build_apple_target() {
   local target="$1"
   local tdir="$TARGET_DIR/swift-$target"
-  echo "Building interleaf-ffi for $target (release, parallel target-dir)..."
-  RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
-    cargo build --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
-      --target "$target" --target-dir "$tdir"
+  if [[ "$target" == "$HOST_TARGET" ]]; then
+    # Host macOS slice builds both staticlib (for XCFramework) and cdylib (reused by ffi:host / check:python).
+    echo "Building interleaf-ffi for $target (release thin-LTO staticlib+cdylib, parallel target-dir)..."
+    CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
+    RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
+      cargo build --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi \
+        --target "$target" --target-dir "$tdir"
+  else
+    # Non-host Apple slices only ship staticlib inside the XCFramework (skip unused cdylib link).
+    echo "Building interleaf-ffi for $target (release thin-LTO staticlib, parallel target-dir)..."
+    CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
+    RUSTFLAGS="${RUSTFLAGS:-} $REMAP_FLAGS -C force-unwind-tables=no" \
+      cargo rustc --release --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --lib --crate-type staticlib \
+        --target "$target" --target-dir "$tdir"
+  fi
   check_no_host_path_leak "$tdir/$target/release/libinterleaf_ffi.a"
 }
 
@@ -143,12 +165,6 @@ printf "%s  InterleafCore.xcframework.zip\n" "$CHECKSUM" > "$ZIP_PATH.sha256"
 
 # Reuse the freshly compiled host macOS cdylib for `ffi:host` / `check:python`
 # so local releases never compile `interleaf-ffi` twice for the same host target.
-HOST_ARCH="$(uname -m)"
-if [[ "$HOST_ARCH" == "arm64" ]]; then
-  HOST_TARGET="aarch64-apple-darwin"
-else
-  HOST_TARGET="x86_64-apple-darwin"
-fi
 HOST_DYLIB="$TARGET_DIR/swift-$HOST_TARGET/$HOST_TARGET/release/libinterleaf_ffi.dylib"
 if [[ -f "$HOST_DYLIB" ]]; then
   check_no_host_path_leak "$HOST_DYLIB"

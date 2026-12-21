@@ -500,8 +500,11 @@ if (hasXcodebuild) {
   run("node", ["scripts/sync-packages.mjs", "--swift-checksum", checksum]);
   builtSwiftZip = path.join(ROOT, "packages/swift/dist/InterleafCore.xcframework.zip");
 } else {
-  console.log("[release] Building shipping WASM...");
-  await runAsync("build:wasm", "bun", ["run", "build:wasm"]);
+  console.log("[release] Building shipping WASM + native host cdylib in parallel...");
+  await Promise.all([
+    runAsync("build:wasm", "bun", ["run", "build:wasm"]),
+    runAsync("ffi:host", "mise", ["run", "ffi:host"]),
+  ]);
 }
 console.log(`[release] Native & WASM builds finished in ${fmtElapsed(Date.now() - buildStart)}.`);
 

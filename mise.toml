@@ -233,7 +233,7 @@ sources = [
 ]
 outputs = ["crates/target/release/.ffi-host.stamp"]
 shell = "bash -c"
-run = 'RUSTFLAGS="--remap-path-prefix=$(rustc --print sysroot)=/rustc --remap-path-prefix=$HOME=/home/build --remap-path-prefix=$PWD=/interleaf -C force-unwind-tables=no ${RUSTFLAGS:-}" cargo build --release --manifest-path crates/Cargo.toml -p interleaf-ffi && mkdir -p crates/target/release && date -u +"%Y-%m-%dT%H:%M:%SZ" > crates/target/release/.ffi-host.stamp'
+run = 'CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 RUSTFLAGS="--remap-path-prefix=$(rustc --print sysroot)=/rustc --remap-path-prefix=$HOME=/home/build --remap-path-prefix=$PWD=/interleaf -C force-unwind-tables=no ${RUSTFLAGS:-}" cargo rustc --release --manifest-path crates/Cargo.toml -p interleaf-ffi --lib --crate-type cdylib && mkdir -p crates/target/release && date -u +"%Y-%m-%dT%H:%M:%SZ" > crates/target/release/.ffi-host.stamp'
 
 [tasks."python:wheel"]
 description = "Build universal PEP 427 Python wheel (interleaf-core) into packages/python/dist/"
