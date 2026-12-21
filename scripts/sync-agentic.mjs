@@ -167,9 +167,9 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - **MCP Registry Manifest:** \`io.github.dpshde/interleaf\` ([server.json](https://github.com/dpshde/interleaf/blob/main/server.json))
 - **Public Single-Resource HTTP + WS API:** \`https://account.route.bible/v1/leaf\` (\`GET\`/\`HEAD\`/\`PATCH\`/\`PUT\`, \`ETag\`/\`304\`, \`?q=\` queries, \`interleaf-poke-v1\` WebSocket pokes, strict \`leaf:propose\` blame)
 
-## Open .leaf Library & Datasets (18 Packs, 0 Errors)
+## Open .leaf Library & Datasets (24 Packs, 0 Errors)
 
-- **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (18 open-licensed packs, 566 canonical UTF-8 \`.leaf\` files, 223,812 notes, 346,406 cross-references including complete 66-book TSK / OpenBible.info graph, 1,550 doctrinal chains, plus a separate 14-pack Public Domain tarball covering Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and historic creeds)
+- **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (24 open-licensed packs, 749 canonical UTF-8 \`.leaf\` files, 301,454 notes, 346,406 cross-references including complete 66-book TSK / OpenBible.info graph, 1,550 doctrinal chains, plus a separate 20-pack Public Domain / CC0 tarball covering Spurgeon *Treasury of David*, Haydock 77-book Catholic Commentary, Barnes NT, 59 Early Church Fathers Citations, Classic Hymns, Catechism & CCC Index, Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and historic creeds)
 - **Hugging Face Datasets (Parquet + raw \`.leaf\`):** [dpshade22/open-bible-commentaries](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) (\`load_dataset("dpshade22/open-bible-commentaries", "notes" | "xrefs" | "chains")\` with \`public_domain\` filter and \`leaf_path\`/\`leaf_line\` back-pointers)
 - **Live Edge Catalog (Brotli-11 / Gzip-9):** \`https://interleaf.bible/library/catalog.json\`
 

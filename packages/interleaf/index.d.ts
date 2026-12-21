@@ -640,6 +640,8 @@ export type ImportFormat =
   | "creeds"
   | "unfoldingword"
   | "patristic"
+  | "thml"
+  | "andcross"
   | "json";
 
 export interface ImportOptions {

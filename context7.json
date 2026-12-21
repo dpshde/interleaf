@@ -31,6 +31,6 @@
     "Every .leaf file must declare a top-level by <actor> header (E001); AI-authored or mediated entries (by ai:*, via ai:*, via tool:*) always stay proposed until a human:* actor stamps verified.",
     "Keep .leaf files translation-independent: never put translation in the file header (W002); tag phrase quotes or reads locally with [tr BSB] or [tr ESV].",
     "Use leaf_propose (MCP) or canonical @REF blocks when proposing study additions; never forge verified human:<id> stamps (E005) or emit unconverted ::: draft fences (W007).",
-    "For 18 open Bible commentaries (Henry, Calvin, Wesley, Aquinas, Geneva, Tyndale), creeds, and 341k TSK cross-refs in .leaf or Parquet, use github.com/dpshde/interleaf-library or huggingface.co/datasets/dpshade22/open-bible-commentaries."
+    "For 24 open Bible commentaries & datasets (Spurgeon, Haydock, Barnes, Fathers, Henry, Calvin, hymns, creeds) + 341k TSK xrefs in .leaf/Parquet, use github.com/dpshde/interleaf-library or huggingface.co/datasets/dpshade22/open-bible-commentaries."
   ]
 }

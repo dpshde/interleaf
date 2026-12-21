@@ -69,7 +69,7 @@ interface R2Catalog {
 }
 
 function isPublicDomain(license: string): boolean {
-  return /public domain/i.test(license) && !/cc by/i.test(license);
+  return /(?:public domain|\bcc0\b)/i.test(license) && !/cc by/i.test(license);
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -307,7 +307,7 @@ async function main(): Promise<void> {
       if (tagArg) {
         const relDir = path.join(workDir, "rel");
         fs.mkdirSync(relDir, { recursive: true });
-        for (const f of ["LICENSE", "LICENSES.md", "README.md"]) {
+        for (const f of ["LICENSE", "LICENSES.md", "CITATION.cff", "README.md"]) {
           const src = path.join(ghDir, f);
           if (fs.existsSync(src)) {
             if (f !== "README.md") {
@@ -322,8 +322,10 @@ async function main(): Promise<void> {
           `${JSON.stringify({ ...mirrorCatalog, subset: "public-domain", packs: outPacks.filter((p) => p.publicDomain) }, null, 2)}\n`,
         );
         const env = { ...process.env, COPYFILE_DISABLE: "1" };
-        execFileSync("tar", ["-C", ghDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`), "README.md", "LICENSE", "LICENSES.md", "catalog.json", "SHA256SUMS.txt", "leaf"], { env });
-        execFileSync("tar", ["-C", pdDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`), "LICENSE", "LICENSES.md", "catalog.json", "leaf"], { env });
+        const extraGhFiles = fs.existsSync(path.join(ghDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
+        const extraPdFiles = fs.existsSync(path.join(pdDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
+        execFileSync("tar", ["-C", ghDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`), "README.md", "LICENSE", "LICENSES.md", ...extraGhFiles, "catalog.json", "SHA256SUMS.txt", "leaf"], { env });
+        execFileSync("tar", ["-C", pdDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`), "LICENSE", "LICENSES.md", ...extraPdFiles, "catalog.json", "leaf"], { env });
         execFileSync("tar", ["-C", fullDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-full-works.tar.gz`), "."], { env });
         const sums = ["all", "public-domain", "full-works"].map((k) => {
           const fname = `interleaf-library-${tagArg}-${k}.tar.gz`;

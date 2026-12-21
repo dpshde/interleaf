@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod export;
+mod andcross;
 mod commentary;
 mod thml;
 
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
-    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic | thml
+    pub format: Option<String>, // auto | leaf | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | helloao | creeds | unfoldingword | patristic | thml | andcross
     pub filename: Option<String>,
     pub by: Option<String>,
     pub title: Option<String>,
@@ -565,6 +566,10 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
 
     if head.contains("<ThML") || head.contains("ThML10.dtd") || head.contains("<ThML.body") {
         return "thml".into();
+    }
+
+    if andcross::looks_like_andcross_points_tsv(&head) {
+        return "andcross".into();
     }
 
     if ext == "json" || trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -4636,6 +4641,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         Some("utn") | Some("uw-tn") | Some("en-tn") => "unfoldingword".into(),
         Some("catena-bible") | Some("church-fathers") | Some("hcf") => "patristic".into(),
         Some("ccel") | Some("thml-xml") => "thml".into(),
+        Some("andcross-points") | Some("andcross-tsv") => "andcross".into(),
         Some(other) => other.to_string(),
     };
 
@@ -4792,6 +4798,12 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         }
         "thml" => {
             let (e, s, m) = thml::import_thml(content, &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "andcross" => {
+            let (e, s, m) = andcross::import_andcross(content, &mut warnings);
             detected_title = m.title.clone();
             md_meta = Some(m);
             (e, s)

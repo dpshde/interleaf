@@ -93,9 +93,9 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 
 ## Open `.leaf` Library & Datasets
 
-Eighteen validated, open-licensed Bible commentaries, Church Fathers, study notes, historic creeds, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`223,812` notes, `346,406` xrefs, `1,550` doctrinal chains, `0` parse errors, `0` warnings):
+Twenty-four validated, open-licensed Bible commentaries, Church Fathers, study notes, classic hymns, historic creeds & catechisms, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`301,454` notes, `346,406` xrefs, `1,550` doctrinal chains, `0` parse errors, `0` warnings):
 
-- **GitHub & Release Tarballs (includes 14-pack Public Domain subset):** [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library)
+- **GitHub & Release Tarballs (includes 20-pack Public Domain / CC0 subset):** [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library)
 - **Hugging Face Datasets (Parquet `notes` / `xrefs` / `chains` + raw `.leaf`):** [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries)
 - **Live Edge Catalog (Brotli-11 / Gzip-9):** `https://interleaf.bible/library/catalog.json`
 

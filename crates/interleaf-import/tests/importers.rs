@@ -1906,6 +1906,60 @@ fn importer_ccel_thml_xml_calvin_catena_and_luther() {
 }
 
 #[test]
+fn importer_andcross_points_tsv_commentaries_fathers_hymns_and_ccc() {
+    // 1. Commentary notes (Spurgeon Treasury of David + Haydock Deuterocanonical PrAzar/Wis)
+    let comm_tsv = concat!(
+        "vol1\th1\thv1\t{\"record\":\"volume\",\"title\":\"The Treasury of David\",\"edition_id\":\"treasury-of-david-1869-spurgeon-en\"}\t{}\n",
+        "p1\th2\thv2\t{\"kind\":\"passage\",\"anchor\":\"Ps.1.1\",\"commentary_ref\":\"Ps.1.1\",\"edition_id\":\"treasury-of-david-1869-spurgeon-en\",\"scope\":\"verse\",\"section_title\":\"Exposition\",\"text\":\"Verse 1. BLESSED — see Matt 5:3.\"}\t{}\n",
+        "p2\th3\thv3\t{\"kind\":\"passage\",\"anchor\":\"Ps.1.1\",\"commentary_ref\":\"Ps.1.1\",\"edition_id\":\"treasury-of-david-1869-spurgeon-en\",\"scope\":\"verse\",\"section_title\":\"Hints to the Village Preacher\",\"text\":\"Verse 1. Speak of true blessedness.\"}\t{}\n",
+        "p3\th4\thv4\t{\"kind\":\"passage\",\"anchor\":\"PrAzar.1.1\",\"commentary_ref\":\"PrAzar.1.1\",\"edition_id\":\"haydock-1859-husenbeth-en\",\"scope\":\"verse\",\"text\":\"Ver. 1. Prayer of Azarias in the furnace.\"}\t{}\n"
+    );
+    assert_eq!(detect_import_format(comm_tsv, Some("book.points.tsv")), "andcross");
+    let c = import_to_leaf(comm_tsv, &ImportOptions::default());
+    assert_eq!(c.format, "andcross");
+    assert_eq!(c.imported_notes, 3, "c:\n{}", c.source);
+    assert!(c.source.contains("by source:charles-spurgeon"));
+    assert!(c.source.contains("@PSA.1.1"));
+    assert!(c.source.contains("#exposition") && c.source.contains("#hints-for-preachers"));
+    assert!(c.source.contains("[[MAT.5.3]]"));
+    assert!(!c.source.contains("Verse 1. BLESSED"), "Redundant Verse 1. prefix should be stripped");
+    assert!(c.source.contains("@S3Y.1.1\n  note:\n    Prayer of Azarias"), "PrAzar must map to S3Y:\n{}", c.source);
+    assert_clean_idempotent_leaf(&c.source, "andcross-commentary");
+
+    // 2. Early Church Fathers citations by verse (with æ ligature -> irenaeus)
+    let fathers_tsv = "f1\th1\thv1\t{\"record\":\"verse_citations\",\"ref\":\"John.5.44\",\"vk\":43005044,\"passages\":[{\"author\":\"Irenæus\",\"work\":\"Against Heresies\",\"place\":\"Book IV\",\"snippet\":\"Glory must be sought from God alone.\",\"citations\":[[0,\"John.5.44\",43005044,43005044,\"John 5:44\",10,\"quote\",\"margin\",0,10,\"quote\"]]}]}\t{}\n";
+    let f = import_to_leaf(fathers_tsv, &ImportOptions::default());
+    assert_eq!(f.format, "andcross");
+    assert_eq!(f.imported_notes, 1);
+    assert!(f.source.contains("[by source:irenaeus]"), "Irenæus must fold to source:irenaeus:\n{}", f.source);
+    assert!(f.source.contains("#patristic #quote"));
+    assert!(f.source.contains("Against Heresies (Book IV) — Glory must be sought from God alone."));
+    assert_clean_idempotent_leaf(&f.source, "andcross-fathers");
+
+    // 3. Classic Christian Hymns by verse
+    let hymns_tsv = "hy1\th1\thv1\t{\"format\":\"andcross-hymns/1\",\"record\":\"hymn_ref\",\"osis\":\"Rom.3.19-Rom.3.22\",\"tier\":\"paraphrase\",\"title\":\"HYMN XIV. Justification by Faith.\",\"first_line\":\"VAIN are the hopes▪\",\"year\":1785,\"hymnal\":\"hymnal:barlow-watts-psalms-1785\"}\t{}\n";
+    let h = import_to_leaf(hymns_tsv, &ImportOptions::default());
+    assert_eq!(h.format, "andcross");
+    assert_eq!(h.imported_notes, 1);
+    assert!(h.source.contains("@ROM.3.19-22"));
+    assert!(h.source.contains("#hymn #paraphrase"));
+    assert!(h.source.contains("Barlow Watts Psalms, 1785"));
+    assert!(!h.source.contains('\u{25aa}'), "OCR square bullet must be cleaned");
+    assert_clean_idempotent_leaf(&h.source, "andcross-hymns");
+
+    // 4. Catechism & CCC verse index
+    let ccc_tsv = "c1\th1\thv1\t{\"record\":\"ccc_rows\",\"ref\":\"Matt.2.1\",\"ccc\":[{\"n\":528},{\"n\":486}],\"catechisms\":[{\"w\":\"philaret-longer-catechism-blackmore\",\"pl\":\"Q1\",\"s\":\"Christ was born in Bethlehem.\"}]}\t{}\n";
+    let ccc = import_to_leaf(ccc_tsv, &ImportOptions::default());
+    assert_eq!(ccc.format, "andcross");
+    assert_eq!(ccc.imported_notes, 2);
+    assert!(ccc.source.contains("Catechism of the Catholic Church (1992): §486, §528"));
+    assert!(ccc.source.contains("[by source:ccc]"));
+    assert!(ccc.source.contains("[by source:philaret-catechism]"));
+    assert!(ccc.source.contains("#catechism #orthodox"));
+    assert_clean_idempotent_leaf(&ccc.source, "andcross-ccc");
+}
+
+#[test]
 fn plain_text_shorthand_xrefs_and_prose_safety() {
     let raw = "\
 Romans 8:1

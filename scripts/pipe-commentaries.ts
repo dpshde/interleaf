@@ -138,7 +138,7 @@ interface ExportedFileRecord {
 
 interface ExportedPackRecord {
   readonly id: string;
-  readonly pipe: "helloao" | "ccel" | "creeds" | "unfoldingword" | "patristic" | "tsk" | "file";
+  readonly pipe: "helloao" | "ccel" | "creeds" | "unfoldingword" | "patristic" | "tsk" | "andcross" | "file";
   readonly title: string;
   readonly by: string;
   readonly license: string;
@@ -205,6 +205,7 @@ Commands:
                                 unfoldingWord PHM, Patristic PHM)
   helloao <id...|all>           Export one, several, or all 26 HelloAO commentaries
   ccel <slug...>                Export native CCEL ThML XML commentaries (john-calvin, matthew-henry, john-wesley, catena, luther)
+  andcross <slug...|all>        Export CC0/PD datasets from andcross-studio/open-library (treasury-of-david, haydock, barnes-nt, ante-nicene-citations, hymns, catechism-refs)
   creeds <slug...|all>          Export Creeds.json confessions/catechisms with Scripture proof-texts
   unfoldingword <BOOK...|all>   Export unfoldingWord Translation Notes (USFM book codes, e.g. ROM PHM)
   patristic <BOOK...>           Export Patristic commentaries (neuu-org/bible-commentaries-dataset)
@@ -1613,7 +1614,240 @@ async function runTskPipe(flags: CliFlags): Promise<ExportedPackRecord[]> {
   ];
 }
 
-// ---------- Pipe 6: Local File ----------
+// ---------- Pipe 6: andcross-studio/open-library (`andcross-points-tsv/1`) ----------
+
+interface AndcrossSpec {
+  readonly slug: string;
+  readonly resourceId: string;
+  readonly indexPath: string;
+  readonly title: string;
+  readonly by: string;
+  readonly license: string;
+  readonly licenseUrl: string;
+  readonly upstreamUrl: string;
+  readonly defaultSingle: boolean;
+}
+
+const ANDCROSS_RAW_BASE = "https://raw.githubusercontent.com/andcross-studio/open-library/master";
+const ANDCROSS_RELEASES_BASE = "https://github.com/andcross-studio/open-library/releases/download";
+
+function andcrossBookIndexPath(resourceId: string): string {
+  const h = crypto.createHash("sha256").update(resourceId).digest("hex")[0];
+  return `data/live/index/book/${h}.jsonl`;
+}
+
+const ANDCROSS_SPECS: readonly AndcrossSpec[] = [
+  {
+    slug: "treasury-of-david",
+    resourceId: "book:treasury-of-david",
+    indexPath: andcrossBookIndexPath("book:treasury-of-david"),
+    title: "Spurgeon's The Treasury of David",
+    by: "source:charles-spurgeon",
+    license: "Public Domain (via andcross-studio/open-library CC0-1.0)",
+    licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: true,
+  },
+  {
+    slug: "haydock",
+    resourceId: "book:haydock-bible-commentary",
+    indexPath: andcrossBookIndexPath("book:haydock-bible-commentary"),
+    title: "Haydock's Catholic Bible Commentary (1859)",
+    by: "source:george-leo-haydock",
+    license: "Public Domain (via andcross-studio/open-library CC0-1.0)",
+    licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: false,
+  },
+  {
+    slug: "barnes-nt",
+    resourceId: "book:barnes-notes-nt",
+    indexPath: andcrossBookIndexPath("book:barnes-notes-nt"),
+    title: "Albert Barnes' Notes on the New Testament",
+    by: "source:albert-barnes",
+    license: "Public Domain (via andcross-studio/open-library CC0-1.0)",
+    licenseUrl: "https://creativecommons.org/publicdomain/mark/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: false,
+  },
+  {
+    slug: "ante-nicene-citations",
+    resourceId: "fathers:citations-by-verse",
+    indexPath: "data/live/index/fathers.jsonl",
+    title: "Early Church Fathers Scripture Citations",
+    by: "source:early-church-fathers",
+    license: "Public Domain / CC0 1.0 (via andcross-studio/open-library)",
+    licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: false,
+  },
+  {
+    slug: "hymns",
+    resourceId: "crossrefs:hymns",
+    indexPath: "data/live/index/crossrefs.jsonl",
+    title: "Classic Christian Hymns by Verse",
+    by: "source:hymns",
+    license: "CC0 1.0 / Public Domain (via andcross-studio/open-library)",
+    licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: true,
+  },
+  {
+    slug: "catechism-refs",
+    resourceId: "crossrefs:ccc",
+    indexPath: "data/live/index/crossrefs.jsonl",
+    title: "Catechism & CCC Scripture References",
+    by: "source:catechisms",
+    license: "CC0 1.0 / Public Domain (via andcross-studio/open-library)",
+    licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+    upstreamUrl: "https://github.com/andcross-studio/open-library",
+    defaultSingle: true,
+  },
+];
+
+async function fetchAndcrossPointsTsv(spec: AndcrossSpec, flags: CliFlags): Promise<string> {
+  const folderName = spec.resourceId.replace(":", ".");
+  const cachedDir = path.join(flags.cacheDir, "andcross", "files", folderName);
+  const findCachedGz = (): string | null => {
+    if (!fs.existsSync(cachedDir)) return null;
+    const hit = fs.readdirSync(cachedDir).find((f) => f.endsWith(".points.tsv.gz"));
+    return hit ? path.join(cachedDir, hit) : null;
+  };
+
+  let gzPath = flags.noCache ? null : findCachedGz();
+  if (!gzPath) {
+    const idxText = await fetchText(`${ANDCROSS_RAW_BASE}/${spec.indexPath}`, flags);
+    const entry = idxText
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { id: string; tag: string; archive: string })
+      .find((r) => r.id === spec.resourceId);
+    if (!entry) {
+      throw new Error(`Could not locate '${spec.resourceId}' in andcross ${spec.indexPath}`);
+    }
+    const archiveUrl = `${ANDCROSS_RELEASES_BASE}/${entry.tag}/${entry.archive}`;
+    const extractRoot = path.join(flags.cacheDir, "andcross");
+    fs.mkdirSync(extractRoot, { recursive: true });
+    const proc = Bun.spawnSync(
+      ["sh", "-c", `curl -fsSL "$1" | tar -xz -C "$2" "*$3*"`, "--", archiveUrl, extractRoot, folderName],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    gzPath = findCachedGz();
+    if (!gzPath) {
+      throw new Error(
+        `Failed to extract '${folderName}' from ${archiveUrl} (exit ${proc.exitCode}): ${proc.stderr.toString("utf8").trim()}`,
+      );
+    }
+  }
+  return zlib.gunzipSync(fs.readFileSync(gzPath)).toString("utf8");
+}
+
+async function runAndcrossPipe(targets: string[], flags: CliFlags): Promise<ExportedPackRecord[]> {
+  const specs =
+    targets.length === 0 || targets.includes("all")
+      ? [...ANDCROSS_SPECS]
+      : targets.map((t) => {
+          const hit = ANDCROSS_SPECS.find((s) => s.slug === t.toLowerCase());
+          if (!hit) {
+            throw new Error(
+              `Unknown andcross target '${t}' (supported: ${ANDCROSS_SPECS.map((s) => s.slug).join(", ")})`,
+            );
+          }
+          return hit;
+        });
+
+  const booksByCode = new Map<string, string>();
+  const bookOrder = new Map<string, number>();
+  getBooksCatalog().forEach((b, idx) => {
+    booksByCode.set(b.code, b.name);
+    bookOrder.set(b.code, idx);
+  });
+
+  const records: ExportedPackRecord[] = [];
+  for (const spec of specs) {
+    const tsv = await fetchAndcrossPointsTsv(spec, flags);
+    const resolvedBy = flags.by ?? spec.by;
+    const title = flags.title ?? spec.title;
+    const res = importToLeaf(tsv, {
+      format: "andcross",
+      filename: `${spec.slug}.points.tsv`,
+      by: resolvedBy,
+      title,
+      extraTags: flags.extraTags,
+    });
+
+    const files: ExportedFileRecord[] = [];
+    const useSingle = flags.shard === "single" || (flags.shard === "auto" && spec.defaultSingle);
+
+    if (useSingle) {
+      files.push(
+        validateAndWriteLeaf(
+          flags.outDir,
+          `andcross/${spec.slug}.leaf`,
+          res.source,
+          {
+            sourceName: title,
+            upstreamUrl: spec.upstreamUrl,
+            license: spec.license,
+            licenseUrl: spec.licenseUrl,
+          },
+          flags.strict,
+        ),
+      );
+    } else {
+      const doc = parseDocument(res.source);
+      const presentBooks = new Set<string>();
+      for (const a of doc.artifacts) {
+        const r = a.kind === "xref" ? a.from : a.ref;
+        const bk = parseRef(r)?.book;
+        if (bk) presentBooks.add(bk);
+      }
+      const orderedBooks = [...presentBooks].sort(
+        (a, b) => (bookOrder.get(a) ?? 999) - (bookOrder.get(b) ?? 999),
+      );
+      for (const bk of orderedBooks) {
+        if (flags.books.size > 0 && !flags.books.has(bk)) continue;
+        const bookName = booksByCode.get(bk) ?? bk;
+        let sliceSrc = extractBookScript(res.source, bk).text;
+        if (!sliceSrc.trim()) continue;
+        if (!sliceSrc.startsWith("title ") && !sliceSrc.startsWith("v11n ") && !sliceSrc.startsWith("by ")) {
+          sliceSrc = `title "${title} — ${bookName}"\nv11n eng\nby ${resolvedBy}\n\n${sliceSrc}`;
+        }
+        files.push(
+          validateAndWriteLeaf(
+            flags.outDir,
+            `andcross/${spec.slug}/${bk}.leaf`,
+            sliceSrc,
+            {
+              sourceName: `${title} (${bookName})`,
+              upstreamUrl: spec.upstreamUrl,
+              license: spec.license,
+              licenseUrl: spec.licenseUrl,
+            },
+            flags.strict,
+          ),
+        );
+      }
+    }
+
+    records.push({
+      id: `andcross/${spec.slug}`,
+      pipe: "andcross",
+      title,
+      by: resolvedBy,
+      license: spec.license,
+      licenseUrl: spec.licenseUrl,
+      upstreamUrl: spec.upstreamUrl,
+      exportedAt: new Date().toISOString(),
+      skipped: res.skipped,
+      importerWarnings: res.warnings.length,
+      files,
+    });
+  }
+  return records;
+}
+
+// ---------- Pipe 7: Local File ----------
 
 async function runFilePipe(targets: string[], flags: CliFlags): Promise<ExportedPackRecord[]> {
   if (targets.length === 0) {
@@ -1738,6 +1972,9 @@ async function main(): Promise<void> {
       break;
     case "tsk":
       records = await runTskPipe(flags);
+      break;
+    case "andcross":
+      records = await runAndcrossPipe(targets, flags);
       break;
     case "file":
       records = await runFilePipe(targets, flags);

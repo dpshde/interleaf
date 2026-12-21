@@ -46,7 +46,13 @@ pub(crate) fn slugify_source_actor(raw: &str) -> Option<String> {
     let mut slug = String::new();
     let mut last_dash = false;
     for ch in raw.trim().chars() {
-        if let Some(a) = fold_ascii_char(ch) {
+        if ch == 'æ' || ch == 'Æ' {
+            slug.push_str("ae");
+            last_dash = false;
+        } else if ch == 'œ' || ch == 'Œ' {
+            slug.push_str("oe");
+            last_dash = false;
+        } else if let Some(a) = fold_ascii_char(ch) {
             slug.push(a);
             last_dash = false;
         } else if ch == '\'' || ch == '\u{2019}' {
@@ -213,9 +219,13 @@ fn legacy_book_code(token: &str) -> Option<&'static str> {
         // Deuterocanonical aliases
         "tob" | "tobit" => Some("TOB"),
         "jdt" | "jdth" | "judith" => Some("JDT"),
+        "esg" | "addesth" | "gkest" => Some("ESG"),
         "wis" | "wisd" | "wisdom" | "wisdomofsolomon" => Some("WIS"),
         "sir" | "sirach" | "ecclus" | "ecclesiasticus" => Some("SIR"),
         "bar" | "baruch" => Some("BAR"),
+        "s3y" | "prazar" | "songofthree" => Some("S3Y"),
+        "sus" | "susanna" => Some("SUS"),
+        "bel" => Some("BEL"),
         "1ma" | "1mac" | "1macc" | "1maccabees" => Some("1MA"),
         "2ma" | "2mac" | "2macc" | "2maccabees" => Some("2MA"),
         "3ma" | "3mac" | "3macc" | "3maccabees" => Some("3MA"),

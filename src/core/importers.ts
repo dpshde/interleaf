@@ -23,6 +23,7 @@ export type ImportFormat =
   | "unfoldingword"
   | "patristic"
   | "thml"
+  | "andcross"
   | "json";
 
 export interface ImportOptions {
