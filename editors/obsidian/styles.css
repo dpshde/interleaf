@@ -1,95 +1,1028 @@
+/* Interleaf for Obsidian — Calm Swiss/Tufte Canon Ledger & Native CodeMirror 6 */
+
 .interleaf-view {
-  display: flex;
-  flex-direction: column;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.interleaf-view .markdown-reading-view,
+.interleaf-view .interleaf-source-host,
+.interleaf-cm-host {
+  width: 100%;
   height: 100%;
-  padding: 0;
-  background: var(--background-primary);
-  color: var(--text-normal);
 }
 
-.interleaf-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.5rem 0.9rem;
-  border-bottom: 1px solid var(--background-modifier-border);
+.interleaf-view .markdown-reading-view[hidden],
+.interleaf-view .interleaf-source-host[hidden] {
+  display: none;
 }
 
-.interleaf-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
+.interleaf-view .markdown-preview-view {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--file-margins, 32px);
 }
 
-.interleaf-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
+.interleaf-view .markdown-preview-view.is-readable-line-width .markdown-preview-sizer {
+  max-width: var(--file-line-width, 700px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.interleaf-empty-note {
   color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Document Header & Canon Book / Chapter Grid Navigator
+   ========================================================================== */
+
+.il-canon-root {
+  padding-bottom: 4rem;
+}
+
+.il-canon-root button {
+  background-color: transparent;
+  box-shadow: none;
+  border: 1px solid transparent;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  font-weight: inherit;
+  color: inherit;
   cursor: pointer;
 }
 
-.interleaf-icon-btn:hover {
+.il-canon-root button:hover {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.il-canon-root.is-embedded {
+  padding-bottom: 0.25rem;
+}
+
+.il-doc-title {
+  margin-top: 0 !important;
+  margin-bottom: 0.2rem !important;
+}
+
+.il-doc-byline {
+  font-size: var(--font-ui-small, 0.84rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  margin-bottom: 1rem;
+}
+
+.il-canon-nav {
+  margin-bottom: 1.75rem;
+}
+
+.il-canon-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.il-canon-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.il-crumb-sep {
+  color: var(--text-faint);
+  font-size: 0.85rem;
+  padding: 0 0.1rem;
+  user-select: none;
+}
+
+.il-canon-root .il-scope-pill,
+.il-canon-root .il-grid-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 26px;
+  padding: 0 0.55rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 0.8rem);
+  font-weight: 500;
+}
+
+.il-canon-root .il-scope-pill:not(.is-static):hover,
+.il-canon-root .il-grid-toggle:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.il-canon-root .il-scope-pill.is-active,
+.il-canon-root .il-grid-toggle.is-active {
+  background-color: var(--background-secondary);
+  color: var(--text-normal);
+  font-weight: 600;
+  border-color: var(--background-modifier-border);
+}
+
+.il-scope-pill.is-static {
+  cursor: default;
+}
+
+.il-pill-count {
+  font-family: var(--font-monospace);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.il-grid-toggle-icon {
+  display: inline-flex;
+}
+
+.il-grid-toggle-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Collapsible 66-book Canon Grid */
+.il-canon-panel {
+  margin-top: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  background: var(--background-secondary);
+}
+
+.il-testament-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-bottom: 0.65rem;
+}
+
+.il-canon-root .il-testament-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 26px;
+  padding: 0 0.65rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 0.78rem);
+  font-weight: 500;
+}
+
+.il-canon-root .il-testament-tab:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.il-canon-root .il-testament-tab.is-active {
+  background-color: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.il-book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
+  gap: 0.3rem;
+}
+
+.il-canon-root .il-book-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem;
+  height: 28px;
+  padding: 0 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-faint);
+  font-size: 0.77rem;
+}
+
+.il-canon-root .il-book-cell:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.il-canon-root .il-book-cell.has-notes {
+  background-color: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.il-canon-root .il-book-cell.is-active {
+  background-color: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.il-book-cell-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.il-book-cell-count {
+  font-family: var(--font-monospace);
+  font-size: 0.67rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+/* Chapter Number Grid */
+.il-chapter-picker {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  background: var(--background-secondary);
+}
+
+.il-chapter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(2.35rem, 1fr));
+  gap: 0.25rem;
+}
+
+.il-canon-root .il-ch-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 0.3rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-faint);
+  font-family: var(--font-monospace);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.il-canon-root .il-ch-cell.is-all {
+  font-family: var(--font-interface);
+  font-weight: 500;
+}
+
+.il-canon-root .il-ch-cell:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.il-canon-root .il-ch-cell.has-notes {
+  background-color: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.il-canon-root .il-ch-cell.is-active {
+  background-color: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* ==========================================================================
+   Calm 3-Tier Editorial Hierarchy (Zero Box Clutter, Zero Color Soup)
+   ========================================================================== */
+
+/* Tier 1: Book — generous breathing room + ONE clean bottom rule */
+.il-book-group {
+  margin-top: 2.75rem;
+}
+
+.il-book-group:first-child {
+  margin-top: 0.5rem;
+}
+
+.il-book-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1.5px solid var(--background-modifier-border);
+  margin-bottom: 0.9rem;
+}
+
+.il-book-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+}
+
+.il-canon-root .il-book-title {
+  display: inline-block;
+  font-size: var(--h2-size, 1.65em);
+  font-weight: var(--h2-weight, 700);
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--h2-color, var(--text-normal));
+}
+
+.il-canon-root .il-book-title.is-static {
+  cursor: default;
+}
+
+.il-canon-root .il-book-title:not(.is-static):hover {
+  color: var(--interactive-accent);
+}
+
+.il-book-meta {
+  font-size: 0.78rem;
+  color: var(--text-faint);
+}
+
+/* Book intro: calm unboxed prose, zero grey card box */
+.il-book-intro {
+  margin: 0 0 1.4rem;
+  color: var(--text-muted);
+  font-size: 0.96rem;
+}
+
+/* Tier 2: Chapter — clearly subordinate to Book, superior to Verses */
+.il-chapter-group {
+  margin-top: 1.6rem;
+}
+
+.il-chapter-group:first-of-type {
+  margin-top: 0.6rem;
+}
+
+.il-chapter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.il-canon-root .il-chapter-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.il-canon-root .il-chapter-title:hover {
+  color: var(--text-normal);
+}
+
+.il-chapter-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.il-read-badge,
+.il-read-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.il-read-icon {
+  display: inline-flex;
+  color: var(--color-green);
+}
+
+.il-read-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Chapter overview: calm muted summary directly beneath Chapter label (no bar) */
+.il-chapter-overview {
+  margin: 0 0 0.85rem;
+  color: var(--text-muted);
+  font-size: 0.94rem;
+}
+
+.il-canon-root .il-subtle-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.il-subtle-add svg {
+  width: 13px;
+  height: 13px;
+}
+
+.il-book-head:hover .il-subtle-add,
+.il-chapter-head:hover .il-subtle-add,
+.il-canon-root .il-subtle-add:focus-visible {
+  opacity: 1;
+}
+
+.il-canon-root .il-subtle-add:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* Tier 3: Verse Margin Ledger — crisp right-aligned left rail + calm study column */
+.il-verse-ledger {
+  display: flex;
+  flex-direction: column;
+}
+
+.il-verse-entry {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  gap: 0.3rem 1.4rem;
+  padding: 1rem 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+@media (max-width: 520px) {
+  .il-verse-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.il-verse-rail {
+  padding-top: 0.14rem;
+  text-align: right;
+}
+
+@media (max-width: 520px) {
+  .il-verse-rail {
+    text-align: left;
+  }
+}
+
+.il-canon-root .il-verse-num {
+  padding: 0.08rem 0.3rem;
+  border-radius: var(--radius-s, 4px);
+  font-family: var(--font-monospace);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-normal);
+  white-space: nowrap;
+}
+
+.il-canon-root .il-verse-num:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--interactive-accent);
+}
+
+.il-verse-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+/* Explicit micro-sections (Highlights, Notes, Cross-references) */
+.il-subsec {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.il-subsec-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+/* Highlights: compact inline washes (zero double bar+fill noise!) */
+.il-marks-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.7rem;
+}
+
+.il-mark-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+}
+
+mark.il-hl-wash {
+  color: var(--text-normal);
+  border-radius: 3px;
+  padding: 0.06em 0.32em;
+  font-size: 0.96rem;
+  line-height: 1.45;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+mark.il-hl-wash[data-il-style="gold"] { background-color: rgba(var(--color-yellow-rgb, 224, 172, 0), 0.24); }
+mark.il-hl-wash[data-il-style="blue"] { background-color: rgba(var(--color-blue-rgb, 8, 109, 221), 0.19); }
+mark.il-hl-wash[data-il-style="green"] { background-color: rgba(var(--color-green-rgb, 8, 185, 78), 0.19); }
+mark.il-hl-wash[data-il-style="pink"] { background-color: rgba(var(--color-pink-rgb, 213, 57, 132), 0.19); }
+mark.il-hl-wash[data-il-style="purple"] { background-color: rgba(var(--color-purple-rgb, 120, 82, 238), 0.19); }
+mark.il-hl-wash[data-il-style="orange"] { background-color: rgba(var(--color-orange-rgb, 236, 117, 0), 0.21); }
+mark.il-hl-wash[data-il-style="underline"] {
+  background-color: transparent;
+  padding: 0 0.05em;
+  text-decoration: underline;
+  text-decoration-color: var(--text-normal);
+  text-decoration-thickness: 1.6px;
+  text-underline-offset: 3px;
+}
+
+mark.il-hl-wash.is-ai-proposed {
+  text-decoration: underline dotted var(--color-purple);
+  text-underline-offset: 3px;
+}
+
+.il-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.il-swatch.is-gold { background: var(--color-yellow); }
+.il-swatch.is-blue { background: var(--color-blue); }
+.il-swatch.is-green { background: var(--color-green); }
+.il-swatch.is-pink { background: var(--color-pink); }
+.il-swatch.is-purple { background: var(--color-purple); }
+.il-swatch.is-orange { background: var(--color-orange); }
+.il-swatch.is-underline { background: var(--text-normal); }
+
+.il-mark-whole {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.il-tr {
+  font-family: var(--font-monospace);
+  font-size: 0.68rem;
+  color: var(--text-faint);
+}
+
+/* Note prose — THE HERO */
+.il-note-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.il-note-prose {
+  font-size: 0.98rem;
+  line-height: 1.62;
+  color: var(--text-normal);
+}
+
+.il-book-intro .il-note-prose,
+.il-chapter-overview .il-note-prose {
+  color: var(--text-muted);
+}
+
+.il-note-prose > :first-child {
+  margin-top: 0 !important;
+}
+
+.il-note-prose > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.il-note-prose ul {
+  padding-inline-start: 1.15rem;
+}
+
+/* Strong's definition hyperlink (calm neutral pill, accented on hover, no external-link icon clutter) */
+.il-canon-root a.il-strongs {
+  display: inline-block;
+  font-family: var(--font-monospace);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  padding: 0.03em 0.32em;
+  border-radius: 3px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  text-decoration: none;
+  background-image: none !important;
+  padding-inline-end: 0.32em !important;
+}
+
+.il-canon-root a.il-strongs:hover {
+  background: var(--background-modifier-hover);
+  color: var(--interactive-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.il-note-prov-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* Calm reference links (neutral ink + subtle underline, accent on hover — zero purple soup!) */
+.il-canon-root a.il-ref-link {
+  color: var(--text-normal);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--background-modifier-border-hover, var(--background-modifier-border));
+  text-underline-offset: 2px;
+}
+
+.il-canon-root a.il-ref-link:hover {
+  color: var(--interactive-accent);
+  text-decoration-color: var(--interactive-accent);
+}
+
+/* Quiet unified footer per entry */
+.il-entry-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.15rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.il-xref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.il-xref-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.42rem;
+}
+
+.il-xref-arrow,
+.il-chain-sep {
+  display: inline-flex;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.il-xref-arrow svg,
+.il-chain-sep svg {
+  width: 12px;
+  height: 12px;
+}
+
+.il-xref-rel {
+  font-size: 0.76rem;
+  font-style: italic;
+  color: var(--text-faint);
+}
+
+.il-footer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.65rem;
+}
+
+/* Quiet muted tags (no screaming lavender pills!) */
+.il-canon-root a.il-quiet-tag {
+  font-family: var(--font-monospace);
+  font-size: 0.74rem;
+  color: var(--text-faint);
+  text-decoration: none;
+}
+
+.il-canon-root a.il-quiet-tag:hover {
+  color: var(--interactive-accent);
+}
+
+/* Provenance — ONLY AI-proposed wears a semantic violet badge so it pops instantly */
+.il-prov-muted {
+  font-size: 0.74rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.il-prov-verified {
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+  color: var(--color-green);
+}
+
+.il-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(var(--color-purple-rgb, 120, 82, 238), 0.1);
+  color: var(--color-purple);
+  font-family: var(--font-monospace);
+  font-size: 0.72rem;
+}
+
+.il-canon-root .il-verify-btn {
+  padding: 0 0.35rem;
+  height: 18px;
+  border-radius: 3px;
+  background-color: var(--background-primary);
+  border: 1px solid rgba(var(--color-purple-rgb, 120, 82, 238), 0.35);
+  color: var(--color-purple);
+  font-family: var(--font-interface);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.il-canon-root .il-verify-btn:hover {
+  background-color: var(--color-purple);
+  border-color: var(--color-purple);
+  color: var(--text-on-accent);
+}
+
+/* Chains & Rules */
+.il-chain-card,
+.il-rule-card {
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.il-chain-card:first-of-type,
+.il-rule-card:first-of-type {
+  border-top: 0;
+  padding-top: 0.15rem;
+}
+
+.il-chain-head,
+.il-rule-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  margin-bottom: 0.3rem;
+}
+
+.il-chain-name,
+.il-rule-name {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.il-chain-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.4rem;
+  font-size: 0.88rem;
+}
+
+.il-rule-where {
+  display: inline-block;
+  font-family: var(--font-monospace);
+  font-size: 0.79rem;
+  color: var(--text-muted);
+}
+
+.il-empty-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1.25rem 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+/* ==========================================================================
+   Native Obsidian CodeMirror 6 Source Mode
+   ========================================================================== */
+
+.interleaf-cm-host .cm-editor {
+  height: 100%;
+  background: transparent;
+  color: var(--text-normal);
+  outline: none;
+}
+
+.interleaf-cm-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.markdown-source-view.mod-cm6.interleaf-cm-host .cm-scroller {
+  overflow: auto;
+  padding: var(--file-margins, 32px);
+  font-family: var(--font-monospace);
+  font-size: var(--font-code-size, 0.9em);
+  line-height: 1.65;
+}
+
+.markdown-source-view.mod-cm6.interleaf-cm-host.is-readable-line-width .cm-content {
+  max-width: var(--file-line-width, 720px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.interleaf-cm-host .cm-content {
+  padding-bottom: 40vh;
+  caret-color: var(--caret-color, var(--text-normal));
+}
+
+.interleaf-cm-host .cm-gutters {
+  background: transparent;
+  border-right: 0;
+  color: var(--text-faint);
+}
+
+/* Structural line hierarchy inside `.leaf` Source Mode */
+.interleaf-cm-host .il-cm-line-anchor {
+  padding-top: 0.35em;
+}
+
+.interleaf-cm-host .il-cm-line-decl {
+  padding-top: 0.35em;
+}
+
+/* Distinct, WCAG-AA semantic `.leaf` token palette (no monochrome purple blur!) */
+.interleaf-cm-host {
+  --il-syn-anchor: #b83220;
+  --il-syn-kw: #0d6e8a;
+  --il-syn-field: #5a6577;
+  --il-syn-ref: #1d5bb8;
+  --il-syn-strongs: #9a5b13;
+  --il-syn-strongs-bg: rgba(154, 91, 19, 0.1);
+  --il-syn-string: #1e6b43;
+  --il-syn-tag: #9d2b1b;
+  --il-syn-tag-bg: rgba(195, 61, 41, 0.08);
+  --il-syn-ai: #683ea1;
+  --il-syn-ai-bg: rgba(104, 62, 161, 0.1);
+  --il-syn-human: #1d6840;
+  --il-syn-regex: #b45309;
+}
+
+.theme-dark .interleaf-cm-host {
+  --il-syn-anchor: #f07867;
+  --il-syn-kw: #5ec4dc;
+  --il-syn-field: #9aa7bc;
+  --il-syn-ref: #7cb6f7;
+  --il-syn-strongs: #e2b868;
+  --il-syn-strongs-bg: rgba(226, 184, 104, 0.13);
+  --il-syn-string: #8ad4a4;
+  --il-syn-tag: #f08a7b;
+  --il-syn-tag-bg: rgba(240, 120, 103, 0.14);
+  --il-syn-ai: #c2a0f2;
+  --il-syn-ai-bg: rgba(194, 160, 242, 0.14);
+  --il-syn-human: #6cd09a;
+  --il-syn-regex: #f0a268;
+}
+
+.il-tok-comment { color: var(--text-faint); font-style: italic; }
+.il-tok-bracket,
+.il-tok-op,
+.il-tok-md-marker { color: var(--text-faint); }
+.il-tok-date { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.il-tok-header-kw { color: var(--text-muted); font-weight: 600; }
+.il-tok-kw { color: var(--il-syn-kw); font-weight: 600; }
+.il-tok-field { color: var(--il-syn-field); font-weight: 500; }
+.il-tok-rel { color: var(--text-muted); font-style: italic; }
+.il-tok-anchor { color: var(--il-syn-anchor); font-weight: 700; }
+.il-tok-ref { color: var(--il-syn-ref); font-weight: 500; }
+.il-tok-strongs {
+  color: var(--il-syn-strongs);
+  background: var(--il-syn-strongs-bg);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+.il-tok-string { color: var(--il-syn-string); }
+.il-tok-regex { color: var(--il-syn-regex); }
+.il-tok-tag {
+  color: var(--il-syn-tag);
+  background: var(--il-syn-tag-bg);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.il-tok-blame-ai {
+  color: var(--il-syn-ai);
+  background: var(--il-syn-ai-bg);
+  border-radius: 3px;
+  padding: 0 3px;
+  font-weight: 500;
+}
+.il-tok-blame-human { color: var(--il-syn-human); font-weight: 500; }
+.il-tok-blame-source { color: var(--text-muted); font-style: italic; }
+
+/* Mark style keywords & live translucent color wash on `mark <style> "phrase"` */
+.il-tok-style-gold { color: var(--color-yellow); font-weight: 700; }
+.il-tok-style-blue { color: var(--color-blue); font-weight: 700; }
+.il-tok-style-green { color: var(--color-green); font-weight: 700; }
+.il-tok-style-pink { color: var(--color-pink); font-weight: 700; }
+.il-tok-style-purple { color: var(--color-purple); font-weight: 700; }
+.il-tok-style-orange { color: var(--color-orange); font-weight: 700; }
+.il-tok-style-underline { color: var(--il-syn-anchor); font-weight: 700; text-decoration: underline; }
+
+.il-tok-mark-quote-gold { color: var(--text-normal); background: rgba(var(--color-yellow-rgb, 224, 172, 0), 0.24); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-blue { color: var(--text-normal); background: rgba(var(--color-blue-rgb, 8, 109, 221), 0.18); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-green { color: var(--text-normal); background: rgba(var(--color-green-rgb, 8, 185, 78), 0.18); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-pink { color: var(--text-normal); background: rgba(var(--color-pink-rgb, 213, 57, 132), 0.18); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-purple { color: var(--text-normal); background: rgba(var(--color-purple-rgb, 120, 82, 238), 0.18); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-orange { color: var(--text-normal); background: rgba(var(--color-orange-rgb, 236, 117, 0), 0.2); border-radius: 3px; padding: 0 2px; }
+.il-tok-mark-quote-underline { color: var(--text-normal); text-decoration: underline; text-decoration-color: var(--il-syn-anchor); text-underline-offset: 3px; }
+
+/* Indented note-body Markdown accents */
+.il-tok-bullet { color: var(--il-syn-anchor); font-weight: 700; }
+.il-tok-md-bold { font-weight: 700; }
+.il-tok-md-italic { font-style: italic; }
+.il-tok-md-code { background: var(--background-secondary); border-radius: 3px; padding: 0 3px; }
+
+/* Native-feeling CodeMirror 6 IntelliSense popup */
+.interleaf-cm-host .cm-tooltip.cm-tooltip-autocomplete {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 6px);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  overflow: hidden;
+  z-index: 50;
+}
+
+.interleaf-cm-host .cm-tooltip-autocomplete > ul {
+  font-family: var(--font-monospace);
+  font-size: 0.82rem;
+  max-height: 15rem;
+  padding: 0.25rem;
+}
+
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-ac-opt {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.3rem 0.55rem;
+  border-radius: var(--radius-s, 4px);
+  color: var(--text-normal);
+}
+
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li[aria-selected] {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.interleaf-status {
-  font-family: var(--font-monospace);
-  font-size: 0.78rem;
+.interleaf-cm-host .cm-tooltip-autocomplete .cm-completionDetail {
+  font-family: var(--font-interface);
+  font-size: 0.75rem;
+  font-style: normal;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  margin-left: auto;
 }
 
-.interleaf-status.is-error {
-  color: var(--text-error);
+/* Color swatch indicator on `mark <style>` completions */
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li[class*="il-style-"]::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 0.4rem;
+  flex-shrink: 0;
+  align-self: center;
 }
 
-.interleaf-status.is-warning {
-  color: var(--text-warning);
-}
-
-.interleaf-body {
-  flex: 1 1 auto;
-  overflow: auto;
-  padding: 1rem 1.25rem;
-}
-
-.interleaf-raw-editor {
-  width: 100%;
-  height: 100%;
-  min-height: 60vh;
-  resize: none;
-  border: none;
-  outline: none;
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-gold::before { background: var(--color-yellow); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-blue::before { background: var(--color-blue); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-green::before { background: var(--color-green); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-pink::before { background: var(--color-pink); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-purple::before { background: var(--color-purple); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-orange::before { background: var(--color-orange); }
+.interleaf-cm-host .cm-tooltip-autocomplete > ul > li.il-style-underline::before {
   background: transparent;
-  color: var(--text-normal);
-  font-family: var(--font-monospace);
-  font-size: 0.9rem;
-  line-height: 1.55;
-  tab-size: 2;
+  border-bottom: 2px solid var(--il-syn-anchor);
+  border-radius: 0;
 }
 
-.interleaf-passage-host {
-  display: block;
-}
-
-.interleaf-fallback {
-  margin: 0;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
-  background: var(--background-secondary);
-  font-family: var(--font-monospace);
-  font-size: 0.85rem;
-  overflow-x: auto;
+.status-bar-item.interleaf-sync-status {
+  cursor: pointer;
 }

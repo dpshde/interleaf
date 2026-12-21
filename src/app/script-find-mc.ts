@@ -36,6 +36,7 @@ import {
 } from "../core/multi-cursor";
 import { batchApplyLinesInSource, todayIsoDate } from "../core/parser";
 import { formatShortcutCombo } from "../core/shortcuts";
+import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import { CopyToClipboard, EnsureRawCaretVisible, OpenUrlInNewTab, ScrollRawFindMatch } from "../storage";
 import {
   activeHumanActor,
@@ -62,6 +63,7 @@ import {
   activeSavedView,
   commitSourceChange,
   getActiveEditorText,
+  intelliSenseScope,
   isPrimarySoloRaw,
   patchForTargetSource,
   resolveRawEditTarget,
@@ -284,18 +286,46 @@ function commitMultiCursorTextEdit(
   );
 }
 
+function shouldAutoOpenBlankSlotComplete(m: Model, text: string, cursor: number): boolean {
+  if (!isWasmReady()) return false;
+  const c = Math.max(0, Math.min(cursor, text.length));
+  const lineStart = c === 0 ? 0 : text.lastIndexOf("\n", c - 1) + 1;
+  const lineEndRaw = text.indexOf("\n", c);
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+  if (text.slice(lineStart, lineEnd).trim().length > 0) return false;
+  const res = completeLeaf({
+    mode: "script",
+    text,
+    cursor: c,
+    manual: false,
+    scope: intelliSenseScope(m.scriptScope),
+    currentChapter: m.currentChapter,
+    todayIso: todayIsoDate(),
+    activeActor: activeHumanActor(m),
+  });
+  return res.items.length > 0;
+}
+
 function applyUnifiedLineEdit(
   $: AppUpdate,
   selStart: number,
   selEnd: number,
   edit: (activeText: string, cursors: readonly CursorRange[]) => MultiEditResult,
-  opts: { readonly allowNoop?: boolean } = {},
+  opts: { readonly allowNoop?: boolean; readonly checkBlankComplete?: boolean } = {},
 ) {
   const activeText = getActiveEditorText($.model);
   const cursors = activeCursorsForOp($.model, selStart, selEnd);
   const edited = edit(activeText, cursors);
   if (!opts.allowNoop && edited.text === activeText) return $.model;
-  return commitMultiCursorTextEdit($, edited.text, edited.cursors, { prevCursors: cursors });
+  const openAutoComplete =
+    Boolean(opts.checkBlankComplete) &&
+    edited.cursors.length === 1 &&
+    edited.cursors[0].anchor === edited.cursors[0].head &&
+    shouldAutoOpenBlankSlotComplete($.model, edited.text, edited.cursors[0].head);
+  return commitMultiCursorTextEdit($, edited.text, edited.cursors, {
+    prevCursors: cursors,
+    openAutoComplete,
+  });
 }
 
 function applyMultiEdit(
@@ -762,7 +792,13 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
   EditorInsertLine: ($, { above, selStart, selEnd }) =>
     applyUnifiedLineEdit($, selStart, selEnd, (text, cursors) => applyInsertLine(text, cursors, above)),
   EditorIndent: ($, { outdent, forceLine, selStart, selEnd }) =>
-    applyUnifiedLineEdit($, selStart, selEnd, (text, cursors) => applyMultiIndent(text, cursors, outdent, Boolean(forceLine))),
+    applyUnifiedLineEdit(
+      $,
+      selStart,
+      selEnd,
+      (text, cursors) => applyMultiIndent(text, cursors, outdent, Boolean(forceLine)),
+      { checkBlankComplete: true },
+    ),
   EditorNewline: ($, { selStart, selEnd }) => {
     if ($.model.editorCursors.length > 1) {
       return applyMultiEdit($, (activeText, cursors) => applyMultiEnter(activeText, cursors));
@@ -807,7 +843,11 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const nextPos = insertAt + indent.length;
     return commitMultiCursorTextEdit($, nextText, [{ anchor: nextPos, head: nextPos }], {
       prevCursors,
-      openAutoComplete: opensRefBlock || opensRuleBlock || opensChainBlock,
+      openAutoComplete:
+        opensRefBlock ||
+        opensRuleBlock ||
+        opensChainBlock ||
+        shouldAutoOpenBlankSlotComplete($.model, nextText, nextPos),
     });
   },
   EditorSelectAll: ($) => {

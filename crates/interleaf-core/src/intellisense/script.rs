@@ -718,7 +718,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         );
         if !items.is_empty() {
             // Avoid hijacking Enter on an already-complete `@BOOK.CH.V-V` range when manual is false and only exact echo matches
-            if !req.manual && items.len() == 1 && items[0].insert_text.eq_ignore_ascii_case(after_at.trim()) {
+            if !req.manual && items.len() == 1 && items[0].label.eq_ignore_ascii_case(after_at.trim()) {
                 return IntelliSenseResult::empty();
             }
             return IntelliSenseResult {

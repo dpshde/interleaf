@@ -579,6 +579,33 @@ assert(
   "Accepting grab-bcv rec swaps `Haggai 1` inline to `@HAG.1\\n  ` and chains into statement IntelliSense",
 );
 
+// Pressing Enter after typing `@ROM.8.1` while anchor IntelliSense IS open accepts `ROM.8.1\n  ` AND chains straight into statement IntelliSense in one Enter
+isModel = step(isModel, { _tag: "EditorInput", value: "@ROM.8.1", cursor: 8 }).model;
+assert(
+  isModel.editorCompleteOpen,
+  "Typing `@ROM.8.1` opens anchor IntelliSense with exact `ROM.8.1` ranked first",
+);
+isModel = step(isModel, { _tag: "EditorCompleteAccept", index: 0 }).model;
+assert(
+  isModel.source === "@ROM.8.1\n  " &&
+    isModel.editorCursor === 11 &&
+    isModel.editorCompleteOpen &&
+    JSON.stringify(App.view(isModel, {})).includes("Inside @ROM.8.1"),
+  "Pressing Enter while `@ROM.8.1` IntelliSense is open inserts `@ROM.8.1\\n  ` and immediately shows Inside @ROM.8.1 statement recommendations",
+);
+
+// Pressing Enter after typing `@ROM.8.39` (exact single match -> popup suppressed) OR `@HAG.1.1` with popup closed smart-indents 2 spaces AND opens statement IntelliSense immediately
+isModel = step(isModel, { _tag: "EditorInput", value: "@ROM.8.39", cursor: 9 }).model;
+assert(!isModel.editorCompleteOpen, "Exact single-match `@ROM.8.39` suppresses redundant anchor popup");
+isModel = step(isModel, { _tag: "EditorNewline", selStart: 9, selEnd: 9 }).model;
+assert(
+  isModel.source === "@ROM.8.39\n  " &&
+    isModel.editorCursor === 12 &&
+    isModel.editorCompleteOpen &&
+    JSON.stringify(App.view(isModel, {})).includes("Inside @ROM.8.39"),
+  "Pressing Enter after `@ROM.8.39` smart-indents and opens Inside @ROM.8.39 statement recommendations",
+);
+
 // Pressing Enter after typing `@HAG.1.1` smart-indents 2 spaces AND opens statement IntelliSense immediately
 isModel = step(isModel, { _tag: "EditorInput", value: "@HAG.1.1", cursor: 8 }).model;
 isModel = step(isModel, { _tag: "EditorNewline", selStart: 8, selEnd: 8 }).model;
@@ -607,6 +634,37 @@ isModel = step(isModel, { _tag: "EditorCompleteAccept", index: 0 }).model;
 assert(
   isModel.source === "@HAG.1.1\n  mark " && isModel.editorCompleteOpen,
   "Accepting statement IntelliSense on col-0 empty @REF auto-indents `  mark ` and chains to highlight styles",
+);
+
+// Outdenting from `note:` body (`    |`) via Shift+Tab -> `  |` opens sibling statement IntelliSense,
+// while Enter inside `note:` prose stays quiet and Enter after `  mark gold` opens sibling statements!
+const afterNoteProse = "@HAG.1\n  note: [date 2026-12-21]\n    Testing";
+isModel = step(isModel, { _tag: "EditorInput", value: afterNoteProse, cursor: afterNoteProse.length }).model;
+isModel = step(isModel, { _tag: "EditorNewline", selStart: afterNoteProse.length, selEnd: afterNoteProse.length }).model;
+assert(
+  isModel.source === `${afterNoteProse}\n    ` && !isModel.editorCompleteOpen,
+  "Pressing Enter after note body line keeps 4-space indent and stays quiet for prose",
+);
+isModel = step(isModel, {
+  _tag: "EditorIndent",
+  outdent: true,
+  selStart: isModel.editorCursor,
+  selEnd: isModel.editorCursor,
+}).model;
+assert(
+  isModel.source === `${afterNoteProse}\n  ` &&
+    isModel.editorCompleteOpen &&
+    JSON.stringify(App.view(isModel, {})).includes("Inside @HAG.1"),
+  "Pressing Shift+Tab out of note: body to 2-space indent immediately opens Inside @HAG.1 statement IntelliSense",
+);
+const afterMarkStmt = "@HAG.1\n  mark gold [date 2026-12-21]";
+isModel = step(isModel, { _tag: "EditorInput", value: afterMarkStmt, cursor: afterMarkStmt.length }).model;
+isModel = step(isModel, { _tag: "EditorNewline", selStart: afterMarkStmt.length, selEnd: afterMarkStmt.length }).model;
+assert(
+  isModel.source === `${afterMarkStmt}\n  ` &&
+    isModel.editorCompleteOpen &&
+    JSON.stringify(App.view(isModel, {})).includes("Inside @HAG.1"),
+  "Pressing Enter after a statement line inside @REF opens sibling statement IntelliSense",
 );
 
 isModel = step(isModel, { _tag: "EditorInput", value: "@ROM.8.1\n  ma", cursor: 13 }).model;

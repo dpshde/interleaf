@@ -979,21 +979,30 @@ const anchorPericopeAc = completeScript("by human:dylan\n@", "by human:dylan\n@"
   currentChapter: "ROM.8",
 });
 assert(
-  anchorPericopeAc.some((c) => c.insertText === "ROM.8.1-11" && c.detail.includes("Flesh vs. Spirit")) &&
-    anchorPericopeAc.some((c) => c.insertText === "ROM.8.28"),
-  "typing `@` in Romans 8 suggests route.bible pericope sections & chapter key verse",
+  anchorPericopeAc.some(
+    (c) => c.label === "ROM.8.1-11" && c.insertText === "ROM.8.1-11\n  " && c.chain && c.detail.includes("Flesh vs. Spirit"),
+  ) && anchorPericopeAc.some((c) => c.label === "ROM.8.28" && c.insertText === "ROM.8.28\n  " && c.chain),
+  "typing `@` in Romans 8 suggests route.bible pericope sections & chapter key verse with newline+indent chaining",
 );
 
 const rangePericopeAc = completeScript("by human:dylan\n@ROM.8.1-", "by human:dylan\n@ROM.8.1-".length, "BSB", demoStudyProvider);
 assert(
-  rangePericopeAc[0]?.insertText === "ROM.8.1-11",
-  "progressive range `@ROM.8.1-` suggests matching pericope ROM.8.1-11 first",
+  rangePericopeAc[0]?.label === "ROM.8.1-11" &&
+    rangePericopeAc[0]?.insertText === "ROM.8.1-11\n  " &&
+    rangePericopeAc[0]?.chain,
+  "progressive range `@ROM.8.1-` suggests matching pericope ROM.8.1-11 first with newline+indent chaining",
 );
 
 const verseProgAc = completeScript("by human:dylan\n@Rom 8:1", "by human:dylan\n@Rom 8:1".length, "BSB", demoStudyProvider);
 assert(
-  verseProgAc.some((c) => c.insertText === "ROM.8.1" && c.detail.toLowerCase().includes("no condemnation")),
-  "grab-bcv progressive `@Rom 8:1` normalizes to canonical ROM.8.1 with BSB text preview",
+  verseProgAc.some(
+    (c) =>
+      c.label === "ROM.8.1" &&
+      c.insertText === "ROM.8.1\n  " &&
+      c.chain &&
+      c.detail.toLowerCase().includes("no condemnation"),
+  ),
+  "grab-bcv progressive `@Rom 8:1` normalizes to canonical ROM.8.1\\n  with BSB text preview and chaining",
 );
 
 const tagScriptAc = completeScript('by human:dylan\n@ROM.8.1\n  mark blue "no condemnation" #', 'by human:dylan\n@ROM.8.1\n  mark blue "no condemnation" #'.length, "BSB", demoStudyProvider);

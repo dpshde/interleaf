@@ -3,7 +3,7 @@
   "name": "Interleaf",
   "version": "0.4.1",
   "minAppVersion": "1.4.0",
-  "description": "Open .leaf Bible study files directly and embed <interleaf-passage> blocks inside Markdown notes, powered by the single-source Rust/WASM engine.",
+  "description": "View, filter, and edit .leaf Bible study annotations (highlights, margin notes, cross-references, chains, rules, and reading logs) offline in Obsidian.",
   "author": "Dylan Shade",
   "authorUrl": "https://interleaf.bible",
   "isDesktopOnly": false

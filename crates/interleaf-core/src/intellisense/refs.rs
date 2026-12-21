@@ -532,17 +532,19 @@ pub(super) fn push_ref_item(
     if !seen.insert(canonical.clone()) {
         return;
     }
-    let (insert_text, rep_end, caret_opt) = if mode == RefMode::Wikilink {
+    let (insert_text, rep_end, caret_opt, auto_chain) = if mode == RefMode::Wikilink {
         if line_suffix.starts_with("]] ") {
             let caret = replace_start + canonical.encode_utf16().count() + 3;
-            (canonical.clone(), cursor, Some(caret))
+            (canonical.clone(), cursor, Some(caret), false)
         } else if line_suffix.starts_with("]]") {
-            (format!("{}]] ", canonical), cursor + 2, None)
+            (format!("{}]] ", canonical), cursor + 2, None, false)
         } else {
-            (format!("{}]] ", canonical), cursor, None)
+            (format!("{}]] ", canonical), cursor, None, false)
         }
+    } else if mode == RefMode::Anchor && !canonical.ends_with('.') && line_suffix.trim().is_empty() {
+        (format!("{}\n  ", canonical), cursor, None, true)
     } else {
-        (format!("{}{}", canonical, suffix), cursor, None)
+        (format!("{}{}", canonical, suffix), cursor, None, false)
     };
     let mut item = IntelliSenseItem::new(
         canonical,
@@ -552,7 +554,7 @@ pub(super) fn push_ref_item(
         replace_start,
         rep_end,
     )
-    .with_chain(chain_override.unwrap_or(false));
+    .with_chain(chain_override.unwrap_or(false) || auto_chain);
     if let Some(c) = caret_opt {
         item = item.with_caret_offset(c);
     }
@@ -667,6 +669,15 @@ pub(super) fn suggest_refs(
                             if start_v >= 1 && start_v <= max_v {
                                 let chap_key = format!("{}.{}", book.code, ch);
                                 let start_prefix = format!("{}.{}-", chap_key, start_v);
+                                if !end_pref.is_empty() {
+                                    if let Ok(exact_end) = end_pref.parse::<u16>() {
+                                        if exact_end > start_v && exact_end <= max_v {
+                                            let canon = format!("{}.{}-{}", chap_key, start_v, exact_end);
+                                            let lbl = human_ref_label(&canon);
+                                            add_ref!(canon, lbl, Some(false));
+                                        }
+                                    }
+                                }
                                 for sec in &provider.sections {
                                     if let Some(end_s) = sec.ref_str.strip_prefix(&start_prefix) {
                                         if end_s.chars().all(|c| c.is_ascii_digit())
@@ -712,6 +723,18 @@ pub(super) fn suggest_refs(
                             let chap_key = format!("{}.{}", book.code, ch);
                             let chap_dot = format!("{}.", chap_key);
                             let max_v = eng_max_verse(book.code, ch).unwrap_or(176);
+                            if !v_pref.is_empty() {
+                                if let Ok(exact_v) = v_pref.parse::<u16>() {
+                                    if exact_v >= 1 && exact_v <= max_v {
+                                        let canon = format!("{}.{}", chap_key, exact_v);
+                                        let detail = match provider.verse_texts.get(&canon) {
+                                            Some(txt) => format!("\"{}\"", truncate_text(txt, 48)),
+                                            None => format!("{} (of {})", human_ref_label(&canon), max_v),
+                                        };
+                                        add_ref!(canon, detail, Some(false));
+                                    }
+                                }
+                            }
                             for sec in &provider.sections {
                                 if let Some(v_part) = sec.ref_str.strip_prefix(&chap_dot) {
                                     let sec_start = v_part.split('-').next().unwrap_or("");
@@ -818,6 +841,19 @@ pub(super) fn suggest_refs(
         }
     }
 
+    // 3d-0. Exact book-level anchor (e.g. `@ROM` or `@Romans`) ranked first so Enter preserves `@ROM`
+    if mode == RefMode::Anchor && !q.is_empty() {
+        if let Some(b) = lookup_book(trimmed) {
+            if b.code.eq_ignore_ascii_case(trimmed) || b.name.eq_ignore_ascii_case(trimmed) {
+                add_ref!(
+                    b.code.to_string(),
+                    format!("{} ({} · {} ch.) · whole book", b.name, b.testament, b.chapters),
+                    Some(false)
+                );
+            }
+        }
+    }
+
     // 3d. Loaded chapters matching query
     for chap in &provider.loaded_chapters {
         if items.len() >= 8 {
@@ -869,12 +905,15 @@ pub(super) fn suggest_refs(
             let hit = b.code.to_ascii_lowercase().starts_with(&q)
                 || b.name.to_ascii_lowercase().starts_with(&q)
                 || b.aliases.iter().any(|a| a.starts_with(&q));
-            if hit && !items.iter().any(|x| x.label.starts_with(&format!("{}.", b.code)) || x.label == b.code) {
+            if hit && !items.iter().any(|x| x.label.starts_with(&format!("{}.", b.code))) {
                 let canon = if mode == RefMode::Scope {
                     b.code.to_string()
                 } else {
                     format!("{}.1.1", b.code)
                 };
+                if canon == b.code && items.iter().any(|x| x.label == b.code) {
+                    continue;
+                }
                 add_ref!(
                     canon,
                     format!("{} ({} · {} ch.)", b.name, b.testament, b.chapters),

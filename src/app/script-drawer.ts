@@ -408,6 +408,19 @@ function getCachedGuidedDiagnostics(
 }
 
 /**
+ * Returns true when `cursor` sits on an indented whitespace-only line (e.g. `  |` inside a
+ * `@REF`, `rule`, or `chain` block where sibling statements can be recommended).
+ */
+function isBlankIndentedLine(text: string, cursor: number): boolean {
+  const c = Math.max(0, Math.min(cursor, text.length));
+  const lineStart = c === 0 ? 0 : text.lastIndexOf("\n", c - 1) + 1;
+  const lineEndRaw = text.indexOf("\n", c);
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+  const line = text.slice(lineStart, lineEnd);
+  return line.length > 0 && line.trim().length === 0 && c > lineStart;
+}
+
+/**
  * Returns true when `cursor` sits on a blank/whitespace-only line immediately beneath
  * an `@REF`, `rule`, or `chain` header whose block has no statements yet.
  */
@@ -1247,7 +1260,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let openComplete = false;
     if (isPrimarySoloRaw($.model)) {
       const activeText = getActiveEditorText($.model);
-      if (isEmptyBlockBodyLine(activeText, cursor)) {
+      if (isEmptyBlockBodyLine(activeText, cursor) || isBlankIndentedLine(activeText, cursor)) {
         const scriptCtx = buildScriptCompleteContext(
           $.model.source,
           $.model.layers,
@@ -1288,7 +1301,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let openComplete = $.model.editorCompleteOpen;
     if (!$.model.editorFocused && !openComplete && isPrimarySoloRaw($.model)) {
       const activeText = getActiveEditorText($.model);
-      if (isEmptyBlockBodyLine(activeText, $.model.editorCursor)) {
+      if (
+        isEmptyBlockBodyLine(activeText, $.model.editorCursor) ||
+        isBlankIndentedLine(activeText, $.model.editorCursor)
+      ) {
         const scriptCtx = buildScriptCompleteContext(
           $.model.source,
           $.model.layers,

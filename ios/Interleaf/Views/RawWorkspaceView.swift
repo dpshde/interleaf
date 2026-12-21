@@ -12,6 +12,7 @@ struct RawWorkspaceView: View {
     var keyboardVisible: Bool = false
     var onRequestImportFile: (() -> Void)? = nil
     @State private var isDropTargeted: Bool = false
+    @State private var editorIsFocused: Bool = false
     @State private var chapterDraft: String = ""
     @State private var chapterBaseSource: String = ""
     @State private var chapterLineMap: [Int?] = []
@@ -363,7 +364,7 @@ struct RawWorkspaceView: View {
             }
 
             let activeFullLine = resolvedActiveFullLine(in: activeText)
-            let isEditing = keyboardVisible || editorBridge.isEditing
+            let isEditing = keyboardVisible || editorIsFocused || editorBridge.isEditing
             // Only show syntax hits on finished lines (never flag the line the user is actively typing on)
             // and deduplicate repeated E018 diagnostics on the same line so one line never floods the tray.
             let visibleDiags = Self.filteredVisibleDiagnostics(
@@ -382,7 +383,7 @@ struct RawWorkspaceView: View {
                 return prefix
             }()
             let intelliSense: LeafIntelliSenseResult = {
-                guard !isReadOnly && keyboardVisible && activeFindField == nil else {
+                guard !isReadOnly && isEditing && activeFindField == nil else {
                     return LeafIntelliSenseResult(context: "idle", label: "", items: [])
                 }
                 var verseTexts: [String: String] = [:]
@@ -423,10 +424,10 @@ struct RawWorkspaceView: View {
                     provider: providerPayload
                 )
             }()
-            let cursorRef: String? = keyboardVisible
+            let cursorRef: String? = isEditing
                 ? LeafHighlighter.refAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
-            let cursorURL: URL? = keyboardVisible && cursorRef == nil
+            let cursorURL: URL? = isEditing && cursorRef == nil
                 ? LeafHighlighter.urlAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
             let editorPlaceholder: String = {
@@ -510,9 +511,13 @@ struct RawWorkspaceView: View {
                         }
                     },
                     onEditorBeginEditing: {
+                        editorIsFocused = true
                         if activeFindField != nil {
                             activeFindField = nil
                         }
+                    },
+                    onEditorEndEditing: {
+                        editorIsFocused = false
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -542,7 +547,7 @@ struct RawWorkspaceView: View {
             .zIndex(0)
 
             // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
-            if keyboardVisible && activeFindField == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
+            if isEditing && activeFindField == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
@@ -3240,6 +3245,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var onFormat: (() -> Void)? = nil
     var onEscape: (() -> Void)? = nil
     var onEditorBeginEditing: (() -> Void)? = nil
+    var onEditorEndEditing: (() -> Void)? = nil
 
     static func moveLines(
         in text: String,
@@ -3832,6 +3838,10 @@ struct LeafSyntaxEditor: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             parent.onEditorBeginEditing?()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            parent.onEditorEndEditing?()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

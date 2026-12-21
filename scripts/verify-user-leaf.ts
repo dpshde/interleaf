@@ -613,6 +613,67 @@ async function run() {
   );
   assert(iosRevokeRes.status === 200, "DELETE /api/me/grants/self for interleaf-ios must succeed");
 
+  // 10b. Obsidian plugin OAuth 2.1 + PKCE (`interleaf-obsidian` -> `obsidian://interleaf-auth`)
+  const obsMeta = validateOAuthClient("interleaf-obsidian", "obsidian://interleaf-auth");
+  assert(
+    obsMeta?.id === "interleaf-obsidian" && obsMeta?.name === "Interleaf (Obsidian)",
+    "interleaf-obsidian with obsidian://interleaf-auth must validate as Interleaf (Obsidian)",
+  );
+  assert(
+    validateOAuthClient("evil-client", "obsidian://interleaf-auth") === null,
+    "unknown client_id must be rejected for obsidian://interleaf-auth",
+  );
+  const obsVerifier = "interleafObsidianPkceVerifier0123456789abcdefghijklmnopqrstuvwxyz";
+  const obsChallenge = await sha256B64u(obsVerifier);
+  const obsAuthPost = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "interleaf-obsidian",
+        redirect_uri: "obsidian://interleaf-auth",
+        scope: "read leaf:write",
+        code_challenge: obsChallenge,
+        code_challenge_method: "S256",
+        state: "obs_state_1234",
+        approve: true,
+      }),
+    }),
+    authEnv,
+  );
+  assert(obsAuthPost?.status === 200, "POST /oauth/authorize for interleaf-obsidian must succeed");
+  const obsAuthOut = (await obsAuthPost!.json()) as { redirect_to: string };
+  assert(
+    obsAuthOut.redirect_to.startsWith("obsidian://interleaf-auth?"),
+    "interleaf-obsidian authorize redirect must target obsidian://interleaf-auth",
+  );
+  const obsCode = new URL(obsAuthOut.redirect_to).searchParams.get("code")!;
+  const obsTokRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: obsCode,
+        redirect_uri: "obsidian://interleaf-auth",
+        client_id: "interleaf-obsidian",
+        code_verifier: obsVerifier,
+      }),
+    }),
+    authEnv,
+  );
+  assert(obsTokRes?.status === 200, "POST /oauth/token for interleaf-obsidian must succeed");
+  const obsTokJson = (await obsTokRes!.json()) as { access_token: string; refresh_token: string };
+  assert(obsTokJson.access_token.startsWith(`sv2.${userId}.`), "interleaf-obsidian access token must be sv2");
+  const obsRevokeRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants/self", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${obsTokJson.access_token}` },
+    }),
+    workerEnv,
+  );
+  assert(obsRevokeRes.status === 200, "DELETE /api/me/grants/self for interleaf-obsidian must succeed");
+
   // Legacy /v2/bootstrap + /v2/events from iOS OAuth token writes directly into `.leaf`
   const v2Write = await workerDefault.fetch(
     new Request("https://account.route.bible/v2/events", {

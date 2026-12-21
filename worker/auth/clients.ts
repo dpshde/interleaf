@@ -162,8 +162,10 @@ const INTERLEAF_IDS = new Set([
   "interleaf",
   "interleaf-ios",
   "interleaf-cli",
+  "interleaf-obsidian",
   "dev.dpshade.interleaf",
   "interleaf://oauth/callback",
+  "obsidian://interleaf-auth",
   "interleaf.bible",
   "https://interleaf.bible",
   "www.interleaf.bible",
@@ -221,6 +223,16 @@ export function validateOAuthClient(
     return {
       id: clientId,
       name: "Interleaf",
+      icon: "https://interleaf.bible/favicon.svg",
+      homepage: "https://interleaf.bible",
+    };
+  }
+
+  if (redirectUri === "obsidian://interleaf-auth") {
+    if (clientId !== "interleaf-obsidian") return null;
+    return {
+      id: clientId,
+      name: "Interleaf (Obsidian)",
       icon: "https://interleaf.bible/favicon.svg",
       homepage: "https://interleaf.bible",
     };

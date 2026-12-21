@@ -1,230 +1,130 @@
-import { Plugin, TextFileView, WorkspaceLeaf, setIcon, Notice } from "obsidian";
-import { createInterleafSync, type InterleafEngine } from "../../../packages/interleaf/index.js";
 import {
-  INTERLEAF_PASSAGE_TAG,
-  defineInterleafPassage,
-} from "../../../packages/interleaf-embed/core.js";
+  MarkdownRenderChild,
+  Notice,
+  Plugin,
+  TFile,
+  TFolder,
+  normalizePath,
+  type MarkdownPostProcessorContext,
+  type WorkspaceLeaf,
+} from "obsidian";
+import type { InterleafEngine } from "../../../packages/interleaf/index.js";
+import {
+  applyStudyDraft,
+  createNewLeafSource,
+  loadSharedEngine,
+  normalizeActorSetting,
+  todayIso,
+} from "./engine.js";
+import { LEAF_VIEW_TYPE, LeafFileView, type LeafViewHost } from "./leaf-view.js";
+import { createInitialNavState, renderCanonPreview } from "./canon-preview.js";
+import { AddArtifactModal, CreateLeafModal } from "./modals.js";
+import {
+  RemoteSyncManager,
+  normalizeSyncedVaultPath,
+  type RemoteSyncConfig,
+  type RemoteSyncStateSnapshot,
+} from "./remote-sync.js";
+import {
+  DEFAULT_SETTINGS,
+  InterleafSettingTab,
+  mergeSettings,
+  type InterleafSettings,
+} from "./settings.js";
 
-const LEAF_VIEW_TYPE = "interleaf-leaf-view";
-
-async function loadSharedEngine(plugin: InterleafPlugin): Promise<InterleafEngine> {
-  const dir = plugin.manifest.dir;
-  if (!dir) {
-    throw new Error("Interleaf plugin directory is unavailable.");
-  }
-  const wasmPath = `${dir}/interleaf_wasm.wasm`;
-  const raw = await plugin.app.vault.adapter.readBinary(wasmPath);
-  const engine = createInterleafSync(raw);
-  defineInterleafPassage({ engine });
-  return engine;
-}
-
-class LeafFileView extends TextFileView {
-  private enginePromise: Promise<InterleafEngine>;
-  private mode: "preview" | "raw" = "preview";
-  private toolbarEl!: HTMLElement;
-  private bodyEl!: HTMLElement;
-  private statusEl!: HTMLElement;
-  private modeBtn!: HTMLButtonElement;
-  private formatBtn!: HTMLButtonElement;
-  private textareaEl: HTMLTextAreaElement | null = null;
-  private diagTimer: ReturnType<typeof setTimeout> | null = null;
-
-  constructor(leaf: WorkspaceLeaf, enginePromise: Promise<InterleafEngine>) {
-    super(leaf);
-    this.enginePromise = enginePromise;
-  }
-
-  getViewType(): string {
-    return LEAF_VIEW_TYPE;
-  }
-
-  getDisplayText(): string {
-    return this.file?.basename ?? "Interleaf";
-  }
-
-  getIcon(): string {
-    return "book-open";
-  }
-
-  async onOpen(): Promise<void> {
-    this.contentEl.empty();
-    this.contentEl.addClass("interleaf-view");
-
-    this.toolbarEl = this.contentEl.createDiv({ cls: "interleaf-toolbar" });
-    const actionsEl = this.toolbarEl.createDiv({ cls: "interleaf-toolbar-actions" });
-
-    this.modeBtn = actionsEl.createEl("button", {
-      cls: "interleaf-icon-btn",
-      attr: { "aria-label": "Toggle Raw / Preview", title: "Toggle Raw / Preview" },
-    });
-    setIcon(this.modeBtn, "code");
-    this.modeBtn.addEventListener("click", () => {
-      this.mode = this.mode === "preview" ? "raw" : "preview";
-      setIcon(this.modeBtn, this.mode === "preview" ? "code" : "eye");
-      void this.renderBody();
-    });
-
-    this.formatBtn = actionsEl.createEl("button", {
-      cls: "interleaf-icon-btn",
-      attr: { "aria-label": "Format .leaf", title: "Format .leaf" },
-    });
-    setIcon(this.formatBtn, "wand-2");
-    this.formatBtn.addEventListener("click", () => void this.formatDocument());
-
-    this.statusEl = this.toolbarEl.createDiv({ cls: "interleaf-status" });
-    this.bodyEl = this.contentEl.createDiv({ cls: "interleaf-body" });
-  }
-
-  async onClose(): Promise<void> {
-    if (this.diagTimer) {
-      clearTimeout(this.diagTimer);
-      this.diagTimer = null;
-    }
-    this.contentEl.empty();
-  }
-
-  getViewData(): string {
-    return this.textareaEl ? this.textareaEl.value : this.data;
-  }
-
-  setViewData(data: string, clear: boolean): void {
-    this.data = data;
-    if (clear) {
-      this.textareaEl = null;
-    }
-    if (this.mode === "raw" && this.textareaEl) {
-      if (this.textareaEl.value !== data) {
-        this.textareaEl.value = data;
-      }
-      this.scheduleDiagnostics(data);
-      return;
-    }
-    void this.renderBody();
-  }
-
-  clear(): void {
-    this.data = "";
-    this.textareaEl = null;
-    this.bodyEl?.empty();
-    if (this.statusEl) this.statusEl.setText("");
-  }
-
-  private async formatDocument(): Promise<void> {
-    try {
-      const engine = await this.enginePromise;
-      const current = this.getViewData();
-      const formatted = engine.format(current);
-      if (formatted === current) return;
-      this.data = formatted;
-      if (this.textareaEl) this.textareaEl.value = formatted;
-      this.requestSave();
-      await this.updateDiagnostics(formatted);
-      if (this.mode === "preview") {
-        await this.renderBody();
-      }
-    } catch (err) {
-      new Notice(`Interleaf format failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  private scheduleDiagnostics(source: string): void {
-    if (this.diagTimer) clearTimeout(this.diagTimer);
-    this.diagTimer = setTimeout(() => {
-      this.diagTimer = null;
-      void this.updateDiagnostics(source);
-    }, 120);
-  }
-
-  private async updateDiagnostics(source: string): Promise<void> {
-    if (!this.statusEl) return;
-    try {
-      const engine = await this.enginePromise;
-      const parsed = engine.parse(source);
-      const errors = parsed.diagnostics.filter((d) => d.severity === "error");
-      const warnings = parsed.diagnostics.filter((d) => d.severity === "warning");
-      this.statusEl.removeClass("is-error", "is-warning");
-      if (errors.length > 0) {
-        const first = errors[0];
-        this.statusEl.addClass("is-error");
-        this.statusEl.setText(`${errors.length} err · L${first.line} ${first.code}: ${first.message}`);
-      } else if (warnings.length > 0) {
-        const first = warnings[0];
-        this.statusEl.addClass("is-warning");
-        this.statusEl.setText(`${warnings.length} warn · L${first.line} ${first.code}: ${first.message}`);
-      } else {
-        this.statusEl.setText("");
-      }
-    } catch (err) {
-      this.statusEl.addClass("is-error");
-      this.statusEl.setText(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  private async renderBody(): Promise<void> {
-    if (!this.bodyEl) return;
-    this.bodyEl.empty();
-    this.textareaEl = null;
-
-    if (this.mode === "raw") {
-      const ta = this.bodyEl.createEl("textarea", {
-        cls: "interleaf-raw-editor",
-        attr: { spellcheck: "false", "aria-label": "Raw .leaf source" },
-      });
-      ta.value = this.data;
-      ta.addEventListener("input", () => {
-        this.data = ta.value;
-        this.requestSave();
-        this.scheduleDiagnostics(this.data);
-      });
-      this.textareaEl = ta;
-      void this.updateDiagnostics(this.data);
-      return;
-    }
-
-    try {
-      await this.enginePromise;
-      const el = this.bodyEl.createEl(INTERLEAF_PASSAGE_TAG, {
-        cls: "interleaf-passage-host",
-      });
-      el.setAttribute("editable", "false");
-      el.textContent = this.data;
-      void this.updateDiagnostics(this.data);
-    } catch (err) {
-      const pre = this.bodyEl.createEl("pre", { cls: "interleaf-fallback" });
-      pre.setText(this.data);
-      this.statusEl.addClass("is-error");
-      this.statusEl.setText(err instanceof Error ? err.message : String(err));
-    }
-  }
-}
-
-export default class InterleafPlugin extends Plugin {
+export default class InterleafPlugin extends Plugin implements LeafViewHost {
+  settings: InterleafSettings = { ...DEFAULT_SETTINGS };
   private enginePromise: Promise<InterleafEngine> | null = null;
+  private remoteSync!: RemoteSyncManager;
+  private statusBarEl: HTMLElement | null = null;
 
-  private ensureEngine(): Promise<InterleafEngine> {
+  ensureEngine(): Promise<InterleafEngine> {
     if (!this.enginePromise) {
-      this.enginePromise = loadSharedEngine(this);
+      this.enginePromise = loadSharedEngine(this).catch((err) => {
+        this.enginePromise = null;
+        throw err;
+      });
     }
     return this.enginePromise;
   }
 
-  async onload(): Promise<void> {
-    const enginePromise = this.ensureEngine();
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+  }
 
-    this.registerView(LEAF_VIEW_TYPE, (leaf) => new LeafFileView(leaf, enginePromise));
+  async onload(): Promise<void> {
+    this.settings = mergeSettings(await this.loadData());
+    this.remoteSync = new RemoteSyncManager({
+      app: this.app,
+      getRemoteSyncConfig: () => this.settings.remoteSync,
+      updateRemoteSyncConfig: async (patch: Partial<RemoteSyncConfig>) => {
+        this.settings.remoteSync = { ...this.settings.remoteSync, ...patch };
+        await this.saveSettings();
+      },
+      ensureEngine: () => this.ensureEngine(),
+      ensureParentFolders: (filePath) => this.ensureParentFolders(filePath),
+    });
+
+    this.addSettingTab(new InterleafSettingTab(this.app, this));
+
+    this.registerView(LEAF_VIEW_TYPE, (leaf: WorkspaceLeaf) => new LeafFileView(leaf, this));
     this.registerExtensions(["leaf"], LEAF_VIEW_TYPE);
 
-    const renderCodeBlock = async (source: string, el: HTMLElement): Promise<void> => {
+    if (typeof this.registerObsidianProtocolHandler === "function") {
+      this.registerObsidianProtocolHandler("interleaf-auth", (params) => {
+        void this.remoteSync.handleOAuthCallback(params);
+      });
+    }
+
+    if (typeof this.addStatusBarItem === "function") {
+      this.statusBarEl = this.addStatusBarItem();
+      this.statusBarEl.addClass("interleaf-sync-status");
+      this.statusBarEl.addEventListener("click", () => {
+        void this.syncRemoteLeaf();
+      });
+    }
+    this.remoteSync.subscribe((snap) => this.updateStatusBar(snap));
+    this.updateStatusBar(this.remoteSync.getState());
+
+    if (typeof this.app.vault.on === "function") {
+      this.registerEvent(
+        this.app.vault.on("modify", (file) => {
+          if (file instanceof TFile && file.extension === "leaf") {
+            this.remoteSync.handleVaultFileModified(file);
+          }
+        }),
+      );
+    }
+
+    if (this.settings.remoteSync.accessToken && this.settings.remoteSync.mode !== "off") {
+      this.remoteSync.start();
+    }
+
+    const renderCodeBlock = async (
+      source: string,
+      el: HTMLElement,
+      ctx: MarkdownPostProcessorContext,
+    ): Promise<void> => {
       el.empty();
+      const child = new MarkdownRenderChild(el);
+      ctx.addChild(child);
       try {
-        await enginePromise;
-        const passage = el.createEl(INTERLEAF_PASSAGE_TAG, {
-          cls: "interleaf-passage-host",
+        const engine = await this.ensureEngine();
+        const host = el.createDiv({ cls: "markdown-rendered interleaf-embed" });
+        const doc = engine.parse(source);
+        await renderCanonPreview({
+          app: this.app,
+          engine,
+          doc,
+          container: host,
+          sourcePath: ctx.sourcePath,
+          fallbackTitle: "",
+          component: child,
+          navState: createInitialNavState(),
+          embedded: true,
         });
-        passage.textContent = source;
       } catch (err) {
-        const pre = el.createEl("pre", { cls: "interleaf-fallback" });
+        const pre = el.createEl("pre");
         pre.setText(source);
         pre.setAttribute(
           "title",
@@ -233,11 +133,415 @@ export default class InterleafPlugin extends Plugin {
       }
     };
 
-    this.registerMarkdownCodeBlockProcessor("interleaf", (source, el) => {
-      void renderCodeBlock(source, el);
+    this.registerMarkdownCodeBlockProcessor("interleaf", (source, el, ctx) => {
+      void renderCodeBlock(source, el, ctx);
     });
-    this.registerMarkdownCodeBlockProcessor("leaf", (source, el) => {
-      void renderCodeBlock(source, el);
+    this.registerMarkdownCodeBlockProcessor("leaf", (source, el, ctx) => {
+      void renderCodeBlock(source, el, ctx);
     });
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (file instanceof TFolder) {
+          menu.addItem((item) =>
+            item
+              .setTitle("New .leaf file")
+              .setIcon("book-open")
+              .onClick(() => this.promptCreateLeafFile(file.isRoot() ? "" : file.path)),
+          );
+          return;
+        }
+        if (file instanceof TFile && file.extension === "leaf") {
+          menu.addItem((item) =>
+            item
+              .setTitle("Export .leaf to Obsidian Markdown")
+              .setIcon("folder-output")
+              .onClick(async () => {
+                const source = await this.app.vault.read(file);
+                const folder = file.parent && !file.parent.isRoot() ? file.parent.path : "";
+                await this.exportLeafFileToObsidian(source, file.basename, folder);
+              }),
+          );
+          return;
+        }
+        if (file instanceof TFile && file.extension === "md") {
+          menu.addItem((item) =>
+            item
+              .setTitle("Import Markdown note into .leaf")
+              .setIcon("file-input")
+              .onClick(() => void this.importMarkdownFileToLeaf(file)),
+          );
+        }
+      }),
+    );
+
+    this.addCommand({
+      id: "new-leaf-file",
+      name: "Create new .leaf file",
+      icon: "file-plus",
+      callback: () => {
+        const active = this.app.workspace.getActiveFile();
+        const folder = active?.parent && !active.parent.isRoot() ? active.parent.path : "";
+        this.promptCreateLeafFile(folder);
+      },
+    });
+
+    this.addCommand({
+      id: "add-artifact",
+      name: "Add annotation to .leaf",
+      icon: "plus",
+      callback: () => void this.promptAddArtifact(),
+    });
+
+    this.addCommand({
+      id: "toggle-view-mode",
+      name: "Toggle .leaf Reading view / Source mode",
+      icon: "book-open",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) view.toggleViewMode();
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "format-leaf",
+      name: "Format active .leaf file",
+      icon: "wand-2",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) void view.formatDocument();
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "import-markdown-to-leaf",
+      name: "Import active Markdown note into .leaf",
+      icon: "file-input",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || file.extension !== "md") return false;
+        if (!checking) void this.importMarkdownFileToLeaf(file);
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "export-leaf-to-obsidian",
+      name: "Export active .leaf file to Obsidian Markdown",
+      icon: "folder-output",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || file.extension !== "leaf") return false;
+        if (!checking) {
+          void this.app.vault.read(file).then((source) => {
+            const folder = file.parent && !file.parent.isRoot() ? file.parent.path : "";
+            return this.exportLeafFileToObsidian(source, file.basename, folder);
+          });
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "pull-remote-leaf",
+      name: "Pull .leaf from route.bible",
+      icon: "cloud-download",
+      callback: () => void this.pullRemoteLeaf(),
+    });
+
+    this.addCommand({
+      id: "sync-remote-leaf",
+      name: "Sync .leaf with route.bible",
+      icon: "refresh-cw",
+      callback: () => void this.syncRemoteLeaf(),
+    });
+  }
+
+  onunload(): void {
+    this.remoteSync?.destroy();
+  }
+
+  getRemoteSyncState(): RemoteSyncStateSnapshot {
+    return this.remoteSync.getState();
+  }
+
+  subscribeRemoteSync(fn: (snap: RemoteSyncStateSnapshot) => void): () => void {
+    return this.remoteSync.subscribe(fn);
+  }
+
+  async startRemoteOAuthSignIn(): Promise<void> {
+    await this.remoteSync.startOAuthSignIn();
+  }
+
+  async connectRemoteWithToken(token: string): Promise<{ ok: boolean; error?: string }> {
+    return this.remoteSync.connectWithToken(token);
+  }
+
+  async signOutRemote(): Promise<void> {
+    await this.remoteSync.signOut();
+  }
+
+  async pullRemoteLeaf(): Promise<void> {
+    await this.remoteSync.pullNow(false);
+  }
+
+  async syncRemoteLeaf(): Promise<void> {
+    await this.remoteSync.syncNow(false);
+  }
+
+  restartRemoteSync(): void {
+    this.remoteSync.restart();
+  }
+
+  async openSyncedLeafFile(): Promise<void> {
+    const targetPath = normalizeSyncedVaultPath(this.settings.remoteSync.vaultPath);
+    let existing = this.app.vault.getAbstractFileByPath(targetPath);
+    if (!(existing instanceof TFile)) {
+      if (this.settings.remoteSync.accessToken) {
+        await this.remoteSync.pullNow(true);
+        existing = this.app.vault.getAbstractFileByPath(targetPath);
+      }
+      if (!(existing instanceof TFile)) {
+        new Notice(`Synced file not found yet: ${targetPath}. Pull from route.bible first.`);
+        return;
+      }
+    }
+    await this.app.workspace.getLeaf(false).openFile(existing);
+  }
+
+  private updateStatusBar(snap: RemoteSyncStateSnapshot): void {
+    if (!this.statusBarEl) return;
+    if (!snap.connected || snap.mode === "off") {
+      this.statusBarEl.setText("");
+      this.statusBarEl.hidden = true;
+      return;
+    }
+    this.statusBarEl.hidden = false;
+    const stateText =
+      snap.status === "live"
+        ? snap.mode === "pull"
+          ? "Pull"
+          : "Live"
+        : snap.status === "syncing"
+          ? "Syncing…"
+          : snap.status === "connecting" || snap.status === "reconnecting"
+            ? "Reconnecting…"
+            : snap.status === "error"
+              ? "Sync error"
+              : "Paused";
+    this.statusBarEl.setText(`Interleaf · ${stateText}`);
+    const title = snap.lastError
+      ? `Interleaf remote sync error: ${snap.lastError} (click to retry)`
+      : `Interleaf synced with ${snap.origin} (${snap.vaultPath}, rev #${snap.rev}) — click to sync`;
+    this.statusBarEl.setAttribute("aria-label", title);
+    this.statusBarEl.setAttribute("title", title);
+  }
+
+  private listLeafFiles(): TFile[] {
+    return this.app.vault
+      .getFiles()
+      .filter((f) => f.extension === "leaf")
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  private promptCreateLeafFile(folderPath: string): void {
+    new CreateLeafModal({
+      app: this.app,
+      folderPath,
+      onCreate: async (filePath, title) => {
+        const engine = await this.ensureEngine();
+        const existing = this.app.vault.getAbstractFileByPath(filePath);
+        if (existing) {
+          throw new Error(`File already exists: ${filePath}`);
+        }
+        await this.ensureParentFolders(filePath);
+        const content = createNewLeafSource(engine, {
+          title,
+          actor: this.settings.actor,
+        });
+        const created = await this.app.vault.create(filePath, content);
+        await this.app.workspace.getLeaf(false).openFile(created);
+      },
+    }).open();
+  }
+
+  private async promptAddArtifact(): Promise<void> {
+    const activeView = this.app.workspace.getActiveViewOfType(LeafFileView);
+    if (activeView) {
+      activeView.openAddArtifactModal("note");
+      return;
+    }
+
+    const engine = await this.ensureEngine();
+    const leafFiles = this.listLeafFiles();
+    const initialPath =
+      (this.settings.defaultLeafFile && normalizePath(this.settings.defaultLeafFile)) ||
+      leafFiles[0]?.path ||
+      "study.leaf";
+
+    new AddArtifactModal({
+      app: this.app,
+      engine,
+      defaultVersion: this.settings.defaultVersion,
+      targetFiles: leafFiles,
+      initialFilePath: initialPath,
+      onSubmit: async (draft, chosenPath) => {
+        const normPath = normalizePath(
+          chosenPath.toLowerCase().endsWith(".leaf") ? chosenPath : `${chosenPath}.leaf`,
+        );
+        const existing = this.app.vault.getAbstractFileByPath(normPath);
+        if (existing instanceof TFile) {
+          let added = false;
+          await this.app.vault.process(existing, (current) => {
+            const res = applyStudyDraft(engine, current, draft, this.settings.actor);
+            added = res.added;
+            return res.source;
+          });
+          new Notice(
+            added
+              ? `Added ${draft.kind} to ${normPath}`
+              : `That ${draft.kind} already exists in ${normPath}`,
+          );
+          return;
+        }
+
+        await this.ensureParentFolders(normPath);
+        const base = createNewLeafSource(engine, {
+          title: normPath.split("/").pop()?.replace(/\.leaf$/i, "") || "Bible Study",
+          actor: this.settings.actor,
+        });
+        const res = applyStudyDraft(engine, base, draft, this.settings.actor);
+        const created = await this.app.vault.create(normPath, res.source);
+        new Notice(`Created ${created.path}`);
+      },
+    }).open();
+  }
+
+  private async importMarkdownFileToLeaf(mdFile: TFile): Promise<void> {
+    try {
+      const engine = await this.ensureEngine();
+      const markdown = await this.app.vault.read(mdFile);
+      const actor = normalizeActorSetting(engine, this.settings.actor);
+      const imported = engine.importToLeaf(markdown, {
+        format: "obsidian",
+        filename: mdFile.name,
+        by: actor,
+        title: mdFile.basename,
+        defaultTr: this.settings.defaultVersion || "BSB",
+      });
+      const total =
+        imported.importedMarks +
+        imported.importedNotes +
+        imported.importedXrefs +
+        imported.importedReads;
+      if (total === 0) {
+        new Notice(`No Bible references found to import in ${mdFile.name}.`);
+        return;
+      }
+
+      const folder = mdFile.parent && !mdFile.parent.isRoot() ? `${mdFile.parent.path}/` : "";
+      const outPath = normalizePath(`${folder}${mdFile.basename}.leaf`);
+      const existing = this.app.vault.getAbstractFileByPath(outPath);
+
+      if (existing instanceof TFile) {
+        await this.app.vault.process(existing, (current) => {
+          const combined = engine.combine(
+            [
+              { name: existing.name, source: current },
+              { name: mdFile.name, source: imported.source },
+            ],
+            { by: actor, date: todayIso(), dedupe: true },
+          );
+          return combined.source;
+        });
+        await this.app.workspace.getLeaf(false).openFile(existing);
+        new Notice(`Merged ${total} annotations into ${outPath}`);
+        return;
+      }
+
+      const created = await this.app.vault.create(outPath, engine.format(imported.source));
+      await this.app.workspace.getLeaf(false).openFile(created);
+      new Notice(`Imported ${total} annotations into ${created.path}`);
+    } catch (err) {
+      new Notice(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async exportLeafFileToObsidian(
+    source: string,
+    baseName: string,
+    folderPath: string,
+  ): Promise<void> {
+    try {
+      const engine = await this.ensureEngine();
+      const exported = engine.exportObsidian(source, { wikilinks: true, includeFrontmatter: true });
+      if (exported.files.length === 0) {
+        new Notice("Nothing to export in this .leaf file.");
+        return;
+      }
+      const rootDir = normalizePath(
+        folderPath ? `${folderPath}/${baseName}-obsidian` : `${baseName}-obsidian`,
+      );
+      for (const file of exported.files) {
+        const destPath = normalizePath(`${rootDir}/${file.path}`);
+        await this.ensureParentFolders(destPath);
+        const existing = this.app.vault.getAbstractFileByPath(destPath);
+        if (existing instanceof TFile) {
+          await this.app.vault.modify(existing, file.content);
+        } else {
+          await this.app.vault.create(destPath, file.content);
+        }
+      }
+      new Notice(`Exported ${exported.files.length} notes to ${rootDir}/`);
+    } catch (err) {
+      new Notice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async exportLeafFileToSingleMarkdown(
+    source: string,
+    baseName: string,
+    folderPath: string,
+  ): Promise<void> {
+    try {
+      const engine = await this.ensureEngine();
+      const md = engine.exportMarkdown(source, { wikilinks: true, includeFrontmatter: true });
+      const destPath = normalizePath(
+        folderPath ? `${folderPath}/${baseName}.md` : `${baseName}.md`,
+      );
+      await this.ensureParentFolders(destPath);
+      const existing = this.app.vault.getAbstractFileByPath(destPath);
+      let file: TFile;
+      if (existing instanceof TFile) {
+        await this.app.vault.modify(existing, md);
+        file = existing;
+      } else {
+        file = await this.app.vault.create(destPath, md);
+      }
+      await this.app.workspace.getLeaf(true).openFile(file);
+    } catch (err) {
+      new Notice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async ensureParentFolders(filePath: string): Promise<void> {
+    const parts = normalizePath(filePath).split("/");
+    parts.pop();
+    let cur = "";
+    for (const part of parts) {
+      if (!part) continue;
+      cur = cur ? `${cur}/${part}` : part;
+      if (!this.app.vault.getAbstractFileByPath(cur)) {
+        try {
+          await this.app.vault.createFolder(cur);
+        } catch {
+          // Folder may already exist
+        }
+      }
+    }
   }
 }

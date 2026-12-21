@@ -60,7 +60,7 @@ fn script_mode_covers_full_leaf_grammar_and_prose_silence() {
     assert_eq!(mark_res.items[0].style_name.as_deref(), Some("gold"));
     assert!(mark_res.items[0].chain);
 
-    // Progressive grab-bcv `@Rom 8:1` normalizes to ROM.8.1
+    // Progressive grab-bcv `@Rom 8:1` normalizes to ROM.8.1\n   and chains into statement IntelliSense
     let s_prog = "by human:dylan\n@Rom 8:1";
     let prog_res = complete_leaf(&IntelliSenseRequest {
         mode: IntelliSenseMode::Script,
@@ -68,7 +68,7 @@ fn script_mode_covers_full_leaf_grammar_and_prose_silence() {
         cursor_utf16: s_prog.encode_utf16().count(),
         ..Default::default()
     });
-    assert!(prog_res.items.iter().any(|i| i.insert_text == "ROM.8.1"));
+    assert!(prog_res.items.iter().any(|i| i.label == "ROM.8.1" && i.insert_text == "ROM.8.1\n  " && i.chain));
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn grab_bcv_recommends_and_swaps_inline_across_script_and_notes() {
     assert_eq!(ru.items[0].label, "rule \"\"");
     assert!(!ru.items.iter().any(|i| i.label.contains("RUT")));
 
-    // 4. `@Haggai 1` (with `@`) also surfaces chapter-level `HAG.1`
+    // 4. `@Haggai 1` (with `@`) also surfaces chapter-level `HAG.1` -> newline + 2-space indent + chain
     let at_hag = complete_leaf(&IntelliSenseRequest {
         mode: IntelliSenseMode::Script,
         text: "@Haggai 1".into(),
@@ -279,7 +279,9 @@ fn grab_bcv_recommends_and_swaps_inline_across_script_and_notes() {
         ..Default::default()
     });
     assert_eq!(at_hag.context, "anchor");
-    assert_eq!(at_hag.items[0].insert_text, "HAG.1");
+    assert_eq!(at_hag.items[0].label, "HAG.1");
+    assert_eq!(at_hag.items[0].insert_text, "HAG.1\n  ");
+    assert!(at_hag.items[0].chain);
 
     // 5. Indented `xref Haggai 1` without arrow -> `-> HAG.1 ` and `<-> HAG.1 `
     let xref_bare = complete_leaf(&IntelliSenseRequest {
@@ -977,4 +979,85 @@ fn empty_ref_and_rule_blocks_auto_recommend_indented_statements_on_blank_line() 
         });
         assert!(q_res.items.is_empty(), "expected auto-trigger silence for {quiet:?}, got {:?}", q_res.items);
     }
+}
+
+#[test]
+fn anchor_completion_ranks_exact_ref_first_and_chains_newline_indent_into_statements() {
+    let apply = |src: &str, item: &IntelliSenseItem| -> (String, usize) {
+        let u16s: Vec<u16> = src.encode_utf16().collect();
+        let mut out = String::from_utf16(&u16s[..item.replace_start]).unwrap();
+        out.push_str(&item.insert_text);
+        out.push_str(&String::from_utf16(&u16s[item.replace_end..]).unwrap());
+        (out, item.caret_offset)
+    };
+
+    let mut provider = IntelliSenseProvider::default();
+    provider.sections.push(ProviderSection {
+        ref_str: "ROM.8.1-17".into(),
+        title: "Life in the Spirit".into(),
+    });
+    provider.sections.push(ProviderSection {
+        ref_str: "ROM.8.1-27".into(),
+        title: "Spirit and Glory".into(),
+    });
+
+    // 1. Exact verse `@ROM.8.1` ranks `ROM.8.1` ahead of pericope `ROM.8.1-17`, inserts `\n  `, and chains into statements
+    for (input, expected_label) in [
+        ("@ROM.8.1", "ROM.8.1"),
+        ("@ROM.8.1-2", "ROM.8.1-2"),
+        ("@ROM.8", "ROM.8"),
+        ("@ROM", "ROM"),
+    ] {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: input.into(),
+            cursor_utf16: input.encode_utf16().count(),
+            manual: false,
+            provider: provider.clone(),
+            today_iso: "2026-12-21".into(),
+            ..Default::default()
+        });
+        assert_eq!(res.context, "anchor", "input={input}");
+        assert_eq!(res.items[0].label, expected_label, "exact typed ref must rank first for {input}");
+        assert_eq!(res.items[0].insert_text, format!("{expected_label}\n  "), "input={input}");
+        assert!(res.items[0].chain, "accepting @REF anchor must chain into statement IntelliSense for {input}");
+
+        let (next_src, next_caret) = apply(input, &res.items[0]);
+        assert_eq!(next_src, format!("@{expected_label}\n  "));
+        let chained = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: next_src,
+            cursor_utf16: next_caret,
+            manual: false,
+            today_iso: "2026-12-21".into(),
+            ..Default::default()
+        });
+        assert_eq!(chained.context, "statement", "chained completions under @{expected_label}");
+        assert!(chained.items.iter().any(|i| i.label == "mark"));
+        assert!(chained.items.iter().any(|i| i.label == "note:"));
+    }
+
+    // 2. Partial book prefix `@` (no chapter) keeps `GEN.` inline with chain=true (no newline yet)
+    let bare_at = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: "@".into(),
+        cursor_utf16: 1,
+        manual: false,
+        ..Default::default()
+    });
+    assert_eq!(bare_at.context, "anchor");
+    assert_eq!(bare_at.items[0].insert_text, "GEN.");
+    assert!(bare_at.items[0].chain);
+
+    // 3. Mid-line `@ROM.8.1` with trailing non-whitespace stays inline without splitting the line
+    let mid = "@ROM.8.1 trailing";
+    let mid_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: mid.into(),
+        cursor_utf16: 8,
+        manual: false,
+        ..Default::default()
+    });
+    assert_eq!(mid_res.items[0].insert_text, "ROM.8.1");
+    assert!(!mid_res.items[0].chain);
 }

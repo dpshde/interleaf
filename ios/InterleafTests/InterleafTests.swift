@@ -3572,5 +3572,19 @@ by human:dylan
         XCTAssertEqual(emptyRefComp.label, "Inside @HAG.1.1")
         XCTAssertTrue(emptyRefComp.items.contains(where: { $0.label == "mark" && $0.insertText == "  mark " }))
         XCTAssertTrue(emptyRefComp.items.contains(where: { $0.label == "note:" && $0.insertText.hasPrefix("  note: [date 2026-12-21]") }))
+
+        // 6. Accepting `@ROM.8.1` anchor completion inserts newline + 2-space indent and chains into statements
+        let anchorComp = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: "@ROM.8.1",
+            cursor: 8,
+            manual: false,
+            currentChapter: "ROM.8",
+            todayIso: "2026-12-21"
+        )
+        XCTAssertEqual(anchorComp.context, "anchor")
+        XCTAssertEqual(anchorComp.items.first?.label, "ROM.8.1")
+        XCTAssertEqual(anchorComp.items.first?.insertText, "ROM.8.1\n  ")
+        XCTAssertEqual(anchorComp.items.first?.chain, true)
     }
 }
