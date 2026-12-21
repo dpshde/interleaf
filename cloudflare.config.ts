@@ -1,23 +1,35 @@
 import { bindings, defineConfig, exports, triggers } from "cf/config";
 
-// Shared D1 identity directory donated from route.bible (`selah-vault-auth`).
-// Preserves existing WebAuthn passkeys (`rpId: "route.bible"`), Apple/Google links, and email accounts.
-const AUTH_D1_NAME = "selah-vault-auth";
-const AUTH_D1_ID = "a11255b0-2b5a-4174-9148-4c96be0d3a2a";
+function envStr(key: string): string | undefined {
+  const val = process.env[key]?.trim();
+  return val ? val : undefined;
+}
+
+function envList(key: string): string[] {
+  return (process.env[key] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// Deployment-specific bindings and custom domains are configured via environment variables
+// (see `.env.example` and `docs/workflows/self-hosting.md`) so the tracked repo config works
+// cleanly out-of-the-box for any self-hosted Cloudflare Workers or `workerd` deployment.
+const WORKER_NAME = envStr("INTERLEAF_WORKER_NAME") ?? "interleaf";
+const DOMAINS = envList("INTERLEAF_DOMAINS");
+const AUTH_D1_ID = envStr("INTERLEAF_AUTH_D1_ID");
+const AUTH_D1_NAME = envStr("INTERLEAF_AUTH_D1_NAME") ?? "interleaf-auth";
+const OTA_R2_BUCKET = envStr("INTERLEAF_OTA_R2_BUCKET");
+const LIBRARY_R2_BUCKET = envStr("INTERLEAF_LIBRARY_R2_BUCKET");
+const ROUTE_BIBLE_WORKER = envStr("INTERLEAF_ROUTE_BIBLE_WORKER");
 
 export default defineConfig(({ mode }) => ({
   worker: {
-    name: "interleaf",
+    name: WORKER_NAME,
     compatibilityDate: "2026-10-15",
     entrypoint: "worker/index.ts",
     workersDev: true,
-    domains: [
-      "interleaf.bible",
-      "www.interleaf.bible",
-      "account.route.bible",
-      "vault.selah.tools",
-      "sync.selah.tools",
-    ],
+    ...(DOMAINS.length > 0 ? { domains: DOMAINS } : {}),
     observability: {
       enabled: true,
       redactQueryString: true,
@@ -66,19 +78,18 @@ export default defineConfig(({ mode }) => ({
     },
     env: {
       ASSETS: bindings.assets(),
-      DB: bindings.d1({
-        name: AUTH_D1_NAME,
-        id: AUTH_D1_ID,
-      }),
-      USER_LEAFS: bindings.durableObject({ worker: "interleaf", exportName: "UserLeafDO" }),
-      // Optional R2 bucket hosting Ad-Hoc signed iOS OTA builds (`/ios/`, `/ios/manifest.plist`, `/ios/Interleaf.ipa`).
-      OTA_BUCKET: bindings.r2({ name: "interleaf-ota" }),
-      // Public R2 bucket hosting pre-compressed (Brotli-11 / Gzip-9) open `.leaf` study library (`/library/*`).
-      LIBRARY_BUCKET: bindings.r2({ name: "interleaf-library" }),
-      // Optional transition bridge forwarding legacy route.bible `/v2/circles*`, `/v2/profile*`,
-      // and `/u/:handle/avatar` requests from already-shipped iOS builds to `route-bible`
-      // (which owns `route-bible-social` D1). Self-hosted Interleaf deployments omit this binding.
-      ROUTE_BIBLE: bindings.worker({ worker: "route-bible" }),
+      ...(AUTH_D1_ID
+        ? {
+            DB: bindings.d1({
+              name: AUTH_D1_NAME,
+              id: AUTH_D1_ID,
+            }),
+          }
+        : {}),
+      USER_LEAFS: bindings.durableObject({ worker: WORKER_NAME, exportName: "UserLeafDO" }),
+      ...(OTA_R2_BUCKET ? { OTA_BUCKET: bindings.r2({ name: OTA_R2_BUCKET }) } : {}),
+      ...(LIBRARY_R2_BUCKET ? { LIBRARY_BUCKET: bindings.r2({ name: LIBRARY_R2_BUCKET }) } : {}),
+      ...(ROUTE_BIBLE_WORKER ? { ROUTE_BIBLE: bindings.worker({ worker: ROUTE_BIBLE_WORKER }) } : {}),
     },
   },
 }));

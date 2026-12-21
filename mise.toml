@@ -440,7 +440,7 @@ if [ -z "$SIM_ID" ]; then
 fi
 xcodebuild -project ios/Interleaf.xcodeproj -scheme Interleaf -destination "platform=iOS Simulator,id=$SIM_ID" -derivedDataPath ios/build build
 xcrun simctl install "$SIM_ID" ios/build/Build/Products/Debug-iphonesimulator/Interleaf.app
-xcrun simctl launch "$SIM_ID" dev.dpshade.interleaf
+xcrun simctl launch "$SIM_ID" bible.interleaf.app
 """
 
 [tasks."ios:ota"]

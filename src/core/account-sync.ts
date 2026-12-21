@@ -79,6 +79,8 @@ const ACCOUNT_STORAGE_KEY = "interleaf.account.v1";
 const ACCOUNT_ORIGIN_KEY = "interleaf.account.origin";
 const PKCE_STORAGE_KEY = "interleaf.rb_oauth.pending";
 const DEFAULT_ACCOUNT_ORIGIN = "https://account.route.bible";
+const FIRST_PARTY_HOST_RE =
+  /^(?:(?:www\.)?interleaf\.bible|(?:[a-z0-9-]+\.)?route\.bible|(?:[a-z0-9-]+-)?interleaf(?:-preview)?\.dpshade\.workers\.dev)$/i;
 const OAUTH_CLIENT_ID = "interleaf";
 const OAUTH_SCOPES = "read leaf:write";
 /** Threshold above which edits use HTTP POST /api/me/sync instead of a single WS frame. */
@@ -101,19 +103,52 @@ async function sha256B64u(input: string): Promise<string> {
   return b64uEncode(new Uint8Array(digest));
 }
 
-export function resolveAccountOrigin(): string {
-  if (typeof window === "undefined") return DEFAULT_ACCOUNT_ORIGIN;
-  try {
-    const override = window.localStorage.getItem(ACCOUNT_ORIGIN_KEY)?.trim();
-    if (override && /^https?:\/\//i.test(override)) return override.replace(/\/+$/, "");
-  } catch {
-    // Ignore restricted storage
+function readConfiguredAccountOrigin(): string | null {
+  const envOrigin = (
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_ACCOUNT_ORIGIN ?? ""
+  ).trim();
+  if (envOrigin && /^https?:\/\//i.test(envOrigin)) {
+    return envOrigin.replace(/\/+$/, "");
   }
-  const host = window.location.hostname.toLowerCase();
-  if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") {
-    return window.location.origin;
+  return null;
+}
+
+export function isRouteBibleHosted(hostname?: string): boolean {
+  const configured = readConfiguredAccountOrigin();
+  if (configured) {
+    try {
+      const h = new URL(configured).hostname.toLowerCase();
+      return h === "route.bible" || h.endsWith(".route.bible");
+    } catch {
+      return false;
+    }
   }
-  return DEFAULT_ACCOUNT_ORIGIN;
+  const host = (hostname ?? (typeof window !== "undefined" ? window.location.hostname : "")).toLowerCase();
+  if (!host) return true;
+  return FIRST_PARTY_HOST_RE.test(host);
+}
+
+export function accountProviderLabel(hostname?: string): string {
+  return isRouteBibleHosted(hostname) ? "route.bible" : "Interleaf";
+}
+
+export function resolveAccountOrigin(locationOverride?: { hostname: string; origin: string }): string {
+  if (!locationOverride && typeof window !== "undefined") {
+    try {
+      const override = window.localStorage.getItem(ACCOUNT_ORIGIN_KEY)?.trim();
+      if (override && /^https?:\/\//i.test(override)) return override.replace(/\/+$/, "");
+    } catch {
+      // Ignore restricted storage
+    }
+  }
+  const configured = readConfiguredAccountOrigin();
+  if (configured) return configured;
+  const loc = locationOverride ?? (typeof window !== "undefined" ? window.location : null);
+  if (!loc) return DEFAULT_ACCOUNT_ORIGIN;
+  if (FIRST_PARTY_HOST_RE.test(loc.hostname.toLowerCase())) {
+    return DEFAULT_ACCOUNT_ORIGIN;
+  }
+  return loc.origin.replace(/\/+$/, "");
 }
 
 export function loadSavedAccountGrant(): AccountGrant | null {

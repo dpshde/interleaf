@@ -12,6 +12,7 @@ import {
   getEngVerseCounts,
   initInterleafWasm,
 } from "../src/core/wasm-bridge";
+import { accountProviderLabel, isRouteBibleHosted, resolveAccountOrigin } from "../src/core/account-sync";
 
 let checks = 0;
 function assert(cond: unknown, msg: string): void {
@@ -940,6 +941,97 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   assert(
     !/^translation BSB$/m.test(indexHtml),
     "index.html fallback .leaf example must use canonical [tr BSB] rather than deprecated top-level `translation BSB`",
+  );
+
+  // 5f-6. Config boundary: zero hardcoded personal production IDs, domains, or Apple Team IDs in tracked configs/scripts.
+  const cfConfig = readRepoFile("cloudflare.config.ts");
+  for (const forbidden of [
+    "a11255b0-2b5a-4174-9148-4c96be0d3a2a",
+    "selah-vault-auth",
+    "interleaf.bible",
+    "account.route.bible",
+    "vault.selah.tools",
+    "sync.selah.tools",
+    '"interleaf-ota"',
+    '"interleaf-library"',
+    '"route-bible"',
+  ]) {
+    assert(
+      !cfConfig.includes(forbidden),
+      `cloudflare.config.ts must read personal deployment bindings from env vars rather than hardcoding '${forbidden}'`,
+    );
+  }
+  const captureCfConfig = readRepoFile("capture/cloudflare.config.ts");
+  for (const forbidden of ["capture.interleaf.bible", 'worker: "interleaf"']) {
+    assert(
+      !captureCfConfig.includes(forbidden),
+      `capture/cloudflare.config.ts must read personal deployment bindings from env vars rather than hardcoding '${forbidden}'`,
+    );
+  }
+  assert(
+    !readRepoFile("scripts/e2e-live-edge.ts").includes("a11255b0-2b5a-4174-9148-4c96be0d3a2a"),
+    "scripts/e2e-live-edge.ts must read INTERLEAF_AUTH_D1_ID from env rather than hardcoding a production D1 UUID",
+  );
+  for (const iosRel of [
+    "ios/Interleaf.xcodeproj/project.pbxproj",
+    "scripts/generate-ios-xcodeproj.py",
+    "scripts/ios-ship.sh",
+  ]) {
+    const iosSrc = readRepoFile(iosRel);
+    assert(
+      !iosSrc.includes("467UZHSCC3"),
+      `${iosRel} must not hardcode personal Apple DEVELOPMENT_TEAM '467UZHSCC3'`,
+    );
+    assert(
+      !iosSrc.includes("dev.dpshade.interleaf"),
+      `${iosRel} must not hardcode personal bundle identifier 'dev.dpshade.interleaf'`,
+    );
+  }
+  const envExamplePath = path.join(ROOT, ".env.example");
+  assert(fs.existsSync(envExamplePath), "Missing .env.example documenting config-boundary env vars");
+  const envExample = fs.readFileSync(envExamplePath, "utf8");
+  for (const envVar of [
+    "INTERLEAF_WORKER_NAME",
+    "INTERLEAF_DOMAINS",
+    "INTERLEAF_AUTH_D1_NAME",
+    "INTERLEAF_AUTH_D1_ID",
+    "INTERLEAF_OTA_R2_BUCKET",
+    "INTERLEAF_LIBRARY_R2_BUCKET",
+    "INTERLEAF_ROUTE_BIBLE_WORKER",
+    "INTERLEAF_CAPTURE_DOMAINS",
+    "INTERLEAF_VAULT_WORKER",
+    "VITE_ACCOUNT_ORIGIN",
+    "IOS_TEAM_ID",
+    "IOS_BUNDLE_ID",
+    "IOS_OTA_R2_BUCKET",
+    "IOS_OTA_CF_URL",
+    "INTERLEAF_ENABLE_IOS_OTA",
+  ]) {
+    assert(
+      envExample.includes(`${envVar}=`),
+      `.env.example missing documented config-boundary variable '${envVar}'`,
+    );
+  }
+  // Self-hosted web auth origin must resolve to window.location.origin on custom domains
+  assert(
+    resolveAccountOrigin({ hostname: "interleaf.bible", origin: "https://interleaf.bible" }) ===
+      "https://account.route.bible" &&
+      isRouteBibleHosted("interleaf.bible") === true &&
+      accountProviderLabel("interleaf.bible") === "route.bible",
+    "resolveAccountOrigin must preserve account.route.bible on first-party interleaf.bible",
+  );
+  assert(
+    resolveAccountOrigin({ hostname: "study.example.org", origin: "https://study.example.org" }) ===
+      "https://study.example.org" &&
+      isRouteBibleHosted("study.example.org") === false &&
+      accountProviderLabel("study.example.org") === "Interleaf",
+    "resolveAccountOrigin must resolve to self-hosted origin on custom domains",
+  );
+  assert(
+    resolveAccountOrigin({ hostname: "localhost", origin: "http://localhost:4179" }) ===
+      "http://localhost:4179" &&
+      isRouteBibleHosted("localhost") === false,
+    "resolveAccountOrigin must resolve to localhost origin in local dev",
   );
 }
 

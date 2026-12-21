@@ -18,6 +18,7 @@ import {
   type ShortcutId,
 } from "./core/shortcuts";
 import { formatActorDisplay } from "./core/actor-display";
+import { accountProviderLabel, isRouteBibleHosted } from "./core/account-sync";
 import { sanitizeStudyCommits } from "./core/workspace";
 import { PRESETS } from "./core/presets";
 import type { ShareScopeKind } from "./core/share";
@@ -928,7 +929,7 @@ export const App = AppDef.make({
                       return suggestionCount > 0
                         ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} · study controls${suffix}`
                         : model.accountUserId
-                          ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
+                          ? `${accountProviderLabel()} · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
                           : `Study controls, files & history${suffix}`;
                     })(),
                   )
@@ -1206,7 +1207,12 @@ export const App = AppDef.make({
                   h.button
                     .class("disp-sync-btn")
                     .attr("type", "button")
-                    .attr("title", "Live route.bible sync, automatic GitHub backup, and history log")
+                    .attr(
+                      "title",
+                      isRouteBibleHosted()
+                        ? "Live route.bible sync, automatic GitHub backup, and history log"
+                        : "Live sync, automatic GitHub backup, and history log",
+                    )
                     .on("click", Msg.OpenSyncPanel())
                     .children(
                       h.span.class("disp-sync-label").children(
@@ -1383,7 +1389,7 @@ export const App = AppDef.make({
                     .class("drop-pill is-active")
                     .attr("type", "button")
                     .on("click", Msg.AccountStartSignIn())
-                    .children("Sign in with route.bible"),
+                    .children(isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync"),
                   h.button
                     .class("drop-pill")
                     .attr("type", "button")

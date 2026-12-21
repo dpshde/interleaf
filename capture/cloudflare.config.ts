@@ -1,12 +1,28 @@
 import { bindings, defineConfig } from "cf/config";
 
+function envStr(key: string): string | undefined {
+  const val = process.env[key]?.trim();
+  return val ? val : undefined;
+}
+
+function envList(key: string): string[] {
+  return (process.env[key] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const WORKER_NAME = envStr("INTERLEAF_CAPTURE_WORKER_NAME") ?? "interleaf-capture";
+const DOMAINS = envList("INTERLEAF_CAPTURE_DOMAINS");
+const VAULT_WORKER = envStr("INTERLEAF_VAULT_WORKER");
+
 export default defineConfig({
   worker: {
-    name: "interleaf-capture",
+    name: WORKER_NAME,
     compatibilityDate: "2026-10-15",
     entrypoint: "worker/index.ts",
     workersDev: true,
-    domains: ["capture.interleaf.bible"],
+    ...(DOMAINS.length > 0 ? { domains: DOMAINS } : {}),
     observability: {
       enabled: true,
       redactQueryString: true,
@@ -27,7 +43,7 @@ export default defineConfig({
       AI: bindings.ai(),
       // Optional zero-latency RPC into stateful `interleaf` Worker (UserLeafDO + shared passkey/session auth).
       // Self-hosted / standalone deployments work without VAULT via zero-account `.leaf` download/copy.
-      VAULT: bindings.worker({ worker: "interleaf" }),
+      ...(VAULT_WORKER ? { VAULT: bindings.worker({ worker: VAULT_WORKER }) } : {}),
       // Native Cloudflare edge rate limiters (per-user / per-IP abuse protection, zero DB overhead).
       AI_LIMITER: bindings.rateLimit({ namespace: "1001", simple: { limit: 12, period: 60 } }),
       OCR_LIMITER: bindings.rateLimit({ namespace: "1002", simple: { limit: 4, period: 60 } }),

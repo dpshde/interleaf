@@ -4,6 +4,7 @@ import { LoadFullBsb, LoadSearchPack, LoadStudyTools, ScrollRawToBottom, support
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { findPhraseSpan } from "../core/wasm-bridge";
 import { formatActorDisplay } from "../core/actor-display";
+import { accountProviderLabel, isRouteBibleHosted } from "../core/account-sync";
 import {
   BOOK_BY_CODE,
   BOOKS,
@@ -1024,8 +1025,10 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             icon: "refresh",
             ctaLabel: "Sync",
             section: "Actions",
-            title: `route.bible · ${model.accountUserName || "Personal"} (Live)`,
-            subtitle: "Your personal .leaf file is always live across route.bible and Interleaf",
+            title: `${accountProviderLabel()} · ${model.accountUserName || "Personal"} (Live)`,
+            subtitle: isRouteBibleHosted()
+              ? "Your personal .leaf file is always live across route.bible and Interleaf"
+              : "Your personal .leaf file stays live across synced devices",
             action: Msg.OpenSyncPanel(),
           }
         : {
@@ -1035,8 +1038,10 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             icon: "refresh",
             ctaLabel: "Sign in",
             section: "Actions",
-            title: "Sign in with route.bible",
-            subtitle: "Sync highlights, notes, and reading schedule live automatically",
+            title: isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync",
+            subtitle: isRouteBibleHosted()
+              ? "Sync highlights, notes, and reading schedule live automatically"
+              : "Sync your personal .leaf study live across devices",
             action: Msg.AccountStartSignIn(),
           },
     },

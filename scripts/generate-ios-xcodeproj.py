@@ -479,7 +479,7 @@ def build_pbxproj() -> str:
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 467UZHSCC3;
+				DEVELOPMENT_TEAM = "";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
@@ -491,7 +491,7 @@ def build_pbxproj() -> str:
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = {MARKETING_VERSION};
-				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			}};
@@ -504,7 +504,7 @@ def build_pbxproj() -> str:
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 467UZHSCC3;
+				DEVELOPMENT_TEAM = "";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
@@ -516,7 +516,7 @@ def build_pbxproj() -> str:
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = {MARKETING_VERSION};
-				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 			}};
@@ -528,7 +528,7 @@ def build_pbxproj() -> str:
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.app.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Interleaf.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Interleaf";
 			}};
@@ -540,7 +540,7 @@ def build_pbxproj() -> str:
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.app.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Interleaf.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Interleaf";
 			}};

@@ -23,7 +23,7 @@ import { b64uEncode, sha256B64u, sha256Hex } from "../worker/auth/clients";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const CF_BIN = resolve(ROOT, "node_modules/.bin/cf");
-const D1_ID = "a11255b0-2b5a-4174-9148-4c96be0d3a2a";
+const D1_ID = process.env.INTERLEAF_AUTH_D1_ID?.trim() ?? "";
 
 function argValue(flag: string): string | null {
   const idx = process.argv.indexOf(flag);
@@ -45,6 +45,9 @@ function assert(cond: unknown, msg: string): void {
 }
 
 function runD1Query(sql: string): void {
+  if (!D1_ID) {
+    throw new Error("Set INTERLEAF_AUTH_D1_ID in env or mise.local.toml before running e2e-live-edge.ts.");
+  }
   const args = ["d1", "query", D1_ID, "--sql", sql];
   if (IS_LOCAL) args.push("--local");
   if (PERSIST_TO) args.push("--persist-to", PERSIST_TO);

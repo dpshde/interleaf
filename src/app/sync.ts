@@ -21,6 +21,7 @@ import {
   UnlinkObsidianFolder,
 } from "../storage";
 import { parseRef } from "../core/bible";
+import { accountProviderLabel, isRouteBibleHosted, resolveAccountOrigin } from "../core/account-sync";
 import type { CompactDiffSummary, DiffLine, StyledDiffSegment } from "../core/diff";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
@@ -828,7 +829,9 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!$.model.accountUserId) {
       return $.evolve({
         ghOAuthStep: "idle",
-        ghError: "Sign in with route.bible first to enable automatic GitHub backup.",
+        ghError: isRouteBibleHosted()
+          ? "Sign in with route.bible first to enable automatic GitHub backup."
+          : "Sign in first to enable automatic GitHub backup.",
       });
     }
     // Single-repo GitHub App happy path: immediately connect automatic incremental backup!
@@ -860,7 +863,9 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!$.model.accountUserId) {
       return $.evolve({
         ghOAuthStep: "idle",
-        ghError: "Sign in with route.bible first to enable automatic GitHub backup.",
+        ghError: isRouteBibleHosted()
+          ? "Sign in with route.bible first to enable automatic GitHub backup."
+          : "Sign in first to enable automatic GitHub backup.",
       });
     }
     const cleanBranch = branch.trim() || "main";
@@ -920,7 +925,7 @@ export function renderSyncHistoryTab(
                     "local-status-dot",
                     model.accountStatus !== "connected" && "is-warn",
                   ),
-                  h.span.children(model.accountUserName || "route.bible"),
+                  h.span.children(model.accountUserName || accountProviderLabel()),
                 ),
                 h.span
                   .class("sync-pill", model.accountStatus === "connected" ? "is-ok" : "is-warn")
@@ -934,16 +939,25 @@ export function renderSyncHistoryTab(
                   ),
               ),
               h.div.class("sync-micro-row").children(
+                ...(isRouteBibleHosted()
+                  ? [
+                      h.a
+                        .class("sync-link-btn")
+                        .attr("href", "https://route.bible/schedule")
+                        .attr("target", "_blank")
+                        .attr("rel", "noreferrer")
+                        .children("Schedule ↗"),
+                      h.span.class("sync-sep").children("·"),
+                    ]
+                  : []),
                 h.a
                   .class("sync-link-btn")
-                  .attr("href", "https://route.bible/schedule")
-                  .attr("target", "_blank")
-                  .attr("rel", "noreferrer")
-                  .children("Schedule ↗"),
-                h.span.class("sync-sep").children("·"),
-                h.a
-                  .class("sync-link-btn")
-                  .attr("href", "https://route.bible/account")
+                  .attr(
+                    "href",
+                    isRouteBibleHosted()
+                      ? "https://route.bible/account"
+                      : `${resolveAccountOrigin()}/account`,
+                  )
                   .attr("target", "_blank")
                   .attr("rel", "noreferrer")
                   .children("Account ↗"),

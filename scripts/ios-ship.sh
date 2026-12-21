@@ -7,14 +7,14 @@ set -euo pipefail
 #   ./scripts/ios-ship.sh ota [--build-only] [--upload-only]
 #   ./scripts/ios-ship.sh testflight [--build-only] [--app <APP_ID>] [--group <GROUP_ID>]
 #
-# Env overrides:
-#   IOS_TEAM_ID=467UZHSCC3
-#   IOS_BUNDLE_ID=dev.dpshade.interleaf
+# Env configuration (set in env or gitignored mise.local.toml; see .env.example):
+#   IOS_TEAM_ID="<YOUR_APPLE_TEAM_ID>"                   # Required for signed archive/export
+#   IOS_BUNDLE_ID="bible.interleaf.app"                  # Bundle identifier matching your ASC App ID
 #   IOS_PROFILE_SPECIFIER="Interleaf AdHoc"              # Ad-Hoc OTA profile name
 #   IOS_TESTFLIGHT_PROFILE_SPECIFIER="Interleaf App Store" # App Store / TestFlight profile name
-#   IOS_OTA_CF_URL="https://interleaf.bible/ios"         # Public HTTPS base URL for /ios/
-#   IOS_OTA_R2_BUCKET="interleaf-ota"                    # Cloudflare R2 bucket name
-#   ASC_APP_ID=""                                        # Default ASC app ID for TestFlight
+#   IOS_OTA_CF_URL="https://<your-domain>/ios"           # Required for OTA manifest URLs
+#   IOS_OTA_R2_BUCKET="<your-r2-bucket>"                 # Required for OTA R2 uploads
+#   ASC_APP_ID=""                                        # Optional ASC app ID for TestFlight
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 IOS_DIR="$ROOT_DIR/ios"
@@ -27,10 +27,10 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
   shift
 fi
 
-TEAM_ID="${IOS_TEAM_ID:-467UZHSCC3}"
-BUNDLE_ID="${IOS_BUNDLE_ID:-dev.dpshade.interleaf}"
-R2_BUCKET="${IOS_OTA_R2_BUCKET:-interleaf-ota}"
-BASE_URL="${IOS_OTA_CF_URL:-https://interleaf.bible/ios}"
+TEAM_ID="${IOS_TEAM_ID:-}"
+BUNDLE_ID="${IOS_BUNDLE_ID:-bible.interleaf.app}"
+R2_BUCKET="${IOS_OTA_R2_BUCKET:-}"
+BASE_URL="${IOS_OTA_CF_URL:-}"
 BASE_URL="${BASE_URL%/}"
 APP_ID="${ASC_APP_ID:-}"
 GROUP_ID=""
@@ -170,6 +170,10 @@ if data:
 
 # 4. Archive & export signed IPA with asc
 if [[ "$UPLOAD_ONLY" -eq 0 ]]; then
+  if [[ -z "$TEAM_ID" ]]; then
+    echo "Error: IOS_TEAM_ID is required to archive/sign iOS builds. Set IOS_TEAM_ID in env or gitignored mise.local.toml." >&2
+    exit 1
+  fi
   if [[ ! -d "$IOS_DIR/Frameworks/InterleafCore.xcframework/ios-arm64" ]]; then
     echo "==> Building Rust InterleafCore.xcframework..."
     "$ROOT_DIR/scripts/build-ios-core.sh"
@@ -299,6 +303,14 @@ if matches:
 fi
 
 # 6. Channel publish: Ad-Hoc OTA on Cloudflare R2 (/ios/)
+if [[ -z "$BASE_URL" ]]; then
+  echo "Error: IOS_OTA_CF_URL is required for OTA manifest generation. Set IOS_OTA_CF_URL in env or gitignored mise.local.toml." >&2
+  exit 1
+fi
+if [[ "$BUILD_ONLY" -eq 0 && -z "$R2_BUCKET" ]]; then
+  echo "Error: IOS_OTA_R2_BUCKET is required to upload OTA artifacts to R2 (or pass --build-only)." >&2
+  exit 1
+fi
 MANIFEST_URL="${BASE_URL}/manifest.plist"
 IPA_URL="${BASE_URL}/Interleaf.ipa"
 ITMS_URL="itms-services://?action=download-manifest&url=${MANIFEST_URL}"
