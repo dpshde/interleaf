@@ -14,6 +14,10 @@ jobs:
     name: Build & Publish leaf binaries
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout repository
@@ -117,6 +121,15 @@ jobs:
               --title "Interleaf ${TAG}" \
               --notes-file -
           fi
+
+      - name: Sign & publish packslip release manifest (OIDC)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: jdx/packslip@9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041 # v1.12.1
+        with:
+          artifacts: cli/dist/leaf_*.tar.gz
+          bin: leaf
+          resources: |
+            skill/interleaf=repo:skills/interleaf
 
   build-python:
     name: Build & verify Python wheel (${{ matrix.label }})

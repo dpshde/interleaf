@@ -12,8 +12,10 @@ Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`leaf
 ## 1. Install `leaf`
 
 ```bash
-mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
-# or:
+mise use -g github:dpshde/interleaf@latest                                          # prebuilt via mise (macOS/Linux)
+# or Nix / jdix:
+nix run github:dpshde/interleaf -- --version                                        # or: jdix run github:dpshde/interleaf
+# or shell installer (SHA-256 verified):
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
 ```
 

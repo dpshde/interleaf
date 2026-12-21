@@ -62,6 +62,28 @@ function readSwiftMeta(): { version: string | null; checksum: string | null } {
   return { version: vm?.[1] ?? null, checksum: cm?.[1] ?? null };
 }
 
+function readFlakeMeta(): { version: string | null; hashes: Record<string, string> } {
+  const flakePath = path.join(ROOT, "flake.nix");
+  if (!fs.existsSync(flakePath)) return { version: null, hashes: {} };
+  const src = fs.readFileSync(flakePath, "utf8");
+  const vm = /^\s*releaseVersion\s*=\s*"([^"]+)";/m.exec(src);
+  const hashes: Record<string, string> = {};
+  for (const m of src.matchAll(/asset\s*=\s*"([^"]+)";[\s\S]*?hash\s*=\s*"(sha256-[A-Za-z0-9+/=]+)";/g)) {
+    if (m[1] && m[2]) hashes[m[1]] = m[2];
+  }
+  return { version: vm?.[1] ?? null, hashes };
+}
+
+function isVersionAtLeast(ver: string, min: readonly [number, number, number]): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(ver);
+  if (!m) return true;
+  const tuple: [number, number, number] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  for (let i = 0; i < 3; i++) {
+    if (tuple[i]! !== min[i]!) return tuple[i]! > min[i]!;
+  }
+  return true;
+}
+
 async function checkNpm(name: string, expected: string): Promise<ChannelCheck> {
   const res = await fetchJson(`https://registry.npmjs.org/${encodeURIComponent(name)}/latest`);
   if (!res.ok || !res.data || typeof res.data !== "object") {
@@ -199,7 +221,59 @@ async function checkGitHubReleaseAndSwift(expected: string): Promise<ChannelChec
     status: swiftStatus,
     detail: swiftDetail,
   };
-  return [ghCheck, swiftCheck];
+
+  const hasPackslip = names.has("packslip.sigstore.json");
+  const packslipRequired = isVersionAtLeast(expected, [0, 6, 1]);
+  const packslipCheck: ChannelCheck = {
+    channel: "Packslip (mise)",
+    target: "packslip.sigstore.json",
+    status: hasPackslip ? "ok" : packslipRequired ? "drift" : "pending",
+    detail: hasPackslip
+      ? `v${expected} Sigstore OIDC bundle attached`
+      : packslipRequired
+        ? `missing packslip.sigstore.json on ${tag}`
+        : `enabled in release.yml for next release (> v0.6.0)`,
+  };
+
+  const flake = readFlakeMeta();
+  let flakeStatus: "ok" | "drift" = "drift";
+  let flakeDetail = `flake.nix releaseVersion=${flake.version ?? "missing"}`;
+  const sumsAsset = assets.find((a) => a.name === "checksums.txt");
+  if (flake.version === expected && sumsAsset) {
+    const sumsRes = await fetch(sumsAsset.browser_download_url, {
+      headers: { "User-Agent": "interleaf-registry-check/1.0 (+https://interleaf.bible)" },
+    });
+    if (sumsRes.ok) {
+      const remoteSums = new Map<string, string>();
+      for (const line of (await sumsRes.text()).split(/\r?\n/)) {
+        const m = /^([0-9a-fA-F]{64})\s+\*?(\S+)$/.exec(line.trim());
+        if (m?.[1] && m[2]) remoteSums.set(m[2], `sha256-${Buffer.from(m[1], "hex").toString("base64")}`);
+      }
+      const expectedAssets = [
+        "leaf_darwin_arm64.tar.gz",
+        "leaf_darwin_amd64.tar.gz",
+        "leaf_linux_arm64.tar.gz",
+        "leaf_linux_amd64.tar.gz",
+      ];
+      const mismatched = expectedAssets.filter((a) => !remoteSums.has(a) || flake.hashes[a] !== remoteSums.get(a));
+      if (mismatched.length === 0) {
+        flakeStatus = "ok";
+        flakeDetail = `v${flake.version} (${expectedAssets.length}/4 Nix SRI hashes matched)`;
+      } else {
+        flakeDetail = `hash mismatch for: ${mismatched.join(", ")} (run 'mise run sync:flake -- ${expected}')`;
+      }
+    } else {
+      flakeDetail = `could not download release checksums.txt (HTTP ${sumsRes.status})`;
+    }
+  }
+  const flakeCheck: ChannelCheck = {
+    channel: "Nix / jdix",
+    target: "flake.nix",
+    status: flakeStatus,
+    detail: flakeDetail,
+  };
+
+  return [ghCheck, packslipCheck, flakeCheck, swiftCheck];
 }
 
 async function checkGoModuleTag(expected: string): Promise<ChannelCheck> {

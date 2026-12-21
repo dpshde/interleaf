@@ -4,11 +4,21 @@ Interleaf's single zero-CGo CLI, [Bubbletea](https://github.com/charmbracelet/bu
 
 Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp` — no account required) and syncs seamlessly with any remote Interleaf server over `/v1/leaf` (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, and `interleaf-poke-v1` live WebSocket pokes).
 
-## Build & Install
+## Install & Build
 
 ```bash
-cd cli
-CGO_ENABLED=0 go build -o leaf ./cmd/leaf
+# Prebuilt release binary via mise (macOS / Linux, SHA-256 verified)
+mise use -g github:dpshde/interleaf@latest
+
+# Or Nix / jdix (flake)
+nix run github:dpshde/interleaf -- study.leaf
+# jdix run github:dpshde/interleaf -- study.leaf
+
+# Or shell installer (SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+
+# Or build from source (CGO_ENABLED=0)
+cd cli && CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 ```
 
 ## Quick Start

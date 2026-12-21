@@ -12,8 +12,10 @@ order: 13
 ## Install
 
 ```bash
-mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
-# or:
+mise use -g github:dpshde/interleaf@latest                                          # prebuilt via mise (macOS/Linux, SHA-256 verified)
+# or Nix / jdix (flake):
+nix profile install github:dpshde/interleaf                                         # or: jdix run github:dpshde/interleaf
+# or shell installer (SHA-256 verified):
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
 ```
 

@@ -256,8 +256,10 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 ## CLI, TUI & MCP Access
 
 \`\`\`bash
-# Install the Go CLI, Bubbletea TUI, and stdio MCP server (offline local .leaf or remote /v1/leaf)
-mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
+# Install the prebuilt Go CLI, Bubbletea TUI, and stdio MCP server (mise, Nix/jdix, or shell)
+mise use -g github:dpshde/interleaf@latest
+# or: nix run github:dpshde/interleaf -- study.leaf
+# or: curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
 leaf study.leaf                # interactive TUI (100% offline)
 leaf -f study.leaf mcp         # stdio MCP server against local .leaf
 

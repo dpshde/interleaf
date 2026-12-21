@@ -19,6 +19,7 @@ const PYTHON_LICENSE_PATH = path.join(ROOT, "packages/python/LICENSE");
 const ANDROID_POM_PATH = path.join(ROOT, "packages/android/pom.xml");
 const ANDROID_LICENSE_PATH = path.join(ROOT, "packages/android/LICENSE");
 const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
+const FLAKE_NIX_PATH = path.join(ROOT, "flake.nix");
 const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/leaf/main.go");
 const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
 const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json");
@@ -53,6 +54,7 @@ function readIosMarketingVersion(pbxproj) {
 function parseArgs(argv) {
   let nextVersion = null;
   let swiftChecksum = null;
+  let flakeChecksums = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--version" || a === "-v") {
@@ -63,13 +65,22 @@ function parseArgs(argv) {
       swiftChecksum = argv[++i] ?? "";
     } else if (a.startsWith("--swift-checksum=")) {
       swiftChecksum = a.slice("--swift-checksum=".length);
+    } else if (a === "--flake-checksums") {
+      const maybeVal = argv[i + 1];
+      if (maybeVal && !maybeVal.startsWith("-")) {
+        flakeChecksums = argv[++i];
+      } else {
+        flakeChecksums = "";
+      }
+    } else if (a.startsWith("--flake-checksums=")) {
+      flakeChecksums = a.slice("--flake-checksums=".length);
     } else if (!a.startsWith("-")) {
       nextVersion = a;
     } else {
       throw new Error(`Unknown flag: ${a}`);
     }
   }
-  return { nextVersion, swiftChecksum };
+  return { nextVersion, swiftChecksum, flakeChecksums };
 }
 
 function readWorkspaceVersion(toml) {
@@ -170,6 +181,51 @@ function replaceSwiftPackageChecksum(swiftSrc, checksum) {
   return next;
 }
 
+const FLAKE_ASSETS = [
+  ["aarch64-darwin", "leaf_darwin_arm64.tar.gz"],
+  ["x86_64-darwin", "leaf_darwin_amd64.tar.gz"],
+  ["aarch64-linux", "leaf_linux_arm64.tar.gz"],
+  ["x86_64-linux", "leaf_linux_amd64.tar.gz"],
+];
+
+function hexSha256ToNixSri(hex) {
+  const clean = hex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Invalid SHA-256 hex digest: "${hex}"`);
+  }
+  return `sha256-${Buffer.from(clean, "hex").toString("base64")}`;
+}
+
+function parseChecksumsTxt(text) {
+  const map = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64})\s+\*?(\S+)$/.exec(line.trim());
+    if (m) map.set(m[2], m[1].toLowerCase());
+  }
+  return map;
+}
+
+function updateFlakeNix(flakeSrc, version, checksumsMap) {
+  let next = flakeSrc.replace(/^(\s*releaseVersion\s*=\s*")([^"]+)(";)/m, `$1${version}$3`);
+  if (next === flakeSrc && !flakeSrc.includes(`releaseVersion = "${version}";`)) {
+    throw new Error("Could not update releaseVersion in flake.nix");
+  }
+  for (const [nixSys, asset] of FLAKE_ASSETS) {
+    const hex = checksumsMap.get(asset);
+    if (!hex) throw new Error(`checksums.txt missing SHA-256 entry for ${asset}`);
+    const sri = hexSha256ToNixSri(hex);
+    const blockRe = new RegExp(
+      `(${nixSys}\\s*=\\s*\\{[\\s\\S]*?asset\\s*=\\s*"${asset.replace(/\./g, "\\.")}";[\\s\\S]*?hash\\s*=\\s*")([^"]+)(";)`,
+    );
+    const updated = next.replace(blockRe, `$1${sri}$3`);
+    if (updated === next && !next.includes(`hash = "${sri}";`)) {
+      throw new Error(`Could not update ${nixSys} (${asset}) hash in flake.nix`);
+    }
+    next = updated;
+  }
+  return next;
+}
+
 function readReadmeSwiftVersion(md) {
   const m = /\.package\(url:\s*"https:\/\/github\.com\/dpshde\/interleaf",\s*from:\s*"([^"]+)"\)/.exec(md);
   return m ? m[1] : null;
@@ -222,7 +278,43 @@ function syncCliSearchPack() {
   return false;
 }
 
-const { nextVersion: rawNextVersion, swiftChecksum } = parseArgs(process.argv.slice(2));
+const { nextVersion: rawNextVersion, swiftChecksum, flakeChecksums } = parseArgs(process.argv.slice(2));
+
+if (flakeChecksums !== null) {
+  if (!fs.existsSync(FLAKE_NIX_PATH)) {
+    throw new Error("Missing flake.nix in repository root");
+  }
+  const rootVer = JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")).version;
+  const spec = flakeChecksums.trim();
+  let targetVersion = rootVer;
+  let sumsText = "";
+  if (spec && fs.existsSync(spec)) {
+    sumsText = fs.readFileSync(spec, "utf8");
+    if (rawNextVersion) targetVersion = rawNextVersion.replace(/^v/, "");
+  } else {
+    targetVersion = (spec || rawNextVersion || rootVer).replace(/^v/, "");
+    if (!SEMVER_RE.test(targetVersion)) {
+      throw new Error(`Invalid version for --flake-checksums: "${targetVersion}"`);
+    }
+    const url = `https://github.com/dpshde/interleaf/releases/download/v${targetVersion}/checksums.txt`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "interleaf-sync-packages/1.0 (+https://interleaf.bible)" },
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch ${url} (HTTP ${res.status})`);
+    }
+    sumsText = await res.text();
+  }
+  const sumsMap = parseChecksumsTxt(sumsText);
+  const currentFlake = fs.readFileSync(FLAKE_NIX_PATH, "utf8");
+  const nextFlake = updateFlakeNix(currentFlake, targetVersion, sumsMap);
+  const changed = nextFlake !== currentFlake;
+  if (changed) fs.writeFileSync(FLAKE_NIX_PATH, nextFlake);
+  console.log(
+    `${changed ? "Updated" : "Verified"} flake.nix at v${targetVersion} (${FLAKE_ASSETS.length} Nix SRI hashes synced from checksums.txt).`,
+  );
+  process.exit(0);
+}
 
 if (swiftChecksum !== null) {
   const swiftSrc = fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8");

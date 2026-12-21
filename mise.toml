@@ -29,6 +29,10 @@ description = "Sync WASM binary, MIT LICENSE, CLI search-pack.json.gz, and locks
 depends = ["wasm"]
 run = "node scripts/sync-packages.mjs"
 
+[tasks."sync:flake"]
+description = "Sync flake.nix releaseVersion and Nix SRI hashes from a published GitHub Release checksums.txt (supports `-- [version|path/to/checksums.txt]`)"
+run = "node scripts/sync-packages.mjs --flake-checksums"
+
 [tasks."sync:agentic"]
 description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS/TS wrapper"
 depends = ["wasm"]
