@@ -58,7 +58,9 @@ bun run check
 
 ## Implementing a New Client
 
-If you are building a Bible reader, iOS app, Obsidian plugin, or MCP server that reads or writes `.leaf` files (with [`route.bible`](https://route.bible) as Consumer #1):
+For the complete client implementation playbook across Remote Sync (`/v1/leaf`), offline/local `.leaf` files, and Git-backed repositories, see **[Build a Client](/docs/automate/build-a-client)**.
+
+If you are building a custom parser or integrating directly at the spec layer (with [`route.bible`](https://route.bible) as Consumer #1):
 
 1. Start with **Part I** in [`/SPEC.md`](/SPEC.md)—or embed `interleaf-core` via FFI / `interleaf-wasm` directly.
 2. Run your parser, formatter, and query engine against [`/vectors/v0.1.json`](/vectors/v0.1.json).

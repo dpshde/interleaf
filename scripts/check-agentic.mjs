@@ -165,6 +165,7 @@ for (const slug of [
   "automate/cli",
   "automate/agents",
   "automate/embed",
+  "automate/build-a-client",
   "reference/cli",
   "reference/diagnostics",
   "reference/conformance",
@@ -240,6 +241,14 @@ for (const slug of [
       /<code class="code-hl"><span class="tok-ai">:::<\/span>/.test(captureDocHtml) &&
       /<span class="tok-ai">:::<\/span>/.test(captureDocHtml),
     "docs/workflows/capture must document capture.interleaf.bible and highlight ::: draft containers",
+  );
+  const clientDocHtml = readDist("docs/automate/build-a-client/index.html");
+  assert(
+    clientDocHtml.includes("/v1/leaf") &&
+      clientDocHtml.includes("interleaf-poke-v1") &&
+      clientDocHtml.includes("mergeForSync") &&
+      clientDocHtml.includes("interleaf-study.bundle"),
+    "docs/automate/build-a-client must cover Remote Sync, offline/local files, and Git repo paths",
   );
   assert(
     /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),
