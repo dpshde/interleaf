@@ -384,6 +384,126 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   );
 }
 
+// 5c2. Dead CSS selector reachability across all 5 web stylesheets (ADR 0008 revisit trigger).
+{
+  const walkCodeFiles = (dir: string, out: string[] = []): string[] => {
+    if (!fs.existsSync(dir)) return out;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "target" || entry.name === "data" || entry.name.startsWith(".")) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkCodeFiles(full, out);
+      else if (/\.(?:ts|tsx|js|mjs|html)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  };
+
+  const cssRefBlob = [
+    readRepoFile("index.html"),
+    readRepoFile("landing/index.html"),
+    readRepoFile("vite.config.ts"),
+    ...["src", "worker", "editors", "packages", "scripts"].flatMap((d) =>
+      walkCodeFiles(path.join(ROOT, d))
+        .filter((p) => !p.endsWith(path.join("scripts", "verify-v11n.ts")))
+        .map((p) => fs.readFileSync(p, "utf8")),
+    ),
+  ].join("\n");
+
+  const dynPrefixes = new Set<string>();
+  for (const m of cssRefBlob.matchAll(/['"` ]([a-z][a-z0-9]*(?:-[a-z0-9]+)*-)(?:\$\{|['"`])/g)) {
+    dynPrefixes.add(m[1]!);
+  }
+  const refClassTokens = new Set<string>();
+  for (const m of cssRefBlob.matchAll(/[a-zA-Z_][a-zA-Z0-9_-]*/g)) {
+    refClassTokens.add(m[0]!);
+  }
+  const CSS_LIB_ALLOWLIST = new Set([
+    "pele-cluster", // Emitted at runtime by the `pele` SVG graph layout library
+  ]);
+
+  const extractCssClasses = (css: string): string[] => {
+    const cleaned = css
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+    const classes = new Set<string>();
+    let header = "";
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i]!;
+      if (ch === "{") {
+        const trimmed = header.trim();
+        if (trimmed && !trimmed.startsWith("@")) {
+          // Strip attribute selectors like `[href="foo.bar"]` before scanning `.class` tokens
+          const cleanSel = trimmed.replace(/\[[^\]]*\]/g, "");
+          for (const m of cleanSel.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+            classes.add(m[1]!);
+          }
+        }
+        header = "";
+      } else if (ch === "}" || ch === ";") {
+        header = "";
+      } else {
+        header += ch;
+      }
+    }
+    return [...classes].sort();
+  };
+
+  const dynPrefixList = [...dynPrefixes];
+  for (const cssRel of [
+    "src/styles.css",
+    "src/landing/landing.css",
+    "src/extensions/graph-view.css",
+    "src/share/share-view.css",
+    "src/engrave/engraver.css",
+  ]) {
+    const classes = extractCssClasses(readRepoFile(cssRel));
+    const dead = classes.filter(
+      (c) =>
+        !CSS_LIB_ALLOWLIST.has(c) &&
+        !refClassTokens.has(c) &&
+        !dynPrefixList.some((pref) => c.startsWith(pref)),
+    );
+    assert(
+      dead.length === 0,
+      `${cssRel} contains ${dead.length} unreferenced CSS class(es) per ADR 0008: ${dead.slice(0, 12).map((c) => `.${c}`).join(", ")}`,
+    );
+  }
+
+  // 5c3. Strictly-dead TS value exports in src/ and worker/ (0 external refs AND 1 total occurrence).
+  const allCodePaths = [
+    path.join(ROOT, "vite.config.ts"),
+    path.join(ROOT, "cloudflare.config.ts"),
+    ...["src", "worker", "capture", "scripts", "packages", "editors"].flatMap((d) =>
+      walkCodeFiles(path.join(ROOT, d)),
+    ),
+  ].filter((p) => fs.existsSync(p));
+  const codeTextByRel = new Map<string, string>(
+    allCodePaths.map((p) => [path.relative(ROOT, p), fs.readFileSync(p, "utf8")]),
+  );
+  const identCounts = new Map<string, number>();
+  for (const text of codeTextByRel.values()) {
+    for (const m of text.matchAll(/\b[A-Za-z_]\w*\b/g)) {
+      const id = m[0]!;
+      identCounts.set(id, (identCounts.get(id) ?? 0) + 1);
+    }
+  }
+  const deadExports: string[] = [];
+  for (const [rel, text] of codeTextByRel) {
+    if ((!rel.startsWith("src/") && !rel.startsWith("worker/")) || !rel.endsWith(".ts")) continue;
+    for (const m of text.matchAll(/^export (?:async )?(?:function|const|class|let) (\w+)/gm)) {
+      const sym = m[1]!;
+      if ((identCounts.get(sym) ?? 0) <= 1) {
+        deadExports.push(`${rel}:${sym}`);
+      }
+    }
+  }
+  assert(
+    deadExports.length === 0,
+    `Strictly-dead TS value export(s) (never referenced internally or externally per ADR 0008): ${deadExports.join(", ")}`,
+  );
+}
+
 // 5d. Cross-surface ActorKind, provenance metadata, and single-source `.leaf` highlighter parity guards.
 {
   const expectedActorKinds = ["human", "source", "ai", "group", "rule", "tool"] as const;

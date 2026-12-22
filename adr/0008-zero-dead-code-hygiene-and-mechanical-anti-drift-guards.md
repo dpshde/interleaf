@@ -31,8 +31,10 @@ Adopt five hygiene invariants backed directly by compiler flags and `scripts/ver
    - **Rust (`mise.toml` `check:rust`):** Compile and test the full workspace with `RUSTFLAGS="-D dead_code -D unused_imports"`. Keep this in `mise.toml` rather than `#![deny(...)]` inside published crate roots so external `crates.io` consumers are never broken by future `rustc` lint changes.
    - **Go (`mise.toml` `tui:test`):** Keep `go vet ./...` mandatory alongside `go test -count=1 ./...`.
 
-3. **Zero-dead-state & zero-ABI-duplication static guards (`scripts/verify-v11n.ts`):**
+3. **Zero-dead-state, zero-dead-CSS, zero-dead-export & zero-ABI-duplication static guards (`scripts/verify-v11n.ts`):**
    - **Effect UI state reachability:** Verify every `Model` field and every `Msg` variant declared in `src/app/def.ts` has `>= 3` identifier occurrences inside `src/` (declaration + initialization/handler + at least one live reader or dispatcher). Orphaned state or unwired messages fail pre-commit immediately.
+   - **Dead CSS class reachability (Section `5c2`, activated 2026-12-22):** Scan all 5 web stylesheets (`src/styles.css`, `src/landing/landing.css`, `src/extensions/graph-view.css`, `src/share/share-view.css`, `src/engrave/engraver.css`) against all `src/`, `worker/`, `editors/`, `packages/`, `scripts/`, and HTML/Vite sources (accounting for dynamic kebab prefixes and explicit library classes like `.pele-cluster`) so retiring a UI component without deleting its CSS fails pre-commit immediately.
+   - **Strictly-dead TS value exports (Section `5c3`, activated 2026-12-22):** Flag any `export function|const|class|let` in `src/` or `worker/` with `<= 1` total identifier reference across the repo (catching dead exported helpers that `tsc --noUnusedLocals` cannot see).
    - **Zero JSON marshaling in ABI crates:** Forbid `parse_json(`, `push_json_escaped(`, `push_json_str_array(`, and `JsonVal` inside `crates/interleaf-wasm/src/lib.rs` and `crates/interleaf-ffi/src/lib.rs` so all JSON marshaling stays once in `crates/interleaf-core/src/bridge.rs` and `crates/interleaf-import/src/bridge.rs` (extending [ADR 0003](./0003-single-source-rust-core-and-bridge-invariants.md)).
    - **Full-host single-source coverage:** Guard `cli/leaf/doc.go`, `cli/internal/bible/bible.go`, `worker/user-leaf-codec.ts`, and `src/core/workspace.ts` alongside `src/` and `ios/` against duplicate book tables, passage regex parsers, tag normalizers, or AST deduplicators.
 
@@ -62,4 +64,4 @@ Adopt five hygiene invariants backed directly by compiler flags and `scripts/ver
 
 ### Trade-offs & Revisit Triggers
 - The `src/app/def.ts` dead-state check uses static identifier matching in `src/`. If a future `Model` field or `Msg` variant is legitimately accessed only via dynamic string key reflection, add an explicit documented allowlist in `scripts/verify-v11n.ts` rather than disabling the guard.
-- **Revisit trigger:** If unused CSS selectors or dead Swift `ReaderStore` properties recur across two consecutive feature cycles, add a lightweight repo-local CSS class reachability check or Swift unused-member check directly into `scripts/verify-v11n.ts` (or a sibling verify script in `mise.toml`).
+- **Revisit trigger:** Dead CSS reachability (`5c2`) and strictly-dead TS export checks (`5c3`) were promoted into `scripts/verify-v11n.ts` on 2026-12-22 after a second `715`-line dead CSS pass (`e56d2af`). If dead Swift `ReaderStore` properties recur across two consecutive iOS cycles, add a sibling Swift unused-member check directly into `scripts/verify-v11n.ts`.

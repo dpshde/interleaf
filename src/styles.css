@@ -7948,11 +7948,6 @@ body.is-dock-dragging * {
     padding: 6px 8px 6px 12px;
   }
 
-  .ac-opt {
-    min-height: 42px;
-    padding: 8px 10px;
-  }
-
   .del-btn,
   .verify-btn {
     min-height: 32px;
@@ -11522,7 +11517,6 @@ body.is-dock-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
-.triage-tally,
 .triage-done-tally {
   display: inline-flex;
   align-items: center;
