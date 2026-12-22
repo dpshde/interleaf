@@ -1,181 +1,16 @@
 import { Effect, Queue, Stream } from "effect";
-import { type DockEdge, Msg } from "./def";
+import { nextLoadedChapter, prevLoadedChapter } from "../demo-provider";
+import {
+  clampDockPos,
+  clearActiveScrollTarget,
+  type DockEdge,
+  isProgrammaticScrollActive,
+  Msg,
+} from "./def";
 
-let lastScrollAppendCheckMs = 0;
+let lastScrollEdgeCheckMs = 0;
+let lastInfiniteScrollY: number | null = null;
 
-/**
- * Pull-to-load previous chapter gesture (mobile pull-to-refresh + desktop top-edge wheel overscroll).
- * Animates `.prev-chapter-wrap` and `.book-main` via CSS variables at 60fps without VDOM churn,
- * and emits `Msg.PrependPrevChapter()` once released past threshold.
- */
-export const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
-  Effect.fnUntraced(function* (queue) {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
-
-    const PULL_READY_PX = 40;
-    const PULL_MAX_PX = 68;
-    const WHEEL_TRIGGER_PX = 150;
-    const COOLDOWN_MS = 750;
-
-    let touchActive = false;
-    let pulling = false;
-    let ready = false;
-    let startY = 0;
-    let startX = 0;
-    let wheelAccum = 0;
-    let wheelTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastTriggerMs = 0;
-
-    const isInsideOverlayOrScrollable = (target: EventTarget | null): boolean => {
-      if (!(target instanceof Element)) return false;
-      return Boolean(
-        target.closest(
-          ".omni-backdrop, .omni-modal, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, .engrave-backdrop, .engrave-modal, input, textarea, select",
-        ),
-      );
-    };
-
-    const setPullVisual = (pullPx: number, state: "idle" | "pulling" | "ready", dragging: boolean) => {
-      const wrap = document.querySelector<HTMLElement>(".prev-chapter-wrap");
-      const main = document.querySelector<HTMLElement>(".book-main");
-      if (wrap) {
-        wrap.dataset.pullState = state;
-        wrap.style.setProperty("--pull-y", `${pullPx.toFixed(1)}px`);
-      }
-      if (main) {
-        main.classList.toggle("is-pulling", dragging);
-        main.style.setProperty("--reader-pull", `${(pullPx * 0.45).toFixed(1)}px`);
-      }
-    };
-
-    const resetVisual = () => {
-      pulling = false;
-      ready = false;
-      setPullVisual(0, "idle", false);
-    };
-
-    const triggerPrev = () => {
-      const now = performance.now();
-      if (now - lastTriggerMs < COOLDOWN_MS) return;
-      lastTriggerMs = now;
-      Queue.offerUnsafe(queue, Msg.PrependPrevChapter());
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (document.documentElement.dataset.ilActiveView === "docs") return;
-      if (e.touches.length !== 1) return;
-      if (window.scrollY > 2) return;
-      if (isInsideOverlayOrScrollable(e.target)) return;
-      touchActive = true;
-      pulling = false;
-      ready = false;
-      startY = e.touches[0].clientY;
-      startX = e.touches[0].clientX;
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (!touchActive || e.touches.length !== 1) return;
-      const dy = e.touches[0].clientY - startY;
-      const dx = Math.abs(e.touches[0].clientX - startX);
-      if (!pulling) {
-        if (dy <= 4 || dx > dy || window.scrollY > 2) {
-          if (dy < -4 || dx > 12) touchActive = false;
-          return;
-        }
-        if (dy > 8) pulling = true;
-        else return;
-      }
-      if (dy <= 0) {
-        setPullVisual(0, "idle", true);
-        ready = false;
-        return;
-      }
-      if (e.cancelable) e.preventDefault();
-      const pull = Math.min(PULL_MAX_PX, Math.pow(dy, 0.84) * 1.45);
-      const nextReady = pull >= PULL_READY_PX;
-      if (nextReady && !ready && typeof navigator !== "undefined" && "vibrate" in navigator) {
-        try {
-          navigator.vibrate(10);
-        } catch {
-          // Ignore unsupported haptic calls
-        }
-      }
-      ready = nextReady;
-      setPullVisual(pull, ready ? "ready" : "pulling", true);
-    };
-
-    const onTouchEnd = () => {
-      if (!touchActive) return;
-      const shouldFire = pulling && ready;
-      touchActive = false;
-      resetVisual();
-      if (shouldFire) triggerPrev();
-    };
-
-    const onTouchCancel = () => {
-      if (!touchActive) return;
-      touchActive = false;
-      resetVisual();
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      if (document.documentElement.dataset.ilActiveView === "docs") return;
-      if (e.ctrlKey || e.metaKey) return;
-      if (window.scrollY > 1 || e.deltaY >= 0) {
-        if (wheelAccum > 0) {
-          wheelAccum = 0;
-          if (wheelTimer !== null) {
-            clearTimeout(wheelTimer);
-            wheelTimer = null;
-          }
-          resetVisual();
-        }
-        return;
-      }
-      if (isInsideOverlayOrScrollable(e.target)) return;
-      const now = performance.now();
-      if (now - lastTriggerMs < COOLDOWN_MS) return;
-
-      wheelAccum = Math.min(WHEEL_TRIGGER_PX * 1.2, wheelAccum + Math.min(48, -e.deltaY));
-      const ratio = Math.min(1, wheelAccum / WHEEL_TRIGGER_PX);
-      const pull = ratio * PULL_READY_PX;
-      setPullVisual(pull, ratio >= 1 ? "ready" : "pulling", false);
-
-      if (wheelTimer !== null) clearTimeout(wheelTimer);
-      if (wheelAccum >= WHEEL_TRIGGER_PX) {
-        wheelAccum = 0;
-        resetVisual();
-        triggerPrev();
-        return;
-      }
-      wheelTimer = setTimeout(() => {
-        wheelAccum = 0;
-        wheelTimer = null;
-        resetVisual();
-      }, 240);
-    };
-
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        window.addEventListener("touchstart", onTouchStart, { passive: true });
-        window.addEventListener("touchmove", onTouchMove, { passive: false });
-        window.addEventListener("touchend", onTouchEnd, { passive: true });
-        window.addEventListener("touchcancel", onTouchCancel, { passive: true });
-        window.addEventListener("wheel", onWheel, { passive: true });
-      }),
-      () =>
-        Effect.sync(() => {
-          window.removeEventListener("touchstart", onTouchStart);
-          window.removeEventListener("touchmove", onTouchMove);
-          window.removeEventListener("touchend", onTouchEnd);
-          window.removeEventListener("touchcancel", onTouchCancel);
-          window.removeEventListener("wheel", onWheel);
-          if (wheelTimer !== null) clearTimeout(wheelTimer);
-          resetVisual();
-        }),
-    );
-  }),
-);
 export function resolveNearestDockEdge(clientX: number, clientY: number, vw: number, vh: number): DockEdge {
   const safeW = Math.max(1, vw);
   const safeH = Math.max(1, vh);
@@ -195,9 +30,36 @@ export function resolveNearestDockEdge(clientX: number, clientY: number, vw: num
 }
 
 /**
- * 60fps pointer-drag gesture letting the reader drag `.float-dock` to any of the 4 screen edges
- * (`bottom`, `top`, `left`, `right`). Flips orientation live toward vertical on left/right edges,
- * displays a quiet Uncut Washi drop-zone indicator, and commits `Msg.SetDockEdge` on release.
+ * Resolves a continuous 0..1 normalized position along the target edge's free axis
+ * (X for `bottom`/`top`, Y for `left`/`right`), landing pixel-accurately where released
+ * with a gentle dead-center detent around 0.5.
+ */
+export function resolveDockPos(
+  edge: DockEdge,
+  centerX: number,
+  centerY: number,
+  vw: number,
+  vh: number,
+  dockSpanPx = 320,
+  marginPx = 16,
+): number {
+  const isHorizontal = edge === "bottom" || edge === "top";
+  const axisSize = Math.max(1, isHorizontal ? vw : vh);
+  const coord = isHorizontal ? centerX : centerY;
+  const endMargin = isHorizontal ? marginPx : marginPx + 2;
+  const clampedSpan = Math.min(Math.max(40, dockSpanPx), Math.max(40, axisSize - marginPx - endMargin));
+  const travel = Math.max(1, axisSize - marginPx - endMargin - clampedSpan);
+  const raw = (coord - clampedSpan / 2 - marginPx) / travel;
+  const clamped = clampDockPos(raw);
+  if (Math.abs(clamped - 0.5) < 0.03) return 0.5;
+  return Math.round(clamped * 1000) / 1000;
+}
+
+/**
+ * 60fps pointer-drag gesture letting the reader drag `.float-dock` to any X/Y position along
+ * any of the 4 screen edges (`bottom`, `top`, `left`, `right`). Flips orientation live toward
+ * vertical on left/right edges, glides a quiet Uncut Washi drop-zone indicator smoothly under
+ * the cursor, and commits `Msg.SetDockEdge({ edge, pos })` on release.
  */
 export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
   Effect.fnUntraced(function* (queue) {
@@ -209,8 +71,13 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     let pointerId = -1;
     let startX = 0;
     let startY = 0;
+    let grabDx = 0;
+    let grabDy = 0;
+    let startHorizontal = true;
+    let startEdge: DockEdge = "bottom";
     let dockEl: HTMLElement | null = null;
     let previewEdge: DockEdge = "bottom";
+    let previewPos = 0.5;
     let suppressClickUntil = 0;
     let indicatorEl: HTMLDivElement | null = null;
 
@@ -224,15 +91,25 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       return el;
     };
 
-    const cleanupVisuals = () => {
+    const cleanupVisuals = (committed?: { readonly edge: DockEdge; readonly pos: number }) => {
       if (dockEl) {
-        dockEl.classList.remove("is-dragging-dock");
+        if (committed) {
+          // Commit final resting anchor synchronously BEFORE clearing inline drag styles
+          // so the dock settles directly into place with zero snap-back or transform bounce.
+          dockEl.dataset.dockEdge = committed.edge;
+          dockEl.style.setProperty("--dock-pos", committed.pos.toFixed(4));
+        } else {
+          dockEl.dataset.dockEdge = startEdge;
+        }
         dockEl.style.left = "";
         dockEl.style.top = "";
         dockEl.style.right = "";
         dockEl.style.bottom = "";
         dockEl.style.transform = "";
-        delete dockEl.dataset.dragPreviewEdge;
+        // Flush layout while `.is-dragging-dock` (`transition: none !important`) is still active
+        // so removing the class cannot trigger a post-drop transition bounce.
+        void dockEl.offsetWidth;
+        dockEl.classList.remove("is-dragging-dock");
       }
       document.body.classList.remove("is-dock-dragging");
       if (indicatorEl) {
@@ -255,11 +132,17 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       startX = ev.clientX;
       startY = ev.clientY;
       dockEl = dock;
+      const rect = dock.getBoundingClientRect();
+      grabDx = ev.clientX - (rect.left + rect.width / 2);
+      grabDy = ev.clientY - (rect.top + rect.height / 2);
       const curEdge = dock.dataset.dockEdge;
       previewEdge =
         curEdge === "top" || curEdge === "left" || curEdge === "right" || curEdge === "bottom"
           ? curEdge
           : "bottom";
+      startEdge = previewEdge;
+      startHorizontal = previewEdge === "bottom" || previewEdge === "top";
+      previewPos = clampDockPos(parseFloat(dock.style.getPropertyValue("--dock-pos")));
     };
 
     const onPointerMove = (ev: PointerEvent) => {
@@ -281,19 +164,39 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const edge = resolveNearestDockEdge(ev.clientX, ev.clientY, vw, vh);
-      previewEdge = edge;
+      const nextHorizontal = edge === "bottom" || edge === "top";
+      const sameOrientation = nextHorizontal === startHorizontal;
+      const rawCenterX = sameOrientation ? ev.clientX - grabDx : ev.clientX;
+      const rawCenterY = sameOrientation ? ev.clientY - grabDy : ev.clientY;
 
-      const cx = Math.max(28, Math.min(vw - 28, ev.clientX));
-      const cy = Math.max(28, Math.min(vh - 28, ev.clientY));
+      dockEl.dataset.dockEdge = edge;
+      const dockW = Math.max(40, dockEl.offsetWidth);
+      const dockH = Math.max(40, dockEl.offsetHeight);
+      const halfW = dockW / 2;
+      const halfH = dockH / 2;
+      const minCx = Math.min(vw / 2, halfW + 16);
+      const maxCx = Math.max(vw / 2, vw - halfW - 16);
+      const minCy = Math.min(vh / 2, halfH + 16);
+      const maxCy = Math.max(vh / 2, vh - halfH - 18);
+      const cx = Math.max(minCx, Math.min(maxCx, rawCenterX));
+      const cy = Math.max(minCy, Math.min(maxCy, rawCenterY));
+
       dockEl.style.left = `${cx}px`;
       dockEl.style.top = `${cy}px`;
       dockEl.style.right = "auto";
       dockEl.style.bottom = "auto";
-      dockEl.style.transform = "translate(-50%, -50%) scale(1.03)";
-      dockEl.dataset.dragPreviewEdge = edge;
+      dockEl.style.transform = "translate(-50%, -50%)";
+
+      const span = nextHorizontal ? dockW : dockH;
+      const pos = resolveDockPos(edge, cx, cy, vw, vh, span);
+      previewEdge = edge;
+      previewPos = pos;
 
       const ind = ensureIndicator();
       ind.dataset.edge = edge;
+      ind.style.setProperty("--dock-pos", pos.toFixed(4));
+      ind.style.width = `${Math.round(dockW)}px`;
+      ind.style.height = `${Math.round(dockH)}px`;
       ind.classList.add("is-visible");
     };
 
@@ -301,6 +204,7 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!tracking || ev.pointerId !== pointerId) return;
       const wasDragging = dragging;
       const targetEdge = previewEdge;
+      const targetPos = previewPos;
       const activeDock = dockEl;
       tracking = false;
       dragging = false;
@@ -314,15 +218,14 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
           // Ignore release errors
         }
       }
-      cleanupVisuals();
-      dockEl = null;
-
       if (wasDragging) {
+        cleanupVisuals(commit ? { edge: targetEdge, pos: targetPos } : undefined);
         suppressClickUntil = performance.now() + 140;
         if (commit) {
-          Queue.offerUnsafe(queue, Msg.SetDockEdge({ edge: targetEdge }));
+          Queue.offerUnsafe(queue, Msg.SetDockEdge({ edge: targetEdge, pos: targetPos }));
         }
       }
+      dockEl = null;
     };
 
     const onPointerUp = (ev: PointerEvent) => finishDrag(true, ev);
@@ -365,6 +268,7 @@ let lastChapterRevealAtMs = 0;
 export function resetPillScrollState(withGrace = false): void {
   lastPillScrollY = null;
   pillScrollAccum = 0;
+  lastInfiniteScrollY = null;
   if (withGrace && typeof performance !== "undefined") {
     lastChapterRevealAtMs = performance.now();
   }
@@ -372,6 +276,7 @@ export function resetPillScrollState(withGrace = false): void {
 
 export function checkScrollPosition(
   currentChapter: string,
+  visibleChapters: readonly string[],
   pillHidden: boolean,
   panelOpen: boolean,
 ): Msg | undefined {
@@ -382,6 +287,17 @@ export function checkScrollPosition(
   }
 
   const y = Math.max(0, window.scrollY);
+  if (isProgrammaticScrollActive()) {
+    lastPillScrollY = y;
+    lastInfiniteScrollY = y;
+    return undefined;
+  }
+  clearActiveScrollTarget();
+
+  const prevScrollY = lastInfiniteScrollY;
+  const scrollDy = prevScrollY !== null ? y - prevScrollY : 0;
+  lastInfiniteScrollY = y;
+
   const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
   let active = currentChapter;
   for (const el of sections) {
@@ -394,17 +310,21 @@ export function checkScrollPosition(
   const now = performance.now();
   const docHeight = document.documentElement.scrollHeight;
   const remaining = docHeight - (y + window.innerHeight);
+  const firstVisible = visibleChapters[0];
+  const lastVisible = visibleChapters[visibleChapters.length - 1];
+  const hasPrev = Boolean(firstVisible && prevLoadedChapter(firstVisible));
+  const hasNext = Boolean(lastVisible && nextLoadedChapter(lastVisible));
 
   let nextPillHidden = pillHidden;
   if (panelOpen) {
     nextPillHidden = false;
     pillScrollAccum = 0;
   } else if (active !== currentChapter) {
-    // Crossing / snapping into the next (or previous) chapter reveals the pill cleanly.
+    // Crossing into the next or previous chapter reveals the pill cleanly.
     nextPillHidden = false;
     pillScrollAccum = 0;
     lastChapterRevealAtMs = now;
-  } else if (y <= 24 || (remaining < 48 && !document.querySelector(".scroll-sentinel"))) {
+  } else if ((y <= 24 && !hasPrev) || (remaining < 48 && !hasNext)) {
     nextPillHidden = false;
     pillScrollAccum = 0;
   } else if (lastPillScrollY !== null) {
@@ -429,18 +349,26 @@ export function checkScrollPosition(
   }
   lastPillScrollY = y;
 
+  let edge: "prev" | "next" | undefined;
+  if (now - lastScrollEdgeCheckMs >= 140) {
+    if (hasPrev && scrollDy < 0 && y < 700) {
+      lastScrollEdgeCheckMs = now;
+      edge = "prev";
+    } else if (hasNext && remaining < 900 && (scrollDy > 0 || remaining < 450)) {
+      lastScrollEdgeCheckMs = now;
+      edge = "next";
+    }
+  }
+
   if (active !== currentChapter || nextPillHidden !== pillHidden) {
     return Msg.ScrollViewportChanged({
       chapter: active,
       pillHidden: nextPillHidden,
+      ...(edge ? { edge } : {}),
     });
   }
 
-  if (now - lastScrollAppendCheckMs < 120) return undefined;
-  lastScrollAppendCheckMs = now;
-
-  if (remaining < 600) {
-    return Msg.AppendNextChapter();
-  }
+  if (edge === "prev") return Msg.PrependPrevChapter();
+  if (edge === "next") return Msg.AppendNextChapter();
   return undefined;
 }

@@ -67,14 +67,14 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
   {
     id: "prev_chapter",
     label: "Previous chapter",
-    description: "Load the chapter above in the reading stream",
+    description: "Go to the previous chapter",
     category: "Navigation",
     defaultKey: "[",
   },
   {
     id: "next_chapter",
     label: "Next chapter",
-    description: "Append the next chapter below",
+    description: "Go to the next chapter",
     category: "Navigation",
     defaultKey: "]",
   },

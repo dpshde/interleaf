@@ -524,6 +524,7 @@
   flex-shrink: 0;
 }
 
+.gp-space-action,
 .gp-space-remove {
   width: 24px;
   height: 24px;
@@ -538,6 +539,11 @@
   flex-shrink: 0;
 }
 
+.gp-space-action {
+  color: var(--ink-soft);
+}
+
+.gp-space-action:hover,
 .gp-space-remove:hover {
   background: var(--hover);
   color: var(--ink);
@@ -616,6 +622,7 @@
   color: var(--accent-ink, var(--accent));
 }
 
+.gp-space-shard-export,
 .gp-space-shard-remove {
   display: inline-grid;
   place-items: center;
@@ -628,6 +635,11 @@
   cursor: pointer;
 }
 
+.gp-space-shard-export {
+  color: var(--ink-soft);
+}
+
+.gp-space-shard-export:hover,
 .gp-space-shard-remove:hover {
   background: var(--hover);
   color: var(--ink);

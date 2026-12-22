@@ -60,6 +60,7 @@ import {
   type AppStep,
   type AppUpdate,
   bookOpenIcon,
+  clampDockPos,
   type DockEdge,
   findFirstChapterInSource,
   getDerivedWorkspace,
@@ -70,10 +71,12 @@ import {
   interleafBrandIcon,
   layersSignature,
   loadBooksForChapters,
+  markProgrammaticScroll,
   type Model,
   Msg,
   ReaderTopRef,
   resolveLoadedChapterForRef,
+  scrollToChapterCmd,
   VerseRef,
 } from "./app/def";
 import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
@@ -97,13 +100,13 @@ import "./engrave/engraver.css";
 import {
   checkScrollPosition,
   dockEdgeDragStream,
-  pullPrevChapterStream,
+  resolveDockPos,
   resolveNearestDockEdge,
 } from "./app/gestures";
 import { renderInlineNote, renderInlineVerseText, resolveWholeVerseMark } from "./app/reader-inline";
 import { shellHandlers } from "./app/shell-handlers";
 
-export { resolveNearestDockEdge };
+export { resolveDockPos, resolveNearestDockEdge };
 
 const CHAPTERS_BY_BOOK: ReadonlyArray<{
   readonly code: string;
@@ -324,6 +327,7 @@ export const App = AppDef.make({
       triageNotice: null,
       visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
+      streamAnchorChapter: startChapter,
       pillHidden: false,
       dockEdge:
         saved?.dockEdge === "top" ||
@@ -332,6 +336,7 @@ export const App = AppDef.make({
         saved?.dockEdge === "bottom"
           ? saved.dockEdge
           : "bottom",
+      dockPos: clampDockPos(saved?.dockPos),
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       arrivalSpotlightVerses: [],
       openPanel: "none",
@@ -490,7 +495,11 @@ export const App = AppDef.make({
       ),
     ];
     if (urlTarget?.vStart && VERSE_BY_REF.has(urlTarget.vStart)) {
+      markProgrammaticScroll();
       cmds.push(HtmlCommand.scrollIntoView(VerseRef.at(urlTarget.vStart), () => Msg.Noop(), { block: "center" }));
+    } else if (initialModel.visibleChapters[0] !== startChapter) {
+      markProgrammaticScroll();
+      cmds.push(scrollToChapterCmd(startChapter, initialModel.visibleChapters));
     }
     cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
     if (!isSuggestionsLoaded()) {
@@ -522,9 +531,9 @@ export const App = AppDef.make({
         case "chapters":
           return Msg.TogglePanel({ panel: "chapter" });
         case "prev_chapter":
-          return Msg.PrependPrevChapter();
+          return Msg.StepChapter({ delta: -1 });
         case "next_chapter":
-          return Msg.AppendNextChapter();
+          return Msg.StepChapter({ delta: 1 });
         case "graph":
           return Msg.OpenGraphView({ tab: "xrefs" });
         case "raw":
@@ -776,6 +785,7 @@ export const App = AppDef.make({
       HtmlSubscription.onWindow("scroll", () =>
         checkScrollPosition(
           model.currentChapter,
+          model.visibleChapters,
           model.pillHidden,
           model.openPanel !== "none",
         ),
@@ -836,13 +846,6 @@ export const App = AppDef.make({
       model.openPanel !== "triage"
         ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
         : []),
-      ...(model.openPanel === "none" &&
-      model.selAnchor === null &&
-      model.xrefPreview === null &&
-      model.visibleChapters[0] &&
-      prevLoadedChapter(model.visibleChapters[0])
-        ? [Subscription.make("pull-prev-chapter", pullPrevChapterStream)]
-        : []),
     ];
   },
 
@@ -887,6 +890,11 @@ export const App = AppDef.make({
     const lastVisible = model.visibleChapters[model.visibleChapters.length - 1];
     const prevChap = firstVisible ? prevLoadedChapter(firstVisible) : null;
     const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
+    const prevCurrentChap = prevLoadedChapter(model.currentChapter);
+    const nextCurrentChap = nextLoadedChapter(model.currentChapter);
+    const bannerHostChapter = model.visibleChapters.includes(model.streamAnchorChapter)
+      ? model.streamAnchorChapter
+      : (firstVisible ?? model.currentChapter);
     const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
     const effectiveDockEdge: DockEdge =
       model.viewMode === "raw" && model.dockEdge === "top" ? "bottom" : model.dockEdge;
@@ -938,6 +946,7 @@ export const App = AppDef.make({
                 "is-scroll-hidden",
             )
             .attr("data-dock-edge", effectiveDockEdge)
+            .attr("style", `--dock-pos: ${clampDockPos(model.dockPos).toFixed(4)}`)
             .attr("aria-label", "Reader navigation and controls")
             .children(
               model.navBackStack.length > 0
@@ -973,6 +982,23 @@ export const App = AppDef.make({
                     .on("click", Msg.TogglePanel({ panel: "spaces-sheet" }))
                     .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 20, "nav")));
                 })(),
+                (() => {
+                  const prevKey = formatShortcutCombo(resolveShortcutCombo("prev_chapter", model.keybindings));
+                  const prevLabel = prevCurrentChap ? humanRefLabel(prevCurrentChap) : null;
+                  const title = prevLabel
+                    ? prevKey
+                      ? `Previous chapter — ${prevLabel} (${prevKey})`
+                      : `Previous chapter — ${prevLabel}`
+                    : "First chapter";
+                  return h.button
+                    .class("pill-ico-btn pill-step-btn pill-step-prev")
+                    .attr("type", "button")
+                    .attr("disabled", prevCurrentChap ? undefined : "")
+                    .attr("aria-label", prevLabel ? `Previous chapter: ${prevLabel}` : "No previous chapter")
+                    .attr("title", title)
+                    .on("click", Msg.StepChapter({ delta: -1 }))
+                    .children(icon(h, I.chevLeft, 13));
+                })(),
                 h.button
                   .class("pill-passage-btn", model.openPanel === "chapter" && "is-open")
                   .attr("type", "button")
@@ -990,6 +1016,23 @@ export const App = AppDef.make({
                   .children(
                     h.span.class("pill-passage-label").children(humanRefLabel(model.currentChapter)),
                   ),
+                (() => {
+                  const nextKey = formatShortcutCombo(resolveShortcutCombo("next_chapter", model.keybindings));
+                  const nextLabel = nextCurrentChap ? humanRefLabel(nextCurrentChap) : null;
+                  const title = nextLabel
+                    ? nextKey
+                      ? `Next chapter — ${nextLabel} (${nextKey})`
+                      : `Next chapter — ${nextLabel}`
+                    : "Last chapter";
+                  return h.button
+                    .class("pill-ico-btn pill-step-btn pill-step-next")
+                    .attr("type", "button")
+                    .attr("disabled", nextCurrentChap ? undefined : "")
+                    .attr("aria-label", nextLabel ? `Next chapter: ${nextLabel}` : "No next chapter")
+                    .attr("title", title)
+                    .on("click", Msg.StepChapter({ delta: 1 }))
+                    .children(icon(h, I.chevRight, 13));
+                })(),
                 h.span.class("pill-sep").attr("aria-hidden", "true"),
                 h.button
                   .class("pill-ico-btn pill-aa-btn", model.openPanel === "display" && "is-open")
@@ -1469,95 +1512,20 @@ export const App = AppDef.make({
           return Msg.ClearArrivalSpotlight();
         })
         .children(
-        model.layers.length === 0 &&
-          !model.welcomeDismissed &&
-          !model.accountUserId &&
-          PRESETS.some((p) => p.id === model.presetId)
-            ? h.div.class("migration-ribbon").children(
-                h.span.class("migration-ribbon-text").children(
-                  "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
-                ),
-                h.div.class("migration-ribbon-actions").children(
-                  h.button
-                    .class("drop-pill is-active")
-                    .attr("type", "button")
-                    .on("click", Msg.AccountStartSignIn())
-                    .children(isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync"),
-                  h.button
-                    .class("drop-pill")
-                    .attr("type", "button")
-                    .on("click", Msg.ImportLeaf())
-                    .children("Import study…"),
-                  h.button
-                    .class("drop-pill")
-                    .attr("type", "button")
-                    .on("click", Msg.StartBlankStudy())
-                    .children("Start blank"),
-                  h.button
-                    .class("migration-dismiss-btn")
-                    .attr("type", "button")
-                    .attr("aria-label", "Dismiss sample study bar")
-                    .on("click", Msg.DismissWelcome())
-                    .children(icon(h, I.close, 13)),
-                ),
-              )
-            : null,
-
-        model.pendingFollowBanner
-          ? h.div
-              .class("live-follow-banner", model.pendingFollowBanner.error && "is-err")
-              .attr("role", "region")
-              .attr("aria-label", "Follow Live Space")
-              .children(
-                h.div.class("live-follow-meta").children(
-                  icon(h, I.link, 13),
-                  model.pendingFollowBanner.loading
-                    ? h.span.class("live-follow-title").children("Loading Live Space…")
-                    : model.pendingFollowBanner.error
-                      ? h.span.class("live-follow-title").children(model.pendingFollowBanner.error)
-                      : h.span.class("live-follow-title").children(model.pendingFollowBanner.title),
-                  !model.pendingFollowBanner.loading &&
-                  !model.pendingFollowBanner.error &&
-                  model.pendingFollowBanner.author
-                    ? h.span.class("live-follow-sub").children(
-                        model.pendingFollowBanner.artifactCount > 0
-                          ? `${model.pendingFollowBanner.author} · ${model.pendingFollowBanner.artifactCount} ${model.pendingFollowBanner.artifactCount === 1 ? "artifact" : "artifacts"}`
-                          : model.pendingFollowBanner.author,
-                      )
-                    : null,
-                ),
-                h.div.class("live-follow-actions").children(
-                  !model.pendingFollowBanner.loading && !model.pendingFollowBanner.error
-                    ? h.button
-                        .class("drop-pill is-active")
-                        .attr("type", "button")
-                        .on("click", Msg.ConfirmPendingFollow())
-                        .children("Follow")
-                    : null,
-                  h.button
-                    .class("migration-dismiss-btn")
-                    .attr("type", "button")
-                    .attr("aria-label", "Dismiss Live Space banner")
-                    .on("click", Msg.DismissPendingFollow())
-                    .children(icon(h, I.close, 13)),
-                ),
-              )
-          : null,
-
         prevChap
           ? h.div
-              .class("prev-chapter-wrap")
-              .attr("data-pull-state", "idle")
+              .key(`edge-top:${firstVisible}`)
+              .class("chapter-edge-bar is-top")
               .children(
                 h.button
-                  .class("prev-chapter-btn")
+                  .class("chapter-edge-btn")
                   .attr("type", "button")
-                  .attr("title", `Pull down at top or click to load ${humanRefLabel(prevChap)}`)
-                  .on("click", Msg.PrependPrevChapter())
+                  .attr("aria-label", `Previous chapter: ${humanRefLabel(prevChap)}`)
+                  .attr("title", `Go to ${humanRefLabel(prevChap)}`)
+                  .on("click", Msg.SelectChapter({ chapter: prevChap, recordHistory: false }))
                   .children(
-                    h.span.class("prev-chapter-arrow").attr("aria-hidden", "true").children(icon(h, I.arrowUp, 13)),
-                    h.span.class("prev-chapter-label-idle").children(humanRefLabel(prevChap)),
-                    h.span.class("prev-chapter-label-ready").children(`Release for ${humanRefLabel(prevChap)}`),
+                    icon(h, I.chevLeft, 13),
+                    h.span.children(humanRefLabel(prevChap)),
                   ),
               )
           : null,
@@ -1579,12 +1547,90 @@ export const App = AppDef.make({
             const p = parseRef(n.ref);
             return p !== null && p.chapter !== null && `${p.book}.${p.chapter}` === chapKey;
           }).length;
+          const hostTopBanners = chapKey === bannerHostChapter;
 
           return h.section
             .key(`sec:${chapKey}`)
             .class("chapter-section", isNewBookBreak && "is-new-book")
             .attr("data-chapter", chapKey)
             .children(
+              h.div
+                .class("chapter-scroll-anchor")
+                .attr("aria-hidden", "true"),
+              hostTopBanners &&
+              model.layers.length === 0 &&
+              !model.welcomeDismissed &&
+              !model.accountUserId &&
+              PRESETS.some((p) => p.id === model.presetId)
+                ? h.div.class("migration-ribbon").children(
+                    h.span.class("migration-ribbon-text").children(
+                      "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
+                    ),
+                    h.div.class("migration-ribbon-actions").children(
+                      h.button
+                        .class("drop-pill is-active")
+                        .attr("type", "button")
+                        .on("click", Msg.AccountStartSignIn())
+                        .children(isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync"),
+                      h.button
+                        .class("drop-pill")
+                        .attr("type", "button")
+                        .on("click", Msg.ImportLeaf())
+                        .children("Import study…"),
+                      h.button
+                        .class("drop-pill")
+                        .attr("type", "button")
+                        .on("click", Msg.StartBlankStudy())
+                        .children("Start blank"),
+                      h.button
+                        .class("migration-dismiss-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Dismiss sample study bar")
+                        .on("click", Msg.DismissWelcome())
+                        .children(icon(h, I.close, 13)),
+                    ),
+                  )
+                : null,
+              hostTopBanners && model.pendingFollowBanner
+                ? h.div
+                    .class("live-follow-banner", model.pendingFollowBanner.error && "is-err")
+                    .attr("role", "region")
+                    .attr("aria-label", "Follow Live Space")
+                    .children(
+                      h.div.class("live-follow-meta").children(
+                        icon(h, I.link, 13),
+                        model.pendingFollowBanner.loading
+                          ? h.span.class("live-follow-title").children("Loading Live Space…")
+                          : model.pendingFollowBanner.error
+                            ? h.span.class("live-follow-title").children(model.pendingFollowBanner.error)
+                            : h.span.class("live-follow-title").children(model.pendingFollowBanner.title),
+                        !model.pendingFollowBanner.loading &&
+                        !model.pendingFollowBanner.error &&
+                        model.pendingFollowBanner.author
+                          ? h.span.class("live-follow-sub").children(
+                              model.pendingFollowBanner.artifactCount > 0
+                                ? `${model.pendingFollowBanner.author} · ${model.pendingFollowBanner.artifactCount} ${model.pendingFollowBanner.artifactCount === 1 ? "artifact" : "artifacts"}`
+                                : model.pendingFollowBanner.author,
+                            )
+                          : null,
+                      ),
+                      h.div.class("live-follow-actions").children(
+                        !model.pendingFollowBanner.loading && !model.pendingFollowBanner.error
+                          ? h.button
+                              .class("drop-pill is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.ConfirmPendingFollow())
+                              .children("Follow")
+                          : null,
+                        h.button
+                          .class("migration-dismiss-btn")
+                          .attr("type", "button")
+                          .attr("aria-label", "Dismiss Live Space banner")
+                          .on("click", Msg.DismissPendingFollow())
+                          .children(icon(h, I.close, 13)),
+                      ),
+                    )
+                : null,
               h.div.class("chapter-head-row").children(
                 h.h1
                   .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
@@ -1594,14 +1640,6 @@ export const App = AppDef.make({
                     chapterDisplayTitle(chapKey, model.viewV11n),
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
-                chapIdx === 0 && prevChap
-                  ? h.button
-                      .class("chapter-meta-btn prev-chap-inline-btn")
-                      .attr("type", "button")
-                      .attr("title", `Load previous chapter (${humanRefLabel(prevChap)})`)
-                      .on("click", Msg.PrependPrevChapter())
-                      .children(icon(h, I.arrowUp, 12), humanRefLabel(prevChap))
-                  : null,
                 h.div.class("chapter-head-actions").children(
                   isFirstChapOfBook && visibleBookNotes.length > 0
                     ? h.button
@@ -2167,26 +2205,50 @@ export const App = AppDef.make({
                       : null,
                   );
               }),
+              (() => {
+                const chapPrev = prevLoadedChapter(chapKey);
+                const chapNext = nextLoadedChapter(chapKey);
+                return h.nav
+                  .class("chapter-foot-nav")
+                  .attr("aria-label", `${humanRefLabel(chapKey)} chapter navigation`)
+                  .children(
+                    chapPrev
+                      ? h.button
+                          .class("chapter-foot-btn is-prev")
+                          .attr("type", "button")
+                          .attr("aria-label", `Previous chapter: ${humanRefLabel(chapPrev)}`)
+                          .attr("title", `Go to ${humanRefLabel(chapPrev)} ([)`)
+                          .on("click", Msg.SelectChapter({ chapter: chapPrev, recordHistory: false }))
+                          .children(
+                            icon(h, I.chevLeft, 13),
+                            h.span.children(humanRefLabel(chapPrev)),
+                          )
+                      : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
+                    chapNext
+                      ? h.button
+                          .class("chapter-foot-btn is-next")
+                          .attr("type", "button")
+                          .attr("aria-label", `Next chapter: ${humanRefLabel(chapNext)}`)
+                          .attr("title", `Go to ${humanRefLabel(chapNext)} (])`)
+                          .on("click", Msg.SelectChapter({ chapter: chapNext, recordHistory: false }))
+                          .children(
+                            h.span.children(humanRefLabel(chapNext)),
+                            icon(h, I.chevRight, 13),
+                          )
+                      : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
+                  );
+              })(),
             );
         }),
 
-        // Infinite Scroll bottom sentinel (loads next chapter on scroll or click)
-        nextChap
+        // Quiet end-of-canon note once the user reaches Revelation 22
+        !nextChap
           ? h.div
-              .key(`sentinel:${lastVisible}`)
-              .class("scroll-sentinel")
-              .children(
-                h.button
-                  .class("prev-chapter-btn")
-                  .attr("type", "button")
-                  .on("click", Msg.AppendNextChapter())
-                  .children(humanRefLabel(nextChap), icon(h, I.arrowDown, 13)),
-              )
-          : h.div
               .class("scroll-end")
               .children(
-                `End of loaded passages · Press ${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")} to jump anywhere`,
-              ),
+                `End of Scripture · ${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")} to jump anywhere`,
+              )
+          : null,
       ),
 
 

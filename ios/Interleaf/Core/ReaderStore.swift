@@ -812,14 +812,28 @@ final class ReaderStore {
         self.workspaceRevision &+= 1
     }
 
-    // MARK: - Navigation & Infinite Scroll
+    // MARK: - Navigation & Bidirectional Infinite Scroll
+
+    static let maxStreamChapters = 10
 
     static func initialStream(around chapter: String) -> [String] {
-        var list = [chapter]
+        var list: [String] = []
+        if let prev = BibleCanon.prevChapter(before: chapter) {
+            list.append(prev)
+        }
+        list.append(chapter)
         if let next = BibleCanon.nextChapter(after: chapter) {
             list.append(next)
         }
         return list
+    }
+
+    var previousChapterRef: String? {
+        BibleCanon.prevChapter(before: currentChapter)
+    }
+
+    var nextChapterRef: String? {
+        BibleCanon.nextChapter(after: currentChapter)
     }
 
     private func currentNavOrigin() -> NavHistoryEntry {
@@ -1130,22 +1144,29 @@ final class ReaderStore {
         }
     }
 
-    func appendNextChapter() {
+    @discardableResult
+    func appendNextChapter() -> Bool {
         guard let last = visibleChapters.last,
               let next = BibleCanon.nextChapter(after: last),
               !visibleChapters.contains(next)
-        else { return }
+        else { return false }
         visibleChapters.append(next)
+        return true
     }
 
-    func prependPrevChapter() {
+    @discardableResult
+    func prependPrevChapter() -> Bool {
         guard let first = visibleChapters.first,
               let prev = BibleCanon.prevChapter(before: first),
               !visibleChapters.contains(prev)
-        else { return }
+        else { return false }
         visibleChapters.insert(prev, at: 0)
-        currentChapter = prev
-        persistState()
+        if visibleChapters.count > Self.maxStreamChapters,
+           let curIdx = visibleChapters.firstIndex(of: currentChapter),
+           curIdx <= visibleChapters.count - 4 {
+            visibleChapters.removeLast()
+        }
+        return true
     }
 
     func updateVisibleCurrentChapter(_ chapter: String) {

@@ -334,7 +334,7 @@ struct DocsSheetView: View {
             rows: [
                 ("Tap a verse", "Open the Passage sheet to highlight, write a margin note, link cross-references, or inspect Strong's lexicon."),
                 ("Select a range", "Tap another verse while selecting to expand a multi-verse study range."),
-                ("Pull at top", "Pull down at the top of a chapter to prepend the previous chapter into your continuous reading stream."),
+                ("Chapter navigation", "Use ‹ / › beside the passage name, tap the top/bottom chapter buttons, swipe left or right, or keep scrolling smoothly in either direction."),
                 ("Reader / Raw FAB", "Tap the floating circle button beside the bottom pill to flip between calm Scripture and live raw .leaf."),
                 ("Raw scope & views", "Flip between Chapter and All in 1 tap on the Raw toolbar, or open any saved Omnibox query in Raw with live 2-way editing."),
                 ("Raw Format & fixes", "Tap Format to normalize indentation and block order, or use inline syntax suggestions for 1-tap repairs."),

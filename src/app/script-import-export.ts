@@ -73,6 +73,7 @@ import {
   icon,
   initialStreamFor,
   loadBooksForChapters,
+  markProgrammaticScroll,
   type Model,
   Msg,
   NewSpaceInputRef,
@@ -80,6 +81,7 @@ import {
   PRIMARY_FILE_NAME,
   RenameSpaceInputRef,
   renderTextWithAtRefs,
+  scrollToChapterCmd,
   spaceDisplayName,
 } from "./def";
 import { commitSourceChange } from "./script-scope";
@@ -563,12 +565,24 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       rawWindowStart: 0,
       openPanel: "none" as const,
       viewMode: "reader" as const,
-      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...(jumpChap
+        ? {
+            currentChapter: jumpChap,
+            streamAnchorChapter: jumpChap,
+            visibleChapters: nextChapters,
+          }
+        : {}),
       dataRev: $.model.dataRev + 1,
     };
+    if (jumpChap) markProgrammaticScroll();
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
-      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+      ...(jumpChap
+        ? [
+            scrollToChapterCmd(jumpChap, nextChapters),
+            ...loadBooksForChapters(nextChapters, $.model.translation),
+          ]
+        : []),
     ];
     return $.evolve(patch).run(...cmds);
   },
@@ -668,15 +682,27 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
       rawWindowStart: 0,
-      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...(jumpChap
+        ? {
+            currentChapter: jumpChap,
+            streamAnchorChapter: jumpChap,
+            visibleChapters: nextChapters,
+          }
+        : {}),
       ...CLEAR_IMPORT_STATE,
       openPanel: "none" as const,
       viewMode: "reader" as const,
       dataRev: $.model.dataRev + 1,
     };
+    if (jumpChap) markProgrammaticScroll();
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
-      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+      ...(jumpChap
+        ? [
+            scrollToChapterCmd(jumpChap, nextChapters),
+            ...loadBooksForChapters(nextChapters, $.model.translation),
+          ]
+        : []),
     ];
     return $.evolve(patch).run(...cmds);
   },
@@ -936,12 +962,24 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       rawWindowStart: 0,
       newSpaceOpen: false,
       newSpaceDraft: "",
-      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...(jumpChap
+        ? {
+            currentChapter: jumpChap,
+            streamAnchorChapter: jumpChap,
+            visibleChapters: nextChapters,
+          }
+        : {}),
       ...(closePanel ? { openPanel: "none" as const } : {}),
     };
+    if (jumpChap && $.model.viewMode === "reader") markProgrammaticScroll();
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
-      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+      ...(jumpChap
+        ? [
+            ...($.model.viewMode === "reader" ? [scrollToChapterCmd(jumpChap, nextChapters)] : []),
+            ...loadBooksForChapters(nextChapters, $.model.translation),
+          ]
+        : []),
     ];
     return $.evolve(patch).run(...cmds);
   },
@@ -1835,13 +1873,6 @@ export function renderPendingImportBar(
   );
 }
 
-function renderSpaceSwitchVisual(h: Html.H<Msg>, on: boolean) {
-  return h.span
-    .class("space-switch", on && "is-on")
-    .attr("aria-hidden", "true")
-    .children(h.span.class("space-switch-thumb"));
-}
-
 function renderSpaceSwitch(
   h: Html.H<Msg>,
   opts: {
@@ -2053,28 +2084,50 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                     })()
                   : null,
 
-                // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
+                // Pinned personal core (always fixed at top; toggleable ON/OFF & downloadable as .leaf)
                 showMyNotes
                   ? h.div.class("spaces-pinned-section").children(
-                      h.button
-                        .class("space-row space-row-primary space-row-toggle", effectivePrimary && "is-active")
-                        .attr("type", "button")
-                        .attr("role", "switch")
-                        .attr("aria-checked", effectivePrimary ? "true" : "false")
-                        .attr("disabled", isPrimarySolo ? "true" : undefined)
-                        .attr(
-                          "title",
-                          isPrimarySolo
-                            ? "Turn on another space to hide My notes"
-                            : effectivePrimary
-                              ? "Toggle My notes off (study.leaf)"
-                              : "Toggle My notes on (study.leaf)",
-                        )
-                        .on("click", Msg.TogglePrimaryOverlay())
+                      h.div
+                        .class("space-row space-row-primary", effectivePrimary && "is-active")
                         .children(
-                          h.span.class("space-row-label").children("My notes"),
-                          h.span.class("space-row-meta").children("Personal"),
-                          renderSpaceSwitchVisual(h, effectivePrimary),
+                          h.button
+                            .class("space-row-main")
+                            .attr("type", "button")
+                            .attr("aria-pressed", effectivePrimary ? "true" : "false")
+                            .attr("disabled", isPrimarySolo ? "true" : undefined)
+                            .attr(
+                              "title",
+                              isPrimarySolo
+                                ? "Turn on another space to hide My notes"
+                                : effectivePrimary
+                                  ? "Toggle My notes off (study.leaf)"
+                                  : "Toggle My notes on (study.leaf)",
+                            )
+                            .on("click", Msg.TogglePrimaryOverlay())
+                            .children(
+                              h.span.class("space-row-label").children("My notes"),
+                              h.span.class("space-row-meta").children("study.leaf"),
+                            ),
+                          h.div.class("space-row-tools").children(
+                            h.button
+                              .class("space-row-export")
+                              .attr("type", "button")
+                              .attr("aria-label", "Download study.leaf")
+                              .attr("title", "Download study.leaf")
+                              .on("click", Msg.ExportLeaf())
+                              .children(icon(h, I.download, 13)),
+                          ),
+                          renderSpaceSwitch(h, {
+                            on: effectivePrimary,
+                            disabled: isPrimarySolo,
+                            label: effectivePrimary ? "Hide My notes" : "Show My notes",
+                            title: isPrimarySolo
+                              ? "Turn on another space to hide My notes"
+                              : effectivePrimary
+                                ? "Toggle My notes off"
+                                : "Toggle My notes on",
+                            onToggle: Msg.TogglePrimaryOverlay(),
+                          }),
                         ),
                     )
                   : null,
@@ -2192,15 +2245,13 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                                             .on("click", Msg.StartRenameSpace({ id: entry.id }))
                                             .children(icon(h, I.pencil, 13))
                                         : null,
-                                      canRename
-                                        ? h.button
-                                            .class("space-row-export")
-                                            .attr("type", "button")
-                                            .attr("aria-label", `Download ${entry.name}`)
-                                            .attr("title", `Download ${entry.name}`)
-                                            .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
-                                            .children(icon(h, I.download, 13))
-                                        : null,
+                                      h.button
+                                        .class("space-row-export")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Download ${entry.name}`)
+                                        .attr("title", `Download ${entry.name}`)
+                                        .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                        .children(icon(h, I.download, 13)),
                                       h.button
                                         .class("space-row-remove")
                                         .attr("type", "button")
@@ -2270,6 +2321,13 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                                           entry.enabled ? icon(h, I.check, 11) : null,
                                           h.span.children(chipLabel),
                                         ),
+                                      h.button
+                                        .class("space-shard-export")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Download ${entry.name}`)
+                                        .attr("title", `Download ${entry.name}`)
+                                        .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                        .children(icon(h, I.download, 10)),
                                       h.button
                                         .class("space-shard-remove")
                                         .attr("type", "button")

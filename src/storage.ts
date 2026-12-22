@@ -145,6 +145,7 @@ export interface SavedWorkspace {
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
   readonly dockEdge?: SavedDockEdge;
+  readonly dockPos?: number;
   readonly authorId?: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -499,6 +500,7 @@ export const SaveWorkspace = Command.make(
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["recent", "canonical", "chronological"]),
       dockEdge: Schema.Literals(["bottom", "top", "left", "right"]),
+      dockPos: Schema.optional(Schema.Number),
       authorId: Schema.String,
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),
@@ -1966,25 +1968,6 @@ export const NavigateToUrl = Command.make(
       await flushPendingSaveAsync();
       if (globalThis.window?.location) {
         globalThis.window.location.href = url;
-      }
-      return Component.noop;
-    }),
-);
-
-export const AnimatePrevChapter = Command.make(
-  "AnimatePrevChapter",
-  { args: { chapter: Schema.String } },
-  ({ chapter }) =>
-    Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
-        window.requestAnimationFrame(() => {
-          const el = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
-          if (el) {
-            el.classList.add("is-pull-entered");
-            window.setTimeout(() => el.classList.remove("is-pull-entered"), 340);
-          }
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        });
       }
       return Component.noop;
     }),

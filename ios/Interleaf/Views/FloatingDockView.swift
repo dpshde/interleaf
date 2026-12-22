@@ -62,7 +62,15 @@ struct FloatingDockView: View {
                 }
 
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
-                HStack(spacing: 2) {
+                let compact = store.canNavigateBack
+                let toolW: CGFloat = compact ? 30 : 34
+                let stepW: CGFloat = compact ? 22 : 26
+                let prevRef = store.previousChapterRef
+                let nextRef = store.nextChapterRef
+                let prevLabel = prevRef.map { BibleCanon.humanRefLabel($0) }
+                let nextLabel = nextRef.map { BibleCanon.humanRefLabel($0) }
+
+                HStack(spacing: compact ? 1 : 2) {
                     // Vermilion Interleaf brand mark -> minimal Liquid Glass quick picker
                     // (hard-capped to My notes + up to 3 recent spaces with live ON/OFF toggles + New Space & All Spaces)
                     Menu {
@@ -129,17 +137,36 @@ struct FloatingDockView: View {
                         ZStack {
                             Circle()
                                 .fill(p.accentSoft)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 32, height: 32)
                                 .opacity(store.isPrimarySolo ? 0 : 1)
-                            InterleafBrandMark(size: 22)
+                            InterleafBrandMark(size: 21)
                         }
-                        .frame(width: 40, height: 44)
+                        .frame(width: compact ? 32 : 34, height: 44)
                         .contentShape(Rectangle())
                     }
                     .menuActionDismissBehavior(.disabled)
                     .hoverEffect(.highlight)
                     .help("Spaces & Library (⌘L)")
                     .accessibilityLabel(store.isPrimarySolo ? "Spaces" : "Spaces, external space active")
+
+                    // Previous chapter button (`‹`)
+                    Button {
+                        if store.goToPreviousChapter() {
+                            InterleafHaptics.soft()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(prevRef == nil ? p.inkFaint.opacity(0.32) : p.inkSoft)
+                            .frame(width: stepW, height: stepW)
+                            .contentShape(Circle())
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(prevRef == nil)
+                    .hoverEffect(.highlight)
+                    .help(prevLabel.map { "Previous chapter — \($0) ([)" } ?? "First chapter")
+                    .accessibilityLabel(prevLabel.map { "Previous chapter, \($0)" } ?? "No previous chapter")
 
                     // Passage selector button (`Romans 8`) -> Native Chapter Sheet
                     Button {
@@ -151,8 +178,8 @@ struct FloatingDockView: View {
                             .font(InterleafFonts.ui(14, weight: .semibold))
                             .foregroundStyle(store.openPanel == .chapter ? p.accent : p.ink)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.84)
-                            .padding(.horizontal, 10)
+                            .minimumScaleFactor(0.78)
+                            .padding(.horizontal, compact ? 3 : 6)
                             .frame(height: 44)
                             .contentShape(Rectangle())
                     }
@@ -161,11 +188,30 @@ struct FloatingDockView: View {
                     .help("Go to passage (⌘G)")
                     .accessibilityLabel("Choose book and chapter, currently \(BibleCanon.humanRefLabel(store.currentChapter))")
 
+                    // Next chapter button (`›`)
+                    Button {
+                        if store.goToNextChapter() {
+                            InterleafHaptics.soft()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(nextRef == nil ? p.inkFaint.opacity(0.32) : p.inkSoft)
+                            .frame(width: stepW, height: stepW)
+                            .contentShape(Circle())
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(nextRef == nil)
+                    .hoverEffect(.highlight)
+                    .help(nextLabel.map { "Next chapter — \($0) (])" } ?? "Last chapter")
+                    .accessibilityLabel(nextLabel.map { "Next chapter, \($0)" } ?? "No next chapter")
+
                     // Subtle hairline separator
                     Rectangle()
                         .fill(p.border)
                         .frame(width: 1, height: 18)
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, compact ? 1 : 2)
                         .allowsHitTesting(false)
 
                     // `Aa` Display Settings button -> Native Display Sheet
@@ -176,7 +222,7 @@ struct FloatingDockView: View {
                         Text("Aa")
                             .font(InterleafFonts.serif(15.5, weight: .medium))
                             .foregroundStyle(store.openPanel == .display ? p.accent : p.inkSoft)
-                            .frame(width: 40, height: 44)
+                            .frame(width: toolW, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -193,12 +239,12 @@ struct FloatingDockView: View {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(store.openPanel == .controls ? p.accent : p.inkSoft)
-                                .frame(width: 40, height: 44)
+                                .frame(width: toolW, height: 44)
                             if store.diagnosticErrorCount > 0 {
                                 Circle()
                                     .fill(p.guide)
                                     .frame(width: 6, height: 6)
-                                    .offset(x: -7, y: 11)
+                                    .offset(x: -5, y: 11)
                             }
                         }
                         .contentShape(Rectangle())
@@ -216,7 +262,7 @@ struct FloatingDockView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(p.inkSoft)
-                            .frame(width: 40, height: 44)
+                            .frame(width: toolW, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -224,7 +270,7 @@ struct FloatingDockView: View {
                     .help("Search & query (⌘K)")
                     .accessibilityLabel("Search passages, notes, and Strong's")
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, compact ? 4 : 5)
                 .frame(height: 50)
                 .glassEffect(.regular, in: .capsule)
                 .glassEffectID("readerPill", in: glassNamespace)

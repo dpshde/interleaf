@@ -2018,7 +2018,7 @@ export function mountGraphView(root: HTMLElement): void {
           mainBtn.append(
             chk,
             el("span", "gp-space-label", "My notes"),
-            el("span", "gp-space-meta", "Personal"),
+            el("span", "gp-space-meta", "study.leaf"),
           );
           mainBtn.onclick = () => {
             state.ephemeralPack = null;
@@ -2028,7 +2028,16 @@ export function mountGraphView(root: HTMLElement): void {
             resetScopeForNewSource();
             renderAll();
           };
-          row.append(mainBtn);
+          const dlPrimaryBtn = el("button", "gp-space-action");
+          dlPrimaryBtn.type = "button";
+          dlPrimaryBtn.setAttribute("aria-label", "Download study.leaf");
+          dlPrimaryBtn.title = "Download study.leaf";
+          dlPrimaryBtn.append(svgIcon("M8 2v8M5 7l3 3 3-3M3 13h10", 12));
+          dlPrimaryBtn.onclick = () => {
+            const src = state.savedWorkspace?.source ?? "";
+            if (src) downloadBlobFile("interleaf-study.leaf", src, "text/plain;charset=utf-8");
+          };
+          row.append(mainBtn, dlPrimaryBtn);
           pinned.append(row);
           body.append(pinned);
         }
@@ -2076,6 +2085,15 @@ export function mountGraphView(root: HTMLElement): void {
                 resetScopeForNewSource();
                 renderAll();
               };
+              const dlRowBtn = el("button", "gp-space-action");
+              dlRowBtn.type = "button";
+              dlRowBtn.setAttribute("aria-label", `Download ${entry.name}`);
+              dlRowBtn.title = `Download ${entry.name}`;
+              dlRowBtn.append(svgIcon("M8 2v8M5 7l3 3 3-3M3 13h10", 12));
+              dlRowBtn.onclick = () => {
+                const layerSrc = layers.find((l) => l.id === entry.id)?.source ?? "";
+                if (layerSrc) downloadBlobFile(entry.name, layerSrc, "text/plain;charset=utf-8");
+              };
               const matchedPack = resolveLibraryPackForLayer(entry.name, catalog);
               if (matchedPack) {
                 const shareRowBtn = el("button", "gp-space-remove");
@@ -2099,9 +2117,9 @@ export function mountGraphView(root: HTMLElement): void {
                   );
                   void copyShareUrl(shareUrl, `Copied link to ${work.title}`);
                 };
-                row.append(mainBtn, shareRowBtn);
+                row.append(mainBtn, shareRowBtn, dlRowBtn);
               } else {
-                row.append(mainBtn);
+                row.append(mainBtn, dlRowBtn);
               }
               const rmBtn = el("button", "gp-space-remove");
               rmBtn.type = "button";
@@ -2163,12 +2181,21 @@ export function mountGraphView(root: HTMLElement): void {
                   resetScopeForNewSource();
                   renderAll();
                 };
+                const dlChip = el("button", "gp-space-shard-export");
+                dlChip.type = "button";
+                dlChip.setAttribute("aria-label", `Download ${entry.name}`);
+                dlChip.title = `Download ${entry.name}`;
+                dlChip.append(svgIcon("M8 2v8M5 7l3 3 3-3M3 13h10", 10));
+                dlChip.onclick = () => {
+                  const layerSrc = layers.find((l) => l.id === entry.id)?.source ?? "";
+                  if (layerSrc) downloadBlobFile(entry.name, layerSrc, "text/plain;charset=utf-8");
+                };
                 const rmChip = el("button", "gp-space-shard-remove");
                 rmChip.type = "button";
                 rmChip.setAttribute("aria-label", `Remove ${work.title} ${chipLabel}`);
                 rmChip.append(svgIcon("M4 4l8 8M12 4l-8 8", 9));
                 rmChip.onclick = () => removeLayer(entry.id, `${work.title} — ${chipLabel}`);
-                chip.append(openChip, rmChip);
+                chip.append(openChip, dlChip, rmChip);
                 rail.append(chip);
               }
               card.append(wHead, rail);

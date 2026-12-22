@@ -235,6 +235,7 @@ struct RootReaderView: View {
         store.source = basePreset.source
         store.currentChapter = basePreset.chapter
         store.visibleChapters = ReaderStore.initialStream(around: basePreset.chapter)
+        store.streamEpoch += 1
 
         switch state {
         case "reader-paper":

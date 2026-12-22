@@ -41,11 +41,13 @@ import {
   initialStreamFor,
   loadBooksForChapters,
   mapObsidianOutcome,
+  markProgrammaticScroll,
   type Model,
   Msg,
   persistCmd,
   persistSourceCmds,
   renderRefLink,
+  scrollToChapterCmd,
 } from "./def";
 
 const lineCountCache = new Map<string, number>();
@@ -694,6 +696,10 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     const obsSyncedAt = obsidianFolder?.lastSyncedAt ?? $.model.obsLastSyncedAt;
     const cmds: AppCmd[] = [];
     if (jumpChap) {
+      if ($.model.viewMode === "reader") {
+        markProgrammaticScroll();
+        cmds.push(scrollToChapterCmd(jumpChap, nextVisibleChapters));
+      }
       cmds.push(...loadBooksForChapters(nextVisibleChapters, $.model.translation));
     }
     if (account) {
@@ -822,7 +828,13 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       pendingLibraryPack: null,
       ...(pendingLibrary ? { libraryDownloadingId: pendingLibrary.packId } : {}),
       layers: nextLayers,
-      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextVisibleChapters } : {}),
+      ...(jumpChap
+        ? {
+            currentChapter: jumpChap,
+            streamAnchorChapter: jumpChap,
+            visibleChapters: nextVisibleChapters,
+          }
+        : {}),
       commits: nextCommits,
       presetId: source && source.trim() ? "saved" : $.model.presetId,
       obsFolderName: obsName,

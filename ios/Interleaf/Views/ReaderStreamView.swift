@@ -1,42 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Pure, testable geometry & gesture rules for iOS chapter-boundary snapping and horizontal chapter swipes.
+/// Pure, testable geometry & gesture rules for iOS bidirectional infinite scroll and horizontal chapter swipes.
 enum ReaderChapterNavigationMath {
-    /// Computes the next chapter's top anchor `y` when the user scrolls downward across a chapter boundary.
-    /// Returns `nil` when pulling down / scrolling upward (so returning to the previous chapter or triggering
-    /// pull-to-refresh is never inhibited) or while reading comfortably inside a chapter.
-    static func nextChapterSnapY(
-        proposedY: CGFloat,
-        currentY: CGFloat,
-        velocityY: CGFloat,
-        containerHeight: CGFloat,
-        contentHeight: CGFloat,
-        scrollingDown: Bool,
-        chapterOrder: [String],
-        chapterTopY: [String: CGFloat],
-        topPadding: CGFloat = 14
-    ) -> CGFloat? {
-        guard chapterOrder.count > 1, containerHeight > 0 else { return nil }
-
-        // Only snap when advancing downward into a subsequent chapter — never fight pulling down.
-        let movingForward = velocityY > 0.08 || (abs(velocityY) <= 0.08 && scrollingDown && proposedY >= currentY + 12)
-        guard movingForward else { return nil }
-
-        let maxScrollY = max(0, contentHeight - containerHeight)
-        let captureLead = containerHeight * 0.42
-
-        for chapKey in chapterOrder.dropFirst() {
-            guard let rawTop = chapterTopY[chapKey], rawTop > 100 else { continue }
-            let anchorY = min(max(0, rawTop - topPadding), maxScrollY)
-            // Only snap onto a chapter whose top starts below where the user began scrolling.
-            if anchorY > currentY + 4 && proposedY >= anchorY - captureLead {
-                return anchorY
-            }
-        }
-        return nil
-    }
-
     /// Resolves which visible chapter is currently at the top of the viewport for both upward and downward scroll.
     static func activeChapter(
         at currentY: CGFloat,
@@ -53,6 +19,44 @@ enum ReaderChapterNavigationMath {
             }
         }
         return resolved
+    }
+
+    /// Returns `true` when the reader should silently prepend the previous chapter above the viewport.
+    /// Requires active upward user scroll near the top edge so initial mounts and downward scrolling never cascade.
+    static func shouldPrependPreviousChapter(
+        offsetY: CGFloat,
+        isUserScrolling: Bool,
+        scrollingDown: Bool,
+        hasPreviousChapter: Bool,
+        threshold: CGFloat = 480
+    ) -> Bool {
+        isUserScrolling && !scrollingDown && hasPreviousChapter && offsetY < threshold
+    }
+
+    /// Returns `true` when the reader should silently append the next chapter below the viewport.
+    static func shouldAppendNextChapter(
+        offsetY: CGFloat,
+        maxOffsetY: CGFloat,
+        isUserScrolling: Bool,
+        scrollingDown: Bool,
+        hasNextChapter: Bool,
+        threshold: CGFloat = 700
+    ) -> Bool {
+        guard hasNextChapter && isUserScrolling else { return false }
+        let remaining = maxOffsetY - offsetY
+        return remaining < threshold && (scrollingDown || remaining < 350)
+    }
+
+    /// Computes the compensated vertical scroll offset that preserves 0pt visual drift when a chapter
+    /// prepends or hydrates above `anchorChapter`.
+    static func prependCompensatedOffsetY(
+        currentOffsetY: CGFloat,
+        oldAnchorTopY: CGFloat,
+        newAnchorTopY: CGFloat
+    ) -> CGFloat? {
+        let delta = newAnchorTopY - oldAnchorTopY
+        guard abs(delta) > 1 else { return nil }
+        return max(0, currentOffsetY + delta)
     }
 
     /// Evaluates whether a finished drag gesture qualifies as a horizontal chapter swipe.
@@ -155,7 +159,7 @@ struct ScrollDockTracker {
 /// Non-observable reference box holding live scroll/header coordinates so scrolling NEVER triggers
 /// SwiftUI `body` re-renders at 120fps.
 @MainActor
-private final class ChapterSnapMetricsBox {
+private final class ChapterScrollMetricsBox {
     var chapterTopY: [String: CGFloat] = [:]
     var visibleChapters: [String] = []
     var currentY: CGFloat = 0
@@ -164,6 +168,9 @@ private final class ChapterSnapMetricsBox {
     var scrollingDown: Bool { dockTracker.scrollingDown }
     var isUserScrolling: Bool = false
     var isDecelerating: Bool = false
+    var suppressEdgeLoadsUntil: CFTimeInterval = 0
+    var lastEdgeLoadAt: CFTimeInterval = 0
+    var prependAnchor: (chapter: String, lastTopY: CGFloat, expiresAt: CFTimeInterval)?
 }
 
 /// Native UIKit horizontal swipe recognizer (`UISwipeGestureRecognizer`) that runs entirely inside
@@ -232,37 +239,8 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
     }
 }
 
-/// Native iOS `ScrollTargetBehavior` that magnetically anchors the next chapter at the top of the screen
-/// when advancing in continuous scroll, while leaving upward scrolling & pull-to-refresh completely free.
-private struct ChapterBoundarySnapBehavior: ScrollTargetBehavior {
-    let metrics: ChapterSnapMetricsBox
-
-    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-        let proposedY = target.rect.origin.y
-        let velocityY = context.velocity.dy
-        let containerH = context.containerSize.height
-        let contentH = context.contentSize.height
-
-        guard let snapY = MainActor.assumeIsolated({
-            ReaderChapterNavigationMath.nextChapterSnapY(
-                proposedY: proposedY,
-                currentY: metrics.currentY,
-                velocityY: velocityY,
-                containerHeight: containerH,
-                contentHeight: contentH,
-                scrollingDown: metrics.scrollingDown,
-                chapterOrder: metrics.visibleChapters,
-                chapterTopY: metrics.chapterTopY
-            )
-        }) else {
-            return
-        }
-        target.rect.origin.y = snapY
-    }
-}
-
-/// Layer 0 — Calm book-style flowing Scripture stream with infinite-scroll chapters,
-/// chapter-level read logging, book/chapter notes, and optional inline margin previews.
+/// Layer 0 — Calm book-style flowing Scripture stream with bidirectional infinite scroll,
+/// quiet top/bottom chapter turn controls, chapter-level read logging, and inline margin previews.
 struct ReaderStreamView: View {
     private struct ScrollMetrics: Equatable {
         let offsetY: Int
@@ -274,7 +252,8 @@ struct ReaderStreamView: View {
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
 
-    @State private var snapMetrics = ChapterSnapMetricsBox()
+    @State private var scrollMetrics = ChapterScrollMetricsBox()
+    @State private var scrollPosition = ScrollPosition()
     @State private var swipeTransitionEdge: Edge = .trailing
     @State private var verseHitRegistry = VerseDragHitRegistry()
     @State private var dragAnchorRef: String?
@@ -286,7 +265,9 @@ struct ReaderStreamView: View {
     var body: some View {
         let p = store.palette
         let todayIso = LeafMutations.todayISO()
+        let firstVisible = store.visibleChapters.first
         let lastVisible = store.visibleChapters.last
+        let prevChap = firstVisible.flatMap { BibleCanon.prevChapter(before: $0) }
         let nextChap = lastVisible.flatMap { BibleCanon.nextChapter(after: $0) }
         let selectedSet = dragSelectedVerses.isEmpty
             ? Set(store.selection?.verses ?? [])
@@ -295,6 +276,43 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    // Quiet top chapter bar (normal tap-to-turn + smooth upward infinite scroll)
+                    if let prevChap {
+                        HStack {
+                            Spacer()
+                            Button {
+                                InterleafHaptics.soft()
+                                store.selectChapter(prevChap)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(BibleCanon.humanRefLabel(prevChap))
+                                        .font(InterleafFonts.ui(13, weight: .semibold))
+                                }
+                                .foregroundStyle(p.inkSoft)
+                                .padding(.horizontal, 14)
+                                .frame(height: 34)
+                                .background(p.subtle.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(p.border, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
+                            .accessibilityLabel("Previous chapter, \(BibleCanon.humanRefLabel(prevChap))")
+                            Spacer()
+                        }
+                        .padding(.bottom, 22)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(p.border)
+                                .frame(height: 0.5)
+                        }
+                        .padding(.bottom, 24)
+                    }
+
                     // Flowing visible chapters (flattened directly into LazyVStack for true paragraph-level laziness)
                     ForEach(Array(store.visibleChapters.enumerated()), id: \.element) { chapIdx, chapKey in
                         chapterSection(
@@ -306,37 +324,13 @@ struct ReaderStreamView: View {
                         )
                     }
 
-                    // Infinite-scroll bottom sentinel
-                    if let nextChap {
-                        HStack {
-                            Spacer()
-                            Button {
-                                InterleafHaptics.tap()
-                                store.appendNextChapter()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(BibleCanon.humanRefLabel(nextChap))
-                                        .font(InterleafFonts.ui(13, weight: .medium))
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundStyle(p.inkFaint)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.plain)
-                            Spacer()
-                        }
-                        .padding(.top, 12)
-                        .onAppear {
-                            store.appendNextChapter()
-                        }
-                    } else {
+                    // Quiet end-of-canon caption once Revelation 22 is reached
+                    if nextChap == nil {
                         Text("End of Scripture · Tap search to jump anywhere")
                             .font(InterleafFonts.ui(12.5))
                             .foregroundStyle(p.inkFaint)
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 20)
+                            .padding(.top, 16)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -354,35 +348,48 @@ struct ReaderStreamView: View {
                 }
             }
             .id(store.streamEpoch)
+            .scrollPosition($scrollPosition)
             .transition(.asymmetric(
                 insertion: .move(edge: swipeTransitionEdge).combined(with: .opacity),
                 removal: .opacity
             ))
             .background(p.bg)
             .scrollIndicators(.hidden)
-            .scrollTargetBehavior(ChapterBoundarySnapBehavior(metrics: snapMetrics))
             .onAppear {
-                snapMetrics.visibleChapters = store.visibleChapters
-                scrollToPendingRef(proxy: proxy, animated: false)
+                scrollMetrics.visibleChapters = store.visibleChapters
+                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
+                alignInitialScrollPosition(proxy: proxy)
             }
             .onChange(of: store.visibleChapters) { _, next in
-                snapMetrics.visibleChapters = next
+                scrollMetrics.visibleChapters = next
+            }
+            .onChange(of: store.corpus.isFullCorpusLoaded) { _, loaded in
+                guard loaded,
+                      !scrollMetrics.isUserScrolling,
+                      store.visibleChapters.first != store.currentChapter,
+                      scrollMetrics.lastOffsetY < 160
+                else { return }
+                alignInitialScrollPosition(proxy: proxy)
             }
             .onChange(of: store.streamEpoch) { _, _ in
-                snapMetrics.chapterTopY = [:]
-                snapMetrics.currentY = 0
-                snapMetrics.lastOffsetY = 0
-                snapMetrics.dockTracker.reset(at: 0)
-                snapMetrics.isUserScrolling = false
-                snapMetrics.isDecelerating = false
-                snapMetrics.visibleChapters = store.visibleChapters
+                scrollPosition = ScrollPosition()
+                scrollMetrics.chapterTopY = [:]
+                scrollMetrics.currentY = 0
+                scrollMetrics.lastOffsetY = 0
+                scrollMetrics.dockTracker.reset(at: 0)
+                scrollMetrics.isUserScrolling = false
+                scrollMetrics.isDecelerating = false
+                scrollMetrics.prependAnchor = nil
+                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
+                scrollMetrics.visibleChapters = store.visibleChapters
+                alignInitialScrollPosition(proxy: proxy)
             }
             .onScrollPhaseChange { _, newPhase in
                 if newPhase == .interacting {
-                    snapMetrics.dockTracker.beginDrag(at: snapMetrics.lastOffsetY)
+                    scrollMetrics.dockTracker.beginDrag(at: scrollMetrics.lastOffsetY)
                 }
-                snapMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
-                snapMetrics.isDecelerating = (newPhase == .decelerating)
+                scrollMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
+                scrollMetrics.isDecelerating = (newPhase == .decelerating)
             }
             .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
                 let offsetY = geo.contentOffset.y + geo.contentInsets.top
@@ -394,12 +401,6 @@ struct ReaderStreamView: View {
                 )
             } action: { oldM, newM in
                 handleScrollMetricsChange(old: oldM, new: newM)
-            }
-            .refreshable {
-                InterleafHaptics.medium()
-                withAnimation(InterleafMotion.snap) {
-                    store.prependPrevChapter()
-                }
             }
             .onChange(of: store.scrollToRef) { _, target in
                 guard target != nil else { return }
@@ -441,14 +442,14 @@ struct ReaderStreamView: View {
         .gesture(
             HorizontalChapterSwipeGesture(
                 direction: .left,
-                shouldAllow: { !snapMetrics.isDecelerating && dragAnchorRef == nil },
+                shouldAllow: { !scrollMetrics.isDecelerating && dragAnchorRef == nil },
                 onSwipe: { handleHorizontalSwipe(forward: true) }
             )
         )
         .gesture(
             HorizontalChapterSwipeGesture(
                 direction: .right,
-                shouldAllow: { !snapMetrics.isDecelerating && dragAnchorRef == nil },
+                shouldAllow: { !scrollMetrics.isDecelerating && dragAnchorRef == nil },
                 onSwipe: { handleHorizontalSwipe(forward: false) }
             )
         )
@@ -509,14 +510,20 @@ struct ReaderStreamView: View {
     private func handleScrollMetricsChange(old: ScrollMetrics, new: ScrollMetrics) {
         let newY = CGFloat(new.offsetY)
         let visibleMinY = CGFloat(new.visibleMinY)
-        snapMetrics.currentY = visibleMinY
-        snapMetrics.lastOffsetY = newY
+        let maxOffsetY = CGFloat(new.maxOffsetY)
+        scrollMetrics.currentY = visibleMinY
+        scrollMetrics.lastOffsetY = newY
 
-        if snapMetrics.isUserScrolling,
+        let now = CACurrentMediaTime()
+        if let anchor = scrollMetrics.prependAnchor, now > anchor.expiresAt {
+            scrollMetrics.prependAnchor = nil
+        }
+
+        if scrollMetrics.isUserScrolling,
            let active = ReaderChapterNavigationMath.activeChapter(
                at: visibleMinY,
-               chapterOrder: snapMetrics.visibleChapters,
-               chapterTopY: snapMetrics.chapterTopY
+               chapterOrder: scrollMetrics.visibleChapters,
+               chapterTopY: scrollMetrics.chapterTopY
            ),
            active != store.currentChapter {
             DispatchQueue.main.async {
@@ -524,13 +531,49 @@ struct ReaderStreamView: View {
             }
         }
 
-        if let nextHidden = snapMetrics.dockTracker.update(
+        if let nextHidden = scrollMetrics.dockTracker.update(
             newY: newY,
-            maxY: CGFloat(new.maxOffsetY),
-            isUserDriven: snapMetrics.isUserScrolling,
+            maxY: maxOffsetY,
+            isUserDriven: scrollMetrics.isUserScrolling,
             currentlyHidden: dockHidden
         ) {
             dockHidden = nextHidden
+        }
+
+        // Bidirectional infinite scroll triggers (suppressed briefly after jumps/anchors)
+        guard now >= scrollMetrics.suppressEdgeLoadsUntil,
+              now - scrollMetrics.lastEdgeLoadAt >= 0.35
+        else { return }
+
+        let firstVis = scrollMetrics.visibleChapters.first
+        let lastVis = scrollMetrics.visibleChapters.last
+        let hasPrev = firstVis.flatMap { BibleCanon.prevChapter(before: $0) } != nil
+        let hasNext = lastVis.flatMap { BibleCanon.nextChapter(after: $0) } != nil
+
+        if let anchorChap = firstVis,
+           ReaderChapterNavigationMath.shouldPrependPreviousChapter(
+               offsetY: newY,
+               isUserScrolling: scrollMetrics.isUserScrolling,
+               scrollingDown: scrollMetrics.scrollingDown,
+               hasPreviousChapter: hasPrev
+           ) {
+            let oldTop = scrollMetrics.chapterTopY[anchorChap] ?? 14
+            scrollMetrics.prependAnchor = (chapter: anchorChap, lastTopY: oldTop, expiresAt: now + 0.75)
+            scrollMetrics.lastEdgeLoadAt = now
+            DispatchQueue.main.async {
+                _ = store.prependPrevChapter()
+            }
+        } else if ReaderChapterNavigationMath.shouldAppendNextChapter(
+            offsetY: newY,
+            maxOffsetY: maxOffsetY,
+            isUserScrolling: scrollMetrics.isUserScrolling,
+            scrollingDown: scrollMetrics.scrollingDown,
+            hasNextChapter: hasNext
+        ) {
+            scrollMetrics.lastEdgeLoadAt = now
+            DispatchQueue.main.async {
+                _ = store.appendNextChapter()
+            }
         }
     }
 
@@ -666,7 +709,26 @@ struct ReaderStreamView: View {
         .onGeometryChange(for: Int.self) { geo in
             Int(geo.frame(in: .named("readerStreamContent")).minY.rounded())
         } action: { contentMinY in
-            snapMetrics.chapterTopY[chapKey] = CGFloat(contentMinY)
+            let newTop = CGFloat(contentMinY)
+            scrollMetrics.chapterTopY[chapKey] = newTop
+            if let anchor = scrollMetrics.prependAnchor,
+               anchor.chapter == chapKey,
+               CACurrentMediaTime() <= anchor.expiresAt,
+               let compensatedY = ReaderChapterNavigationMath.prependCompensatedOffsetY(
+                   currentOffsetY: scrollMetrics.lastOffsetY,
+                   oldAnchorTopY: anchor.lastTopY,
+                   newAnchorTopY: newTop
+               ) {
+                scrollMetrics.prependAnchor = (chapter: chapKey, lastTopY: newTop, expiresAt: anchor.expiresAt)
+                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.25
+                scrollMetrics.lastOffsetY = compensatedY
+                scrollMetrics.dockTracker.reset(at: compensatedY)
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    scrollPosition.scrollTo(y: compensatedY)
+                }
+            }
         }
 
         // Chapter notes recessed Washi Paper card (distinct from Scripture prose)
@@ -881,12 +943,103 @@ struct ReaderStreamView: View {
             }
         }
 
-        Color.clear.frame(height: 112)
+        // Quiet per-chapter Prev / Next chapter turn bar (always visible at the end of every chapter)
+        let chapPrev = BibleCanon.prevChapter(before: chapKey)
+        let chapNext = BibleCanon.nextChapter(after: chapKey)
+        HStack(spacing: 12) {
+            if let chapPrev {
+                Button {
+                    InterleafHaptics.soft()
+                    store.selectChapter(chapPrev)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(BibleCanon.humanRefLabel(chapPrev))
+                            .font(InterleafFonts.ui(13, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkSoft)
+                    .padding(.horizontal, 13)
+                    .frame(height: 34)
+                    .background(p.subtle.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(p.border, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Previous chapter, \(BibleCanon.humanRefLabel(chapPrev))")
+            }
+
+            Spacer(minLength: 8)
+
+            if let chapNext {
+                Button {
+                    InterleafHaptics.soft()
+                    store.selectChapter(chapNext)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(BibleCanon.humanRefLabel(chapNext))
+                            .font(InterleafFonts.ui(13, weight: .semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkSoft)
+                    .padding(.horizontal, 13)
+                    .frame(height: 34)
+                    .background(p.subtle.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(p.border, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Next chapter, \(BibleCanon.humanRefLabel(chapNext))")
+            }
+        }
+        .padding(.top, 26)
+        .padding(.bottom, 52)
+        .opacity(spotlightActive ? spotlightDim : 1.0)
+        .animation(spotlightAnim, value: spotlightActive)
+    }
+
+    private func alignInitialScrollPosition(proxy: ScrollViewProxy) {
+        if store.scrollToRef != nil {
+            scrollToPendingRef(proxy: proxy, animated: false)
+        } else if store.visibleChapters.first != store.currentChapter {
+            let targetChap = store.currentChapter
+            let epoch = store.streamEpoch
+            let performScroll = {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    proxy.scrollTo(targetChap, anchor: .top)
+                }
+            }
+            performScroll()
+            // LazyVStack may still be measuring the pre-buffered previous chapter on frame 0;
+            // re-confirm alignment after the first layout pass if the user hasn't started scrolling.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                guard store.streamEpoch == epoch,
+                      store.currentChapter == targetChap,
+                      !scrollMetrics.isUserScrolling
+                else { return }
+                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.45
+                performScroll()
+            }
+            if let prev = store.visibleChapters.first, !store.corpus.isChapterHydrated(prev) {
+                let initialTop = scrollMetrics.chapterTopY[targetChap] ?? 14
+                scrollMetrics.prependAnchor = (chapter: targetChap, lastTopY: initialTop, expiresAt: CACurrentMediaTime() + 1.5)
+            }
+        }
     }
 
     private func scrollToPendingRef(proxy: ScrollViewProxy, animated: Bool) {
         guard let target = store.scrollToRef else { return }
         store.scrollToRef = nil
+        scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.45
         let parts = target.split(separator: ".")
         let chapTarget = parts.count >= 2 ? "\(parts[0]).\(parts[1])" : target
         let targetBlockId: String? = {

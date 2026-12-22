@@ -3,7 +3,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
-import { App, resolveNearestDockEdge } from "../src/App";
+import { App, resolveDockPos, resolveNearestDockEdge } from "../src/App";
 import { collectPrimaryProposals, orderTriageQueue } from "../src/app/triage-modal";
 import {
   collectLinkedNotesForPair,
@@ -1042,17 +1042,108 @@ const panelReveals = step(scrolledDown, { _tag: "TogglePanel", panel: "display" 
 assert(panelReveals.pillHidden === false, "Opening a panel reveals bottom pill");
 const selectChapReveals = step(scrolledDown, { _tag: "SelectChapter", chapter: "GEN.1" }).model;
 assert(selectChapReveals.pillHidden === false, "Selecting a chapter reveals bottom pill");
+assert(
+  selectChapReveals.visibleChapters.length === 2 &&
+    selectChapReveals.visibleChapters[0] === "GEN.1" &&
+    selectChapReveals.visibleChapters[1] === "GEN.2",
+  "GEN.1 initial stream pre-buffers next chapter without a nonexistent prev chapter",
+);
 
-// Verify draggable 4-edge dock nearest-edge resolution & SetDockEdge state transitions
+// Verify normal Prev/Next chapter stepping (StepChapter) & bidirectional infinite scroll
+const rom8Base = step(booted.model, { _tag: "SelectChapter", chapter: "ROM.8" }).model;
+assert(
+  rom8Base.visibleChapters[0] === "ROM.7" &&
+    rom8Base.visibleChapters[1] === "ROM.8" &&
+    rom8Base.visibleChapters[2] === "ROM.9" &&
+    rom8Base.streamAnchorChapter === "ROM.8",
+  "ROM.8 initial stream pre-buffers prev & next chapters around ROM.8",
+);
+const backDepthBeforeStep = rom8Base.navBackStack.length;
+const chapSteppedNext = step({ ...rom8Base, pillHidden: true }, { _tag: "StepChapter", delta: 1 }).model;
+assert(
+  chapSteppedNext.currentChapter === "ROM.9" &&
+    chapSteppedNext.streamAnchorChapter === "ROM.9" &&
+    chapSteppedNext.visibleChapters[0] === "ROM.8" &&
+    chapSteppedNext.visibleChapters[1] === "ROM.9" &&
+    chapSteppedNext.visibleChapters[2] === "ROM.10" &&
+    chapSteppedNext.pillHidden === false &&
+    chapSteppedNext.navBackStack.length === backDepthBeforeStep,
+  "StepChapter(+1) turns directly to ROM.9, reveals pill, and does not spam navBackStack",
+);
+const chapSteppedPrev = step(chapSteppedNext, { _tag: "StepChapter", delta: -1 }).model;
+assert(
+  chapSteppedPrev.currentChapter === "ROM.8" &&
+    chapSteppedPrev.visibleChapters[0] === "ROM.7" &&
+    chapSteppedPrev.visibleChapters[1] === "ROM.8" &&
+    chapSteppedPrev.visibleChapters[2] === "ROM.9",
+  "StepChapter(-1) turns cleanly back to ROM.8",
+);
+const clampedGen1 = step(selectChapReveals, { _tag: "StepChapter", delta: -1 }).model;
+assert(clampedGen1.currentChapter === "GEN.1", "StepChapter(-1) clamps cleanly at GEN.1");
+const rev22Base = step(booted.model, { _tag: "SelectChapter", chapter: "REV.22", recordHistory: false }).model;
+assert(
+  rev22Base.currentChapter === "REV.22" &&
+    rev22Base.visibleChapters.length === 2 &&
+    rev22Base.visibleChapters[0] === "REV.21" &&
+    rev22Base.visibleChapters[1] === "REV.22",
+  "REV.22 initial stream pre-buffers REV.21 without a nonexistent next chapter",
+);
+assert(
+  step(rev22Base, { _tag: "StepChapter", delta: 1 }).model.currentChapter === "REV.22",
+  "StepChapter(+1) clamps cleanly at REV.22",
+);
+const rawStepped = step(
+  step(rom8Base, { _tag: "SetViewMode", mode: "raw" }).model,
+  { _tag: "StepChapter", delta: 1 },
+).model;
+assert(
+  rawStepped.viewMode === "raw" && rawStepped.currentChapter === "ROM.9",
+  "StepChapter preserves Raw view mode when stepping chapters",
+);
+const prepended = step(rom8Base, { _tag: "PrependPrevChapter" }).model;
+assert(
+  prepended.visibleChapters[0] === "ROM.6" &&
+    prepended.visibleChapters[1] === "ROM.7" &&
+    prepended.currentChapter === "ROM.8",
+  "PrependPrevChapter silently prepends ROM.6 above ROM.7 without hijacking currentChapter",
+);
+const appended = step(prepended, { _tag: "AppendNextChapter" }).model;
+assert(
+  appended.visibleChapters[appended.visibleChapters.length - 1] === "ROM.10" &&
+    appended.currentChapter === "ROM.8",
+  "AppendNextChapter silently appends ROM.10 below ROM.9 without hijacking currentChapter",
+);
+assert(
+  ssr.html.includes("pill-step-prev") &&
+    ssr.html.includes("pill-step-next") &&
+    ssr.html.includes("chapter-foot-nav") &&
+    ssr.html.includes("chapter-foot-btn is-prev") &&
+    ssr.html.includes("chapter-foot-btn is-next") &&
+    !ssr.html.includes("prev-chapter-wrap") &&
+    !ssr.html.includes("prev-chap-inline-btn"),
+  "Reader renders pill prev/next chevrons and per-chapter prev/next footer buttons without pull-down chrome",
+);
+
+// Verify draggable 4-edge + continuous X/Y dock placement & SetDockEdge state transitions
 assert(resolveNearestDockEdge(720, 860, 1440, 900) === "bottom", "Bottom-center resolves to bottom edge");
 assert(resolveNearestDockEdge(720, 36, 1440, 900) === "top", "Top-center resolves to top edge");
 assert(resolveNearestDockEdge(40, 450, 1440, 900) === "left", "Left-middle resolves to left edge");
 assert(resolveNearestDockEdge(1400, 450, 1440, 900) === "right", "Right-middle resolves to right edge");
-assert(booted.model.dockEdge === "bottom", "Dock starts anchored on bottom edge");
-const dockedLeft = step(scrolledDown, { _tag: "SetDockEdge", edge: "left" }).model;
-assert(dockedLeft.dockEdge === "left" && dockedLeft.pillHidden === false, "Docking to left edge updates dockEdge and reveals pill");
-const dockedTop = step(dockedLeft, { _tag: "SetDockEdge", edge: "top" }).model;
-assert(dockedTop.dockEdge === "top", "Docking to top edge updates dockEdge");
+assert(resolveDockPos("bottom", 720, 860, 1440, 900, 340) === 0.5, "Center drop snaps gently to exact 0.5");
+assert(resolveDockPos("bottom", 10, 860, 1440, 900, 340) === 0, "Far-left drop clamps cleanly to 0");
+assert(resolveDockPos("bottom", 1430, 860, 1440, 900, 340) === 1, "Far-right drop clamps cleanly to 1");
+const customXPos = resolveDockPos("bottom", 380, 860, 1440, 900, 340);
+assert(customXPos > 0.15 && customXPos < 0.22, `Arbitrary X resolves continuously along bottom edge (got ${customXPos})`);
+const customYPos = resolveDockPos("right", 1400, 260, 1440, 900, 316);
+assert(customYPos > 0.14 && customYPos < 0.2, `Arbitrary Y resolves continuously along right edge (got ${customYPos})`);
+assert(booted.model.dockEdge === "bottom" && booted.model.dockPos === 0.5, "Dock starts centered on bottom edge");
+const dockedLeft = step(scrolledDown, { _tag: "SetDockEdge", edge: "left", pos: 0.22 }).model;
+assert(
+  dockedLeft.dockEdge === "left" && dockedLeft.dockPos === 0.22 && dockedLeft.pillHidden === false,
+  "Docking to left edge at arbitrary Y updates dockEdge, dockPos, and reveals pill",
+);
+const dockedTop = step(dockedLeft, { _tag: "SetDockEdge", edge: "top", pos: 0.81 }).model;
+assert(dockedTop.dockEdge === "top" && dockedTop.dockPos === 0.81, "Docking to top edge at arbitrary X updates dockEdge and dockPos");
 assert(App.view(dockedLeft, {}) !== null, "App.view renders vertical left-docked pill cleanly");
 assert(App.view(dockedTop, {}) !== null, "App.view renders top-docked pill cleanly");
 
@@ -2885,7 +2976,8 @@ assert(
       spacesSheetJson.includes("spaces-topbar") &&
       spacesSheetJson.includes("spaces-search-input") &&
       spacesSheetJson.includes("My notes") &&
-      spacesSheetJson.includes("Personal") &&
+      spacesSheetJson.includes("study.leaf") &&
+      spacesSheetJson.includes("Download study.leaf") &&
       spacesSheetJson.includes("Geneva 1599 — Romans") &&
       spacesSheetJson.includes("geneva-rom.leaf") &&
       spacesSheetJson.includes("Library") &&
@@ -4062,6 +4154,90 @@ date 2026-12-18
   assert(
     findLibraryPackById(mockCat, "westminster-confession-of-faith")?.id === "westminster_confession_of_faith",
     "findLibraryPackById matches underscore/hyphen normalized slugs",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Spaces & Library UI .leaf downloads (primary notes, custom spaces, external spaces, multi-shard)
+// ---------------------------------------------------------------------------
+{
+  let sp = step(booted.model, { _tag: "CreateSpace", name: "Sermon Prep" }).model;
+  const customSpace = sp.layers.find((l) => l.name === "sermon-prep.leaf");
+  assert(customSpace !== undefined && customSpace.editable === true, "CreateSpace adds editable custom .leaf space");
+
+  const extSingle = {
+    id: "layer:calvin-romans.leaf",
+    name: "calvin-romans.leaf",
+    source: 'title "Calvin on Romans"\n\n@ROM.8.1\n  note "No condemnation."\n',
+    enabled: false,
+    feedUrl: "https://example.com/calvin-romans.leaf",
+  };
+  const shardRom = {
+    id: "layer:matthew-henry-rom.leaf",
+    name: "matthew-henry-rom.leaf",
+    source: 'title "Matthew Henry"\n\n@ROM.8.1\n  note "Romans note"\n',
+    enabled: false,
+  };
+  const shardGen = {
+    id: "layer:matthew-henry-gen.leaf",
+    name: "matthew-henry-gen.leaf",
+    source: 'title "Matthew Henry"\n\n@GEN.1.1\n  note "Genesis note"\n',
+    enabled: false,
+  };
+  sp = {
+    ...sp,
+    layers: [...sp.layers, extSingle, shardRom, shardGen],
+    openPanel: "spaces-sheet",
+    spacesTab: "spaces",
+  };
+
+  const spacesViewJson = JSON.stringify(App.view(sp, {}));
+  assert(
+    spacesViewJson.includes("Download study.leaf"),
+    "Spaces & Library sheet renders Download button for primary notes (study.leaf)",
+  );
+  assert(
+    spacesViewJson.includes("Download sermon-prep.leaf"),
+    "Spaces & Library sheet renders Download button for custom .leaf space",
+  );
+  assert(
+    spacesViewJson.includes("Download calvin-romans.leaf"),
+    "Spaces & Library sheet renders Download button for followed/external .leaf space",
+  );
+  assert(
+    spacesViewJson.includes("Download matthew-henry-rom.leaf") &&
+      spacesViewJson.includes("Download matthew-henry-gen.leaf"),
+    "Spaces & Library sheet renders Download button for multi-shard .leaf files",
+  );
+
+  // Also verify primary notes download stays enabled when primary is solo (no layers enabled)
+  const primarySolo = { ...booted.model, openPanel: "spaces-sheet" as const, spacesTab: "spaces" as const, layers: [] };
+  const soloViewJson = JSON.stringify(App.view(primarySolo, {}));
+  assert(
+    soloViewJson.includes("Download study.leaf"),
+    "Primary notes Download button renders even when My notes is the only active space",
+  );
+
+  // Verify ExportLeaf and ExportLayerLeaf emit ExportLeafFile commands with the right source & filename
+  const exportPrimary = step(sp, { _tag: "ExportLeaf" });
+  const primaryCmds = JSON.stringify(exportPrimary.commands);
+  assert(
+    primaryCmds.includes("ExportLeafFile") && primaryCmds.includes("interleaf-study.leaf"),
+    "ExportLeaf emits ExportLeafFile for primary notes",
+  );
+
+  const exportCustom = step(sp, { _tag: "ExportLayerLeaf", id: customSpace!.id });
+  const customCmds = JSON.stringify(exportCustom.commands);
+  assert(
+    customCmds.includes("ExportLeafFile") && customCmds.includes("sermon-prep.leaf"),
+    "ExportLayerLeaf emits ExportLeafFile for custom .leaf space",
+  );
+
+  const exportExt = step(sp, { _tag: "ExportLayerLeaf", id: extSingle.id });
+  const extCmds = JSON.stringify(exportExt.commands);
+  assert(
+    extCmds.includes("ExportLeafFile") && extCmds.includes("calvin-romans.leaf"),
+    "ExportLayerLeaf emits ExportLeafFile for external/followed .leaf space",
   );
 }
 

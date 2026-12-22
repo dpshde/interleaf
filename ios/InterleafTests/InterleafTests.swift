@@ -618,80 +618,94 @@ by human:dylan
     }
 
     @MainActor
-    func testContinuousScrollNextChapterSnapAndHorizontalSwipeNavigation() {
-        let order = ["ROM.8", "ROM.9", "ROM.10"]
-        let tops: [String: CGFloat] = ["ROM.8": 14, "ROM.9": 1854, "ROM.10": 3714]
+    func testBidirectionalInfiniteScrollAndChapterNavigation() {
+        let order = ["ROM.7", "ROM.8", "ROM.9"]
+        let tops: [String: CGFloat] = ["ROM.7": 14, "ROM.8": 1854, "ROM.9": 3714]
 
-        // 1. Reading middle of ROM.8 does NOT snap prematurely
-        let midSnap = ReaderChapterNavigationMath.nextChapterSnapY(
-            proposedY: 900,
-            currentY: 400,
-            velocityY: 1.2,
-            containerHeight: 800,
-            contentHeight: 5500,
-            scrollingDown: true,
-            chapterOrder: order,
-            chapterTopY: tops
+        // 1. Bidirectional initial streams pre-buffer prev + current + next and clamp at canon edges
+        XCTAssertEqual(ReaderStore.initialStream(around: "ROM.8"), ["ROM.7", "ROM.8", "ROM.9"])
+        XCTAssertEqual(ReaderStore.initialStream(around: "GEN.1"), ["GEN.1", "GEN.2"])
+        XCTAssertEqual(ReaderStore.initialStream(around: "REV.22"), ["REV.21", "REV.22"])
+
+        // 2. Upward prepend triggers ONLY during active upward user scroll near the top edge
+        XCTAssertTrue(
+            ReaderChapterNavigationMath.shouldPrependPreviousChapter(
+                offsetY: 320,
+                isUserScrolling: true,
+                scrollingDown: false,
+                hasPreviousChapter: true
+            )
         )
-        XCTAssertNil(midSnap)
-
-        // 2. Advancing across the boundary into ROM.9 snaps cleanly to ROM.9's top anchor (1854 - 14 = 1840)
-        let forwardSnap = ReaderChapterNavigationMath.nextChapterSnapY(
-            proposedY: 2150,
-            currentY: 1300,
-            velocityY: 1.8,
-            containerHeight: 800,
-            contentHeight: 5500,
-            scrollingDown: true,
-            chapterOrder: order,
-            chapterTopY: tops
+        XCTAssertFalse(
+            ReaderChapterNavigationMath.shouldPrependPreviousChapter(
+                offsetY: 320,
+                isUserScrolling: true,
+                scrollingDown: true,
+                hasPreviousChapter: true
+            ),
+            "Downward scroll near top of a short prev chapter must never trigger upward prepend"
         )
-        XCTAssertEqual(forwardSnap, 1840)
-
-        // 3. Slow drag into ROM.9's upper half (zero flick velocity) still snaps cleanly to ROM.9
-        let slowSnap = ReaderChapterNavigationMath.nextChapterSnapY(
-            proposedY: 1560,
-            currentY: 1520,
-            velocityY: 0,
-            containerHeight: 800,
-            contentHeight: 5500,
-            scrollingDown: true,
-            chapterOrder: order,
-            chapterTopY: tops
+        XCTAssertFalse(
+            ReaderChapterNavigationMath.shouldPrependPreviousChapter(
+                offsetY: 120,
+                isUserScrolling: false,
+                scrollingDown: false,
+                hasPreviousChapter: true
+            ),
+            "Programmatic / initial scroll must never trigger upward prepend"
         )
-        XCTAssertEqual(slowSnap, 1840)
-
-        // 4. Once anchored at ROM.9 (currentY == 1840), normal scrolling down through ROM.9 does NOT re-snap to ROM.9
-        let withinNext = ReaderChapterNavigationMath.nextChapterSnapY(
-            proposedY: 2400,
-            currentY: 1840,
-            velocityY: 1.1,
-            containerHeight: 800,
-            contentHeight: 5500,
-            scrollingDown: true,
-            chapterOrder: order,
-            chapterTopY: tops
+        XCTAssertFalse(
+            ReaderChapterNavigationMath.shouldPrependPreviousChapter(
+                offsetY: 120,
+                isUserScrolling: true,
+                scrollingDown: false,
+                hasPreviousChapter: false
+            )
         )
-        XCTAssertNil(withinNext)
 
-        // 5. Pulling down / scrolling up from ROM.9 back into ROM.8 NEVER snaps forward (uninhibited return)
-        let pullBack = ReaderChapterNavigationMath.nextChapterSnapY(
-            proposedY: 1620,
-            currentY: 1840,
-            velocityY: -1.0,
-            containerHeight: 800,
-            contentHeight: 5500,
-            scrollingDown: false,
-            chapterOrder: order,
-            chapterTopY: tops
+        // 3. Downward append triggers cleanly near bottom during user scroll
+        XCTAssertTrue(
+            ReaderChapterNavigationMath.shouldAppendNextChapter(
+                offsetY: 4500,
+                maxOffsetY: 5000,
+                isUserScrolling: true,
+                scrollingDown: true,
+                hasNextChapter: true
+            )
         )
-        XCTAssertNil(pullBack)
+        XCTAssertFalse(
+            ReaderChapterNavigationMath.shouldAppendNextChapter(
+                offsetY: 2000,
+                maxOffsetY: 5000,
+                isUserScrolling: true,
+                scrollingDown: true,
+                hasNextChapter: true
+            )
+        )
 
-        // 6. Active chapter tracking updates cleanly when scrolling both down and back up
-        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1840, chapterOrder: order, chapterTopY: tops), "ROM.9")
-        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1600, chapterOrder: order, chapterTopY: tops), "ROM.8")
+        // 4. Scroll-anchor compensation preserves exact visual offset on prepend (0pt drift)
+        XCTAssertEqual(
+            ReaderChapterNavigationMath.prependCompensatedOffsetY(
+                currentOffsetY: 180,
+                oldAnchorTopY: 14,
+                newAnchorTopY: 2354
+            ),
+            2520
+        )
+        XCTAssertNil(
+            ReaderChapterNavigationMath.prependCompensatedOffsetY(
+                currentOffsetY: 180,
+                oldAnchorTopY: 14,
+                newAnchorTopY: 14.4
+            )
+        )
 
-        // 7. Horizontal swipe math: left = next (+1), right = prev (-1), vertical / shallow diagonal = 0
+        // 5. Active chapter tracking updates cleanly when scrolling both down and back up
+        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 3700, chapterOrder: order, chapterTopY: tops), "ROM.9")
+        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1840, chapterOrder: order, chapterTopY: tops), "ROM.8")
+        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1200, chapterOrder: order, chapterTopY: tops), "ROM.7")
+
+        // 6. Horizontal swipe math: left = next (+1), right = prev (-1), vertical / shallow diagonal = 0
         XCTAssertEqual(
             ReaderChapterNavigationMath.horizontalSwipeDirection(
                 translation: CGSize(width: -92, height: -18),
@@ -714,14 +728,24 @@ by human:dylan
             0
         )
 
-        // 8. ReaderStore next/previous chapter helpers advance and clamp cleanly at canon boundaries
+        // 7. ReaderStore next/previous chapter stepping + silent bidirectional prepend/append
         let store = ReaderStore()
         store.selectChapter("ROM.8")
+        XCTAssertEqual(store.visibleChapters, ["ROM.7", "ROM.8", "ROM.9"])
+        XCTAssertEqual(store.previousChapterRef, "ROM.7")
+        XCTAssertEqual(store.nextChapterRef, "ROM.9")
+        XCTAssertTrue(store.prependPrevChapter())
+        XCTAssertEqual(store.visibleChapters.first, "ROM.6")
+        XCTAssertEqual(store.currentChapter, "ROM.8", "Prepending must preserve currentChapter without jumping")
+        XCTAssertTrue(store.appendNextChapter())
+        XCTAssertEqual(store.visibleChapters.last, "ROM.10")
         XCTAssertTrue(store.goToNextChapter())
         XCTAssertEqual(store.currentChapter, "ROM.9")
+        XCTAssertEqual(store.visibleChapters, ["ROM.8", "ROM.9", "ROM.10"])
         XCTAssertTrue(store.goToPreviousChapter())
         XCTAssertEqual(store.currentChapter, "ROM.8")
         store.selectChapter("GEN.1")
+        XCTAssertNil(store.previousChapterRef)
         XCTAssertFalse(store.goToPreviousChapter())
         XCTAssertEqual(store.currentChapter, "GEN.1")
     }

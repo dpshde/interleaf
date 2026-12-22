@@ -1,5 +1,5 @@
-import { Schema } from "effect";
-import { Command, type Component, UiSchema, type View } from "effect/ui";
+import { Effect, Schema } from "effect";
+import { Command, Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   LoadBookBsb,
@@ -31,6 +31,7 @@ import {
   isChapterHydrated,
   LOADED_CHAPTER_SET,
   nextLoadedChapter,
+  prevLoadedChapter,
   VERSE_BY_REF,
 } from "../demo-provider";
 import {
@@ -77,6 +78,11 @@ export type ViewMode = typeof ViewMode.Type;
 
 export const DockEdge = Schema.Literals(["bottom", "top", "left", "right"]);
 export type DockEdge = typeof DockEdge.Type;
+
+export function clampDockPos(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0.5;
+  return Math.max(0, Math.min(1, value));
+}
 
 export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec", "merge"]);
 export type ScriptTab = typeof ScriptTab.Type;
@@ -400,8 +406,10 @@ export const Model = Schema.Struct({
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
+  streamAnchorChapter: Schema.String,
   pillHidden: Schema.Boolean,
   dockEdge: DockEdge,
+  dockPos: Schema.Number,
   pendingScrollRef: Schema.NullOr(Schema.String),
   arrivalSpotlightVerses: Schema.Array(Schema.String),
   openPanel: Panel,
@@ -562,10 +570,11 @@ export const Msg = UiSchema.TaggedEnum({
   TogglePanel: { panel: Panel },
   SetViewMode: { mode: ViewMode, scope: Schema.optional(ScriptScope) },
   RawEscape: { nowMs: Schema.optional(Schema.Number) },
-  SetDockEdge: { edge: DockEdge },
+  SetDockEdge: { edge: DockEdge, pos: Schema.optional(Schema.Number) },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },
   ClosePanels: {},
-  SelectChapter: { chapter: Schema.String },
+  SelectChapter: { chapter: Schema.String, recordHistory: Schema.optional(Schema.Boolean) },
+  StepChapter: { delta: Schema.Number },
   JumpToRef: { ref: Schema.String },
   ClearArrivalSpotlight: {},
   NavBack: {},
@@ -576,6 +585,7 @@ export const Msg = UiSchema.TaggedEnum({
   ScrollViewportChanged: {
     chapter: Schema.String,
     pillHidden: Schema.Boolean,
+    edge: Schema.optional(Schema.Literals(["prev", "next"])),
   },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
@@ -1409,16 +1419,284 @@ export const I = {
 export type IconName = keyof typeof I;
 
 export const MAX_INITIAL_SPAN_CHAPTERS = 5;
+export const MAX_STREAM_CHAPTERS = 10;
 
 export function initialStreamFor(chapter: string, endChapter?: string | null): string[] {
-  const out = [chapter];
-  if (!endChapter || endChapter === chapter) return out;
-  let cur: string | null = chapter;
-  while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS) {
-    cur = nextLoadedChapter(cur);
-    if (cur) out.push(cur);
+  const out: string[] = [];
+  const prev = prevLoadedChapter(chapter);
+  if (prev) out.push(prev);
+  out.push(chapter);
+  if (endChapter && endChapter !== chapter) {
+    let cur: string | null = chapter;
+    while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS + 1) {
+      cur = nextLoadedChapter(cur);
+      if (cur && !out.includes(cur)) out.push(cur);
+    }
   }
+  const last = out[out.length - 1];
+  const next = last ? nextLoadedChapter(last) : null;
+  if (next && !out.includes(next)) out.push(next);
   return out;
+}
+
+let programmaticScrollUntilMs = 0;
+let activeScrollGen = 0;
+let activeScrollTarget: { readonly chapter: string; readonly toTop: boolean; readonly untilMs: number } | null = null;
+
+export function markProgrammaticScroll(durationMs = 200): void {
+  if (typeof performance !== "undefined") {
+    programmaticScrollUntilMs = Math.max(programmaticScrollUntilMs, performance.now() + durationMs);
+  }
+}
+
+export function clearActiveScrollTarget(): void {
+  activeScrollTarget = null;
+}
+
+export function getActiveScrollTarget(): { readonly chapter: string; readonly toTop: boolean } | null {
+  if (!activeScrollTarget) return null;
+  if (typeof performance !== "undefined" && performance.now() > activeScrollTarget.untilMs) {
+    activeScrollTarget = null;
+    return null;
+  }
+  return activeScrollTarget;
+}
+
+export function isProgrammaticScrollActive(): boolean {
+  return typeof performance !== "undefined" && performance.now() < programmaticScrollUntilMs;
+}
+
+export function captureChapterViewportTop(chapter: string): number | null {
+  if (typeof window === "undefined" || typeof document === "undefined") return null;
+  const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
+  const anchor = sec?.querySelector<HTMLElement>(".chapter-head-row") ?? sec;
+  return anchor ? anchor.getBoundingClientRect().top + window.scrollY : null;
+}
+
+/**
+ * Deterministic instant scroll positioning for chapter turns and jumps, immune to keyed DOM
+ * reorders, 5ms time-sliced VDOM commits, and browser `overflow-anchor` fights.
+ * Re-aligns across every mutation/resize slice until layout settles (~140ms quiet) and yields
+ * immediately on any user wheel, touch, pointer, or keyboard input.
+ */
+export const ScrollToChapter = Command.make(
+  "ScrollToChapter",
+  { args: { chapter: Schema.String, firstChapter: Schema.String, toTop: Schema.Boolean } },
+  ({ chapter, firstChapter, toTop }) =>
+    Effect.sync(() => {
+      if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+      const myGen = ++activeScrollGen;
+      if (typeof performance !== "undefined") {
+        activeScrollTarget = { chapter, toTop, untilMs: performance.now() + 900 };
+      }
+      let observer: MutationObserver | null = null;
+      let resizeObs: ResizeObserver | null = null;
+      let settleTimer: ReturnType<typeof setTimeout> | null = null;
+      let maxTimer: ReturnType<typeof setTimeout> | null = null;
+      let cleaned = false;
+
+      const onUserInput = () => cleanup();
+
+      const onUserKey = (ev: KeyboardEvent) => {
+        if (
+          ev.key === "ArrowUp" ||
+          ev.key === "ArrowDown" ||
+          ev.key === "PageUp" ||
+          ev.key === "PageDown" ||
+          ev.key === "Home" ||
+          ev.key === "End" ||
+          ev.key === " "
+        ) {
+          cleanup();
+        }
+      };
+
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (observer) {
+          observer.disconnect();
+          observer = null;
+        }
+        if (resizeObs) {
+          resizeObs.disconnect();
+          resizeObs = null;
+        }
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        if (maxTimer !== null) {
+          clearTimeout(maxTimer);
+          maxTimer = null;
+        }
+        window.removeEventListener("wheel", onUserInput);
+        window.removeEventListener("touchstart", onUserInput);
+        window.removeEventListener("pointerdown", onUserInput);
+        window.removeEventListener("keydown", onUserKey);
+      };
+
+      const isDomReady = (): boolean => {
+        const firstEl = document.querySelector<HTMLElement>(".chapter-section[data-chapter]");
+        if (!firstEl || firstEl.dataset.chapter !== firstChapter) return false;
+        return Boolean(document.querySelector(`.chapter-section[data-chapter="${chapter}"]`));
+      };
+
+      const align = (): boolean => {
+        if (cleaned || myGen !== activeScrollGen) {
+          cleanup();
+          return true;
+        }
+        if (!isDomReady()) return false;
+        if (toTop) {
+          markProgrammaticScroll(180);
+          if (window.scrollY !== 0) window.scrollTo({ top: 0, behavior: "instant" });
+          return true;
+        }
+        const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
+        if (!sec) return false;
+        const anchor = sec.querySelector<HTMLElement>(".chapter-scroll-anchor") ?? sec;
+        const marginTop = parseFloat(window.getComputedStyle(anchor).scrollMarginTop) || 44;
+        const targetY = Math.max(0, Math.round(anchor.getBoundingClientRect().top + window.scrollY - marginTop));
+        markProgrammaticScroll(180);
+        if (Math.abs(window.scrollY - targetY) >= 1) {
+          window.scrollTo({ top: targetY, behavior: "instant" });
+        }
+        return true;
+      };
+
+      const bumpSettle = () => {
+        if (align()) {
+          if (settleTimer !== null) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => {
+            align();
+            cleanup();
+          }, 140);
+        }
+      };
+
+      // Defer input-cancel listeners by one macrotask so the originating click/keydown never cancels itself.
+      setTimeout(() => {
+        if (cleaned) return;
+        window.addEventListener("wheel", onUserInput, { passive: true, once: true });
+        window.addEventListener("touchstart", onUserInput, { passive: true, once: true });
+        window.addEventListener("pointerdown", onUserInput, { passive: true, once: true });
+        window.addEventListener("keydown", onUserKey, { passive: true });
+      }, 0);
+
+      const root = document.querySelector<HTMLElement>(".book-main") ?? document.body;
+      if (typeof MutationObserver !== "undefined" && root) {
+        observer = new MutationObserver(() => bumpSettle());
+        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      }
+      if (typeof ResizeObserver !== "undefined" && root) {
+        resizeObs = new ResizeObserver(() => bumpSettle());
+        resizeObs.observe(root);
+      }
+      window.requestAnimationFrame(() => bumpSettle());
+      maxTimer = setTimeout(() => {
+        align();
+        cleanup();
+      }, 600);
+      return Component.noop;
+    }),
+);
+
+/**
+ * Zero-jump scroll anchor compensation after prepending a previous chapter or hydrating
+ * an already-buffered chapter above the active viewport. Tracks document-relative `docTop`
+ * (`rect.top + window.scrollY`), which is 100% invariant to simultaneous user scrolling,
+ * and compensates across every time-sliced DOM commit until layout stabilizes.
+ */
+export const RestoreScrollAnchor = Command.make(
+  "RestoreScrollAnchor",
+  { args: { chapter: Schema.String, prevTop: Schema.Number } },
+  ({ chapter, prevTop }) =>
+    Effect.sync(() => {
+      if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+      const myGen = activeScrollGen;
+      let lastDocTop = prevTop;
+      let observer: MutationObserver | null = null;
+      let resizeObs: ResizeObserver | null = null;
+      let settleTimer: ReturnType<typeof setTimeout> | null = null;
+      let maxTimer: ReturnType<typeof setTimeout> | null = null;
+      let cleaned = false;
+
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (observer) {
+          observer.disconnect();
+          observer = null;
+        }
+        if (resizeObs) {
+          resizeObs.disconnect();
+          resizeObs = null;
+        }
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        if (maxTimer !== null) {
+          clearTimeout(maxTimer);
+          maxTimer = null;
+        }
+      };
+
+      const compensate = (): boolean => {
+        if (cleaned || myGen !== activeScrollGen) {
+          cleanup();
+          return false;
+        }
+        const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
+        const anchor = sec?.querySelector<HTMLElement>(".chapter-head-row") ?? sec;
+        if (!anchor) return false;
+        const nextDocTop = anchor.getBoundingClientRect().top + window.scrollY;
+        const delta = nextDocTop - lastDocTop;
+        if (Math.abs(delta) > 0.5) {
+          lastDocTop = nextDocTop;
+          markProgrammaticScroll(120);
+          window.scrollBy(0, delta);
+          return true;
+        }
+        return false;
+      };
+
+      const onChange = () => {
+        if (compensate()) {
+          if (settleTimer !== null) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => {
+            compensate();
+            cleanup();
+          }, 160);
+        }
+      };
+
+      onChange();
+
+      const root = document.querySelector<HTMLElement>(".book-main") ?? document.body;
+      if (typeof MutationObserver !== "undefined" && root) {
+        observer = new MutationObserver(() => onChange());
+        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+      }
+      if (typeof ResizeObserver !== "undefined" && root) {
+        resizeObs = new ResizeObserver(() => onChange());
+        resizeObs.observe(root);
+      }
+      maxTimer = setTimeout(() => {
+        compensate();
+        cleanup();
+      }, 650);
+      return Component.noop;
+    }),
+);
+
+export function scrollToChapterCmd(chapter: string, stream: readonly string[]): AppCmd {
+  return ScrollToChapter.make({
+    chapter,
+    firstChapter: stream[0] ?? chapter,
+    toTop: stream[0] === chapter,
+  });
 }
 
 export function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null {
@@ -2379,6 +2657,7 @@ export function persistCmd(m: {
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
   readonly dockEdge: DockEdge;
+  readonly dockPos?: number;
   readonly authorId: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -2398,6 +2677,7 @@ export function persistCmd(m: {
     font: m.font,
     orderMode: m.orderMode,
     dockEdge: m.dockEdge,
+    ...(m.dockPos !== undefined ? { dockPos: clampDockPos(m.dockPos) } : {}),
     authorId: m.authorId,
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
     ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
@@ -2509,7 +2789,7 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
   const cmds: AppCmd[] = [
     canScrollVerseNow
       ? HtmlCommand.scrollIntoView(VerseRef.at(target.vStart!), () => Msg.Noop(), { block: "center" })
-      : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+      : scrollToChapterCmd(target.chap, stream),
     persistCmd(nextModel),
     ...loadBooksForChapters(stream, model.translation),
   ];
@@ -2520,8 +2800,11 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
     patch: {
       visibleChapters: stream,
       currentChapter: target.chap,
+      streamAnchorChapter: target.chap,
       pillHidden: false,
-      pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
+      pendingScrollRef: target.vStart
+        ? (!canScrollVerseNow ? target.vStart : null)
+        : (!isChapterHydrated(target.chap) ? target.chap : null),
       arrivalSpotlightVerses: [...spotlightVerses],
       rawWindowStart: 0,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,

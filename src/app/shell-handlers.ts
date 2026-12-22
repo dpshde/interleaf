@@ -1,7 +1,6 @@
 import { Command } from "effect/ui";
 import { HtmlCommand } from "effect/ui/html";
 import {
-  AnimatePrevChapter,
   BuildShareLink,
   ClearLiveLocationUrl,
   CopyToClipboard,
@@ -36,6 +35,7 @@ import { defaultShareTitle, type ShareScopeKind } from "../core/share";
 import { parseRef } from "../core/bible";
 import { parseDocument } from "../core/parser";
 import {
+  isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
   isSearchPackLoaded,
@@ -50,12 +50,17 @@ import {
   type AppUpdate,
   blankStudyAuthorSlug,
   buildJumpToRefTransition,
+  captureChapterViewportTop,
+  clampDockPos,
   consumeRawEscape,
   currentNavOrigin,
+  getActiveScrollTarget,
   getDerivedWorkspace,
   graphUrlForModel,
   initialStreamFor,
   loadBooksForChapters,
+  markProgrammaticScroll,
+  MAX_STREAM_CHAPTERS,
   Msg,
   OmniInputRef,
   type Panel,
@@ -63,18 +68,21 @@ import {
   persistSourceCmds,
   pushNavBackStack,
   pushOmniHistory,
-  ReaderTopRef,
   resetRawEscape,
   resolveArrivalSpotlightVerses,
   resolveLoadedChapterForRef,
+  RestoreScrollAnchor,
   sanitizeAuthorSlug,
   scheduleWarmSearchIndexes,
   ScriptEditorRef,
+  scrollToChapterCmd,
   updateHumanHeaderActor,
   VerseRef,
 } from "./def";
 import { openEngraverStep } from "./engraver-modal";
 import { resetPillScrollState } from "./gestures";
+
+let pendingReaderChapterScroll: string | null = null;
 
 export const clearSelectionPatch = {
   selAnchor: null,
@@ -96,7 +104,9 @@ export const clearSelectionPatch = {
 export function enterReaderFromRaw($: AppUpdate) {
   resetRawEscape();
   resetPillScrollState(true);
-  return $.evolve({
+  const pendingChap = pendingReaderChapterScroll;
+  pendingReaderChapterScroll = null;
+  const step = $.evolve({
     viewMode: "reader" as const,
     pillHidden: false,
     findOpen: false,
@@ -112,9 +122,14 @@ export function enterReaderFromRaw($: AppUpdate) {
     editorCompleteManual: false,
     editorCompleteIndex: 0,
   });
+  if (pendingChap && $.model.visibleChapters.includes(pendingChap)) {
+    markProgrammaticScroll();
+    return step.run(scrollToChapterCmd(pendingChap, $.model.visibleChapters));
+  }
+  return step;
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -291,13 +306,15 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       ? step.run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop()))
       : step;
   },
-  SetDockEdge: ($, { edge }) => {
-    if ($.model.dockEdge === edge) return $.model;
+  SetDockEdge: ($, { edge, pos }) => {
+    const nextPos = pos !== undefined ? clampDockPos(pos) : $.model.dockPos;
+    if ($.model.dockEdge === edge && Math.abs($.model.dockPos - nextPos) < 0.0005) return $.model;
     resetPillScrollState(true);
     return $.evolve({
       dockEdge: edge,
+      dockPos: nextPos,
       pillHidden: false,
-    }).run(persistCmd({ ...$.model, dockEdge: edge }));
+    }).run(persistCmd({ ...$.model, dockEdge: edge, dockPos: nextPos }));
   },
   PickChapterBook: ($, { book }) => $.evolve({ chapterPickerBook: book }),
   ClosePanels: ($) => {
@@ -342,33 +359,80 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     });
     return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
   },
-  SelectChapter: ($, { chapter }) => {
+  SelectChapter: ($, { chapter, recordHistory }) => {
     resetPillScrollState(true);
     const stream = initialStreamFor(chapter);
     const nextHistory =
       $.model.openPanel === "omni"
         ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
         : [...$.model.omniHistory];
-    const nextBackStack = pushNavBackStack($.model.navBackStack, currentNavOrigin($.model), chapter, null);
+    const shouldRecord = recordHistory !== false;
+    const nextBackStack = shouldRecord
+      ? pushNavBackStack($.model.navBackStack, currentNavOrigin($.model), chapter, null)
+      : [...$.model.navBackStack];
     const next = { ...$.model, currentChapter: chapter, omniHistory: nextHistory };
+    if ($.model.viewMode === "reader") {
+      markProgrammaticScroll();
+      pendingReaderChapterScroll = null;
+    } else {
+      pendingReaderChapterScroll = chapter;
+    }
     const cmds: AppCmd[] = [
-      ...($.model.viewMode === "reader"
-        ? [HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop())]
-        : []),
+      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(chapter, stream)] : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
     return $.evolve({
       visibleChapters: stream,
       currentChapter: chapter,
+      streamAnchorChapter: chapter,
       pillHidden: false,
-      pendingScrollRef: null,
+      pendingScrollRef: $.model.viewMode === "reader" && !isChapterHydrated(chapter) ? chapter : null,
       arrivalSpotlightVerses: [],
       rawWindowStart: 0,
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
       navBackStack: nextBackStack,
-      navForwardStack: [],
+      ...(shouldRecord ? { navForwardStack: [] } : {}),
+      openPanel: "none",
+      chapterPickerBook: null,
+      selAnchor: null,
+      selFocus: null,
+      isDragging: false,
+      inlineDraft: "",
+    }).run(...cmds);
+  },
+  StepChapter: ($, { delta }) => {
+    const target =
+      delta < 0
+        ? prevLoadedChapter($.model.currentChapter)
+        : delta > 0
+          ? nextLoadedChapter($.model.currentChapter)
+          : null;
+    if (!target) return $.model;
+    resetPillScrollState(true);
+    const stream = initialStreamFor(target);
+    if ($.model.viewMode === "reader") {
+      markProgrammaticScroll();
+      pendingReaderChapterScroll = null;
+    } else {
+      pendingReaderChapterScroll = target;
+    }
+    const next = { ...$.model, currentChapter: target };
+    const cmds: AppCmd[] = [
+      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(target, stream)] : []),
+      persistCmd(next),
+      ...loadBooksForChapters(stream, $.model.translation),
+    ];
+    return $.evolve({
+      visibleChapters: stream,
+      currentChapter: target,
+      streamAnchorChapter: target,
+      pillHidden: false,
+      pendingScrollRef: $.model.viewMode === "reader" && !isChapterHydrated(target) ? target : null,
+      arrivalSpotlightVerses: [],
+      rawWindowStart: 0,
+      chapterEditorDraft: null,
       openPanel: "none",
       chapterPickerBook: null,
       selAnchor: null,
@@ -381,6 +445,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const res = buildJumpToRefTransition($.model, ref);
     if (!res) return $.model;
     resetPillScrollState(true);
+    markProgrammaticScroll();
+    pendingReaderChapterScroll = null;
     return $.evolve(res.patch).run(...res.cmds);
   },
   ClearArrivalSpotlight: ($) =>
@@ -390,6 +456,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   NavBack: ($) => {
     if ($.model.navBackStack.length === 0) return $.model;
     resetPillScrollState(true);
+    markProgrammaticScroll();
+    pendingReaderChapterScroll = null;
     const target = $.model.navBackStack[$.model.navBackStack.length - 1];
     const nextBack = $.model.navBackStack.slice(0, -1);
     const cur = currentNavOrigin($.model);
@@ -402,13 +470,14 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const cmds: AppCmd[] = [
       canScrollVerseNow
         ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
-        : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+        : scrollToChapterCmd(target.chapter, stream),
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
+      streamAnchorChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],
@@ -428,6 +497,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   NavForward: ($) => {
     if ($.model.navForwardStack.length === 0) return $.model;
     resetPillScrollState(true);
+    markProgrammaticScroll();
+    pendingReaderChapterScroll = null;
     const target = $.model.navForwardStack[$.model.navForwardStack.length - 1];
     const nextFwd = $.model.navForwardStack.slice(0, -1);
     const cur = currentNavOrigin($.model);
@@ -440,13 +511,14 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const cmds: AppCmd[] = [
       canScrollVerseNow
         ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
-        : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+        : scrollToChapterCmd(target.chapter, stream),
       persistCmd(nextModel),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
+      streamAnchorChapter: target.chapter,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],
@@ -464,16 +536,31 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }).run(...cmds);
   },
 
-  // Infinite scroll: seamlessly append next chapter or prepend previous chapter
+  // Bidirectional infinite scroll: append below or prepend above with zero-jump scroll anchoring
   AppendNextChapter: ($) => {
     const last = $.model.visibleChapters[$.model.visibleChapters.length - 1];
     if (!last) return $.model;
     const next = nextLoadedChapter(last);
     if (!next || $.model.visibleChapters.includes(next)) return $.model;
-    const step = $.evolve({
-      visibleChapters: [...$.model.visibleChapters, next],
-    });
-    const cmds = loadBooksForChapters([next], $.model.translation);
+    let nextVisible = [...$.model.visibleChapters, next];
+    const cmds: AppCmd[] = [...loadBooksForChapters([next], $.model.translation)];
+    const curIdx = nextVisible.indexOf($.model.currentChapter);
+    if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 3) {
+      const activeTarget = $.model.viewMode === "reader" ? getActiveScrollTarget() : null;
+    if (activeTarget && $.model.visibleChapters.includes(activeTarget.chapter)) {
+      markProgrammaticScroll();
+      return $.evolve({ dataRev: $.model.dataRev + 1 }).run(
+        scrollToChapterCmd(activeTarget.chapter, $.model.visibleChapters),
+      );
+    }
+    const anchorChapter = $.model.currentChapter;
+      const prevTop = captureChapterViewportTop(anchorChapter);
+      nextVisible = nextVisible.slice(1);
+      if (prevTop !== null) {
+        cmds.push(RestoreScrollAnchor.make({ chapter: anchorChapter, prevTop }));
+      }
+    }
+    const step = $.evolve({ visibleChapters: nextVisible });
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
   PrependPrevChapter: ($) => {
@@ -481,25 +568,70 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!first) return $.model;
     const prev = prevLoadedChapter(first);
     if (!prev || $.model.visibleChapters.includes(prev)) return $.model;
-    resetPillScrollState(true);
-    const step = $.evolve({
-      visibleChapters: [prev, ...$.model.visibleChapters],
-      currentChapter: prev,
-      pillHidden: false,
-    });
+    const anchorChapter = $.model.visibleChapters.includes($.model.currentChapter)
+      ? $.model.currentChapter
+      : first;
+    const prevTop = captureChapterViewportTop(anchorChapter);
+    let nextVisible = [prev, ...$.model.visibleChapters];
+    const curIdx = nextVisible.indexOf($.model.currentChapter);
+    if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 0 && curIdx <= nextVisible.length - 4) {
+      nextVisible = nextVisible.slice(0, -1);
+    }
+    const step = $.evolve({ visibleChapters: nextVisible });
     const cmds: AppCmd[] = [
       ...loadBooksForChapters([prev], $.model.translation),
-      AnimatePrevChapter.make({ chapter: prev }),
+      ...(prevTop !== null ? [RestoreScrollAnchor.make({ chapter: anchorChapter, prevTop })] : []),
     ];
-    return step.run(...cmds);
+    return cmds.length > 0 ? step.run(...cmds) : step;
   },
-  ScrollViewportChanged: ($, { chapter, pillHidden }) =>
-    $.model.currentChapter === chapter && $.model.pillHidden === pillHidden
-      ? $.model
-      : $.evolve({
-          currentChapter: chapter,
-          pillHidden,
-        }),
+  ScrollViewportChanged: ($, { chapter, pillHidden, edge }) => {
+    const cmds: AppCmd[] = [];
+    let nextVisible = [...$.model.visibleChapters];
+    if (edge === "prev") {
+      const first = nextVisible[0];
+      const prev = first ? prevLoadedChapter(first) : null;
+      if (prev && !nextVisible.includes(prev)) {
+        const anchorChapter = nextVisible.includes(chapter) ? chapter : first!;
+        const prevTop = captureChapterViewportTop(anchorChapter);
+        nextVisible = [prev, ...nextVisible];
+        const curIdx = nextVisible.indexOf(chapter);
+        if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 0 && curIdx <= nextVisible.length - 4) {
+          nextVisible = nextVisible.slice(0, -1);
+        }
+        cmds.push(...loadBooksForChapters([prev], $.model.translation));
+        if (prevTop !== null) {
+          cmds.push(RestoreScrollAnchor.make({ chapter: anchorChapter, prevTop }));
+        }
+      }
+    } else if (edge === "next") {
+      const last = nextVisible[nextVisible.length - 1];
+      const next = last ? nextLoadedChapter(last) : null;
+      if (next && !nextVisible.includes(next)) {
+        nextVisible = [...nextVisible, next];
+        cmds.push(...loadBooksForChapters([next], $.model.translation));
+        const curIdx = nextVisible.indexOf(chapter);
+        if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 3) {
+          const prevTop = captureChapterViewportTop(chapter);
+          nextVisible = nextVisible.slice(1);
+          if (prevTop !== null) {
+            cmds.push(RestoreScrollAnchor.make({ chapter, prevTop }));
+          }
+        }
+      }
+    }
+    const visibleChanged =
+      nextVisible.length !== $.model.visibleChapters.length ||
+      nextVisible.some((c, i) => c !== $.model.visibleChapters[i]);
+    if (!visibleChanged && $.model.currentChapter === chapter && $.model.pillHidden === pillHidden) {
+      return $.model;
+    }
+    const step = $.evolve({
+      currentChapter: chapter,
+      pillHidden,
+      ...(visibleChanged ? { visibleChapters: nextVisible } : {}),
+    });
+    return cmds.length > 0 ? step.run(...cmds) : step;
+  },
 
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
   OpenShareModal: ($, { scope: optScope, query: optQuery, forceLink }) => {
@@ -782,14 +914,26 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       pendingFollowBanner: null,
       welcomeDismissed: true,
       rawWindowStart: 0,
-      ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
+      ...(jumpChap
+        ? {
+            currentChapter: jumpChap,
+            streamAnchorChapter: jumpChap,
+            visibleChapters: nextChapters,
+          }
+        : {}),
       viewMode: "reader" as const,
       dataRev: $.model.dataRev + 1,
     };
+    if (jumpChap) markProgrammaticScroll();
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
       ClearLiveLocationUrl.make(),
-      ...(jumpChap ? loadBooksForChapters(nextChapters, $.model.translation) : []),
+      ...(jumpChap
+        ? [
+            scrollToChapterCmd(jumpChap, nextChapters),
+            ...loadBooksForChapters(nextChapters, $.model.translation),
+          ]
+        : []),
     ];
     return $.evolve(patch).run(...cmds);
   },
@@ -928,11 +1072,35 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     scheduleWarmSearchIndexes($.model.translation);
     const pending = $.model.pendingScrollRef;
     if (pending && VERSE_BY_REF.has(pending)) {
+      markProgrammaticScroll();
       return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
         HtmlCommand.scrollIntoView(VerseRef.at(pending), () => Msg.Noop(), { block: "center" }),
       );
     }
-    return $.evolve({ dataRev: $.model.dataRev + 1 });
+    if (pending && $.model.visibleChapters.includes(pending) && isChapterHydrated(pending)) {
+      markProgrammaticScroll();
+      return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
+        scrollToChapterCmd(pending, $.model.visibleChapters),
+      );
+    }
+    const activeTarget = $.model.viewMode === "reader" ? getActiveScrollTarget() : null;
+    if (activeTarget && $.model.visibleChapters.includes(activeTarget.chapter)) {
+      markProgrammaticScroll();
+      return $.evolve({ dataRev: $.model.dataRev + 1 }).run(
+        scrollToChapterCmd(activeTarget.chapter, $.model.visibleChapters),
+      );
+    }
+    const anchorChapter = $.model.currentChapter;
+    const hasChaptersAbove =
+      $.model.viewMode === "reader" &&
+      $.model.visibleChapters.length > 1 &&
+      $.model.visibleChapters[0] !== anchorChapter &&
+      $.model.visibleChapters.includes(anchorChapter);
+    const prevTop = hasChaptersAbove ? captureChapterViewportTop(anchorChapter) : null;
+    const step = $.evolve({ dataRev: $.model.dataRev + 1 });
+    return prevTop !== null
+      ? step.run(RestoreScrollAnchor.make({ chapter: anchorChapter, prevTop }))
+      : step;
   },
   Noop: ($) => $.model,
 };

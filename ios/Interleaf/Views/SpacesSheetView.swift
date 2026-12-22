@@ -432,7 +432,7 @@ struct SpacesSheetView: View {
 
                                 Spacer(minLength: 6)
 
-                                Text("Personal")
+                                Text("study.leaf")
                                     .font(InterleafFonts.mono(11))
                                     .foregroundStyle(store.isPrimaryEffectivelyEnabled ? p.accentInk.opacity(0.8) : p.inkFaint)
                             }
@@ -440,6 +440,21 @@ struct SpacesSheetView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(store.isPrimarySolo)
+
+                        Button {
+                            InterleafHaptics.tap()
+                            exportPrimaryLeaf()
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .help("Download or share study.leaf")
+                        .accessibilityLabel("Download or share study.leaf")
 
                         Toggle(
                             "",
@@ -464,6 +479,21 @@ struct SpacesSheetView: View {
                         } label: {
                             Label("Focus My notes solo", systemImage: "eye")
                         }
+                        Button {
+                            InterleafHaptics.tap()
+                            exportPrimaryLeaf()
+                        } label: {
+                            Label("Download .leaf", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button {
+                            InterleafHaptics.tap()
+                            exportPrimaryLeaf()
+                        } label: {
+                            Label("Download", systemImage: "square.and.arrow.up")
+                        }
+                        .tint(p.accent)
                     }
                 }
             }
@@ -663,6 +693,21 @@ struct SpacesSheetView: View {
             }
             .buttonStyle(.plain)
 
+            Button {
+                InterleafHaptics.tap()
+                exportLocalSpace(id: entry.id)
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(p.inkSoft)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .help("Download or share \(entry.name)")
+            .accessibilityLabel("Download or share \(entry.name)")
+
             Toggle(
                 "",
                 isOn: Binding(
@@ -706,12 +751,12 @@ struct SpacesSheetView: View {
                 } label: {
                     Label("Rename", systemImage: "pencil")
                 }
-                Button {
-                    InterleafHaptics.tap()
-                    exportLocalSpace(id: entry.id)
-                } label: {
-                    Label("Share .leaf", systemImage: "square.and.arrow.up")
-                }
+            }
+            Button {
+                InterleafHaptics.tap()
+                exportLocalSpace(id: entry.id)
+            } label: {
+                Label("Download .leaf", systemImage: "square.and.arrow.up")
             }
             Button(role: .destructive) {
                 if entry.editable {
@@ -758,15 +803,13 @@ struct SpacesSheetView: View {
                 }
                 .tint(p.accent)
             }
-            if canRename {
-                Button {
-                    InterleafHaptics.tap()
-                    exportLocalSpace(id: entry.id)
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                .tint(p.accent)
+            Button {
+                InterleafHaptics.tap()
+                exportLocalSpace(id: entry.id)
+            } label: {
+                Label("Download", systemImage: "square.and.arrow.up")
             }
+            .tint(p.accent)
         }
     }
 
@@ -817,6 +860,12 @@ struct SpacesSheetView: View {
                                 store.openPanel = .none
                             } label: {
                                 Label("Focus \(chipLabel) solo", systemImage: "eye")
+                            }
+                            Button {
+                                InterleafHaptics.tap()
+                                exportLocalSpace(id: entry.id)
+                            } label: {
+                                Label("Download .leaf", systemImage: "square.and.arrow.up")
                             }
                             Button(role: .destructive) {
                                 store.removeLayer(entry.id)
@@ -893,6 +942,17 @@ struct SpacesSheetView: View {
             filename: renameFilenameTouched ? renameSpaceFilename : nil
         )
         cancelRenameSpace()
+    }
+
+    private func exportPrimaryLeaf() {
+        let filename = ReaderStore.primaryFileName
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try store.source.write(to: tmpURL, atomically: true, encoding: .utf8)
+            exportPayload = LeafExportPayload(url: tmpURL)
+        } catch {
+            store.showToast("Could not export \(filename)")
+        }
     }
 
     private func exportLocalSpace(id: String) {
