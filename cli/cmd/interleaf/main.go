@@ -28,6 +28,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/pretty"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/internal/tui"
+	"github.com/dpshde/interleaf/cli/internal/webedit"
 )
 
 var version = "0.7.4"
@@ -804,9 +805,13 @@ func cmdVerify(g globalOpts, args []string) error {
 
 func cmdEdit(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("edit", flag.ContinueOnError)
-	external := fs.Bool("external", false, "Open in external $VISUAL / $EDITOR instead of built-in .leaf editor")
-	startPretty := fs.Bool("pretty", false, "Start in Pretty view (press Ctrl+P to toggle Raw <-> Pretty)")
-	theme := fs.String("theme", os.Getenv("INTERLEAF_THEME"), "Pretty view color theme: ink (default) or paper")
+	useWeb := fs.Bool("web", false, "Open native WebKit overlay (`leaf browser --overlay`) or local web editor")
+	useTUI := fs.Bool("tui", false, "Use terminal single-pane .leaf editor")
+	noOpen := fs.Bool("no-open", false, "With --web: print loopback URL without launching a browser/overlay")
+	addr := fs.String("addr", "127.0.0.1:0", "With --web: loopback bind address")
+	external := fs.Bool("external", false, "Open in external $VISUAL / $EDITOR instead of built-in editor")
+	startPretty := fs.Bool("pretty", false, "Start in Pretty view (Cmd+E in web, Ctrl+P in TUI)")
+	theme := fs.String("theme", os.Getenv("INTERLEAF_THEME"), "Pretty view color theme: ink or paper")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
@@ -817,6 +822,13 @@ func cmdEdit(g globalOpts, args []string) error {
 	st, err := openStore(g, posFile)
 	if err != nil {
 		return err
+	}
+	if *useWeb || (!*useTUI && !*external && webedit.HasOverlayBrowser()) {
+		return webedit.Run(st, webedit.Options{
+			StartPretty: *startPretty,
+			NoOpen:      *noOpen,
+			Addr:        *addr,
+		})
 	}
 	if !*external {
 		return editor.Run(st, editor.Options{
@@ -1137,7 +1149,7 @@ Usage:
   interleaf log <REF...> [--plan "..."]                  Log a reading touch (chapter/passage read)
   interleaf xref <FROM> <TO> [--rel ...]                 Add a cross-reference
   interleaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
-  interleaf edit [file.leaf] [--pretty|--external]       Simple syntax-highlighted .leaf editor with Raw <-> Pretty toggle (or $EDITOR with --external)
+  interleaf edit [file.leaf] [--web|--tui|--external]    Syntax-highlighted .leaf editor with Raw <-> Pretty toggle (WebKit overlay via --web, or --tui / --external)
   interleaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
   interleaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
   interleaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)

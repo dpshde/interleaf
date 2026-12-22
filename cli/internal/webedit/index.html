@@ -1,0 +1,1316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Interleaf</title>
+<style>
+  :root {
+    --sumi-bg: #1b1a18;
+    --sumi-bar: #161513;
+    --sumi-text: #f2ede2;
+    --sumi-muted: #a8a094;
+    --sumi-faint: #6e675e;
+    --sumi-rule: rgba(242, 237, 226, 0.12);
+    --sumi-anchor: #f07867;
+    --sumi-ai: #c2a0f2;
+    --sumi-ok: #6cd09a;
+    --sumi-guide: #e2b868;
+
+    --paper-bg: #f7f4ea;
+    --paper-bar: #f0eade;
+    --paper-subtle: #efeadc;
+    --paper-ink: #1a1a1a;
+    --paper-soft: #5c5851;
+    --paper-faint: #847e74;
+    --paper-rule: rgba(26, 26, 26, 0.13);
+    --paper-accent: #c33d29;
+    --paper-accent-ink: #9d2b1b;
+    --paper-ai: #683ea1;
+    --paper-ai-soft: rgba(104, 62, 161, 0.11);
+    --paper-ok: #1d6840;
+    --paper-ok-soft: rgba(29, 104, 64, 0.11);
+
+    --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --font-serif: "Iowan Old Style", "New York", Palatino, Georgia, serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    background: var(--sumi-bg);
+    color: var(--sumi-text);
+  }
+  body.mode-pretty.theme-paper {
+    background: var(--paper-bg);
+    color: var(--paper-ink);
+  }
+  body.mode-pretty.theme-ink {
+    background: var(--sumi-bg);
+    color: var(--sumi-text);
+  }
+
+  /* Quiet single-row top bar */
+  .topbar {
+    height: 42px;
+    flex: 0 0 42px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 12px;
+    background: var(--sumi-bar);
+    border-bottom: 1px solid var(--sumi-rule);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body.mode-pretty.theme-paper .topbar {
+    background: var(--paper-bar);
+    border-bottom-color: var(--paper-rule);
+  }
+
+  .bar-left, .bar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .filename {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--sumi-anchor);
+    display: none;
+    flex: 0 0 auto;
+  }
+  body.dirty .dirty-dot { display: inline-block; }
+  body.mode-pretty.theme-paper .dirty-dot { background: var(--paper-accent); }
+
+  .status-msg {
+    font-size: 12px;
+    color: var(--sumi-muted);
+    white-space: nowrap;
+  }
+  body.mode-pretty.theme-paper .status-msg { color: var(--paper-soft); }
+  .status-msg.ok { color: var(--sumi-ok); }
+  body.mode-pretty.theme-paper .status-msg.ok { color: var(--paper-ok); }
+  .status-msg.err { color: var(--sumi-anchor); }
+  body.mode-pretty.theme-paper .status-msg.err { color: var(--paper-accent-ink); }
+
+  .diag-pill {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid rgba(240, 120, 103, 0.35);
+    background: rgba(240, 120, 103, 0.12);
+    color: var(--sumi-anchor);
+    cursor: pointer;
+  }
+  .diag-pill.show { display: inline-flex; }
+  body.mode-pretty.theme-paper .diag-pill {
+    border-color: rgba(157, 43, 27, 0.3);
+    background: rgba(195, 61, 41, 0.1);
+    color: var(--paper-accent-ink);
+  }
+
+  /* Segmented Raw | Pretty toggle */
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--sumi-rule);
+  }
+  body.mode-pretty.theme-paper .seg {
+    background: rgba(26, 26, 26, 0.05);
+    border-color: var(--paper-rule);
+  }
+  .seg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--sumi-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: rgba(242, 237, 226, 0.14);
+    color: var(--sumi-text);
+  }
+  body.mode-pretty.theme-paper .seg button { color: var(--paper-soft); }
+  body.mode-pretty.theme-paper .seg button.active {
+    background: var(--paper-bg);
+    color: var(--paper-ink);
+    box-shadow: 0 1px 2px rgba(26, 26, 26, 0.08);
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--sumi-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .icon-btn:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--sumi-text);
+  }
+  body.mode-pretty.theme-paper .icon-btn { color: var(--paper-soft); }
+  body.mode-pretty.theme-paper .icon-btn:hover {
+    background: rgba(26, 26, 26, 0.06);
+    color: var(--paper-ink);
+  }
+
+  .save-btn {
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--sumi-rule);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--sumi-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  body.dirty .save-btn {
+    border-color: transparent;
+    background: #c33d29;
+    color: #f8f6e7;
+  }
+  body.mode-pretty.theme-paper .save-btn {
+    border-color: var(--paper-rule);
+    color: var(--paper-soft);
+  }
+  body.dirty.mode-pretty.theme-paper .save-btn {
+    border-color: transparent;
+    background: #c33d29;
+    color: #f8f6e7;
+  }
+
+  #btn-theme { display: none; }
+  body.mode-pretty #btn-theme { display: inline-flex; }
+
+  /* Raw Editor Surface (Matte Sumi Ink + synchronized syntax backdrop) */
+  .raw-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    position: relative;
+    background: var(--sumi-bg);
+    overflow: hidden;
+  }
+  body.mode-pretty .raw-wrap { display: none; }
+
+  .gutter {
+    width: 54px;
+    flex: 0 0 54px;
+    overflow: hidden;
+    padding: 18px 10px 48px 0;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    line-height: 22px;
+    color: var(--sumi-faint);
+    border-right: 1px solid var(--sumi-rule);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .gutter-row {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+  .gutter-row.has-err { color: var(--sumi-anchor); font-weight: 600; }
+  .gutter-row.has-warn { color: var(--sumi-guide); }
+
+  .editor-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .highlight-layer, .raw-input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 18px 24px 48px 20px;
+    font-family: var(--font-mono);
+    font-size: 13.5px;
+    line-height: 22px;
+    tab-size: 2;
+    letter-spacing: 0;
+    white-space: pre;
+    overflow: auto;
+    border: 0;
+    outline: none;
+  }
+  .highlight-layer {
+    pointer-events: none;
+    color: var(--sumi-text);
+    background: var(--sumi-bg);
+  }
+  .raw-input {
+    resize: none;
+    background: transparent;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: var(--sumi-anchor);
+  }
+  .raw-input::selection {
+    background: rgba(240, 120, 103, 0.28);
+  }
+
+  /* Syntax highlight token classes (DESIGN.md Matte Sumi Ink) */
+  .tk-anchor { color: #f07867; font-weight: 700; }
+  .tk-kw { color: #a8a094; }
+  .tk-tag { color: #f07867; }
+  .tk-ai { color: #c2a0f2; font-weight: 600; }
+  .tk-ok { color: #6cd09a; font-weight: 600; }
+  .tk-comment { color: #787167; font-style: italic; }
+  .tk-fence { color: #e2b868; font-weight: 600; }
+  .tk-strongs { color: #e2b868; }
+  .tk-meta { color: #8c8478; }
+  .tk-quote { color: #eae2d0; }
+  .tk-sw-gold { color: #e2b868; font-weight: 600; }
+  .tk-sw-blue { color: #7ab8f5; font-weight: 600; }
+  .tk-sw-green { color: #6cd09a; font-weight: 600; }
+  .tk-sw-pink { color: #f08dbb; font-weight: 600; }
+  .tk-sw-purple { color: #c2a0f2; font-weight: 600; }
+  .tk-sw-orange { color: #f09d67; font-weight: 600; }
+  .tk-sw-underline { color: #e6dfd1; text-decoration: underline; }
+  .tk-mk-gold { background: rgba(226, 184, 104, 0.24); color: #f7e3a8; border-radius: 3px; }
+  .tk-mk-blue { background: rgba(122, 184, 245, 0.24); color: #cbe3fb; border-radius: 3px; }
+  .tk-mk-green { background: rgba(108, 208, 154, 0.22); color: #c4edd6; border-radius: 3px; }
+  .tk-mk-pink { background: rgba(240, 141, 187, 0.22); color: #f7cfe1; border-radius: 3px; }
+  .tk-mk-purple { background: rgba(194, 160, 242, 0.24); color: #dfcef9; border-radius: 3px; }
+  .tk-mk-orange { background: rgba(240, 157, 103, 0.24); color: #fad4ba; border-radius: 3px; }
+  .tk-mk-underline { text-decoration: underline; text-decoration-color: #f07867; }
+
+  /* Inline diagnostics drawer (shown only when clicked or errors present on focus) */
+  .diag-banner {
+    display: none;
+    padding: 7px 16px;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    background: #241d1b;
+    border-top: 1px solid rgba(240, 120, 103, 0.28);
+    color: var(--sumi-text);
+    gap: 10px;
+    align-items: center;
+  }
+  .diag-banner.show { display: flex; }
+  .diag-code { color: var(--sumi-anchor); font-weight: 700; }
+
+  /* Pretty Reading Sheet (DESIGN.md Paper & Ink) */
+  .pretty-wrap {
+    display: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 36px 28px 72px;
+  }
+  body.mode-pretty .pretty-wrap { display: block; }
+
+  .sheet {
+    max-width: 680px;
+    margin: 0 auto;
+  }
+
+  .doc-title {
+    margin: 0 0 6px;
+    font-family: var(--font-serif);
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+  .doc-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--paper-soft);
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--paper-rule);
+    margin-bottom: 28px;
+  }
+  body.mode-pretty.theme-ink .doc-meta {
+    color: var(--sumi-muted);
+    border-bottom-color: var(--sumi-rule);
+  }
+
+  .passage-block {
+    margin-bottom: 30px;
+    scroll-margin-top: 24px;
+  }
+  .passage-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0 0 10px;
+  }
+  .passage-ref {
+    font-family: var(--font-serif);
+    font-size: 19px;
+    font-weight: 600;
+    color: var(--paper-accent-ink);
+  }
+  body.mode-pretty.theme-ink .passage-ref { color: var(--sumi-anchor); }
+  .passage-tr {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--paper-faint);
+    letter-spacing: 0.04em;
+  }
+  body.mode-pretty.theme-ink .passage-tr { color: var(--sumi-faint); }
+
+  .scripture-quote {
+    margin: 0 0 14px;
+    padding: 2px 0 2px 15px;
+    border-left: 2px solid var(--paper-rule);
+    font-family: var(--font-serif);
+    font-size: 16.5px;
+    line-height: 1.72;
+    color: var(--paper-ink);
+  }
+  body.mode-pretty.theme-ink .scripture-quote {
+    border-left-color: rgba(242, 237, 226, 0.2);
+    color: #e6dfd1;
+  }
+  .vnum {
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    vertical-align: super;
+    margin-right: 3px;
+    color: var(--paper-faint);
+  }
+  body.mode-pretty.theme-ink .vnum { color: var(--sumi-faint); }
+
+  /* Inline highlighter washes (DESIGN.md §3) */
+  mark.hl {
+    padding: 1px 2px;
+    border-radius: 2px;
+    color: inherit;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  mark.hl-gold { background: rgba(195, 140, 41, 0.24); }
+  mark.hl-blue { background: rgba(84, 148, 224, 0.26); }
+  mark.hl-green { background: rgba(46, 152, 95, 0.22); }
+  mark.hl-pink { background: rgba(212, 88, 146, 0.22); }
+  mark.hl-purple { background: rgba(132, 86, 204, 0.22); }
+  mark.hl-orange { background: rgba(218, 114, 52, 0.24); }
+  mark.hl-underline {
+    background: transparent;
+    text-decoration: underline;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--paper-accent);
+  }
+  body.mode-pretty.theme-ink mark.hl-gold { background: rgba(226, 184, 104, 0.26); }
+  body.mode-pretty.theme-ink mark.hl-blue { background: rgba(122, 184, 245, 0.26); }
+  body.mode-pretty.theme-ink mark.hl-green { background: rgba(108, 208, 154, 0.22); }
+  body.mode-pretty.theme-ink mark.hl-pink { background: rgba(240, 141, 187, 0.24); }
+  body.mode-pretty.theme-ink mark.hl-purple { background: rgba(194, 160, 242, 0.24); }
+  body.mode-pretty.theme-ink mark.hl-orange { background: rgba(240, 157, 103, 0.24); }
+
+  .artifact-row {
+    margin: 7px 0;
+    font-size: 14.5px;
+    line-height: 1.6;
+  }
+  .artifact-read {
+    font-size: 13px;
+    color: var(--paper-ok);
+  }
+  body.mode-pretty.theme-ink .artifact-read { color: var(--sumi-ok); }
+
+  .artifact-mark {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 13.5px;
+  }
+  .swatch-lbl {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--paper-soft);
+  }
+  body.mode-pretty.theme-ink .swatch-lbl { color: var(--sumi-muted); }
+
+  .artifact-xref {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 13.5px;
+    color: var(--paper-soft);
+  }
+  body.mode-pretty.theme-ink .artifact-xref { color: var(--sumi-muted); }
+
+  .ref-link {
+    color: var(--paper-accent-ink);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  body.mode-pretty.theme-ink .ref-link { color: var(--sumi-anchor); }
+
+  .tag {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--paper-accent-ink);
+  }
+  body.mode-pretty.theme-ink .tag { color: var(--sumi-anchor); }
+
+  .note-body {
+    margin: 8px 0;
+    font-size: 15px;
+    line-height: 22px;
+  }
+  .note-body ul {
+    margin: 4px 0 4px 18px;
+    padding: 0;
+  }
+  .note-body li { margin: 3px 0; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    vertical-align: middle;
+  }
+  .pill-ai {
+    background: var(--paper-ai-soft);
+    color: var(--paper-ai);
+  }
+  body.mode-pretty.theme-ink .pill-ai {
+    background: rgba(194, 160, 242, 0.14);
+    color: var(--sumi-ai);
+  }
+  .pill-ok {
+    background: var(--paper-ok-soft);
+    color: var(--paper-ok);
+  }
+  body.mode-pretty.theme-ink .pill-ok {
+    background: rgba(108, 208, 154, 0.14);
+    color: var(--sumi-ok);
+  }
+  .pill-source {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--paper-faint);
+  }
+  body.mode-pretty.theme-ink .pill-source { color: var(--sumi-muted); }
+
+  .verify-btn {
+    margin-left: 4px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(29, 104, 64, 0.35);
+    background: transparent;
+    color: var(--paper-ok);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .verify-btn:hover {
+    background: var(--paper-ok);
+    color: var(--paper-bg);
+  }
+  body.mode-pretty.theme-ink .verify-btn {
+    border-color: rgba(108, 208, 154, 0.4);
+    color: var(--sumi-ok);
+  }
+  body.mode-pretty.theme-ink .verify-btn:hover {
+    background: var(--sumi-ok);
+    color: var(--sumi-bg);
+  }
+
+  .section-title {
+    margin: 34px 0 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--paper-rule);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--paper-soft);
+  }
+  body.mode-pretty.theme-ink .section-title {
+    border-bottom-color: var(--sumi-rule);
+    color: var(--sumi-muted);
+  }
+
+  .chain-item, .rule-item {
+    margin: 10px 0 14px;
+  }
+  .chain-name, .rule-name {
+    font-weight: 600;
+    font-size: 14.5px;
+  }
+  .chain-refs {
+    margin-top: 3px;
+    font-size: 13.5px;
+    color: var(--paper-accent-ink);
+  }
+  body.mode-pretty.theme-ink .chain-refs { color: var(--sumi-anchor); }
+  .rule-where {
+    margin-top: 3px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--paper-soft);
+  }
+  body.mode-pretty.theme-ink .rule-where { color: var(--sumi-muted); }
+</style>
+</head>
+<body class="mode-raw theme-paper">
+  <header class="topbar">
+    <div class="bar-left">
+      <span class="filename" id="filename">study.leaf</span>
+      <span class="dirty-dot" title="Unsaved changes"></span>
+      <button type="button" class="diag-pill" id="diag-pill" title="Jump to diagnostic"></button>
+      <span class="status-msg" id="status-msg"></span>
+    </div>
+    <div class="bar-right">
+      <div class="seg" role="tablist" aria-label="View mode">
+        <button type="button" id="btn-raw" class="active" title="Raw .leaf (Cmd+E)">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg>
+          Raw
+        </button>
+        <button type="button" id="btn-pretty" title="Pretty preview (Cmd+E)">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h4a2 2 0 0 1 2 2v7.5a1.5 1.5 0 0 0-1.5-1.5h-4.5v-8Z"/><path d="M13.5 3.5h-4a2 2 0 0 0-2 2v7.5A1.5 1.5 0 0 1 9 11.5h4.5v-8Z"/></svg>
+          Pretty
+        </button>
+      </div>
+      <button type="button" class="icon-btn" id="btn-format" title="Format canonically (Cmd+Shift+F)" aria-label="Format">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h9.5"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btn-theme" title="Toggle Paper / Ink theme" aria-label="Toggle theme">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.2"/><path d="M8 2.8a5.2 5.2 0 0 0 0 10.4Z" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button type="button" class="save-btn" id="btn-save" title="Save (Cmd+S)">Save</button>
+    </div>
+  </header>
+
+  <main class="raw-wrap">
+    <div class="gutter" id="gutter" aria-hidden="true"></div>
+    <div class="editor-stage">
+      <pre class="highlight-layer" id="highlight" aria-hidden="true"></pre>
+      <textarea class="raw-input" id="raw-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+    </div>
+  </main>
+
+  <div class="diag-banner" id="diag-banner"></div>
+
+  <main class="pretty-wrap" id="pretty-wrap">
+    <article class="sheet" id="sheet"></article>
+  </main>
+
+<script>
+(() => {
+  const token = new URLSearchParams(location.search).get("t") || "";
+  const rawInput = document.getElementById("raw-input");
+  const highlight = document.getElementById("highlight");
+  const gutter = document.getElementById("gutter");
+  const sheet = document.getElementById("sheet");
+  const prettyWrap = document.getElementById("pretty-wrap");
+  const filenameEl = document.getElementById("filename");
+  const statusEl = document.getElementById("status-msg");
+  const diagPill = document.getElementById("diag-pill");
+  const diagBanner = document.getElementById("diag-banner");
+  const btnRaw = document.getElementById("btn-raw");
+  const btnPretty = document.getElementById("btn-pretty");
+  const btnFormat = document.getElementById("btn-format");
+  const btnTheme = document.getElementById("btn-theme");
+  const btnSave = document.getElementById("btn-save");
+
+  let savedRaw = "";
+  let currentMode = "raw";
+  let currentTheme = localStorage.getItem("interleaf.webedit.theme") || "paper";
+  let latestPayload = null;
+  let diagByLine = new Map();
+  let previewTimer = null;
+  let statusTimer = null;
+
+  document.body.classList.toggle("theme-paper", currentTheme !== "ink");
+  document.body.classList.toggle("theme-ink", currentTheme === "ink");
+
+  function api(path, body) {
+    const opts = {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "X-Interleaf-Token": token },
+    };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
+    });
+  }
+
+  function flashStatus(msg, cls = "") {
+    clearTimeout(statusTimer);
+    statusEl.textContent = msg;
+    statusEl.className = "status-msg" + (cls ? " " + cls : "");
+    if (msg) {
+      statusTimer = setTimeout(() => {
+        statusEl.textContent = "";
+        statusEl.className = "status-msg";
+      }, 2400);
+    }
+  }
+
+  function esc(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  const KEYWORDS = new Set([
+    "mark", "note", "note:", "xref", "read", "chain", "rule", "where",
+    "title", "v11n", "by", "date", "and", "or", "not", "in", "->", "<->",
+  ]);
+  const MARK_STYLES = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
+  const STRONGS_RE = /^[GH]\d{1,5}[a-z]?$/;
+
+  function highlightMeta(block) {
+    const inner = block.slice(1, -1);
+    const parts = inner.split(",");
+    let out = '<span class="tk-meta">[</span>';
+    parts.forEach((p, idx) => {
+      if (idx > 0) out += '<span class="tk-meta">,</span>';
+      const lead = p.match(/^\s*/)[0];
+      const body = p.trim();
+      out += esc(lead);
+      if (body.startsWith("by ai:")) {
+        out += '<span class="tk-kw">by </span><span class="tk-ai">' + esc(body.slice(3)) + "</span>";
+      } else if (body.startsWith("by human:")) {
+        out += '<span class="tk-kw">by </span><span class="tk-ok">' + esc(body.slice(3)) + "</span>";
+      } else if (body.startsWith("verified ")) {
+        out += '<span class="tk-ok">' + esc(body) + "</span>";
+      } else {
+        out += '<span class="tk-meta">' + esc(body) + "</span>";
+      }
+    });
+    return out + '<span class="tk-meta">]</span>';
+  }
+
+  function highlightLine(line) {
+    if (!line) return "";
+    const mIndent = line.match(/^[ \t]*/);
+    const indent = mIndent ? mIndent[0] : "";
+    const rest = line.slice(indent.length);
+    if (!rest) return esc(indent);
+    if (rest.startsWith("//") || rest.startsWith("# ") || rest === "#") {
+      return esc(indent) + '<span class="tk-comment">' + esc(rest) + "</span>";
+    }
+    if (rest.startsWith(":::")) {
+      return esc(indent) + '<span class="tk-fence">' + esc(rest) + "</span>";
+    }
+    if (rest.startsWith("@")) {
+      return esc(indent) + '<span class="tk-anchor">' + esc(rest) + "</span>";
+    }
+
+    let out = esc(indent);
+    let i = 0;
+    let expectStyle = false;
+    let activeMark = "";
+
+    while (i < rest.length) {
+      const ch = rest[i];
+      if (ch === '"') {
+        let j = i + 1;
+        let escaped = false;
+        while (j < rest.length) {
+          if (escaped) escaped = false;
+          else if (rest[j] === "\\") escaped = true;
+          else if (rest[j] === '"') { j++; break; }
+          j++;
+        }
+        const cls = activeMark ? "tk-mk-" + activeMark : "tk-quote";
+        out += '<span class="' + cls + '">' + esc(rest.slice(i, j)) + "</span>";
+        i = j;
+        continue;
+      }
+      if (ch === "[" && rest[i + 1] === "[") {
+        const end = rest.indexOf("]]", i + 2);
+        if (end >= 0) {
+          out += '<span class="tk-anchor">' + esc(rest.slice(i, end + 2)) + "</span>";
+          i = end + 2;
+          continue;
+        }
+      }
+      if (ch === "[") {
+        const end = rest.indexOf("]", i + 1);
+        if (end > i) {
+          out += highlightMeta(rest.slice(i, end + 1));
+          i = end + 1;
+          continue;
+        }
+      }
+      if (ch === " " || ch === "\t") {
+        let j = i + 1;
+        while (j < rest.length && (rest[j] === " " || rest[j] === "\t")) j++;
+        out += esc(rest.slice(i, j));
+        i = j;
+        continue;
+      }
+      let j = i + 1;
+      while (j < rest.length && rest[j] !== " " && rest[j] !== "\t" && rest[j] !== '"' && rest[j] !== "[") j++;
+      const tok = rest.slice(i, j);
+      const low = tok.toLowerCase();
+      if (expectStyle) {
+        expectStyle = false;
+        if (MARK_STYLES.has(low)) {
+          activeMark = low;
+          out += '<span class="tk-sw-' + low + '">' + esc(tok) + "</span>";
+          i = j;
+          continue;
+        }
+      }
+      if (tok === "mark") {
+        expectStyle = true;
+        out += '<span class="tk-kw">mark</span>';
+      } else if (KEYWORDS.has(tok)) {
+        out += '<span class="tk-kw">' + esc(tok) + "</span>";
+      } else if (tok.startsWith("#") && tok.length > 1) {
+        out += '<span class="tk-tag">' + esc(tok) + "</span>";
+      } else if (tok.startsWith("ai:")) {
+        out += '<span class="tk-ai">' + esc(tok) + "</span>";
+      } else if (tok.startsWith("human:")) {
+        out += '<span class="tk-ok">' + esc(tok) + "</span>";
+      } else if (STRONGS_RE.test(tok.replace(/^[(\[]+|[)\],.;:]+$/g, ""))) {
+        out += '<span class="tk-strongs">' + esc(tok) + "</span>";
+      } else {
+        out += esc(tok);
+      }
+      i = j;
+    }
+    return out;
+  }
+
+  function renderRaw() {
+    const val = rawInput.value;
+    const lines = val.split("\n");
+    highlight.innerHTML = lines.map(highlightLine).join("\n") + "\n";
+
+    let g = "";
+    for (let i = 1; i <= lines.length; i++) {
+      const d = diagByLine.get(i);
+      const cls = d ? (d.severity === "error" ? " has-err" : " has-warn") : "";
+      const mark = d ? (d.severity === "error" ? "!" : "·") : "";
+      g += '<div class="gutter-row' + cls + '">' + (mark ? "<span>" + mark + "</span>" : "") + "<span>" + i + "</span></div>";
+    }
+    gutter.innerHTML = g;
+    syncScroll();
+    updateCursorDiag();
+  }
+
+  function syncScroll() {
+    highlight.scrollTop = rawInput.scrollTop;
+    highlight.scrollLeft = rawInput.scrollLeft;
+    gutter.scrollTop = rawInput.scrollTop;
+  }
+
+  function updateDirty() {
+    const dirty = rawInput.value !== savedRaw;
+    document.body.classList.toggle("dirty", dirty);
+  }
+
+  function updateDiagnostics(diags) {
+    diagByLine = new Map();
+    for (const d of (diags || [])) {
+      const prev = diagByLine.get(d.line);
+      if (!prev || (prev.severity !== "error" && d.severity === "error")) {
+        diagByLine.set(d.line, d);
+      }
+    }
+    if (diags && diags.length > 0) {
+      diagPill.textContent = diags.length + (diags.length === 1 ? " issue" : " issues");
+      diagPill.classList.add("show");
+    } else {
+      diagPill.classList.remove("show");
+      diagBanner.classList.remove("show");
+    }
+    renderRaw();
+  }
+
+  function updateCursorDiag() {
+    if (currentMode !== "raw") {
+      diagBanner.classList.remove("show");
+      return;
+    }
+    const pos = rawInput.selectionStart || 0;
+    const line = rawInput.value.slice(0, pos).split("\n").length;
+    const d = diagByLine.get(line);
+    if (d) {
+      diagBanner.innerHTML = '<span class="diag-code">L' + d.line + " " + esc(d.code) + "</span><span>" + esc(d.message) + "</span>";
+      diagBanner.classList.add("show");
+    } else {
+      diagBanner.classList.remove("show");
+    }
+  }
+
+  function renderVerseWithMarks(text, marks) {
+    const spans = [];
+    const low = text.toLowerCase();
+    for (const mk of marks) {
+      if (!mk.quote || !mk.quote.trim()) continue;
+      const q = mk.quote.trim().toLowerCase();
+      let from = 0;
+      while (from < low.length) {
+        const idx = low.indexOf(q, from);
+        if (idx < 0) break;
+        spans.push({ start: idx, end: idx + q.length, style: (mk.style || "gold").toLowerCase() });
+        from = idx + q.length;
+      }
+    }
+    if (spans.length === 0) return esc(text);
+    spans.sort((a, b) => a.start - b.start);
+    const merged = [];
+    for (const sp of spans) {
+      if (merged.length === 0 || sp.start >= merged[merged.length - 1].end) merged.push(sp);
+    }
+    let out = "";
+    let cur = 0;
+    for (const sp of merged) {
+      if (sp.start > cur) out += esc(text.slice(cur, sp.start));
+      out += '<mark class="hl hl-' + esc(sp.style) + '">' + esc(text.slice(sp.start, sp.end)) + "</mark>";
+      cur = sp.end;
+    }
+    if (cur < text.length) out += esc(text.slice(cur));
+    return out;
+  }
+
+  function renderNoteInline(text, labels) {
+    return esc(text).replace(/\[\[([A-Za-z0-9._:-]+)\]\]/g, (_, ref) => {
+      const lbl = (labels && labels[ref]) || ref;
+      return '<span class="ref-link" data-jump="' + esc(ref) + '">' + esc(lbl) + "</span>";
+    });
+  }
+
+  function renderBlame(blame, headerBy, artifactId) {
+    if (!blame || !blame.by) return "";
+    if (blame.by.startsWith("ai:")) {
+      if (blame.verifiedBy) {
+        const human = blame.verifiedBy.replace(/^human:/, "");
+        return '<span class="pill pill-ok">verified ' + esc(human) + '</span> <span class="pill-source">' + esc(blame.by) + "</span>";
+      }
+      const btn = artifactId ? '<button type="button" class="verify-btn" data-verify="' + esc(artifactId) + '">Verify</button>' : "";
+      return '<span class="pill pill-ai">proposed · ' + esc(blame.by) + "</span>" + btn;
+    }
+    if (blame.by.startsWith("source:")) {
+      return '<span class="pill-source">' + esc(blame.by) + "</span>";
+    }
+    if (blame.by !== headerBy) {
+      return '<span class="pill-source">' + esc(blame.by.replace(/^human:/, "")) + "</span>";
+    }
+    return "";
+  }
+
+  function renderPretty(payload) {
+    if (!payload || !payload.doc) return;
+    const doc = payload.doc;
+    const labels = payload.labels || {};
+    const passages = payload.passages || {};
+    const headerBy = (doc.header && doc.header.by) || "";
+    const title = (doc.header && doc.header.title) || payload.label || "Interleaf Study";
+
+    const metaParts = [];
+    if (headerBy) metaParts.push(esc(headerBy.replace(/^human:/, "")));
+    if (doc.header && doc.header.date) metaParts.push(esc(doc.header.date));
+
+    const artifacts = (doc.artifacts || []).filter((a) => !(a.kind === "xref" && (a.id || "").startsWith("chain:")));
+    const counts = { mark: 0, note: 0, xref: 0, read: 0, proposed: 0 };
+    for (const a of artifacts) {
+      if (counts[a.kind] !== undefined) counts[a.kind]++;
+      if (a.blame && a.blame.by && a.blame.by.startsWith("ai:") && !a.blame.verifiedBy) counts.proposed++;
+    }
+    const statLabels = [
+      [counts.mark, "mark", "marks"],
+      [counts.note, "note", "notes"],
+      [counts.xref, "xref", "xrefs"],
+      [counts.read, "read", "reads"],
+      [(doc.chains || []).length, "chain", "chains"],
+      [(doc.rules || []).length, "rule", "rules"],
+    ].filter(([n]) => n > 0).map(([n, s, p]) => n + " " + (n === 1 ? s : p));
+    if (statLabels.length) metaParts.push(statLabels.join(" · "));
+
+    let html = '<h1 class="doc-title">' + esc(title) + '</h1><div class="doc-meta">' + metaParts.join(" · ");
+    if (counts.proposed > 0) {
+      html += ' <span class="pill pill-ai">' + counts.proposed + " proposed</span>";
+    }
+    html += "</div>";
+
+    const groups = [];
+    const byRef = new Map();
+    for (const a of artifacts) {
+      const ref = a.kind === "xref" ? a.from : a.ref;
+      if (!byRef.has(ref)) {
+        const g = { ref, marks: [], reads: [], xrefs: [], notes: [] };
+        byRef.set(ref, g);
+        groups.push(g);
+      }
+      const g = byRef.get(ref);
+      if (a.kind === "mark") g.marks.push(a);
+      else if (a.kind === "read") g.reads.push(a);
+      else if (a.kind === "xref") g.xrefs.push(a);
+      else if (a.kind === "note") g.notes.push(a);
+    }
+
+    for (const g of groups) {
+      const p = passages[g.ref];
+      html += '<section class="passage-block" data-ref="' + esc(g.ref) + '">';
+      html += '<div class="passage-head"><span class="passage-ref">' + esc(labels[g.ref] || g.ref) + "</span>";
+      if (p && p.translation) html += '<span class="passage-tr">' + esc(p.translation) + "</span>";
+      html += "</div>";
+
+      if (p && p.verses && p.verses.length > 0) {
+        const cross = p.startChapter !== p.endChapter;
+        const vHtml = p.verses.map((v) => {
+          const num = cross ? (v.Chapter + ":" + v.Num) : String(v.Num);
+          return '<span class="vnum">' + esc(num) + "</span>" + renderVerseWithMarks(v.Text, g.marks);
+        }).join(" ");
+        html += '<blockquote class="scripture-quote">' + vHtml;
+        if (p.extraVerses > 0) html += ' <span class="passage-tr">… ' + p.extraVerses + " more verses</span>";
+        html += "</blockquote>";
+      }
+
+      if (g.reads.length > 0) {
+        const rText = g.reads.map((rd) => rd.date + (rd.plan ? " (" + rd.plan + ")" : "")).join(" · ");
+        html += '<div class="artifact-row artifact-read">Read ' + esc(rText) + "</div>";
+      }
+
+      for (const mk of g.marks) {
+        html += '<div class="artifact-row artifact-mark">';
+        html += '<span class="swatch-lbl">' + esc(mk.style) + "</span>";
+        if (mk.quote) html += '<mark class="hl hl-' + esc((mk.style || "gold").toLowerCase()) + '">' + esc(mk.quote) + "</mark>";
+        if (mk.tags && mk.tags.length) html += '<span class="tag">' + esc(mk.tags.join(" ")) + "</span>";
+        html += renderBlame(mk.blame, headerBy, mk.id);
+        html += "</div>";
+      }
+
+      for (const xr of g.xrefs) {
+        const arrow = xr.bidirectional ? "↔" : "→";
+        html += '<div class="artifact-row artifact-xref">';
+        html += "<span>" + arrow + '</span><span class="ref-link" data-jump="' + esc(xr.to) + '">' + esc(labels[xr.to] || xr.to) + "</span>";
+        if (xr.rel && xr.rel !== "see") html += "<span>· " + esc(xr.rel) + "</span>";
+        html += renderBlame(xr.blame, headerBy, xr.id);
+        html += "</div>";
+      }
+
+      for (const nt of g.notes) {
+        const lines = (nt.text || "").replace(/\r\n/g, "\n").trimEnd().split("\n");
+        const tags = nt.tags && nt.tags.length ? ' <span class="tag">' + esc(nt.tags.join(" ")) + "</span>" : "";
+        const blame = renderBlame(nt.blame, headerBy, nt.id);
+        const isList = lines.some((l) => l.trim().startsWith("- "));
+        html += '<div class="note-body">';
+        if (isList) {
+          if (tags || blame) html += "<div>" + tags + " " + blame + "</div>";
+          html += "<ul>";
+          for (const l of lines) {
+            const t = l.trim();
+            if (!t) continue;
+            html += "<li>" + renderNoteInline(t.replace(/^- /, ""), labels) + "</li>";
+          }
+          html += "</ul>";
+        } else {
+          html += renderNoteInline(lines.join("\n"), labels).replace(/\n/g, "<br/>") + tags + (blame ? " " + blame : "");
+        }
+        html += "</div>";
+      }
+      html += "</section>";
+    }
+
+    if (doc.chains && doc.chains.length > 0) {
+      html += '<h2 class="section-title">Chains</h2>';
+      for (const ch of doc.chains) {
+        const refs = (ch.refs || []).map((r) => '<span class="ref-link" data-jump="' + esc(r) + '">' + esc(labels[r] || r) + "</span>").join(" → ");
+        html += '<div class="chain-item"><div class="chain-name">' + esc(ch.name) +
+          (ch.rel && ch.rel !== "see" ? ' <span class="passage-tr">(' + esc(ch.rel) + ")</span>" : "") +
+          " " + renderBlame(ch.blame, headerBy, "") +
+          '</div><div class="chain-refs">' + refs + "</div></div>";
+      }
+    }
+
+    if (doc.rules && doc.rules.length > 0) {
+      html += '<h2 class="section-title">Rules</h2>';
+      for (const rl of doc.rules) {
+        html += '<div class="rule-item"><div class="rule-name">' + esc(rl.name) + " " + renderBlame(rl.blame, headerBy, "") +
+          '</div><div class="rule-where">where ' + esc(rl.whereExpr || "") + "</div></div>";
+      }
+    }
+
+    if (doc.diagnostics && doc.diagnostics.length > 0) {
+      html += '<h2 class="section-title">Diagnostics</h2>';
+      for (const d of doc.diagnostics) {
+        html += '<div class="artifact-row"><span class="diag-code">L' + d.line + " " + esc(d.code) + "</span> " + esc(d.message) + "</div>";
+      }
+    }
+
+    sheet.innerHTML = html;
+  }
+
+  async function refreshPreview() {
+    try {
+      const payload = await api("/api/preview", { raw: rawInput.value });
+      latestPayload = payload;
+      updateDiagnostics(payload.doc && payload.doc.diagnostics);
+      if (currentMode === "pretty") renderPretty(payload);
+    } catch (err) {
+      flashStatus(err.message, "err");
+    }
+  }
+
+  function schedulePreview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(refreshPreview, 180);
+  }
+
+  async function setMode(mode) {
+    currentMode = mode;
+    document.body.classList.toggle("mode-raw", mode === "raw");
+    document.body.classList.toggle("mode-pretty", mode === "pretty");
+    btnRaw.classList.toggle("active", mode === "raw");
+    btnPretty.classList.toggle("active", mode === "pretty");
+    if (mode === "pretty") {
+      diagBanner.classList.remove("show");
+      await refreshPreview();
+    } else {
+      rawInput.focus();
+      updateCursorDiag();
+    }
+  }
+
+  async function saveDoc() {
+    try {
+      const payload = await api("/api/save", { raw: rawInput.value });
+      savedRaw = rawInput.value;
+      latestPayload = payload;
+      updateDirty();
+      updateDiagnostics(payload.doc && payload.doc.diagnostics);
+      if (currentMode === "pretty") renderPretty(payload);
+      flashStatus("Saved", "ok");
+    } catch (err) {
+      flashStatus("Save failed: " + err.message, "err");
+    }
+  }
+
+  async function formatDoc() {
+    try {
+      const res = await api("/api/format", { raw: rawInput.value });
+      if (res.raw !== rawInput.value) {
+        const start = rawInput.selectionStart;
+        rawInput.focus();
+        rawInput.select();
+        if (!document.execCommand("insertText", false, res.raw)) {
+          rawInput.value = res.raw;
+        }
+        const clamped = Math.min(start, rawInput.value.length);
+        rawInput.setSelectionRange(clamped, clamped);
+        updateDirty();
+        renderRaw();
+        await refreshPreview();
+        flashStatus("Formatted", "ok");
+      } else {
+        flashStatus("Already formatted");
+      }
+    } catch (err) {
+      flashStatus("Format failed: " + err.message, "err");
+    }
+  }
+
+  function jumpToLine(lineNum) {
+    if (currentMode !== "raw") setMode("raw");
+    const lines = rawInput.value.split("\n");
+    const idx = Math.max(0, Math.min(lines.length - 1, lineNum - 1));
+    let offset = 0;
+    for (let i = 0; i < idx; i++) offset += lines[i].length + 1;
+    rawInput.focus();
+    rawInput.setSelectionRange(offset, offset);
+    rawInput.scrollTop = Math.max(0, idx * 22 - 80);
+    syncScroll();
+    updateCursorDiag();
+  }
+
+  // Smart indentation preserving native WebKit Cmd+Z undo stack via insertText.
+  rawInput.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const start = rawInput.selectionStart;
+        const lineStart = rawInput.value.lastIndexOf("\n", start - 1) + 1;
+        const line = rawInput.value.slice(lineStart, lineStart + 2);
+        const rm = line === "  " ? 2 : (line[0] === " " || line[0] === "\t" ? 1 : 0);
+        if (rm > 0) {
+          rawInput.setSelectionRange(lineStart, lineStart + rm);
+          document.execCommand("delete");
+          const next = Math.max(lineStart, start - rm);
+          rawInput.setSelectionRange(next, next);
+        }
+      } else {
+        document.execCommand("insertText", false, "  ");
+      }
+      return;
+    }
+    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && rawInput.selectionStart === rawInput.selectionEnd) {
+      const pos = rawInput.selectionStart;
+      const lineStart = rawInput.value.lastIndexOf("\n", pos - 1) + 1;
+      const before = rawInput.value.slice(lineStart, pos);
+      const baseIndent = before.match(/^[ \t]*/)[0];
+      const trimmed = before.trim();
+      const extra = (trimmed.startsWith("@") || trimmed.endsWith(":") || trimmed.startsWith("chain ") || trimmed.startsWith("rule ")) ? "  " : "";
+      if (baseIndent || extra) {
+        e.preventDefault();
+        document.execCommand("insertText", false, "\n" + baseIndent + extra);
+      }
+    }
+  });
+
+  rawInput.addEventListener("input", () => {
+    updateDirty();
+    renderRaw();
+    schedulePreview();
+  });
+  rawInput.addEventListener("scroll", syncScroll);
+  rawInput.addEventListener("click", updateCursorDiag);
+  rawInput.addEventListener("keyup", updateCursorDiag);
+
+  // Global macOS shortcuts: Cmd+S save, Cmd+E toggle Raw/Pretty, Cmd+Shift+F format
+  window.addEventListener("keydown", (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) return;
+    const k = e.key.toLowerCase();
+    if (k === "s") {
+      e.preventDefault();
+      saveDoc();
+    } else if (k === "e") {
+      e.preventDefault();
+      setMode(currentMode === "raw" ? "pretty" : "raw");
+    } else if (k === "f" && e.shiftKey) {
+      e.preventDefault();
+      formatDoc();
+    }
+  });
+
+  btnRaw.addEventListener("click", () => setMode("raw"));
+  btnPretty.addEventListener("click", () => setMode("pretty"));
+  btnFormat.addEventListener("click", formatDoc);
+  btnSave.addEventListener("click", saveDoc);
+  btnTheme.addEventListener("click", () => {
+    currentTheme = currentTheme === "ink" ? "paper" : "ink";
+    localStorage.setItem("interleaf.webedit.theme", currentTheme);
+    document.body.classList.toggle("theme-paper", currentTheme !== "ink");
+    document.body.classList.toggle("theme-ink", currentTheme === "ink");
+  });
+
+  diagPill.addEventListener("click", () => {
+    const first = [...diagByLine.keys()].sort((a, b) => a - b)[0];
+    if (first) jumpToLine(first);
+  });
+
+  sheet.addEventListener("click", async (e) => {
+    const verifyBtn = e.target.closest("[data-verify]");
+    if (verifyBtn) {
+      const id = verifyBtn.getAttribute("data-verify");
+      try {
+        const res = await api("/api/verify", { raw: rawInput.value, id });
+        rawInput.value = res.raw;
+        latestPayload = res;
+        updateDirty();
+        renderRaw();
+        renderPretty(res);
+        flashStatus("Verified (Cmd+S to save)", "ok");
+      } catch (err) {
+        flashStatus(err.message, "err");
+      }
+      return;
+    }
+    const jump = e.target.closest("[data-jump]");
+    if (jump) {
+      const ref = jump.getAttribute("data-jump");
+      const target = sheet.querySelector('[data-ref="' + CSS.escape(ref) + '"]');
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+
+  // Boot
+  api("/api/doc").then((payload) => {
+    latestPayload = payload;
+    filenameEl.textContent = payload.label || "study.leaf";
+    document.title = (payload.label || "study.leaf") + " — Interleaf";
+    rawInput.value = payload.raw || "";
+    savedRaw = rawInput.value;
+    updateDirty();
+    updateDiagnostics(payload.doc && payload.doc.diagnostics);
+    if (payload.startPretty) {
+      setMode("pretty");
+    } else {
+      rawInput.focus();
+    }
+  }).catch((err) => {
+    flashStatus(err.message, "err");
+  });
+})();
+</script>
+</body>
+</html>
