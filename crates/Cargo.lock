@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "interleaf-core"
-version = "0.8.1"
+version = "0.9.0"
 
 [[package]]
 name = "interleaf-ffi"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "interleaf-core",
  "interleaf-import",
@@ -16,14 +16,14 @@ dependencies = [
 
 [[package]]
 name = "interleaf-import"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "interleaf-core",
 ]
 
 [[package]]
 name = "interleaf-wasm"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "interleaf-core",
  "interleaf-import",
