@@ -1440,6 +1440,60 @@ rule "Tag Romans 8 marks"
         let mixed_desc = describe_leaf_commit(Some(tagged_a), &mixed, "study.leaf");
         assert!(mixed_desc.subject.starts_with("Study: +1 mark, +1 note, +1 read"));
         assert!(mixed_desc.subject.chars().count() <= 72);
+
+        // 1-line header `by` rename must NOT emit phantom +N/-N across inherited entries.
+        let before_by = concat!(
+            "title \"Personal\"\nv11n eng\nby human:dylan\n\n",
+            "@GEN.1.1\n  mark gold\n  note:\n    In the beginning.\n",
+            "@ISA.1.11\n  xref <-> HEB.10.8\n",
+            "@PRO.21\n  read 2026-12-17 [plan \"Daily\"]\n",
+        );
+        let after_by = before_by.replace("by human:dylan", "by human:dylan-shade");
+        let by_desc = describe_leaf_commit(Some(before_by), &after_by, "study.leaf");
+        assert_eq!(by_desc.subject, "Update by");
+        assert_eq!(by_desc.total_changes, 1);
+        assert_eq!(by_desc.body, vec!["~ by: human:dylan -> human:dylan-shade"]);
+
+        // Heirloom stamping when changing header `by` also stays a clean `Update by`.
+        let heirloom = update_human_header_actor(before_by, "human:\"Dylan Shade\"");
+        let heirloom_desc = describe_leaf_commit(Some(before_by), &heirloom, "study.leaf");
+        assert_eq!(heirloom_desc.subject, "Update by");
+        assert_eq!(heirloom_desc.total_changes, 1);
+
+        // Bulk reattribution (removing explicit `[by human:dylan]`) reports updates (`~`), not `+N/-N`.
+        let stripped = heirloom
+            .replace(" [by human:dylan]", "")
+            .replace(", by human:dylan", "");
+        let reattr_desc = describe_leaf_commit(Some(&heirloom), &stripped, "study.leaf");
+        assert_eq!(reattr_desc.subject, "Study: ~1 mark, ~1 note, ~1 read, ~1 xref");
+        assert!(reattr_desc.message.contains("by human:dylan -> human:Dylan Shade"));
+
+        // Adding header `date` must NOT trigger ghost changes on untouched dateless entries.
+        let with_hdr_date = before_by.replace("by human:dylan\n", "by human:dylan\ndate 2026-12-20\n");
+        let hdr_date_desc = describe_leaf_commit(Some(before_by), &with_hdr_date, "study.leaf");
+        assert_eq!(hdr_date_desc.subject, "Update date");
+        assert_eq!(hdr_date_desc.total_changes, 1);
+        assert_eq!(hdr_date_desc.body, vec!["~ date: (none) -> 2026-12-20"]);
+
+        // Multi-note same-ref edit (tag one note + delete another) pairs cleanly as `~1 note, -1 note`.
+        let multi_before = concat!(
+            "v11n eng\nby human:dylan\n\n@HAG.1.2\n",
+            "  note:\n    Testing\n",
+            "  note: [date 2026-12-18]\n    Where in our life are we pushing off a calling?\n",
+        );
+        let multi_after = concat!(
+            "v11n eng\nby human:dylan\n\n@HAG.1.2\n",
+            "  note: #mens-bstudy [date 2026-12-18]\n    Where in our life are we pushing off a calling?\n",
+        );
+        let multi_desc = describe_leaf_commit(Some(multi_before), multi_after, "study.leaf");
+        assert_eq!(multi_desc.subject, "Study: ~1 note, -1 note (Hag 1:2)");
+
+        // Verifying an AI xref reports an update instead of +1/-1 xref.
+        let ai_xref = "v11n eng\nby human:dylan\n\n@ISA.1.11\n  xref <-> HEB.10.8 [by ai:claude]\n";
+        let ver_xref = "v11n eng\nby human:dylan\n\n@ISA.1.11\n  xref <-> HEB.10.8 [by ai:claude, verified human:dylan 2026-12-21]\n";
+        let ver_desc = describe_leaf_commit(Some(ai_xref), ver_xref, "study.leaf");
+        assert_eq!(ver_desc.subject, "Update xref Isa 1:11 <-> Heb 10:8");
+        assert!(ver_desc.message.contains("~ xref @ISA.1.11 <-> @HEB.10.8 (verified human:dylan 2026-12-21)"));
     }
 
     #[test]

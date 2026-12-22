@@ -53,10 +53,10 @@ import {
 } from "./core/youversion-import";
 import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
 import {
+  clearLegacyIdbGitHubConfig,
   loadCachedRemoteSnapshot,
   loadIdbVault,
   saveCachedRemoteSnapshot,
-  saveIdbGitHubConfig,
   saveIdbObsidianFolder,
   saveIdbWorkspace,
 } from "./core/idb-store";
@@ -551,9 +551,9 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
     cachedOAuthServerCfg = serverCfg;
     cachedYouVersionCfg = yvCfg;
 
-    if (idb?.github) {
+    if (idb?.hasLegacyGithub) {
       // Clear legacy browser-direct GitHub sync config; UserLeafDO owns automatic GitHub backup.
-      void saveIdbGitHubConfig(null);
+      void clearLegacyIdbGitHubConfig();
     }
     if (idb?.obsidianFolder) {
       activeObsidianHandle = idb.obsidianFolder.handle;
@@ -1746,7 +1746,7 @@ export const EnableColdBackupOAuthRepo = Command.make(
       });
       if (res.ok) {
         pendingOAuthSession = null;
-        await saveIdbGitHubConfig(null);
+        await clearLegacyIdbGitHubConfig();
       }
       return {
         ok: res.ok,
@@ -1889,7 +1889,7 @@ export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () 
     const res = await liveAccountClient.disconnectColdBackup();
     pendingOAuthSession = null;
     clearCachedBackupDiffs();
-    await saveIdbGitHubConfig(null);
+    await clearLegacyIdbGitHubConfig();
     return {
       ok: res.ok,
       status: res.status ?? null,

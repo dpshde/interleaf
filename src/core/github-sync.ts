@@ -1,13 +1,6 @@
 /**
- * Zero-dependency, browser-direct GitHub Sync client for Interleaf.
- *
- * - Talks directly to `https://api.github.com` over browser CORS (zero server database,
- *   zero user files passing through Interleaf's Cloudflare Worker).
- * - Uses conditional `If-None-Match` (ETag) so unchanged polls cost 0 GitHub rate limit.
- * - Falls back to `/git/blobs/{sha}` automatically for 50-year `.leaf` files > 1 MB.
- * - Resolves multi-device `409 Conflict` pushes automatically via 3-way semantic `.leaf` merge.
- * - Supports both Single-Repo GitHub App OAuth (with automatic token refresh) and
- *   zero-server Fine-Grained Personal Access Tokens.
+ * Browser-side GitHub OAuth connect and repository-picker helpers for Interleaf's
+ * one-way GitHub cold backup (`UserLeafDO` owns encrypted tokens, refresh, and pushes).
  */
 
 import { formatActor, sanitizeAuthorSlug } from "./parser";
@@ -15,28 +8,6 @@ import { formatActor, sanitizeAuthorSlug } from "./parser";
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
 const OAUTH_STATE_KEY = "interleaf.github.oauth_state.v1";
-
-export type GitHubAuthMode = "app" | "token";
-
-export interface GitHubSyncConfig {
-  readonly mode: GitHubAuthMode;
-  readonly login: string;
-  readonly owner: string;
-  readonly repo: string;
-  readonly branch: string;
-  readonly path: string;
-  readonly accessToken: string;
-  readonly refreshToken: string | null;
-  readonly expiresAt: number | null;
-  readonly installationId: number | null;
-  readonly remoteSha: string | null;
-  readonly etag: string | null;
-  readonly lastSyncedAt: number | null;
-  readonly baseSource: string | null;
-  readonly autoSync?: boolean;
-  readonly syncedLayerNames?: readonly string[];
-  readonly syncedLayersSig?: string | null;
-}
 
 export function sanitizeLayerFilename(raw: string): string {
   const base = raw.split(/[\\/]/).pop() ?? "layer.leaf";
@@ -68,16 +39,6 @@ export interface GitHubRepoOption {
   readonly isPrivate: boolean;
 }
 
-export interface GitHubRemoteCommit {
-  readonly sha: string;
-  readonly shortSha: string;
-  readonly parentSha: string | null;
-  readonly message: string;
-  readonly author: string;
-  readonly timestampSec: number;
-  readonly htmlUrl: string;
-}
-
 export interface GitHubTokenBundle {
   readonly accessToken: string;
   readonly refreshToken: string | null;
@@ -85,36 +46,6 @@ export interface GitHubTokenBundle {
 }
 
 type FetchFn = typeof fetch;
-const utf8Enc = new TextEncoder();
-const utf8Dec = new TextDecoder();
-
-export function encodeUtf8Base64(text: string): string {
-  const bytes = utf8Enc.encode(text);
-  const CHUNK = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
-    let part = "";
-    for (let j = 0; j < slice.length; j++) {
-      part += String.fromCharCode(slice[j]);
-    }
-    binary += part;
-  }
-  return btoa(binary);
-}
-
-/**
- * UTF-8 Base64 decoder tolerant of GitHub's line-wrapped base64 payloads.
- */
-export function decodeUtf8Base64(b64: string): string {
-  const cleaned = b64.replace(/\s+/g, "");
-  const binary = atob(cleaned);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return utf8Dec.decode(bytes);
-}
 
 export function normalizeRepoSlug(raw: string): { owner: string; repo: string } | null {
   const trimmed = raw
@@ -136,13 +67,6 @@ export function normalizeRepoFilePath(raw: string): string {
     .replace(/^\/+/, "")
     .replace(/\/+/g, "/");
   return cleaned || "study.leaf";
-}
-
-function encodePathSegments(filePath: string): string {
-  return normalizeRepoFilePath(filePath)
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
 }
 
 function githubHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
@@ -259,80 +183,6 @@ export async function exchangeGitHubOAuthCode(
   };
 }
 
-export async function refreshGitHubOAuthToken(
-  refreshToken: string,
-  fetchImpl: FetchFn = fetch,
-): Promise<GitHubTokenBundle> {
-  const res = await fetchImpl("/api/github/oauth/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ refreshToken }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    accessToken?: string;
-    refreshToken?: string | null;
-    expiresAt?: number | null;
-    error?: string;
-  };
-  if (!res.ok || !data.accessToken) {
-    throw new Error(data.error || "GitHub session expired. Reconnect your repository to resume sync.");
-  }
-  return {
-    accessToken: data.accessToken,
-    refreshToken: data.refreshToken ?? refreshToken,
-    expiresAt: data.expiresAt ?? null,
-  };
-}
-
-async function ensureFreshConfig(config: GitHubSyncConfig, fetchImpl: FetchFn): Promise<GitHubSyncConfig> {
-  if (
-    config.mode === "app" &&
-    config.refreshToken &&
-    config.expiresAt !== null &&
-    config.expiresAt - Date.now() < 60_000
-  ) {
-    const fresh = await refreshGitHubOAuthToken(config.refreshToken, fetchImpl);
-    return {
-      ...config,
-      accessToken: fresh.accessToken,
-      refreshToken: fresh.refreshToken,
-      expiresAt: fresh.expiresAt,
-    };
-  }
-  return config;
-}
-
-async function fetchWithAutoRefresh(
-  config: GitHubSyncConfig,
-  url: string,
-  init: RequestInit,
-  fetchImpl: FetchFn,
-): Promise<{ response: Response; config: GitHubSyncConfig }> {
-  let active = await ensureFreshConfig(config, fetchImpl);
-  const run = (tok: string) =>
-    fetchImpl(url, {
-      ...init,
-      headers: {
-        ...githubHeaders(tok),
-        ...(init.headers as Record<string, string> | undefined),
-        Authorization: `Bearer ${tok}`,
-      },
-    });
-
-  let response = await run(active.accessToken);
-  if (response.status === 401 && active.mode === "app" && active.refreshToken) {
-    const fresh = await refreshGitHubOAuthToken(active.refreshToken, fetchImpl);
-    active = {
-      ...active,
-      accessToken: fresh.accessToken,
-      refreshToken: fresh.refreshToken,
-      expiresAt: fresh.expiresAt,
-    };
-    response = await run(active.accessToken);
-  }
-  return { response, config: active };
-}
-
 export async function verifyGitHubToken(
   token: string,
   fetchImpl: FetchFn = fetch,
@@ -438,88 +288,4 @@ export async function listAccessibleGitHubRepos(
   }
 
   return sortStudyReposFirst([...collected.values()]);
-}
-
-export async function fetchRemoteCommitLog(
-  config: GitHubSyncConfig,
-  fetchImpl: FetchFn = fetch,
-): Promise<{ commits: GitHubRemoteCommit[]; config: GitHubSyncConfig }> {
-  const url = `${GITHUB_API}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/commits?path=${encodeURIComponent(normalizeRepoFilePath(config.path))}&sha=${encodeURIComponent(config.branch)}&per_page=15`;
-  const { response, config: active } = await fetchWithAutoRefresh(config, url, { method: "GET" }, fetchImpl);
-  if (response.status === 404 || response.status === 409) {
-    return { commits: [], config: active };
-  }
-  if (!response.ok) {
-    throw new Error(formatGitHubError(response.status, await response.text(), "commit log"));
-  }
-  const rawList = (await response.json()) as Array<{
-    sha?: string;
-    html_url?: string;
-    parents?: Array<{ sha?: string }>;
-    commit?: {
-      message?: string;
-      author?: { name?: string; date?: string };
-    };
-  }>;
-  const commits: GitHubRemoteCommit[] = [];
-  for (const item of rawList) {
-    if (!item.sha) continue;
-    const iso = item.commit?.author?.date;
-    const ts = iso ? Math.floor(Date.parse(iso) / 1000) : Math.floor(Date.now() / 1000);
-    commits.push({
-      sha: item.sha,
-      shortSha: item.sha.slice(0, 7),
-      parentSha: item.parents?.[0]?.sha ?? null,
-      message: (item.commit?.message ?? "Commit").split("\n")[0],
-      author: item.commit?.author?.name ?? active.login,
-      timestampSec: Number.isFinite(ts) ? ts : Math.floor(Date.now() / 1000),
-      htmlUrl: item.html_url ?? `https://github.com/${active.owner}/${active.repo}/commit/${item.sha}`,
-    });
-  }
-  return { commits, config: active };
-}
-
-/**
- * Fetches the exact `.leaf` file content at any historical Git commit SHA or branch ref,
- * supporting files > 1 MB transparently via the Git Blobs API.
- */
-export async function fetchRemoteFileAtRef(
-  config: GitHubSyncConfig,
-  ref: string,
-  opts: { path?: string; fetchImpl?: FetchFn } = {},
-): Promise<{ content: string | null; sha: string | null; config: GitHubSyncConfig }> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const targetPath = encodePathSegments(opts.path ?? config.path);
-  const url = `${GITHUB_API}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${targetPath}?ref=${encodeURIComponent(ref)}`;
-  const { response, config: active } = await fetchWithAutoRefresh(config, url, { method: "GET" }, fetchImpl);
-
-  if (response.status === 404) {
-    return { content: null, sha: null, config: active };
-  }
-  if (!response.ok) {
-    throw new Error(formatGitHubError(response.status, await response.text(), "historical file fetch"));
-  }
-  const data = (await response.json()) as {
-    sha?: string;
-    content?: string;
-    encoding?: string;
-  };
-  const sha = data.sha ?? null;
-  if (typeof data.content === "string" && data.content.length > 0 && data.encoding === "base64") {
-    return { content: decodeUtf8Base64(data.content), sha, config: active };
-  }
-  if (sha) {
-    const blobUrl = `${GITHUB_API}/repos/${encodeURIComponent(active.owner)}/${encodeURIComponent(active.repo)}/git/blobs/${encodeURIComponent(sha)}`;
-    const blobRes = await fetchWithAutoRefresh(
-      active,
-      blobUrl,
-      { method: "GET", headers: { Accept: "application/vnd.github.raw+json" } },
-      fetchImpl,
-    );
-    if (!blobRes.response.ok) {
-      throw new Error(formatGitHubError(blobRes.response.status, await blobRes.response.text(), "blob fetch"));
-    }
-    return { content: await blobRes.response.text(), sha, config: blobRes.config };
-  }
-  return { content: "", sha, config: active };
 }

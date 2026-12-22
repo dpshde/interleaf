@@ -24,19 +24,8 @@ import {
 } from "../core/bible";
 import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
 import { findPhraseSpan } from "../core/wasm-bridge";
-import {
-  fetchRemoteCommitLog,
-  fetchRemoteFileAtRef,
-  normalizeRepoFilePath,
-  sanitizeLayerFilename,
-  type GitHubSyncConfig,
-} from "../core/github-sync";
-import {
-  loadCachedRemoteSnapshot,
-  loadIdbVault,
-  saveCachedRemoteSnapshot,
-  saveIdbGitHubConfig,
-} from "../core/idb-store";
+import { sanitizeLayerFilename } from "../core/github-sync";
+import { loadIdbVault } from "../core/idb-store";
 import { importToLeaf } from "../core/importers";
 import {
   bookDisplayName,
@@ -177,11 +166,6 @@ interface ViewState {
   showFullSnapshot: boolean;
   commitDraft: string;
   savedWorkspace: Partial<SavedWorkspace> | null;
-  githubConfig: GitHubSyncConfig | null;
-  githubCommits: readonly SavedCommit[];
-  githubLoading: boolean;
-  historySource: "local" | "github";
-  userPickedHistorySource: boolean;
   // Spaces & Open .leaf Library picker state
   spacesOpen: boolean;
   spacesTab: SpacesSheetTab;
@@ -508,11 +492,6 @@ export function mountGraphView(root: HTMLElement): void {
     showFullSnapshot: false,
     commitDraft: "",
     savedWorkspace: saved,
-    githubConfig: null,
-    githubCommits: [],
-    githubLoading: false,
-    historySource: "local",
-    userPickedHistorySource: false,
     spacesOpen: false,
     spacesTab: "spaces",
     spacesQuery: "",
@@ -1110,61 +1089,6 @@ export function mountGraphView(root: HTMLElement): void {
     });
   };
 
-  let githubHistoryStarted = false;
-  const ensureGitHubHistoryHydrated = () => {
-    const cfg = state.githubConfig;
-    if (!cfg || githubHistoryStarted) return;
-    githubHistoryStarted = true;
-    state.githubLoading = true;
-    if (state.tab === "history") renderToolbar(getActiveSourceData());
-
-    void (async () => {
-      try {
-        const log = await fetchRemoteCommitLog(cfg);
-        let activeCfg = log.config;
-        const recent = log.commits.slice(0, 12);
-        const pathNorm = normalizeRepoFilePath(activeCfg.path);
-        const loaded = await Promise.all(
-          recent.map(async (c): Promise<SavedCommit | null> => {
-            const key = `${activeCfg.owner}/${activeCfg.repo}@${c.sha}:${pathNorm}`;
-            let text = await loadCachedRemoteSnapshot(key);
-            if (text === null) {
-              const fetched = await fetchRemoteFileAtRef(activeCfg, c.sha).catch(() => null);
-              if (fetched) {
-                activeCfg = fetched.config;
-                text = fetched.content;
-                if (text !== null) void saveCachedRemoteSnapshot(key, text);
-              }
-            }
-            if (text === null) return null;
-            return {
-              id: `gh:${c.shortSha}`,
-              message: c.message,
-              timestampSec: c.timestampSec,
-              source: text,
-              layers: [],
-            };
-          }),
-        );
-        if (activeCfg !== cfg) {
-          state.githubConfig = activeCfg;
-          void saveIdbGitHubConfig(activeCfg);
-        }
-        const chronological = loaded.filter((c): c is SavedCommit => c !== null).reverse();
-        state.githubCommits = chronological;
-        state.githubLoading = false;
-        if (chronological.length > 0 && !state.userPickedHistorySource) {
-          state.historySource = "github";
-          state.selectedCommitId = null;
-        }
-        if (state.tab === "history") renderAll();
-      } catch {
-        state.githubLoading = false;
-        if (state.tab === "history") renderToolbar(getActiveSourceData());
-      }
-    })();
-  };
-
   const applyTransform = () => {
     stageCanvas.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
     stageWrap.style.backgroundPosition = `${panX.toFixed(1)}px ${panY.toFixed(1)}px`;
@@ -1276,7 +1200,6 @@ export function mountGraphView(root: HTMLElement): void {
     }
 
     if (state.sourceId === "workspace" && personalSource.trim()) {
-      const useGitHub = state.historySource === "github" && state.githubCommits.length > 0;
       return {
         sourceId: "workspace",
         kind: "workspace",
@@ -1286,7 +1209,7 @@ export function mountGraphView(root: HTMLElement): void {
         personalSource,
         layer: null,
         layers,
-        commits: useGitHub ? state.githubCommits : (state.savedWorkspace?.commits ?? []),
+        commits: state.savedWorkspace?.commits ?? [],
         isWorkspace: true,
         isLargeIndexed: personalSource.length > LARGE_GRAPH_SOURCE_BYTES,
         isEphemeralShared: false,
@@ -2092,13 +2015,10 @@ export function mountGraphView(root: HTMLElement): void {
           mainBtn.type = "button";
           const chk = el("span", `gp-space-check${isActive ? " is-on" : ""}`);
           if (isActive) chk.append(svgIcon("M3 8.5l3 3 7-7", 11));
-          const meta = state.githubConfig
-            ? `${state.githubConfig.owner}/${state.githubConfig.repo}`
-            : "Personal";
           mainBtn.append(
             chk,
             el("span", "gp-space-label", "My notes"),
-            el("span", "gp-space-meta", meta),
+            el("span", "gp-space-meta", "Personal"),
           );
           mainBtn.onclick = () => {
             state.ephemeralPack = null;
@@ -2512,7 +2432,6 @@ export function mountGraphView(root: HTMLElement): void {
       b.onclick = () => {
         if (state.tab === id) return;
         state.tab = id;
-        if (id === "history") ensureGitHubHistoryHydrated();
         renderAll();
       };
       seg.append(b);
@@ -2993,8 +2912,6 @@ export function mountGraphView(root: HTMLElement): void {
           layers: data.layers,
         };
         patchWorkspace({ commits: [...existingLocal, nextCommit] });
-        state.historySource = "local";
-        state.userPickedHistorySource = true;
         state.commitDraft = "";
         state.selectedCommitId = `c${state.savedWorkspace?.commits?.length ?? 1}`;
         showToast(`Committed "${msg}"`);
@@ -3057,38 +2974,6 @@ export function mountGraphView(root: HTMLElement): void {
           legend.append(it);
         }
         rightGroup.append(legend);
-      }
-    } else if (data.isWorkspace && state.githubConfig) {
-      if (state.githubCommits.length > 0) {
-        const seg = el("div", "gp-segmented gp-segmented-sm");
-        seg.append(
-          btn(
-            `gp-seg-btn${state.historySource === "github" ? " is-active" : ""}`,
-            `GitHub (${state.githubCommits.length})`,
-            () => {
-              state.historySource = "github";
-              state.userPickedHistorySource = true;
-              state.selectedCommitId = null;
-              renderAll();
-            },
-            `${state.githubConfig.owner}/${state.githubConfig.repo}`,
-          ),
-          btn(
-            `gp-seg-btn${state.historySource === "local" ? " is-active" : ""}`,
-            `Local (${(state.savedWorkspace?.commits ?? []).length})`,
-            () => {
-              state.historySource = "local";
-              state.userPickedHistorySource = true;
-              state.selectedCommitId = null;
-              renderAll();
-            },
-          ),
-        );
-        rightGroup.append(seg);
-      } else if (state.githubLoading) {
-        rightGroup.append(
-          el("span", "gp-muted-note", `Loading ${state.githubConfig.owner}/${state.githubConfig.repo}…`),
-        );
       }
     }
 
@@ -4711,13 +4596,6 @@ export function mountGraphView(root: HTMLElement): void {
       }
       if (hydratedLayers.length > 0 || vault.workspace.source?.trim()) {
         shouldRender = true;
-      }
-    }
-    if (vault.github) {
-      state.githubConfig = vault.github;
-      shouldRender = true;
-      if (state.tab === "history") {
-        ensureGitHubHistoryHydrated();
       }
     }
     if (shouldRender) {

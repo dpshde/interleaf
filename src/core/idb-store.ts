@@ -11,7 +11,6 @@
  */
 
 import type { SavedCommit, SavedOverlayLayer, SavedWorkspace } from "../storage";
-import type { GitHubSyncConfig } from "./github-sync";
 import type { ObsidianFolderConfig, ObsidianFolderHandleLike } from "./obsidian-sync";
 
 const DB_NAME = "interleaf-vault";
@@ -31,7 +30,7 @@ export interface IdbObsidianFolderRecord {
 export interface IdbVaultData {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
-  readonly github: GitHubSyncConfig | null;
+  readonly hasLegacyGithub: boolean;
   readonly obsidianFolder: IdbObsidianFolderRecord | null;
 }
 
@@ -232,9 +231,7 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
     const rawCommits = (await idbRequest(tx.objectStore(STORE_COMMITS).getAll())) as
       | StoredCommitRecord[]
       | undefined;
-    const syncRecord = (await idbRequest(tx.objectStore(STORE_SYNC).get("github"))) as
-      | { id: string; config: GitHubSyncConfig }
-      | undefined;
+    const syncRecord = await idbRequest(tx.objectStore(STORE_SYNC).get("github"));
     const obsRecord = (await idbRequest(tx.objectStore(STORE_SYNC).get("obsidian-folder"))) as
       | { id: string; handle?: ObsidianFolderHandleLike; config?: ObsidianFolderConfig }
       | undefined;
@@ -283,7 +280,7 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
     return {
       workspace,
       commits,
-      github: syncRecord?.config ?? null,
+      hasLegacyGithub: Boolean(syncRecord),
       obsidianFolder:
         obsRecord?.handle && obsRecord?.config
           ? { handle: obsRecord.handle, config: obsRecord.config }
@@ -401,17 +398,12 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
   }
 }
 
-export async function saveIdbGitHubConfig(config: GitHubSyncConfig | null): Promise<void> {
+export async function clearLegacyIdbGitHubConfig(): Promise<void> {
   const db = await openVaultDb();
   if (!db) return;
   try {
     const tx = db.transaction([STORE_SYNC], "readwrite");
-    const store = tx.objectStore(STORE_SYNC);
-    if (config === null) {
-      store.delete("github");
-    } else {
-      store.put({ id: "github", config, updatedAt: Date.now() });
-    }
+    tx.objectStore(STORE_SYNC).delete("github");
     await txDone(tx);
   } catch {
     // Gracefully ignore private-mode IndexedDB errors

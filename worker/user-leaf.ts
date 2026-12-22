@@ -42,6 +42,7 @@ import {
   evaluateQueryWasm,
   exportMarkdownWasm,
   formatDocumentWasm,
+  hasSemanticLeafChangesWasm,
   importToLeafWasm,
   mergeLeafForSyncWasm,
   parseDocumentWasm,
@@ -68,7 +69,6 @@ import {
   type ColdBackupStatus,
   type StoredColdBackupRecord,
 } from "./cold-backup";
-import { hasSemanticLeafChanges } from "./cold-backup-diff";
 import type { CompactDiffSummary } from "../src/core/diff-core";
 import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 
@@ -721,7 +721,6 @@ export class UserLeafEngine {
       lastBackedUpAt: null,
       lastCommitSha: null,
       lastRemoteSha: null,
-      lastBackedUpSource: null,
       nextBackupAt: null,
       lastError: null,
       retryCount: 0,
@@ -1077,7 +1076,7 @@ export class UserLeafEngine {
 
     // Ignore formatting-only syncs (tag swaps, block reordering, whitespace) from external clients
     // so they never bump rev, wake cold-backup alarms, or produce fruitless Git commits.
-    if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
+    if (!hasSemanticLeafChangesWasm(currentSource, nextSource)) {
       const snap = this.buildSnapshot(input.userId, prevDoc);
       return {
         ok: true,
@@ -1322,7 +1321,7 @@ export class UserLeafEngine {
 
     if (leafOps.length > 0) {
       const res = applyLeafMutations(currentSource, leafOps, { actor, todayIso });
-      if (hasSemanticLeafChanges(currentSource, res.source)) {
+      if (hasSemanticLeafChangesWasm(currentSource, res.source)) {
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
@@ -1481,7 +1480,7 @@ export class UserLeafEngine {
     if (importedLeafSource.trim()) {
       const merged = mergeLeafForSyncWasm(currentSource, importedLeafSource, null);
       const nextSource = formatDocumentWasm(merged.merged);
-      if (hasSemanticLeafChanges(currentSource, nextSource)) {
+      if (hasSemanticLeafChangesWasm(currentSource, nextSource)) {
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
         const entryCount = countParsedEntries(parseDocumentWasm(nextSource));
@@ -2120,7 +2119,7 @@ export class UserLeafEngine {
       const nextSource = formatDocumentWasm(merged.merged);
       const prevDoc = this.getParsedDoc(currentSource);
       const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
-      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
+      if (!hasSemanticLeafChangesWasm(currentSource, nextSource)) {
         if (wantPlain) {
           return new Response(currentSource, {
             status: 200,
@@ -2289,7 +2288,7 @@ export class UserLeafEngine {
             ? prevDoc
             : parseDocumentWasm(nextSource);
 
-      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
+      if (!hasSemanticLeafChangesWasm(currentSource, nextSource)) {
         if (wantPlain) {
           return new Response(currentSource, {
             status: 200,

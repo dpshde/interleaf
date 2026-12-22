@@ -291,7 +291,48 @@ fn summarize_ref_list(raw_refs: &[String], max_show: usize) -> String {
     format!("{shown}, +{}", collapsed.len() - max_show)
 }
 
-fn mark_sig(m: &MarkEntry) -> String {
+struct HeaderInheritCtx<'a> {
+    prev_by: &'a str,
+    next_by: &'a str,
+    prev_date: Option<&'a str>,
+    next_date: Option<&'a str>,
+}
+
+impl<'a> HeaderInheritCtx<'a> {
+    fn by_changed(&self) -> bool {
+        self.prev_by != self.next_by
+    }
+
+    fn date_changed(&self) -> bool {
+        self.prev_date != self.next_date
+    }
+
+    fn any_changed(&self) -> bool {
+        self.by_changed() || self.date_changed()
+    }
+
+    fn norm_by<'b>(&self, blame_by: &'b str, is_next: bool) -> &'b str {
+        if self.by_changed() {
+            let hdr = if is_next { self.next_by } else { self.prev_by };
+            if blame_by == hdr {
+                return "";
+            }
+        }
+        blame_by
+    }
+
+    fn norm_date<'b>(&self, blame_date: Option<&'b str>, is_next: bool) -> &'b str {
+        if self.date_changed() {
+            let hdr = if is_next { self.next_date } else { self.prev_date };
+            if blame_date == hdr {
+                return "";
+            }
+        }
+        blame_date.unwrap_or("")
+    }
+}
+
+fn mark_sig_with(m: &MarkEntry, by: &str, date: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         m.ref_str,
@@ -299,93 +340,111 @@ fn mark_sig(m: &MarkEntry) -> String {
         norm_quote(m.quote.as_deref()),
         m.tr.as_deref().unwrap_or(""),
         norm_tags(&m.tags).join(","),
-        m.blame.by,
+        by,
         m.blame.via.as_deref().unwrap_or(""),
         m.blame.verified_by.as_deref().unwrap_or(""),
         m.blame.verified_date.as_deref().unwrap_or(""),
-        m.blame.date.as_deref().unwrap_or("")
+        date
     )
 }
 
-fn mark_identity(m: &MarkEntry) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        m.ref_str,
-        norm_quote(m.quote.as_deref()),
-        m.tr.as_deref().unwrap_or(""),
-        m.blame.by
-    )
+fn mark_sig(m: &MarkEntry) -> String {
+    mark_sig_with(m, &m.blame.by, m.blame.date.as_deref().unwrap_or(""))
 }
 
-fn note_sig(n: &NoteEntry) -> String {
+fn note_sig_with(n: &NoteEntry, by: &str, date: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}",
         n.ref_str,
         norm_note_text(&n.text),
         norm_tags(&n.tags).join(","),
-        n.blame.by,
+        by,
         n.blame.via.as_deref().unwrap_or(""),
         n.blame.verified_by.as_deref().unwrap_or(""),
         n.blame.verified_date.as_deref().unwrap_or(""),
-        n.blame.date.as_deref().unwrap_or("")
+        date
     )
 }
 
-fn note_identity(n: &NoteEntry) -> String {
-    format!("{}|{}", n.ref_str, n.blame.by)
+fn note_sig(n: &NoteEntry) -> String {
+    note_sig_with(n, &n.blame.by, n.blame.date.as_deref().unwrap_or(""))
 }
 
-fn read_sig(r: &ReadEntry) -> String {
+fn read_sig_with(r: &ReadEntry, by: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}",
         r.ref_str,
         r.date,
         r.plan.as_deref().unwrap_or(""),
         r.tr.as_deref().unwrap_or(""),
-        r.blame.by,
+        by,
         r.blame.via.as_deref().unwrap_or(""),
         r.blame.verified_by.as_deref().unwrap_or("")
     )
 }
 
-fn xref_sig(x: &XrefEntry) -> String {
+fn read_sig(r: &ReadEntry) -> String {
+    read_sig_with(r, &r.blame.by)
+}
+
+fn read_content_key(r: &ReadEntry) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        r.ref_str,
+        r.date,
+        r.plan.as_deref().unwrap_or(""),
+        r.tr.as_deref().unwrap_or("")
+    )
+}
+
+fn xref_sig_with(x: &XrefEntry, by: &str, date: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}",
         x.from,
         if x.bidirectional { "<->" } else { "->" },
         x.to,
         if x.rel.is_empty() { "see" } else { x.rel.as_str() },
-        x.blame.by,
+        by,
         x.blame.via.as_deref().unwrap_or(""),
         x.blame.verified_by.as_deref().unwrap_or(""),
         x.blame.verified_date.as_deref().unwrap_or(""),
-        x.blame.date.as_deref().unwrap_or("")
+        date
     )
 }
 
-fn chain_key(c: &ChainDef) -> String {
-    format!("{}|{}", c.name, c.blame.by)
+fn xref_sig(x: &XrefEntry) -> String {
+    xref_sig_with(x, &x.blame.by, x.blame.date.as_deref().unwrap_or(""))
 }
 
-fn chain_sig(c: &ChainDef) -> String {
+fn xref_content_key(x: &XrefEntry) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        x.from,
+        if x.bidirectional { "<->" } else { "->" },
+        x.to,
+        if x.rel.is_empty() { "see" } else { x.rel.as_str() }
+    )
+}
+
+fn chain_sig_with(c: &ChainDef, by: &str, date: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}",
         c.name,
         if c.rel.is_empty() { "see" } else { c.rel.as_str() },
         c.refs.join("->"),
-        c.blame.by,
+        by,
         c.blame.via.as_deref().unwrap_or(""),
         c.blame.verified_by.as_deref().unwrap_or(""),
         c.blame.verified_date.as_deref().unwrap_or(""),
-        c.blame.date.as_deref().unwrap_or("")
+        date
     )
 }
 
-fn rule_key(r: &RuleDef) -> String {
-    format!("{}|{}", r.name, r.blame.by)
+fn chain_sig(c: &ChainDef) -> String {
+    chain_sig_with(c, &c.blame.by, c.blame.date.as_deref().unwrap_or(""))
 }
 
-fn rule_sig(r: &RuleDef) -> String {
+fn rule_sig_with(r: &RuleDef, by: &str, date: &str) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         r.name,
@@ -393,12 +452,16 @@ fn rule_sig(r: &RuleDef) -> String {
         r.style.as_deref().unwrap_or(""),
         norm_tags(&r.tags).join(","),
         norm_tags(&r.apply_tags).join(","),
-        r.blame.by,
+        by,
         r.blame.via.as_deref().unwrap_or(""),
         r.blame.verified_by.as_deref().unwrap_or(""),
         r.blame.verified_date.as_deref().unwrap_or(""),
-        r.blame.date.as_deref().unwrap_or("")
+        date
     )
+}
+
+fn rule_sig(r: &RuleDef) -> String {
+    rule_sig_with(r, &r.blame.by, r.blame.date.as_deref().unwrap_or(""))
 }
 
 /// Deterministic insertion-ordered key/value table (preserves document order, overwrites on duplicate key).
@@ -423,58 +486,373 @@ impl<V> OrderedMap<V> {
     fn contains_key(&self, key: &str) -> bool {
         self.index.contains_key(key)
     }
-    fn get(&self, key: &str) -> Option<&V> {
-        self.index.get(key).map(|&idx| &self.items[idx].1)
-    }
     fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
         self.items.iter().map(|(k, v)| (k.as_str(), v))
     }
 }
 
-fn pair_updates<T: Clone>(
+fn cancel_inherited_pairs<T: Clone>(
     removed: Vec<T>,
     added: Vec<T>,
-    identity_fn: impl Fn(&T) -> String,
-) -> (Vec<T>, Vec<T>, Vec<(T, T)>) {
-    let mut rem_counts: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut add_counts: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, r) in removed.iter().enumerate() {
-        rem_counts.entry(identity_fn(r)).or_default().push(i);
+    key_prev: impl Fn(&T) -> String,
+    key_next: impl Fn(&T) -> String,
+) -> (Vec<T>, Vec<T>) {
+    if removed.is_empty() || added.is_empty() {
+        return (removed, added);
     }
-    for (i, a) in added.iter().enumerate() {
-        add_counts.entry(identity_fn(a)).or_default().push(i);
-    }
-
     let mut matched_rem = vec![false; removed.len()];
     let mut matched_add = vec![false; added.len()];
-    let mut updated = Vec::new();
+    let mut canceled = Vec::new();
+    pair_exact_key(&removed, &added, &mut matched_rem, &mut matched_add, &mut canceled, key_prev, key_next);
+    collect_unmatched(removed, added, &matched_rem, &matched_add)
+}
 
+fn pair_named_updates<T: Clone>(
+    removed: Vec<T>,
+    added: Vec<T>,
+    hdr: &HeaderInheritCtx<'_>,
+    name_of: impl Fn(&T) -> &str,
+    by_of: impl Fn(&T) -> &str,
+) -> (Vec<T>, Vec<T>, Vec<(T, T)>) {
+    let mut mr = vec![false; removed.len()];
+    let mut ma = vec![false; added.len()];
+    let mut upd = Vec::new();
+    pair_unique_key(
+        &removed,
+        &added,
+        &mut mr,
+        &mut ma,
+        &mut upd,
+        |x| format!("{}|{}", name_of(x), hdr.norm_by(by_of(x), false)),
+        |x| format!("{}|{}", name_of(x), hdr.norm_by(by_of(x), true)),
+    );
+    pair_unique_key(
+        &removed,
+        &added,
+        &mut mr,
+        &mut ma,
+        &mut upd,
+        |x| name_of(x).to_string(),
+        |x| name_of(x).to_string(),
+    );
+    let (rem, add) = collect_unmatched(removed, added, &mr, &ma);
+    (rem, add, upd)
+}
+
+fn pair_exact_key<T: Clone>(
+    removed: &[T],
+    added: &[T],
+    matched_rem: &mut [bool],
+    matched_add: &mut [bool],
+    updated: &mut Vec<(T, T)>,
+    key_prev: impl Fn(&T) -> String,
+    key_next: impl Fn(&T) -> String,
+) {
+    let mut add_buckets: HashMap<String, (usize, Vec<usize>)> = HashMap::new();
+    for (ai, a) in added.iter().enumerate() {
+        if matched_add[ai] {
+            continue;
+        }
+        add_buckets
+            .entry(key_next(a))
+            .or_insert_with(|| (0, Vec::new()))
+            .1
+            .push(ai);
+    }
     for (ri, r) in removed.iter().enumerate() {
-        let k = identity_fn(r);
-        let r_list = &rem_counts[&k];
-        if r_list.len() == 1 {
+        if matched_rem[ri] {
+            continue;
+        }
+        if let Some((cursor, indices)) = add_buckets.get_mut(&key_prev(r)) {
+            if *cursor < indices.len() {
+                let ai = indices[*cursor];
+                *cursor += 1;
+                matched_rem[ri] = true;
+                matched_add[ai] = true;
+                updated.push((r.clone(), added[ai].clone()));
+            }
+        }
+    }
+}
+
+fn pair_unique_key<T: Clone>(
+    removed: &[T],
+    added: &[T],
+    matched_rem: &mut [bool],
+    matched_add: &mut [bool],
+    updated: &mut Vec<(T, T)>,
+    key_prev: impl Fn(&T) -> String,
+    key_next: impl Fn(&T) -> String,
+) {
+    let mut rem_counts: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut add_counts: HashMap<String, Vec<usize>> = HashMap::new();
+    for (ri, r) in removed.iter().enumerate() {
+        if !matched_rem[ri] {
+            rem_counts.entry(key_prev(r)).or_default().push(ri);
+        }
+    }
+    for (ai, a) in added.iter().enumerate() {
+        if !matched_add[ai] {
+            add_counts.entry(key_next(a)).or_default().push(ai);
+        }
+    }
+    for (ri, r) in removed.iter().enumerate() {
+        if matched_rem[ri] {
+            continue;
+        }
+        let k = key_prev(r);
+        if rem_counts.get(&k).is_some_and(|v| v.len() == 1) {
             if let Some(a_list) = add_counts.get(&k) {
                 if a_list.len() == 1 {
                     let ai = a_list[0];
-                    matched_rem[ri] = true;
-                    matched_add[ai] = true;
-                    updated.push((r.clone(), added[ai].clone()));
+                    if !matched_add[ai] {
+                        matched_rem[ri] = true;
+                        matched_add[ai] = true;
+                        updated.push((r.clone(), added[ai].clone()));
+                    }
                 }
             }
         }
     }
+}
 
-    let remaining_removed = removed
+fn collect_unmatched<T>(
+    removed: Vec<T>,
+    added: Vec<T>,
+    matched_rem: &[bool],
+    matched_add: &[bool],
+) -> (Vec<T>, Vec<T>) {
+    let rem = removed
         .into_iter()
         .enumerate()
-        .filter_map(|(i, r)| if matched_rem[i] { None } else { Some(r) })
+        .filter_map(|(i, r)| (!matched_rem[i]).then_some(r))
         .collect();
-    let remaining_added = added
+    let add = added
         .into_iter()
         .enumerate()
-        .filter_map(|(i, a)| if matched_add[i] { None } else { Some(a) })
+        .filter_map(|(i, a)| (!matched_add[i]).then_some(a))
         .collect();
-    (remaining_removed, remaining_added, updated)
+    (rem, add)
+}
+
+fn note_word_similarity(a: &str, b: &str) -> f64 {
+    let tokenize = |s: &str| -> HashSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_ascii_lowercase())
+            .collect()
+    };
+    let wa = tokenize(a);
+    let wb = tokenize(b);
+    if wa.is_empty() && wb.is_empty() {
+        return 1.0;
+    }
+    if wa.is_empty() || wb.is_empty() {
+        return 0.0;
+    }
+    let inter = wa.intersection(&wb).count() as f64;
+    let min_len = wa.len().min(wb.len()) as f64;
+    let union = (wa.len() + wb.len()) as f64 - inter;
+    let jaccard = inter / union;
+    let containment = inter / min_len;
+    // Favor high token overlap while requiring non-trivial Jaccard so tiny fragments don't swallow whole notes.
+    if jaccard >= 0.45 {
+        jaccard
+    } else if containment >= 0.80 && jaccard >= 0.30 {
+        jaccard
+    } else {
+        0.0
+    }
+}
+
+fn pair_mark_updates(
+    removed: Vec<MarkEntry>,
+    added: Vec<MarkEntry>,
+    hdr: &HeaderInheritCtx<'_>,
+) -> (Vec<MarkEntry>, Vec<MarkEntry>, Vec<(MarkEntry, MarkEntry)>) {
+    let mut matched_rem = vec![false; removed.len()];
+    let mut matched_add = vec![false; added.len()];
+    let mut updated = Vec::new();
+
+    // 1. Exact ref+style+quote+tr with same effective author (tag/date/verification edits).
+    pair_exact_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |m| format!("{}|{}|{}|{}|{}", m.ref_str, m.style, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), hdr.norm_by(&m.blame.by, false)),
+        |m| format!("{}|{}|{}|{}|{}", m.ref_str, m.style, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), hdr.norm_by(&m.blame.by, true)),
+    );
+    // 2. Exact content + tags across author reattribution.
+    pair_exact_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |m| format!("{}|{}|{}|{}|{}", m.ref_str, m.style, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), norm_tags(&m.tags).join(",")),
+        |m| format!("{}|{}|{}|{}|{}", m.ref_str, m.style, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), norm_tags(&m.tags).join(",")),
+    );
+    // 3. Unique ref+quote+tr+author (recolors like gold -> blue).
+    pair_unique_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |m| format!("{}|{}|{}|{}", m.ref_str, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), hdr.norm_by(&m.blame.by, false)),
+        |m| format!("{}|{}|{}|{}", m.ref_str, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or(""), hdr.norm_by(&m.blame.by, true)),
+    );
+    // 4. Unique ref+quote+tr across author change.
+    pair_unique_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |m| format!("{}|{}|{}", m.ref_str, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or("")),
+        |m| format!("{}|{}|{}", m.ref_str, norm_quote(m.quote.as_deref()), m.tr.as_deref().unwrap_or("")),
+    );
+
+    let (rem, add) = collect_unmatched(removed, added, &matched_rem, &matched_add);
+    (rem, add, updated)
+}
+
+fn pair_note_updates(
+    removed: Vec<NoteEntry>,
+    added: Vec<NoteEntry>,
+    hdr: &HeaderInheritCtx<'_>,
+) -> (Vec<NoteEntry>, Vec<NoteEntry>, Vec<(NoteEntry, NoteEntry)>) {
+    let mut matched_rem = vec![false; removed.len()];
+    let mut matched_add = vec![false; added.len()];
+    let mut updated = Vec::new();
+
+    // 1. Exact ref + text + effective author (tag/date/verification edits even when multiple notes share a verse).
+    pair_exact_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |n| format!("{}|{}|{}", n.ref_str, norm_note_text(&n.text), hdr.norm_by(&n.blame.by, false)),
+        |n| format!("{}|{}|{}", n.ref_str, norm_note_text(&n.text), hdr.norm_by(&n.blame.by, true)),
+    );
+    // 2. Exact ref + text across author reattribution.
+    pair_exact_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |n| format!("{}|{}", n.ref_str, norm_note_text(&n.text)),
+        |n| format!("{}|{}", n.ref_str, norm_note_text(&n.text)),
+    );
+    // 3. Unique ref + effective author (complete rewrite of the sole note on a verse).
+    pair_unique_key(
+        &removed,
+        &added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        |n| format!("{}|{}", n.ref_str, hdr.norm_by(&n.blame.by, false)),
+        |n| format!("{}|{}", n.ref_str, hdr.norm_by(&n.blame.by, true)),
+    );
+    // 4. Same ref + effective author high-similarity edits when multiple notes changed on one ref.
+    let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
+    for (ri, r) in removed.iter().enumerate() {
+        if matched_rem[ri] {
+            continue;
+        }
+        let r_by = hdr.norm_by(&r.blame.by, false);
+        for (ai, a) in added.iter().enumerate() {
+            if matched_add[ai] || a.ref_str != r.ref_str || hdr.norm_by(&a.blame.by, true) != r_by {
+                continue;
+            }
+            let sim = note_word_similarity(&r.text, &a.text);
+            if sim > 0.0 {
+                candidates.push((sim, ri, ai));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for (_, ri, ai) in candidates {
+        if !matched_rem[ri] && !matched_add[ai] {
+            matched_rem[ri] = true;
+            matched_add[ai] = true;
+            updated.push((removed[ri].clone(), added[ai].clone()));
+        }
+    }
+
+    let (rem, add) = collect_unmatched(removed, added, &matched_rem, &matched_add);
+    (rem, add, updated)
+}
+
+fn split_content_updates<T: Clone>(
+    removed: &[T],
+    added: &[T],
+    key_fn: impl Fn(&T) -> String,
+) -> (Vec<T>, Vec<T>, Vec<(T, T)>) {
+    let mut matched_rem = vec![false; removed.len()];
+    let mut matched_add = vec![false; added.len()];
+    let mut updated = Vec::new();
+    pair_exact_key(
+        removed,
+        added,
+        &mut matched_rem,
+        &mut matched_add,
+        &mut updated,
+        &key_fn,
+        &key_fn,
+    );
+    let rem = removed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| (!matched_rem[i]).then_some(r.clone()))
+        .collect();
+    let add = added
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| (!matched_add[i]).then_some(a.clone()))
+        .collect();
+    (rem, add, updated)
+}
+
+fn format_blame_change_detail(before: &Blame, after: &Blame) -> String {
+    let mut diffs = Vec::new();
+    if before.by != after.by {
+        diffs.push(format!("by {} -> {}", before.by, after.by));
+    }
+    if before.via != after.via {
+        if let Some(ref v) = after.via {
+            diffs.push(format!("via {v}"));
+        } else {
+            diffs.push("-via".to_string());
+        }
+    }
+    if before.verified_by != after.verified_by || before.verified_date != after.verified_date {
+        if let Some(ref vb) = after.verified_by {
+            match after.verified_date {
+                Some(ref vd) => diffs.push(format!("verified {vb} {vd}")),
+                None => diffs.push(format!("verified {vb}")),
+            }
+        } else {
+            diffs.push("-verified".to_string());
+        }
+    }
+    if before.date != after.date {
+        if let Some(ref d) = after.date {
+            diffs.push(format!("date {d}"));
+        } else {
+            diffs.push("-date".to_string());
+        }
+    }
+    diffs.join(", ")
 }
 
 /// Computes a semantic diff between two `.leaf` source strings.
@@ -484,7 +862,7 @@ pub fn diff_leaf_for_commit(prev_source: Option<&str>, next_source: &str) -> Lea
     let prev_doc = prev_source.map(parse_document);
 
     let mut header_changes = Vec::new();
-    if let Some(ref prev) = prev_doc {
+    let hdr_ctx = if let Some(ref prev) = prev_doc {
         let prev_title = prev.header.title.as_deref().unwrap_or("").trim();
         let next_title = next_doc.header.title.as_deref().unwrap_or("").trim();
         if prev_title != next_title {
@@ -518,7 +896,29 @@ pub fn diff_leaf_for_commit(prev_source: Option<&str>, next_source: &str) -> Lea
                 after: next_v11n.to_string(),
             });
         }
-    }
+        let prev_date = prev.header.date.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let next_date = next_doc.header.date.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if prev_date != next_date {
+            header_changes.push(HeaderChange {
+                field: "date",
+                before: prev_date.unwrap_or("").to_string(),
+                after: next_date.unwrap_or("").to_string(),
+            });
+        }
+        HeaderInheritCtx {
+            prev_by: if prev_by.is_empty() { "human:unknown" } else { prev_by },
+            next_by: if next_by.is_empty() { "human:unknown" } else { next_by },
+            prev_date,
+            next_date,
+        }
+    } else {
+        HeaderInheritCtx {
+            prev_by: "",
+            next_by: "",
+            prev_date: None,
+            next_date: None,
+        }
+    };
 
     let mut prev_marks = OrderedMap::new();
     let mut prev_notes = OrderedMap::new();
@@ -581,10 +981,10 @@ pub fn diff_leaf_for_commit(prev_source: Option<&str>, next_source: &str) -> Lea
             }
         }
         for c in &doc.chains {
-            chains.insert(chain_key(c), c.clone());
+            chains.insert(chain_sig(c), c.clone());
         }
         for r in &doc.rules {
-            rules.insert(rule_key(r), r.clone());
+            rules.insert(rule_sig(r), r.clone());
         }
     };
 
@@ -616,89 +1016,127 @@ pub fn diff_leaf_for_commit(prev_source: Option<&str>, next_source: &str) -> Lea
         &mut next_rules,
     );
 
-    let raw_marks_added: Vec<MarkEntry> = next_marks
+    let mut raw_marks_added: Vec<MarkEntry> = next_marks
         .iter()
         .filter(|(sig, _)| !prev_marks.contains_key(sig))
         .map(|(_, m)| m.clone())
         .collect();
-    let raw_marks_removed: Vec<MarkEntry> = prev_marks
+    let mut raw_marks_removed: Vec<MarkEntry> = prev_marks
         .iter()
         .filter(|(sig, _)| !next_marks.contains_key(sig))
         .map(|(_, m)| m.clone())
         .collect();
+    if hdr_ctx.any_changed() {
+        (raw_marks_removed, raw_marks_added) = cancel_inherited_pairs(
+            raw_marks_removed,
+            raw_marks_added,
+            |m| mark_sig_with(m, hdr_ctx.norm_by(&m.blame.by, false), hdr_ctx.norm_date(m.blame.date.as_deref(), false)),
+            |m| mark_sig_with(m, hdr_ctx.norm_by(&m.blame.by, true), hdr_ctx.norm_date(m.blame.date.as_deref(), true)),
+        );
+    }
     let (marks_removed, marks_added, marks_updated) =
-        pair_updates(raw_marks_removed, raw_marks_added, mark_identity);
+        pair_mark_updates(raw_marks_removed, raw_marks_added, &hdr_ctx);
 
-    let raw_notes_added: Vec<NoteEntry> = next_notes
+    let mut raw_notes_added: Vec<NoteEntry> = next_notes
         .iter()
         .filter(|(sig, _)| !prev_notes.contains_key(sig))
         .map(|(_, n)| n.clone())
         .collect();
-    let raw_notes_removed: Vec<NoteEntry> = prev_notes
+    let mut raw_notes_removed: Vec<NoteEntry> = prev_notes
         .iter()
         .filter(|(sig, _)| !next_notes.contains_key(sig))
         .map(|(_, n)| n.clone())
         .collect();
+    if hdr_ctx.any_changed() {
+        (raw_notes_removed, raw_notes_added) = cancel_inherited_pairs(
+            raw_notes_removed,
+            raw_notes_added,
+            |n| note_sig_with(n, hdr_ctx.norm_by(&n.blame.by, false), hdr_ctx.norm_date(n.blame.date.as_deref(), false)),
+            |n| note_sig_with(n, hdr_ctx.norm_by(&n.blame.by, true), hdr_ctx.norm_date(n.blame.date.as_deref(), true)),
+        );
+    }
     let (notes_removed, notes_added, notes_updated) =
-        pair_updates(raw_notes_removed, raw_notes_added, note_identity);
+        pair_note_updates(raw_notes_removed, raw_notes_added, &hdr_ctx);
 
-    let reads_added: Vec<ReadEntry> = next_reads
+    let mut reads_added: Vec<ReadEntry> = next_reads
         .iter()
         .filter(|(sig, _)| !prev_reads.contains_key(sig))
         .map(|(_, r)| r.clone())
         .collect();
-    let reads_removed: Vec<ReadEntry> = prev_reads
+    let mut reads_removed: Vec<ReadEntry> = prev_reads
         .iter()
         .filter(|(sig, _)| !next_reads.contains_key(sig))
         .map(|(_, r)| r.clone())
         .collect();
+    if hdr_ctx.by_changed() {
+        (reads_removed, reads_added) = cancel_inherited_pairs(
+            reads_removed,
+            reads_added,
+            |r| read_sig_with(r, hdr_ctx.norm_by(&r.blame.by, false)),
+            |r| read_sig_with(r, hdr_ctx.norm_by(&r.blame.by, true)),
+        );
+    }
 
-    let xrefs_added: Vec<XrefEntry> = next_xrefs
+    let mut xrefs_added: Vec<XrefEntry> = next_xrefs
         .iter()
         .filter(|(sig, _)| !prev_xrefs.contains_key(sig))
         .map(|(_, x)| x.clone())
         .collect();
-    let xrefs_removed: Vec<XrefEntry> = prev_xrefs
+    let mut xrefs_removed: Vec<XrefEntry> = prev_xrefs
         .iter()
         .filter(|(sig, _)| !next_xrefs.contains_key(sig))
         .map(|(_, x)| x.clone())
         .collect();
-
-    let mut chains_added = Vec::new();
-    let mut chains_updated = Vec::new();
-    let mut chains_removed = Vec::new();
-    for (k, c) in next_chains.iter() {
-        match prev_chains.get(k) {
-            None => chains_added.push(c.clone()),
-            Some(prev) if chain_sig(prev) != chain_sig(c) => {
-                chains_updated.push((prev.clone(), c.clone()));
-            }
-            _ => {}
-        }
-    }
-    for (k, c) in prev_chains.iter() {
-        if !next_chains.contains_key(k) {
-            chains_removed.push(c.clone());
-        }
+    if hdr_ctx.any_changed() {
+        (xrefs_removed, xrefs_added) = cancel_inherited_pairs(
+            xrefs_removed,
+            xrefs_added,
+            |x| xref_sig_with(x, hdr_ctx.norm_by(&x.blame.by, false), hdr_ctx.norm_date(x.blame.date.as_deref(), false)),
+            |x| xref_sig_with(x, hdr_ctx.norm_by(&x.blame.by, true), hdr_ctx.norm_date(x.blame.date.as_deref(), true)),
+        );
     }
 
-    let mut rules_added = Vec::new();
-    let mut rules_updated = Vec::new();
-    let mut rules_removed = Vec::new();
-    for (k, r) in next_rules.iter() {
-        match prev_rules.get(k) {
-            None => rules_added.push(r.clone()),
-            Some(prev) if rule_sig(prev) != rule_sig(r) => {
-                rules_updated.push((prev.clone(), r.clone()));
-            }
-            _ => {}
-        }
+    let mut raw_chains_added: Vec<ChainDef> = next_chains
+        .iter()
+        .filter(|(sig, _)| !prev_chains.contains_key(sig))
+        .map(|(_, c)| c.clone())
+        .collect();
+    let mut raw_chains_removed: Vec<ChainDef> = prev_chains
+        .iter()
+        .filter(|(sig, _)| !next_chains.contains_key(sig))
+        .map(|(_, c)| c.clone())
+        .collect();
+    if hdr_ctx.any_changed() {
+        (raw_chains_removed, raw_chains_added) = cancel_inherited_pairs(
+            raw_chains_removed,
+            raw_chains_added,
+            |c| chain_sig_with(c, hdr_ctx.norm_by(&c.blame.by, false), hdr_ctx.norm_date(c.blame.date.as_deref(), false)),
+            |c| chain_sig_with(c, hdr_ctx.norm_by(&c.blame.by, true), hdr_ctx.norm_date(c.blame.date.as_deref(), true)),
+        );
     }
-    for (k, r) in prev_rules.iter() {
-        if !next_rules.contains_key(k) {
-            rules_removed.push(r.clone());
-        }
+    let (chains_removed, chains_added, chains_updated) =
+        pair_named_updates(raw_chains_removed, raw_chains_added, &hdr_ctx, |c| &c.name, |c| &c.blame.by);
+
+    let mut raw_rules_added: Vec<RuleDef> = next_rules
+        .iter()
+        .filter(|(sig, _)| !prev_rules.contains_key(sig))
+        .map(|(_, r)| r.clone())
+        .collect();
+    let mut raw_rules_removed: Vec<RuleDef> = prev_rules
+        .iter()
+        .filter(|(sig, _)| !next_rules.contains_key(sig))
+        .map(|(_, r)| r.clone())
+        .collect();
+    if hdr_ctx.any_changed() {
+        (raw_rules_removed, raw_rules_added) = cancel_inherited_pairs(
+            raw_rules_removed,
+            raw_rules_added,
+            |r| rule_sig_with(r, hdr_ctx.norm_by(&r.blame.by, false), hdr_ctx.norm_date(r.blame.date.as_deref(), false)),
+            |r| rule_sig_with(r, hdr_ctx.norm_by(&r.blame.by, true), hdr_ctx.norm_date(r.blame.date.as_deref(), true)),
+        );
     }
+    let (rules_removed, rules_added, rules_updated) =
+        pair_named_updates(raw_rules_removed, raw_rules_added, &hdr_ctx, |r| &r.name, |r| &r.blame.by);
 
     let total_changes = header_changes.len()
         + reads_added.len()
@@ -766,10 +1204,9 @@ fn format_mark_change_detail(before: &MarkEntry, after: &MarkEntry) -> String {
             diffs.push(format!("-{t}"));
         }
     }
-    if before.blame.date != after.blame.date {
-        if let Some(ref d) = after.blame.date {
-            diffs.push(format!("date {d}"));
-        }
+    let blame_detail = format_blame_change_detail(&before.blame, &after.blame);
+    if !blame_detail.is_empty() {
+        diffs.push(blame_detail);
     }
     if diffs.is_empty() {
         after.style.clone()
@@ -780,6 +1217,10 @@ fn format_mark_change_detail(before: &MarkEntry, after: &MarkEntry) -> String {
 
 fn build_body_lines(diff: &LeafCommitDiff) -> Vec<String> {
     let mut lines = Vec::new();
+    let (reads_removed, reads_added, reads_updated) =
+        split_content_updates(&diff.reads_removed, &diff.reads_added, read_content_key);
+    let (xrefs_removed, xrefs_added, xrefs_updated) =
+        split_content_updates(&diff.xrefs_removed, &diff.xrefs_added, xref_content_key);
 
     for h in &diff.header_changes {
         if h.field == "title" {
@@ -795,14 +1236,19 @@ fn build_body_lines(diff: &LeafCommitDiff) -> Vec<String> {
         }
     }
 
-    for r in &diff.reads_added {
+    for r in &reads_added {
         let plan_part = match r.plan.as_deref() {
             Some(p) if !p.is_empty() => format!(", plan \"{p}\""),
             _ => String::new(),
         };
         lines.push(format!("+ read @{} ({}{plan_part})", r.ref_str, r.date));
     }
-    for r in &diff.reads_removed {
+    for (before, after) in &reads_updated {
+        let detail = format_blame_change_detail(&before.blame, &after.blame);
+        let detail_part = if detail.is_empty() { String::new() } else { format!(", {detail}") };
+        lines.push(format!("~ read @{} ({}{detail_part})", after.ref_str, after.date));
+    }
+    for r in &reads_removed {
         let plan_part = match r.plan.as_deref() {
             Some(p) if !p.is_empty() => format!(", plan \"{p}\""),
             _ => String::new(),
@@ -853,7 +1299,7 @@ fn build_body_lines(diff: &LeafCommitDiff) -> Vec<String> {
         }
     }
 
-    for x in &diff.xrefs_added {
+    for x in &xrefs_added {
         let arrow = if x.bidirectional { "<->" } else { "->" };
         let rel_part = if !x.rel.is_empty() && x.rel != "see" {
             format!(" ({})", x.rel)
@@ -862,7 +1308,13 @@ fn build_body_lines(diff: &LeafCommitDiff) -> Vec<String> {
         };
         lines.push(format!("+ xref @{} {arrow} @{}{rel_part}", x.from, x.to));
     }
-    for x in &diff.xrefs_removed {
+    for (before, after) in &xrefs_updated {
+        let arrow = if after.bidirectional { "<->" } else { "->" };
+        let detail = format_blame_change_detail(&before.blame, &after.blame);
+        let detail_part = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
+        lines.push(format!("~ xref @{} {arrow} @{}{detail_part}", after.from, after.to));
+    }
+    for x in &xrefs_removed {
         let arrow = if x.bidirectional { "<->" } else { "->" };
         lines.push(format!("- xref @{} {arrow} @{}", x.from, x.to));
     }
@@ -899,17 +1351,24 @@ fn build_body_lines(diff: &LeafCommitDiff) -> Vec<String> {
 }
 
 fn build_focused_subject(diff: &LeafCommitDiff) -> Option<String> {
+    let (reads_removed, reads_added, reads_updated) =
+        split_content_updates(&diff.reads_removed, &diff.reads_added, read_content_key);
+    let (xrefs_removed, xrefs_added, xrefs_updated) =
+        split_content_updates(&diff.xrefs_removed, &diff.xrefs_added, xref_content_key);
+
     let mut active: Vec<&'static str> = Vec::new();
-    if !diff.reads_added.is_empty() { active.push("readsAdded"); }
-    if !diff.reads_removed.is_empty() { active.push("readsRemoved"); }
+    if !reads_added.is_empty() { active.push("readsAdded"); }
+    if !reads_updated.is_empty() { active.push("readsUpdated"); }
+    if !reads_removed.is_empty() { active.push("readsRemoved"); }
     if !diff.marks_added.is_empty() { active.push("marksAdded"); }
     if !diff.marks_updated.is_empty() { active.push("marksUpdated"); }
     if !diff.marks_removed.is_empty() { active.push("marksRemoved"); }
     if !diff.notes_added.is_empty() { active.push("notesAdded"); }
     if !diff.notes_updated.is_empty() { active.push("notesUpdated"); }
     if !diff.notes_removed.is_empty() { active.push("notesRemoved"); }
-    if !diff.xrefs_added.is_empty() { active.push("xrefsAdded"); }
-    if !diff.xrefs_removed.is_empty() { active.push("xrefsRemoved"); }
+    if !xrefs_added.is_empty() { active.push("xrefsAdded"); }
+    if !xrefs_updated.is_empty() { active.push("xrefsUpdated"); }
+    if !xrefs_removed.is_empty() { active.push("xrefsRemoved"); }
     if !diff.chains_added.is_empty() { active.push("chainsAdded"); }
     if !diff.chains_updated.is_empty() { active.push("chainsUpdated"); }
     if !diff.chains_removed.is_empty() { active.push("chainsRemoved"); }
@@ -924,10 +1383,9 @@ fn build_focused_subject(diff: &LeafCommitDiff) -> Option<String> {
 
     match active[0] {
         "readsAdded" => {
-            let refs: Vec<String> = diff.reads_added.iter().map(|r| r.ref_str.clone()).collect();
+            let refs: Vec<String> = reads_added.iter().map(|r| r.ref_str.clone()).collect();
             let ref_summary = summarize_ref_list(&refs, 3);
-            let unique_plans: BTreeSet<&str> = diff
-                .reads_added
+            let unique_plans: BTreeSet<&str> = reads_added
                 .iter()
                 .filter_map(|r| r.plan.as_deref().filter(|p| !p.is_empty()))
                 .collect();
@@ -941,8 +1399,19 @@ fn build_focused_subject(diff: &LeafCommitDiff) -> Option<String> {
             }
             Some(truncate_text(&base, MAX_SUBJECT_LEN))
         }
+        "readsUpdated" => {
+            let refs: Vec<String> = reads_updated.iter().map(|(_, a)| a.ref_str.clone()).collect();
+            Some(truncate_text(
+                &format!(
+                    "Update {} ({})",
+                    plural(reads_updated.len(), "read"),
+                    summarize_ref_list(&refs, 3)
+                ),
+                MAX_SUBJECT_LEN,
+            ))
+        }
         "readsRemoved" => {
-            let refs: Vec<String> = diff.reads_removed.iter().map(|r| r.ref_str.clone()).collect();
+            let refs: Vec<String> = reads_removed.iter().map(|r| r.ref_str.clone()).collect();
             Some(truncate_text(&format!("Unmark read {}", summarize_ref_list(&refs, 3)), MAX_SUBJECT_LEN))
         }
         "marksAdded" => {
@@ -1031,26 +1500,37 @@ fn build_focused_subject(diff: &LeafCommitDiff) -> Option<String> {
             Some(truncate_text(&format!("Remove {noun} {}", summarize_ref_list(&refs, 3)), MAX_SUBJECT_LEN))
         }
         "xrefsAdded" => {
-            if diff.xrefs_added.len() == 1 {
-                let x = &diff.xrefs_added[0];
+            if xrefs_added.len() == 1 {
+                let x = &xrefs_added[0];
                 let arrow = if x.bidirectional { "<->" } else { "->" };
                 return Some(truncate_text(
                     &format!("Link {} {arrow} {}", format_readable_ref(&x.from), format_readable_ref(&x.to)),
                     MAX_SUBJECT_LEN,
                 ));
             }
-            Some(truncate_text(&format!("Add {}", plural(diff.xrefs_added.len(), "xref")), MAX_SUBJECT_LEN))
+            Some(truncate_text(&format!("Add {}", plural(xrefs_added.len(), "xref")), MAX_SUBJECT_LEN))
+        }
+        "xrefsUpdated" => {
+            if xrefs_updated.len() == 1 {
+                let (_, x) = &xrefs_updated[0];
+                let arrow = if x.bidirectional { "<->" } else { "->" };
+                return Some(truncate_text(
+                    &format!("Update xref {} {arrow} {}", format_readable_ref(&x.from), format_readable_ref(&x.to)),
+                    MAX_SUBJECT_LEN,
+                ));
+            }
+            Some(truncate_text(&format!("Update {}", plural(xrefs_updated.len(), "xref")), MAX_SUBJECT_LEN))
         }
         "xrefsRemoved" => {
-            if diff.xrefs_removed.len() == 1 {
-                let x = &diff.xrefs_removed[0];
+            if xrefs_removed.len() == 1 {
+                let x = &xrefs_removed[0];
                 let arrow = if x.bidirectional { "<->" } else { "->" };
                 return Some(truncate_text(
                     &format!("Unlink {} {arrow} {}", format_readable_ref(&x.from), format_readable_ref(&x.to)),
                     MAX_SUBJECT_LEN,
                 ));
             }
-            Some(truncate_text(&format!("Remove {}", plural(diff.xrefs_removed.len(), "xref")), MAX_SUBJECT_LEN))
+            Some(truncate_text(&format!("Remove {}", plural(xrefs_removed.len(), "xref")), MAX_SUBJECT_LEN))
         }
         "chainsAdded" => Some(if diff.chains_added.len() == 1 {
             truncate_text(&format!("Add chain \"{}\"", diff.chains_added[0].name), MAX_SUBJECT_LEN)
@@ -1102,6 +1582,11 @@ fn build_focused_subject(diff: &LeafCommitDiff) -> Option<String> {
 }
 
 fn build_mixed_subject(diff: &LeafCommitDiff) -> String {
+    let (reads_removed, reads_added, reads_updated) =
+        split_content_updates(&diff.reads_removed, &diff.reads_added, read_content_key);
+    let (xrefs_removed, xrefs_added, xrefs_updated) =
+        split_content_updates(&diff.xrefs_removed, &diff.xrefs_added, xref_content_key);
+
     let mut clauses = Vec::new();
     if !diff.marks_added.is_empty() { clauses.push(format!("+{}", plural(diff.marks_added.len(), "mark"))); }
     if !diff.marks_updated.is_empty() { clauses.push(format!("~{}", plural(diff.marks_updated.len(), "mark"))); }
@@ -1109,10 +1594,12 @@ fn build_mixed_subject(diff: &LeafCommitDiff) -> String {
     if !diff.notes_added.is_empty() { clauses.push(format!("+{}", plural(diff.notes_added.len(), "note"))); }
     if !diff.notes_updated.is_empty() { clauses.push(format!("~{}", plural(diff.notes_updated.len(), "note"))); }
     if !diff.notes_removed.is_empty() { clauses.push(format!("-{}", plural(diff.notes_removed.len(), "note"))); }
-    if !diff.reads_added.is_empty() { clauses.push(format!("+{}", plural(diff.reads_added.len(), "read"))); }
-    if !diff.reads_removed.is_empty() { clauses.push(format!("-{}", plural(diff.reads_removed.len(), "read"))); }
-    if !diff.xrefs_added.is_empty() { clauses.push(format!("+{}", plural(diff.xrefs_added.len(), "xref"))); }
-    if !diff.xrefs_removed.is_empty() { clauses.push(format!("-{}", plural(diff.xrefs_removed.len(), "xref"))); }
+    if !reads_added.is_empty() { clauses.push(format!("+{}", plural(reads_added.len(), "read"))); }
+    if !reads_updated.is_empty() { clauses.push(format!("~{}", plural(reads_updated.len(), "read"))); }
+    if !reads_removed.is_empty() { clauses.push(format!("-{}", plural(reads_removed.len(), "read"))); }
+    if !xrefs_added.is_empty() { clauses.push(format!("+{}", plural(xrefs_added.len(), "xref"))); }
+    if !xrefs_updated.is_empty() { clauses.push(format!("~{}", plural(xrefs_updated.len(), "xref"))); }
+    if !xrefs_removed.is_empty() { clauses.push(format!("-{}", plural(xrefs_removed.len(), "xref"))); }
     if !diff.chains_added.is_empty() { clauses.push(format!("+{}", plural(diff.chains_added.len(), "chain"))); }
     if !diff.chains_updated.is_empty() { clauses.push(format!("~{}", plural(diff.chains_updated.len(), "chain"))); }
     if !diff.chains_removed.is_empty() { clauses.push(format!("-{}", plural(diff.chains_removed.len(), "chain"))); }
@@ -1126,11 +1613,14 @@ fn build_mixed_subject(diff: &LeafCommitDiff) -> String {
     for (_, m) in &diff.marks_updated { touched_refs.push(m.ref_str.clone()); }
     for n in &diff.notes_added { touched_refs.push(n.ref_str.clone()); }
     for (_, n) in &diff.notes_updated { touched_refs.push(n.ref_str.clone()); }
-    for r in &diff.reads_added { touched_refs.push(r.ref_str.clone()); }
-    for x in &diff.xrefs_added { touched_refs.push(x.from.clone()); }
+    for r in &reads_added { touched_refs.push(r.ref_str.clone()); }
+    for (_, r) in &reads_updated { touched_refs.push(r.ref_str.clone()); }
+    for x in &xrefs_added { touched_refs.push(x.from.clone()); }
+    for (_, x) in &xrefs_updated { touched_refs.push(x.from.clone()); }
     for m in &diff.marks_removed { touched_refs.push(m.ref_str.clone()); }
     for n in &diff.notes_removed { touched_refs.push(n.ref_str.clone()); }
-    for r in &diff.reads_removed { touched_refs.push(r.ref_str.clone()); }
+    for r in &reads_removed { touched_refs.push(r.ref_str.clone()); }
+    for x in &xrefs_removed { touched_refs.push(x.from.clone()); }
 
     let base = format!("Study: {}", clauses.join(", "));
     let collapsed = collapse_readable_refs(&touched_refs);

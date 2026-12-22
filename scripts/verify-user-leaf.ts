@@ -12,11 +12,17 @@ import zlib from "node:zlib";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
 import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
-import { decryptBackupSecret, encryptBackupSecret, executeColdBackupPush } from "../worker/cold-backup";
-import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
+import {
+  decodeUtf8Base64,
+  decryptBackupSecret,
+  encodeUtf8Base64,
+  encryptBackupSecret,
+  executeColdBackupPush,
+  fetchColdBackupCommitDiff,
+} from "../worker/cold-backup";
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
 import { UserLeafEngine } from "../worker/user-leaf";
-import { setWorkerWasmInstanceForTest } from "../worker/wasm";
+import { describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -921,8 +927,20 @@ async function run() {
   ].join("\n");
   const canonicalSortedLocal = legacyUnsortedRemote.replaceAll("#saved #route-bible", "#route-bible #saved");
 
-  const tagOnlyDiff = diffLeafForCommit(legacyUnsortedRemote, canonicalSortedLocal);
+  const tagOnlyDiff = describeLeafCommitWasm(legacyUnsortedRemote, canonicalSortedLocal, "study.leaf");
   assert(tagOnlyDiff.totalChanges === 0, "tag-order-only differences must produce 0 semantic changes");
+
+  // UTF-8 Base64 codec round-trip (including Greek, Hebrew, em-dash, and >100 KB multi-chunk payloads)
+  const unicodeLeaf = `title "Romans 8 — πνεῦμα (G4151) & חֶסֶד (H2617)"\nv11n eng\nby human:dylan\n`;
+  assert(
+    decodeUtf8Base64(encodeUtf8Base64(unicodeLeaf)) === unicodeLeaf,
+    "cold-backup UTF-8 base64 codec preserves Greek, Hebrew, and em-dash UTF-8",
+  );
+  const largeLeafPayload = unicodeLeaf.repeat(1800);
+  assert(
+    decodeUtf8Base64(encodeUtf8Base64(largeLeafPayload)) === largeLeafPayload,
+    "cold-backup UTF-8 base64 codec handles multi-chunk >100 KB .leaf files",
+  );
 
   let tagOnlyPutCalls = 0;
   const tagOnlyRec = {
@@ -940,7 +958,6 @@ async function run() {
     lastBackedUpAt: null,
     lastCommitSha: null,
     lastRemoteSha: null,
-    lastBackedUpSource: null,
     nextBackupAt: null,
     lastError: null,
     retryCount: 0,
@@ -972,10 +989,14 @@ async function run() {
     tagOnlyRun.result.ok && tagOnlyRun.result.action === "unchanged" && tagOnlyPutCalls === 0,
     "one-way backup must NOT push a spurious tag-reordering commit when semantically identical",
   );
+  assert(
+    !("lastBackedUpSource" in tagOnlyRun.record),
+    "StoredColdBackupRecord must not persist write-only full-file lastBackedUpSource copies in SQLite leaf_meta",
+  );
 
   // Real edit on top of legacy unsorted remote must report ONLY the real edit in commit message
   const withNewMark = `${legacyUnsortedRemote}\n@ROM.8.28\n  mark gold #route-bible [date 2026-12-17]\n`;
-  const realMarkCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withNewMark, "study.leaf");
+  const realMarkCommit = describeLeafCommitWasm(legacyUnsortedRemote, withNewMark, "study.leaf");
   assert(
     realMarkCommit.hasChanges &&
       realMarkCommit.message.split("\n")[0] === "Mark Rom 8:28 (gold)" &&
@@ -987,7 +1008,7 @@ async function run() {
 
   // Recoloring an existing mark must show update (`gold -> blue`) rather than delete + add
   const recoloredMark = withNewMark.replace("mark gold #route-bible [date 2026-12-17]", "mark blue #route-bible [date 2026-12-17]");
-  const recolorCommit = buildColdBackupCommitMessage(withNewMark, recoloredMark, "study.leaf");
+  const recolorCommit = describeLeafCommitWasm(withNewMark, recoloredMark, "study.leaf");
   assert(
     recolorCommit.message.split("\n")[0] === "Update mark Rom 8:28 (gold -> blue)",
     `recolored mark commit must show style change (got: ${recolorCommit.message})`,
@@ -1002,7 +1023,7 @@ async function run() {
     "@PSA.1\n  read 2026-12-17 [plan \"M'Cheyne\"]",
     "",
   ].join("\n");
-  const readsCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withReads, "study.leaf");
+  const readsCommit = describeLeafCommitWasm(legacyUnsortedRemote, withReads, "study.leaf");
   assert(
     readsCommit.message.split("\n")[0] === "Read Gen 1-3, Ps 1 (M'Cheyne)",
     `multi-chapter read commit must collapse ranges cleanly (got: ${readsCommit.message})`,
@@ -1010,13 +1031,13 @@ async function run() {
 
   // Single note added + edited must include concise excerpt in subject
   const withNote = `${legacyUnsortedRemote}\n@ROM.8.28\n  note:\n    - God works all things together for good\n`;
-  const noteAddCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withNote, "study.leaf");
+  const noteAddCommit = describeLeafCommitWasm(legacyUnsortedRemote, withNote, "study.leaf");
   assert(
     noteAddCommit.message.split("\n")[0] === "Note Rom 8:28: God works all things together for good",
     `note add commit must include excerpt (got: ${noteAddCommit.message})`,
   );
   const withEditedNote = withNote.replace("God works all things together for good", "Sovereign grace in every trial");
-  const noteEditCommit = buildColdBackupCommitMessage(withNote, withEditedNote, "study.leaf");
+  const noteEditCommit = describeLeafCommitWasm(withNote, withEditedNote, "study.leaf");
   assert(
     noteEditCommit.message.split("\n")[0] === "Edit note Rom 8:28: Sovereign grace in every trial",
     `note edit commit must show edit + excerpt (got: ${noteEditCommit.message})`,
@@ -1024,7 +1045,7 @@ async function run() {
 
   // Mixed session must produce concise delta summary + itemized body
   const withMixed = `${withNewMark}\n@ROM.8.28\n  note "Providence in suffering"\n@GEN.1\n  read 2026-12-17\n`;
-  const mixedCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withMixed, "study.leaf");
+  const mixedCommit = describeLeafCommitWasm(legacyUnsortedRemote, withMixed, "study.leaf");
   assert(
     mixedCommit.message.split("\n")[0]!.startsWith("Study: +1 mark, +1 note, +1 read") &&
       mixedCommit.message.split("\n")[0]!.length <= 72 &&
@@ -1036,10 +1057,56 @@ async function run() {
 
   // Library rename only
   const renamedDoc = legacyUnsortedRemote.replace('title "DPS Prim Library"', 'title "Dylan Study Bible"');
-  const renameCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, renamedDoc, "study.leaf");
+  const renameCommit = describeLeafCommitWasm(legacyUnsortedRemote, renamedDoc, "study.leaf");
   assert(
     renameCommit.message.split("\n")[0] === 'Rename library to "Dylan Study Bible"',
     `library rename commit must state new title (got: ${renameCommit.message})`,
+  );
+
+  // Header `by` / `date` changes must NOT emit phantom +N/-N storms on inherited entries
+  const reauthoredHeader = legacyUnsortedRemote.replace("by human:dylan", "by human:dylan-shade");
+  const reauthorCommit = describeLeafCommitWasm(legacyUnsortedRemote, reauthoredHeader, "study.leaf");
+  assert(
+    reauthorCommit.subject === "Update by" && reauthorCommit.totalChanges === 1,
+    `1-line header by change must report only header change (got: ${reauthorCommit.message})`,
+  );
+  const datedDoc = legacyUnsortedRemote.replace("by human:dylan\n", "by human:dylan\ndate 2026-12-20\n");
+  const datedCommit = describeLeafCommitWasm(legacyUnsortedRemote, datedDoc, "study.leaf");
+  assert(
+    datedCommit.subject === "Update date" && datedCommit.totalChanges === 1,
+    `adding header date must not emit ghost changes on untouched entries (got: ${datedCommit.message})`,
+  );
+
+  // >1 MB GitHub file blob fallback on fetchColdBackupCommitDiff
+  let fetchedGitBlob = false;
+  const blobDiffRes = await fetchColdBackupCommitDiff({
+    record: tagOnlyRec,
+    sha: "aaaa111122223333",
+    parentSha: "0000111122223333",
+    env: { BACKUP_ENCRYPTION_KEY: "test-cold-backup-secret-key-256bit" },
+    nowMs: now,
+    fetchImpl: (async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/contents/study.leaf?ref=aaaa111122223333")) {
+        return Response.json({ sha: "blob_cur_99", content: "", encoding: "none" });
+      }
+      if (u.includes("/contents/study.leaf?ref=0000111122223333")) {
+        return Response.json({
+          sha: "blob_prev_98",
+          encoding: "base64",
+          content: encodeUtf8Base64(legacyUnsortedRemote),
+        });
+      }
+      if (u.includes("/git/blobs/blob_cur_99")) {
+        fetchedGitBlob = true;
+        return Response.json({ encoding: "base64", content: encodeUtf8Base64(withNewMark) });
+      }
+      return new Response("missing", { status: 404 });
+    }) as typeof fetch,
+  });
+  assert(
+    blobDiffRes.ok && fetchedGitBlob && blobDiffRes.currentSource === withNewMark,
+    "fetchColdBackupCommitDiff must fall back to /git/blobs/{sha} for >1 MB snapshots",
   );
   const afterAlarmSnapRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/snapshot", {

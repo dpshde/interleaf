@@ -12,8 +12,11 @@
  */
 
 import { b64uDecode, b64uEncode, sha256Bytes } from "./auth/clients";
-import { buildColdBackupCommitMessage, hasSemanticLeafChanges } from "./cold-backup-diff";
-import { canonicalizeDocumentWasm } from "./wasm";
+import {
+  canonicalizeDocumentWasm,
+  describeLeafCommitWasm,
+  hasSemanticLeafChangesWasm,
+} from "./wasm";
 import { summarizeDiffHunks, type CompactDiffSummary } from "../src/core/diff-core";
 
 const GITHUB_API = "https://api.github.com";
@@ -46,7 +49,6 @@ export interface StoredColdBackupRecord {
   lastBackedUpAt: number | null;
   lastCommitSha: string | null;
   lastRemoteSha: string | null;
-  lastBackedUpSource: string | null;
   nextBackupAt: number | null;
   lastError: string | null;
   retryCount: number;
@@ -101,7 +103,7 @@ export interface ColdBackupRunResult {
 const textEnc = new TextEncoder();
 const textDec = new TextDecoder();
 
-function encodeUtf8Base64(text: string): string {
+export function encodeUtf8Base64(text: string): string {
   const bytes = textEnc.encode(text);
   const CHUNK = 0x8000;
   let bin = "";
@@ -114,7 +116,7 @@ function encodeUtf8Base64(text: string): string {
   return btoa(bin);
 }
 
-function decodeUtf8Base64(b64: string): string {
+export function decodeUtf8Base64(b64: string): string {
   const cleaned = b64.replace(/\s+/g, "");
   const bin = atob(cleaned);
   const bytes = new Uint8Array(bin.length);
@@ -204,7 +206,6 @@ export function parseStoredColdBackup(raw: string | null): StoredColdBackupRecor
       lastBackedUpAt: typeof obj.lastBackedUpAt === "number" ? obj.lastBackedUpAt : null,
       lastCommitSha: typeof obj.lastCommitSha === "string" ? obj.lastCommitSha : null,
       lastRemoteSha: typeof obj.lastRemoteSha === "string" ? obj.lastRemoteSha : null,
-      lastBackedUpSource: typeof obj.lastBackedUpSource === "string" ? obj.lastBackedUpSource : null,
       nextBackupAt: typeof obj.nextBackupAt === "number" ? obj.nextBackupAt : null,
       lastError: typeof obj.lastError === "string" ? obj.lastError : null,
       retryCount: Number(obj.retryCount ?? 0) || 0,
@@ -523,7 +524,7 @@ export async function executeColdBackupPush(input: {
       return fail(remote.message, transient);
     }
 
-    const commitInfo = buildColdBackupCommitMessage(
+    const commitInfo = describeLeafCommitWasm(
       remote.status === "ok" ? remote.content : null,
       canonical,
       rec.path,
@@ -533,7 +534,7 @@ export async function executeColdBackupPush(input: {
     // so Git history stays clean without formatting-only churn.
     if (
       remote.status === "ok" &&
-      (!hasSemanticLeafChanges(remote.content, canonical) || !commitInfo.hasChanges)
+      (!hasSemanticLeafChangesWasm(remote.content, canonical) || !commitInfo.hasChanges)
     ) {
       const cleanRec: StoredColdBackupRecord = {
         ...rec,
@@ -543,7 +544,6 @@ export async function executeColdBackupPush(input: {
         lastRevBackedUp: input.currentRev,
         lastBackedUpAt: input.nowMs,
         lastRemoteSha: remote.sha,
-        lastBackedUpSource: canonical,
         lastError: null,
         retryCount: 0,
       };
@@ -589,7 +589,6 @@ export async function executeColdBackupPush(input: {
       lastBackedUpAt: input.nowMs,
       lastCommitSha: putRes.commitSha ?? rec.lastCommitSha,
       lastRemoteSha: putRes.fileSha ?? (remote.status === "ok" ? remote.sha : null),
-      lastBackedUpSource: canonical,
       lastError: null,
       retryCount: 0,
     };

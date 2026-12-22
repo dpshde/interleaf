@@ -221,7 +221,13 @@ assert(
   pkgJson.includes("check-deploy-safe.mjs") && miseToml.includes("check-deploy-safe.mjs"),
   "Both package.json deploy and mise.toml deploy must enforce scripts/check-deploy-safe.mjs",
 );
-const workerDiff = readRepoFile("worker/cold-backup-diff.ts");
+const workerColdBackup = readRepoFile("worker/cold-backup.ts");
+assert(
+  workerColdBackup.includes("describeLeafCommitWasm") &&
+    workerColdBackup.includes("hasSemanticLeafChangesWasm") &&
+    !workerColdBackup.includes("lastBackedUpSource"),
+  "worker/cold-backup.ts must delegate semantic commit diffing directly to Rust WASM without write-only lastBackedUpSource bloat",
+);
 for (const forbidden of [
   "BOOK_SHORT",
   "function buildFocusedSubject",
@@ -229,8 +235,8 @@ for (const forbidden of [
   "function markSig",
 ]) {
   assert(
-    !workerDiff.includes(forbidden),
-    `worker/cold-backup-diff.ts must delegate semantic commit diffing to Rust WASM (found '${forbidden}')`,
+    !workerColdBackup.includes(forbidden),
+    `worker/cold-backup.ts must delegate semantic commit diffing to Rust WASM (found '${forbidden}')`,
   );
 }
 const landingTs = readRepoFile("src/landing/landing-page.ts");

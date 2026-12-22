@@ -4,11 +4,6 @@ import os from "os";
 import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
 import {
-  decodeUtf8Base64,
-  encodeUtf8Base64,
-  fetchRemoteCommitLog,
-  fetchRemoteFileAtRef,
-  type GitHubSyncConfig,
   makeBlankLeafSource,
   normalizeRepoSlug,
   sanitizeLayerFilename,
@@ -1164,22 +1159,10 @@ assert(
 );
 
 // ---------------------------------------------------------------------------
-// Single-Repo GitHub Sync, 3-Way Semantic `.leaf` Merge, & Stateless Worker OAuth
+// GitHub OAuth Connect Helpers, 3-Way Semantic `.leaf` Merge, & Stateless Worker OAuth
 // ---------------------------------------------------------------------------
 {
-  // 1. UTF-8 Base64 round-trip with Greek, Hebrew, em-dashes, and >100 KB payload
-  const unicodeSample = `title "Romans 8 — πνεῦμα (G4151) & חֶסֶד (H2617)"\nv11n eng\nby human:dylan\n`;
-  assert(
-    decodeUtf8Base64(encodeUtf8Base64(unicodeSample)) === unicodeSample,
-    "encodeUtf8Base64/decodeUtf8Base64 preserves Greek, Hebrew, and em-dash UTF-8",
-  );
-  const largePayload = unicodeSample.repeat(1800); // > 130 KB
-  assert(
-    decodeUtf8Base64(encodeUtf8Base64(largePayload)) === largePayload,
-    "encodeUtf8Base64/decodeUtf8Base64 handles multi-chunk large .leaf files",
-  );
-
-  // 2. Repository slug normalization
+  // 1. Repository slug normalization
   const s1 = normalizeRepoSlug("https://github.com/dpshde/bible-study.git");
   assert(s1?.owner === "dpshde" && s1?.repo === "bible-study", "normalizeRepoSlug parses HTTPS .git URLs");
   const s2 = normalizeRepoSlug("git@github.com:dpshde/bible-study.git");
@@ -1266,25 +1249,7 @@ date 2026-12-16
   const ffRemote = mergeLeafForSync(baseLeaf, laptopLeaf, baseLeaf, formatDocument);
   assert(ffRemote.strategy === "fast-forward-remote" && ffRemote.changed, "unchanged local fast-forwards to remote");
 
-  // 4. Stateless Worker GitHub OAuth config & security checks
-  const baseCfg: GitHubSyncConfig = {
-    mode: "app",
-    login: "dylan",
-    owner: "dylan",
-    repo: "bible-study",
-    branch: "main",
-    path: "study.leaf",
-    accessToken: "ghu_initial",
-    refreshToken: "ghr_valid",
-    expiresAt: Date.now() + 3600_000,
-    installationId: 42,
-    remoteSha: "sha_base",
-    etag: '"etag-1"',
-    lastSyncedAt: null,
-    baseSource: baseLeaf,
-  };
-
-  // 5. Stateless Worker OAuth config & security checks
+  // 4. Stateless Worker OAuth config & security checks
   const dummyAssets = { fetch: async () => new Response("ok", { status: 200 }) };
   const cfgOffRes = await workerHandler.fetch(new Request("https://interleaf.app/api/github/config"), {
     ASSETS: dummyAssets,
@@ -1324,52 +1289,6 @@ date 2026-12-16
     sanitizeLayerFilename("Commentary / Romans 8 Notes") === "Romans-8-Notes.leaf",
     "sanitizeLayerFilename normalizes paths and enforces .leaf extension",
   );
-
-  // 7. Historical commit log parentSha + fetchRemoteFileAtRef (base64, >1 MB blob fallback, 404 -> null)
-  const logRes = await fetchRemoteCommitLog(baseCfg, (async () =>
-    new Response(
-      JSON.stringify([
-        {
-          sha: "aaaa111122223333",
-          parents: [{ sha: "0000111122223333" }],
-          commit: { message: "Add Romans 8 notes\n\nExtra body", author: { name: "Dylan", date: "2026-12-16T12:00:00Z" } },
-          html_url: "https://github.com/dylan/bible-study/commit/aaaa111122223333",
-        },
-        {
-          sha: "0000111122223333",
-          parents: [],
-          commit: { message: "Initial commit", author: { name: "Dylan", date: "2026-12-15T12:00:00Z" } },
-        },
-      ]),
-      { status: 200 },
-    )) as typeof fetch);
-  assert(
-    logRes.commits.length === 2 &&
-      logRes.commits[0].parentSha === "0000111122223333" &&
-      logRes.commits[1].parentSha === null,
-    "fetchRemoteCommitLog populates parentSha for inline commit diffs",
-  );
-
-  let fetchedRefBlob = false;
-  const refLarge = await fetchRemoteFileAtRef(baseCfg, "aaaa111122223333", {
-    fetchImpl: (async (url: RequestInfo | URL) => {
-      const u = String(url);
-      if (u.includes("/contents/study.leaf?ref=aaaa111122223333")) {
-        return new Response(JSON.stringify({ sha: "blob_hist_99", content: "", encoding: "none" }), { status: 200 });
-      }
-      if (u.includes("/git/blobs/blob_hist_99")) {
-        fetchedRefBlob = true;
-        return new Response(phoneLeaf, { status: 200 });
-      }
-      return new Response("missing", { status: 404 });
-    }) as typeof fetch,
-  });
-  assert(fetchedRefBlob && refLarge.content === phoneLeaf, "fetchRemoteFileAtRef falls back to /git/blobs/{sha} for >1 MB historical snapshots");
-
-  const refMissing = await fetchRemoteFileAtRef(baseCfg, "0000111122223333", {
-    fetchImpl: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
-  });
-  assert(refMissing.content === null, "fetchRemoteFileAtRef returns null cleanly on 404");
 }
 
 // ---------------------------------------------------------------------------

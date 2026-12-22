@@ -238,7 +238,7 @@ export interface WorkerLeafCommitDescription {
   readonly isInitial: boolean;
   readonly totalChanges: number;
   readonly headerChanges: readonly {
-    readonly field: "title" | "by" | "v11n";
+    readonly field: "title" | "by" | "v11n" | "date";
     readonly before: string;
     readonly after: string;
   }[];
