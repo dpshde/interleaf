@@ -78,6 +78,12 @@ if (fs.existsSync(seedPath)) {
 
 const assetHash = crypto.createHash("sha256");
 for (const file of [
+  path.join(ROOT, "package.json"),
+  path.join(ROOT, "index.html"),
+  path.join(ROOT, "src", "main.ts"),
+  path.join(ROOT, "src", "App.ts"),
+  path.join(ROOT, "src", "styles.css"),
+  path.join(ROOT, "src", "core", "interleaf_wasm.wasm"),
   path.join(PUBLIC_DIR, "manifest.webmanifest"),
   path.join(PUBLIC_DIR, "favicon.svg"),
   path.join(PUBLIC_DIR, "favicon-32.png"),
@@ -189,7 +195,7 @@ self.addEventListener("fetch", (event) => {
       return;
     }
     event.respondWith(
-      fetch(req)
+      fetch(req.url, { cache: "no-cache", credentials: "same-origin", redirect: "follow" })
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();

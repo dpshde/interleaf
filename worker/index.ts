@@ -1320,6 +1320,7 @@ export default {
       const indexRes = await env.ASSETS.fetch(new Request(indexUrl, request));
       const headers = new Headers(indexRes.headers);
       headers.set("Vary", "Accept");
+      headers.set("Cache-Control", "public, max-age=0, must-revalidate");
       if (!isShareRoute && request.method === "GET" && indexRes.ok) {
         const rawHtml = await indexRes.text();
         const patched = await rewriteGraphSocialHtml(rawHtml, url, env);
@@ -1402,7 +1403,12 @@ export default {
     if (mdTarget) {
       const headers = new Headers(res.headers);
       headers.set("Vary", "Accept");
-      if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
+      if (
+        url.pathname === "/" ||
+        url.pathname === "/index.html" ||
+        url.pathname === "/docs" ||
+        url.pathname.startsWith("/docs/")
+      ) {
         headers.set("Cache-Control", "public, max-age=0, must-revalidate");
       }
       if (url.pathname === "/" || url.pathname === "/index.html") {

@@ -23,25 +23,38 @@ function syncPwaThemeChrome(): void {
 
 const CHUNK_RELOAD_KEY = "il.chunkReloadAt";
 
-function recoverFromStaleChunkError(): void {
-  if (typeof window === "undefined") return;
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+function recoverFromStaleChunkError(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
   try {
     const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
-    if (Date.now() - last < 15_000) return;
+    if (Date.now() - last < 15_000) return false;
     window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
   } catch {
     // Ignore restricted sessionStorage
   }
   const reload = () => window.location.reload();
-  if (typeof caches !== "undefined") {
-    void caches
-      .keys()
-      .then((keys) => Promise.all(keys.map((k) => caches.open(k).then((c) => c.delete("/")))))
-      .finally(reload);
-  } else {
-    reload();
-  }
+  const clearAndReload = async () => {
+    try {
+      if (typeof caches !== "undefined") {
+        const keys = await caches.keys();
+        const paths = new Set(["/", "/index.html", "/landing", "/graph", "/s", window.location.pathname]);
+        await Promise.all(
+          keys.map((k) =>
+            caches.open(k).then((c) => Promise.all([...paths].map((p) => c.delete(p).catch(() => false)))),
+          ),
+        );
+      }
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        await reg?.update().catch(() => undefined);
+      }
+    } finally {
+      reload();
+    }
+  };
+  void clearAndReload();
+  return true;
 }
 
 function isStaleChunkError(reason: unknown): boolean {
@@ -59,11 +72,45 @@ function isStaleChunkError(reason: unknown): boolean {
   );
 }
 
+async function loadChunkWithRecovery<T>(
+  loader: () => Promise<T | undefined>,
+  fallbackHost?: HTMLElement,
+): Promise<T | null> {
+  const attempt = async (): Promise<T> => {
+    const mod = await loader();
+    if (mod === undefined || mod === null) {
+      throw new Error("Failed to fetch dynamically imported module (empty module)");
+    }
+    return mod;
+  };
+  try {
+    return await attempt();
+  } catch (firstErr) {
+    // Retry once after a short pause to ride out brief CDN/edge asset propagation windows
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      await new Promise((r) => window.setTimeout(r, 400));
+      try {
+        return await attempt();
+      } catch {
+        // Fall through to stale-shell reload recovery
+      }
+    }
+    if (recoverFromStaleChunkError()) {
+      return null;
+    }
+    if (fallbackHost) {
+      fallbackHost.innerHTML =
+        '<div style="max-width:440px;margin:18vh auto;padding:24px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;color:#18181a">' +
+        '<p style="margin:0 0 14px;font-size:15px;line-height:1.5">Interleaf was updated and could not load a script chunk.</p>' +
+        '<button type="button" onclick="window.location.reload()" style="cursor:pointer;padding:8px 16px;border-radius:6px;border:1px solid #c33d29;background:#c33d29;color:#fdfcf9;font:600 13px/1.2 -apple-system,BlinkMacSystemFont,sans-serif">Reload</button>' +
+        "</div>";
+    }
+    console.error("[interleaf] Chunk load failed after retry", firstErr);
+    return null;
+  }
+}
+
 if (typeof window !== "undefined") {
-  window.addEventListener("vite:preloadError", (event) => {
-    event.preventDefault();
-    recoverFromStaleChunkError();
-  });
   window.addEventListener("unhandledrejection", (event) => {
     if (isStaleChunkError(event.reason)) {
       event.preventDefault();
@@ -120,7 +167,7 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
   let appModule: typeof import("./App") | null = null;
   let mounted = false;
   const ready = initInterleafWasm()
-    .then(() => import("./App"))
+    .then(() => loadChunkWithRecovery(() => import("./App")))
     .then((mod) => {
       appModule = mod;
     });
@@ -202,8 +249,9 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
       const ensureReaderMounted = (): void => {
         if (readerMounted) return;
         readerMounted = true;
-        void import("./App").then(({ App }) => {
-          Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, readerHost)));
+        void loadChunkWithRecovery(() => import("./App"), readerHost).then((mod) => {
+          if (!mod?.App) return;
+          Effect.runFork(Layer.launch(BrowserHost.mount(mod.App, {}, readerHost)));
         });
       };
 
@@ -243,7 +291,12 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
         landingHandle?.resume();
       };
 
-      void Promise.all([import("./landing/landing.css"), import("./landing/landing-page")]).then(([, { mountLandingPage }]) => {
+      void loadChunkWithRecovery(
+        () => Promise.all([import("./landing/landing.css"), import("./landing/landing-page")]),
+        landingHost,
+      ).then((mods) => {
+        if (!mods?.[1]?.mountLandingPage) return;
+        const { mountLandingPage } = mods[1];
         landingHandle = mountLandingPage(landingHost, {
           onOpenReader: () => showReader(true),
           isActive: () => activeView === "landing",
@@ -288,18 +341,19 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
       });
     } else if (pathname === "/s" || pathname === "/share") {
       document.title = "Interleaf | Shared Study";
-      void import("./share/share-view").then(({ mountShareView }) => {
-        mountShareView(root);
+      void loadChunkWithRecovery(() => import("./share/share-view"), root).then((mod) => {
+        mod?.mountShareView?.(root);
       });
     } else if (pathname === "/graph" || pathname === "/preview/graph") {
       document.title = "Interleaf | Graph View";
-      void import("./extensions/graph-view").then(({ mountGraphView }) => {
-        mountGraphView(root);
+      void loadChunkWithRecovery(() => import("./extensions/graph-view"), root).then((mod) => {
+        mod?.mountGraphView?.(root);
       });
     } else {
-      root.innerHTML = "";
-      void import("./App").then(({ App }) => {
-        Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));
+      void loadChunkWithRecovery(() => import("./App"), root).then((mod) => {
+        if (!mod?.App) return;
+        root.innerHTML = "";
+        Effect.runFork(Layer.launch(BrowserHost.mount(mod.App, {}, root)));
       });
     }
   });
