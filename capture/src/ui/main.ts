@@ -8,7 +8,7 @@ import type {
 import { extractBsbChapterTargets, loadBsbVersesForTargets } from "../core/bsb-grounding.js";
 import { compileAndVerifyCapture } from "../core/compiler.js";
 import { localTodayIso } from "../core/date.js";
-import { parseMimeEmail } from "../core/email-mime.js";
+import { extractEmbeddedPdfJpegs, parseMimeEmail } from "../core/email-mime.js";
 import {
   deriveFileTitle,
   extractTransferFiles,
@@ -1414,12 +1414,24 @@ async function handleFiles(
         await handleFiles([rmFile]);
         return;
       }
-      const imgAtts = parsedEmail.attachments.filter((a) => a.kind === "image").slice(0, 8);
-      if (imgAtts.length > 0 && !parsedEmail.cleanedBody) {
-        const imgFiles = imgAtts.map(
+      const attachedImgs = parsedEmail.attachments
+        .filter((a) => a.kind === "image" && (!a.inline || (!parsedEmail.cleanedBody && a.bytes.byteLength >= 4096)))
+        .slice(0, 8);
+      if (attachedImgs.length > 0) {
+        const imgFiles = attachedImgs.map(
           (a, idx) => new File([new Uint8Array(a.bytes)], a.filename || `page-${idx + 1}.png`, { type: a.contentType }),
         );
         await handleFiles(imgFiles);
+        return;
+      }
+      const pdfJpegs: File[] = [];
+      for (const pdfAtt of parsedEmail.attachments.filter((a) => a.kind === "pdf")) {
+        for (const jpg of extractEmbeddedPdfJpegs(pdfAtt.bytes, 8 - pdfJpegs.length)) {
+          pdfJpegs.push(new File([new Uint8Array(jpg)], `pdf-page-${pdfJpegs.length + 1}.jpg`, { type: "image/jpeg" }));
+        }
+      }
+      if (pdfJpegs.length > 0 && !parsedEmail.cleanedBody) {
+        await handleFiles(pdfJpegs);
         return;
       }
 
@@ -1623,6 +1635,8 @@ function setupEmailIngestPanel(): void {
       } else {
         renderEmailState(data);
       }
+    } catch {
+      setFeedback("Could not reach server.", "err");
     } finally {
       enableBtn.disabled = false;
     }
@@ -1646,6 +1660,8 @@ function setupEmailIngestPanel(): void {
         renderEmailState(data);
         setFeedback("Address rotated — old address revoked.", "ok");
       }
+    } catch {
+      setFeedback("Could not reach server.", "err");
     } finally {
       rotateBtn.disabled = false;
     }
@@ -1664,6 +1680,8 @@ function setupEmailIngestPanel(): void {
         testToggleBtn.setAttribute("aria-expanded", "false");
         renderEmailState(data);
       }
+    } catch {
+      setFeedback("Could not reach server.", "err");
     } finally {
       disableBtn.disabled = false;
     }
@@ -1709,6 +1727,8 @@ function setupEmailIngestPanel(): void {
         setFeedback(data.detail ?? "Email skipped.", "err");
       }
       await loadEmailState();
+    } catch {
+      setFeedback("Could not reach server.", "err");
     } finally {
       testSendBtn.disabled = false;
       testSendBtn.textContent = "Send";

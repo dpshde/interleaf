@@ -24,6 +24,7 @@ export interface EmailAttachment {
   readonly filename: string;
   readonly contentType: string;
   readonly kind: EmailAttachmentKind;
+  readonly inline: boolean;
   readonly bytes: Uint8Array;
 }
 
@@ -114,6 +115,18 @@ export function decodeRfc2047(value: string): string {
       return decodeCharsetBytes(bytes, charset);
     },
   );
+}
+
+function latin1StringToBytes(str: string): Uint8Array {
+  const out = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function decodeHeaderUtf8(rawLatin1: string): string {
+  // Decode RFC 6532 raw UTF-8 header bytes before applying RFC 2047 encoded-word decoding
+  const decoded = new TextDecoder("utf-8", { fatal: false }).decode(latin1StringToBytes(rawLatin1));
+  return decodeRfc2047(decoded);
 }
 
 function parseHeaderBlock(rawHeaderStr: string): Map<string, string[]> {
@@ -247,6 +260,17 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ldquo;/gi, "\u201c")
+    .replace(/&rdquo;/gi, "\u201d")
+    .replace(/&lsquo;/gi, "\u2018")
+    .replace(/&rsquo;/gi, "\u2019")
+    .replace(/&mdash;/gi, "\u2014")
+    .replace(/&ndash;/gi, "\u2013")
+    .replace(/&hellip;/gi, "\u2026")
+    .replace(/&bull;/gi, "\u2022")
+    .replace(/&rarr;/gi, "->")
+    .replace(/&larr;/gi, "<-")
+    .replace(/&harr;/gi, "<->")
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
       const cp = Number.parseInt(hex, 16);
       return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
@@ -284,6 +308,7 @@ const FORWARD_BANNER_RE =
 const FORWARD_META_HEADER_RE = /^(?:from|to|cc|date|sent|subject):\s+.+$/i;
 
 const REPLY_HEADER_RE = /^on\s+.{6,120}\s+wrote:\s*$/i;
+const OUTLOOK_REPLY_DIVIDER_RE = /^(?:_{10,}|-{4,}\s*original message\s*-{4,})\s*$/i;
 
 /**
  * Strip device footers, signature blocks (`-- `), forwarded-header metadata banners, and
@@ -299,10 +324,9 @@ export function cleanEmailBodyText(rawText: string): string {
     const raw = lines[i]!;
     const trimmed = raw.trim();
 
-    // Standard RFC 3676 signature delimiter (`-- `)
+    // Standard RFC 3676 signature delimiter (`-- `) always terminates the body
     if (raw === "-- " || trimmed === "--") {
-      if (out.some((l) => l.trim().length > 0)) break;
-      continue;
+      break;
     }
 
     if (SIGNATURE_LINE_RE.test(trimmed)) {
@@ -327,8 +351,11 @@ export function cleanEmailBodyText(rawText: string): string {
       inForwardHeaders = false;
     }
 
-    // Stop before trailing reply threads (`On Mon, Dec 21 ... wrote:` followed by `>`)
-    if (REPLY_HEADER_RE.test(trimmed) && out.some((l) => l.trim().length > 0)) {
+    // Stop before trailing reply threads (`On Mon, Dec 21 ... wrote:` or Outlook `________` dividers)
+    if (
+      (REPLY_HEADER_RE.test(trimmed) || OUTLOOK_REPLY_DIVIDER_RE.test(trimmed)) &&
+      out.some((l) => l.trim().length > 0)
+    ) {
       break;
     }
 
@@ -385,14 +412,15 @@ function parseEmailDateIso(rawDate: string): string | null {
 
 /** Parse a raw RFC 5322 email (bytes or string) into clean headers, body, and attachments. */
 export function parseMimeEmail(rawInput: Uint8Array | string): ParsedMimeEmail {
-  const rawStr = typeof rawInput === "string" ? rawInput : latin1BytesToString(rawInput);
+  const rawBytes = typeof rawInput === "string" ? new TextEncoder().encode(rawInput) : rawInput;
+  const rawStr = latin1BytesToString(rawBytes);
   const { headerStr, bodyStr } = splitHeaderAndBody(rawStr);
   const headers = parseHeaderBlock(headerStr);
 
-  const subject = decodeRfc2047(firstHeader(headers, "subject")).trim();
+  const subject = decodeHeaderUtf8(firstHeader(headers, "subject")).trim();
   const { cleanedSubject, tags: subjectTags } = parseEmailSubject(subject);
-  const from = decodeRfc2047(firstHeader(headers, "from")).trim();
-  const to = decodeRfc2047(firstHeader(headers, "to")).trim();
+  const from = decodeHeaderUtf8(firstHeader(headers, "from")).trim();
+  const to = decodeHeaderUtf8(firstHeader(headers, "to")).trim();
   const rawMsgId = firstHeader(headers, "message-id").trim();
   const messageId = rawMsgId ? rawMsgId.replace(/^<|>$/g, "").trim() || null : null;
   const dateIso = parseEmailDateIso(firstHeader(headers, "date"));
@@ -435,11 +463,14 @@ export function parseMimeEmail(rawInput: Uint8Array | string): ParsedMimeEmail {
 
     // Named attachment or non-text payload (inline photo, Supernote .note, audio, PDF, etc.)
     const kind = classifyAttachment(filename, ct.mime);
+    const hasContentId = Boolean(firstHeader(partHeaders, "content-id"));
+    const isInline = cd.mime === "inline" || (cd.mime !== "attachment" && hasContentId);
     if (decodedBytes.byteLength > 0) {
       attachments.push({
         filename: filename || `attachment.${ct.mime.split("/")[1] || "bin"}`,
         contentType: ct.mime,
         kind,
+        inline: isInline,
         bytes: decodedBytes,
       });
     }

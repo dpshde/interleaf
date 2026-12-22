@@ -329,6 +329,25 @@ describe("Zero-dependency MIME parser and pure-TS PNG encoder", () => {
     expect(cleanedForward).toContain("Forensic acquittal shifts Paul out of ch. 7 into union with Christ.");
     expect(cleanedForward).not.toContain("Pastor Mark");
     expect(cleanedForward).not.toContain("Sent from my iPhone");
+
+    // UTF-8 string AND bytes inputs must decode RFC 6532 subjects + Greek/Hebrew/curly quotes identically
+    const utf8Raw =
+      "From: Dylan <dylan@example.com>\r\nSubject: Romans 8 — πνεῦμα (חֶסֶד)\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n“No condemnation” (πνεῦμα / חֶסֶד) — Romans 8:1.\r\n";
+    const fromStr = parseMimeEmail(utf8Raw);
+    const fromBytes = parseMimeEmail(new TextEncoder().encode(utf8Raw));
+    expect(fromStr.subject).toBe("Romans 8 — πνεῦμα (חֶסֶד)");
+    expect(fromBytes.subject).toBe("Romans 8 — πνεῦμα (חֶסֶד)");
+    expect(fromStr.cleanedBody).toBe("“No condemnation” (πνεῦμα / חֶסֶד) — Romans 8:1.");
+    expect(fromBytes.cleanedBody).toBe("“No condemnation” (πνεῦμα / חֶסֶד) — Romans 8:1.");
+
+    // Typographic HTML entities, signature-only reMarkable bodies, and Outlook reply dividers
+    expect(htmlToPlainText("<p>Romans 8:1 &ldquo;no condemnation&rdquo; &mdash; grace&hellip;</p>")).toBe(
+      "Romans 8:1 \u201cno condemnation\u201d \u2014 grace\u2026",
+    );
+    expect(cleanEmailBodyText("Sent from my reMarkable\n\n-- \nDylan")).toBe("");
+    expect(
+      cleanEmailBodyText("Romans 8:28 holds firm.\n\n________________________________\nFrom: Someone\nSent: Monday"),
+    ).toBe("Romans 8:28 holds firm.");
   });
 
   test("encodes RGBA strokes into a valid grayscale PNG and inspects embedded PDF JPEGs (EXIF-safe)", async () => {
@@ -424,6 +443,9 @@ describe("End-to-end Email-to-.leaf prototype (Capture Worker <-> Real UserLeafD
         }
         // Zero-prose router returns compact tuple plan matching whichever span text arrived
         const prompt = typeof content === "string" ? content : "";
+        if (prompt.includes("If God is for us")) {
+          return { choices: [{ message: { content: JSON.stringify({ s: [[0, "n", "ROM.8.31"]] }) } }] };
+        }
         if (prompt.includes("The Lord is my shepherd")) {
           return { choices: [{ message: { content: JSON.stringify({ s: [[0, "n", "PSA.23.1"]] }) } }] };
         }
@@ -683,6 +705,33 @@ describe("End-to-end Email-to-.leaf prototype (Capture Worker <-> Real UserLeafD
     expect(resPdf.detail).toContain("PNG or Text");
 
     // 8. Live UI `/api/capture/email/simulate` endpoint ingests cleanly against caller's own vault
+    // Also verify inline <4 KB email-signature PNG icons in HTML forwards do NOT trigger Vision OCR
+    const inlineLogoEml = [
+      "From: pastor@church.org",
+      `To: ${enabled.address}`,
+      "Subject: Romans 8",
+      "Message-ID: <inline-logo-006@church.org>",
+      'Content-Type: multipart/related; boundary="rel1"',
+      "",
+      "--rel1",
+      'Content-Type: text/html; charset="utf-8"',
+      "",
+      "<p>Romans 8:31 — If God is for us, who can be against us?</p><img src=\"cid:logo\">",
+      "--rel1",
+      'Content-Type: image/png; name="logo.png"',
+      "Content-ID: <logo>",
+      "Content-Disposition: inline",
+      "Content-Transfer-Encoding: base64",
+      "",
+      toBase64(samplePng),
+      "--rel1--",
+    ].join("\r\n");
+    const aiCallsBeforeLogo = aiCalls;
+    const resLogo = await ingestRawEmail(inlineLogoEml, enabled.address, env, engine);
+    expect(resLogo.ok).toBe(true);
+    // Only 1 AI call (zero-prose router), NOT 2 (Vision OCR was skipped for the tiny inline logo!)
+    expect(aiCalls - aiCallsBeforeLogo).toBe(1);
+
     const simRes = await handleCaptureFetch(
       new Request("https://capture.example.test/api/capture/email/simulate", {
         method: "POST",
@@ -717,7 +766,7 @@ describe("End-to-end Email-to-.leaf prototype (Capture Worker <-> Real UserLeafD
       count: number;
       recent: Array<{ subject: string; status: string }>;
     };
-    expect(statusJson.count).toBe(6);
+    expect(statusJson.count).toBe(7);
     expect(statusJson.recent.some((r) => r.status === "unsupported" && r.subject === "Genesis 1")).toBe(true);
     expect(statusJson.recent.some((r) => r.status === "ingested" && r.subject === "Romans 8")).toBe(true);
 

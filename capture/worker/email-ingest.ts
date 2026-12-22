@@ -344,7 +344,12 @@ export async function ingestRawEmail(
     }
 
     if (att.kind === "image") {
-      if (ocrPages.length < MAX_EMAIL_OCR_PAGES) {
+      // Skip tiny inline tracking pixels / email-signature logos (< 4 KB or inline GIF) when body prose exists
+      const isSignatureIcon =
+        att.inline &&
+        Boolean(parsed.cleanedBody) &&
+        (att.contentType === "image/gif" || att.bytes.byteLength < 4096);
+      if (!isSignatureIcon && ocrPages.length < MAX_EMAIL_OCR_PAGES) {
         const mime = imageMimeFromAttachment(att);
         ocrPages.push({
           page: ++pageCounter,
