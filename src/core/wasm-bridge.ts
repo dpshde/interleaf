@@ -252,9 +252,11 @@ export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   if (outPtr === 0 || outLen === 0) {
     return "";
   }
-  const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
-  ex.dealloc(outPtr, outLen);
-  return dec.decode(outCopy);
+  try {
+    return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+  } finally {
+    ex.dealloc(outPtr, outLen);
+  }
 }
 
 export function callWasm(fn: WasmFnName, input: string): string {
@@ -274,9 +276,11 @@ export function callWasm(fn: WasmFnName, input: string): string {
   if (outPtr === 0 || outLen === 0) {
     return "";
   }
-  const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
-  ex.dealloc(outPtr, outLen);
-  return dec.decode(outCopy);
+  try {
+    return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+  } finally {
+    ex.dealloc(outPtr, outLen);
+  }
 }
 
 let cachedEngVerseCounts: Readonly<Record<string, readonly number[]>> | null = null;

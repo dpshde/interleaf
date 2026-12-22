@@ -150,6 +150,11 @@ mod tests {
 
         let bad_actor = parse_document("by dylan\n@ROM.8.1\n  mark gold\n");
         assert!(bad_actor.diagnostics.iter().any(|d| d.code == "E002"));
+        if let Artifact::Mark { blame, .. } = &bad_actor.artifacts[0] {
+            assert_eq!(blame.status, "proposed");
+        } else {
+            panic!("expected mark");
+        }
 
         let ai_self_verify = parse_document(
             "by ai:gemini-4-neon\nstatus verified\n@ROM.8.1\n  xref -> ROM.5.1 [by ai:gemini-4-neon, status verified]\n",

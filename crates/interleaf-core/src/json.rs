@@ -282,45 +282,132 @@ pub fn push_hex4(out: &mut String, v: u32) {
     out.push(HEX[(v & 0xf) as usize] as char);
 }
 
+const DEC_PAIRS: &str = "\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline]
 pub fn push_json_usize(out: &mut String, mut n: usize) {
-    if n == 0 {
-        out.push('0');
+    if n < 10 {
+        let idx = n * 2 + 1;
+        out.push_str(&DEC_PAIRS[idx..idx + 1]);
         return;
     }
+    if n < 100 {
+        let idx = n * 2;
+        out.push_str(&DEC_PAIRS[idx..idx + 2]);
+        return;
+    }
+    if n < 10_000 {
+        let hi = n / 100;
+        let lo = (n % 100) * 2;
+        if hi < 10 {
+            let idx = hi * 2 + 1;
+            out.push_str(&DEC_PAIRS[idx..idx + 1]);
+        } else {
+            let idx = hi * 2;
+            out.push_str(&DEC_PAIRS[idx..idx + 2]);
+        }
+        out.push_str(&DEC_PAIRS[lo..lo + 2]);
+        return;
+    }
+    let pairs = DEC_PAIRS.as_bytes();
     let mut buf = [0u8; 20];
     let mut i = 20;
-    while n > 0 {
+    while n >= 100 {
+        let rem = (n % 100) * 2;
+        n /= 100;
+        i -= 2;
+        buf[i] = pairs[rem];
+        buf[i + 1] = pairs[rem + 1];
+    }
+    if n >= 10 {
+        let rem = n * 2;
+        i -= 2;
+        buf[i] = pairs[rem];
+        buf[i + 1] = pairs[rem + 1];
+    } else {
         i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
+        buf[i] = b'0' + n as u8;
     }
     if let Ok(s) = std::str::from_utf8(&buf[i..]) {
         out.push_str(s);
     }
 }
 
+/// Safe 8-byte SWAR detector for JSON escape bytes (`< 0x20`, `'"'`, or `'\\'`).
+#[inline]
+fn has_json_escape_u64(w: u64) -> bool {
+    let ctrl = w.wrapping_sub(0x2020_2020_2020_2020) & !w & 0x8080_8080_8080_8080;
+    let q = w ^ 0x2222_2222_2222_2222;
+    let has_q = q.wrapping_sub(0x0101_0101_0101_0101) & !q & 0x8080_8080_8080_8080;
+    let bs = w ^ 0x5C5C_5C5C_5C5C_5C5C;
+    let has_bs = bs.wrapping_sub(0x0101_0101_0101_0101) & !bs & 0x8080_8080_8080_8080;
+    (ctrl | has_q | has_bs) != 0
+}
+
+#[inline]
+fn find_json_escape_byte(bytes: &[u8], mut i: usize) -> usize {
+    let len = bytes.len();
+    while i + 8 <= len {
+        let w = u64::from_ne_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        if has_json_escape_u64(w) {
+            let end = i + 8;
+            while i < end {
+                let b = bytes[i];
+                if b < 0x20 || b == b'"' || b == b'\\' {
+                    return i;
+                }
+                i += 1;
+            }
+            return end;
+        }
+        i += 8;
+    }
+    while i < len {
+        let b = bytes[i];
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
 #[inline]
 pub fn push_json_escaped_inner(out: &mut String, s: &str) {
     let bytes = s.as_bytes();
+    let len = bytes.len();
     let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        if b < 0x20 || b == b'"' || b == b'\\' {
-            if i > start {
-                out.push_str(&s[start..i]);
-            }
-            match b {
-                b'"' => out.push_str("\\\""),
-                b'\\' => out.push_str("\\\\"),
-                b'\n' => out.push_str("\\n"),
-                b'\r' => out.push_str("\\r"),
-                b'\t' => out.push_str("\\t"),
-                c => push_hex4(out, c as u32),
-            }
-            start = i + 1;
+    while start < len {
+        let hit = find_json_escape_byte(bytes, start);
+        if hit > start {
+            out.push_str(&s[start..hit]);
         }
-    }
-    if start < bytes.len() {
-        out.push_str(&s[start..]);
+        if hit == len {
+            return;
+        }
+        match bytes[hit] {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            c => push_hex4(out, c as u32),
+        }
+        start = hit + 1;
     }
 }
 
@@ -379,6 +466,28 @@ mod tests {
         let parsed = val.get("source").and_then(JsonVal::as_str).expect("source str");
         assert!(parsed.contains("ἀγάπη"));
         assert!(parsed.len() > 200_000);
+    }
+
+    #[test]
+    fn swar_escape_and_fast_usize_match_scalar_exhaustively() {
+        for byte in 0u8..=255 {
+            let expected = byte < 0x20 || byte == b'"' || byte == b'\\';
+            for lane in 0..8 {
+                let mut arr = [b'a'; 8];
+                arr[lane] = byte;
+                let w = u64::from_ne_bytes(arr);
+                assert_eq!(
+                    has_json_escape_u64(w),
+                    expected,
+                    "SWAR mismatch for byte 0x{byte:02x} in lane {lane}"
+                );
+            }
+        }
+        for n in [0usize, 1, 9, 10, 99, 100, 176, 999, 1000, 9999, 10_000, 99_999, 123_456_789, usize::MAX] {
+            let mut out = String::new();
+            push_json_usize(&mut out, n);
+            assert_eq!(out, n.to_string());
+        }
     }
 }
 

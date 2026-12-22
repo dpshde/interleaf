@@ -97,9 +97,11 @@ function callWorkerWasm(fn: WorkerWasmFn, input: string): string {
     ex.dealloc(inPtr, inBytes.length);
   }
   if (outPtr === 0 || outLen === 0) return "";
-  const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
-  ex.dealloc(outPtr, outLen);
-  return dec.decode(outCopy);
+  try {
+    return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+  } finally {
+    ex.dealloc(outPtr, outLen);
+  }
 }
 
 export interface WorkerBlame {

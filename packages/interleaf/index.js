@@ -95,9 +95,11 @@ function buildEngine(instance) {
     const outLen = ex.last_result_len();
     if (bytes.length > 0) ex.dealloc(inPtr, bytes.length);
     if (outPtr === 0 || outLen === 0) return "";
-    const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
-    ex.dealloc(outPtr, outLen);
-    return dec.decode(outCopy);
+    try {
+      return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+    } finally {
+      ex.dealloc(outPtr, outLen);
+    }
   }
 
   function call(fnName, input = "") {

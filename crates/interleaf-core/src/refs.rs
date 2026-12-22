@@ -311,21 +311,8 @@ fn parse_num_pair(part: &str) -> Option<(u16, Option<u16>)> {
 }
 
 #[inline]
-fn push_u16(out: &mut String, mut n: u16) {
-    let mut buf = [0u8; 5];
-    let mut i = 5;
-    if n == 0 {
-        out.push('0');
-        return;
-    }
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
-        out.push_str(s);
-    }
+fn push_u16(out: &mut String, n: u16) {
+    push_json_usize(out, n as usize);
 }
 
 /// Fast canonical-only BCV reference parser used by `parser.rs` (avoids allocating `ParsedRef.book`).
@@ -391,7 +378,7 @@ fn format_canonical(code: &str, ch: Option<u16>, vs: Option<u16>, end_ch: Option
     if ch.is_none() {
         return code.to_string();
     }
-    let mut canonical = String::with_capacity(16);
+    let mut canonical = String::with_capacity(20);
     push_canonical_parts(&mut canonical, code, ch, vs, end_ch, ve);
     canonical
 }
@@ -479,10 +466,86 @@ fn may_be_bare_book(s: &str) -> bool {
     !has_late_digit || core.ends_with("151")
 }
 
+/// Zero-scan fast path for canonical dot-separated refs (`ROM.8`, `ROM.8.1`, `ROM.8.1-4`).
+/// Returns `Some(result)` when the input is purely canonical ASCII; `None` falls through to
+/// the full tolerant parser.
+#[inline]
+fn parse_canonical_fast(bytes: &[u8]) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
+    if bytes.len() < 5 || bytes[3] != b'.' {
+        return None;
+    }
+    let book = lookup_usfm3(&bytes[..3])?;
+    let mut i = 4;
+    if !bytes[i].is_ascii_digit() {
+        return None;
+    }
+    let mut ch: u32 = 0;
+    let ch_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        ch = ch * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    if i - ch_start > 5 || ch == 0 || ch > u16::MAX as u32 {
+        return None;
+    }
+    let ch = ch as u16;
+    if i == bytes.len() {
+        let _ = eng_max_verse_by_order(book.order, ch)?;
+        return Some((book, Some(ch), None, Some(ch), None));
+    }
+    if bytes[i] != b'.' {
+        return None;
+    }
+    i += 1;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+        return None;
+    }
+    let mut vs: u32 = 0;
+    let vs_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        vs = vs * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    if i - vs_start > 5 || vs == 0 || vs > u16::MAX as u32 {
+        return None;
+    }
+    let vs = vs as u16;
+    let max_start = eng_max_verse_by_order(book.order, ch)?;
+    if vs > max_start {
+        return None;
+    }
+    if i == bytes.len() {
+        return Some((book, Some(ch), Some(vs), Some(ch), Some(vs)));
+    }
+    if bytes[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+        return None;
+    }
+    let mut ve: u32 = 0;
+    let ve_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        ve = ve * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    if i == bytes.len() && i - ve_start <= 5 && ve >= vs as u32 && ve <= max_start as u32 {
+        return Some((book, Some(ch), Some(vs), Some(ch), Some(ve as u16)));
+    }
+    None
+}
+
 fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
+    }
+    let s_bytes = s.as_bytes();
+    if s_bytes.len() >= 5 && s_bytes[3] == b'.' {
+        if let Some(hit) = parse_canonical_fast(s_bytes) {
+            return Some(hit);
+        }
     }
 
     // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2"),

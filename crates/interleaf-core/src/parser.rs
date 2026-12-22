@@ -537,67 +537,102 @@ fn contains_chain_arrow(s: &str) -> bool {
 /// Normalizes a `@REF`-block statement body (before trailing `[meta]`) using our
 /// curated table of unambiguous typos. Returns `Cow::Borrowed` on already-clean lines.
 pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
-    if let Some(tail) = strip_note_colon_ci(raw_body) {
-        if raw_body == "note:" || (raw_body.starts_with("note: ") && tail == &raw_body[6..]) {
-            return Cow::Borrowed(raw_body);
-        }
-        return Cow::Owned(if tail.is_empty() {
-            "note:".to_string()
-        } else {
-            format!("note: {tail}")
-        });
-    }
-
-    if let Some(rest) = strip_kw_ci(raw_body, "note") {
-        if raw_body.starts_with("note ") {
-            return Cow::Borrowed(raw_body);
-        }
-        return Cow::Owned(format!("note {rest}"));
-    }
-
-    if let Some(rest) = strip_kw_ci(raw_body, "mark")
-        .or_else(|| strip_kw_ci(raw_body, "hl"))
-        .or_else(|| strip_kw_ci(raw_body, "highlight"))
-    {
-        let (st, after_style) = match rest.find(char::is_whitespace) {
-            Some(i) => (&rest[..i], rest[i..].trim()),
-            None => (rest, ""),
-        };
-        let resolved = canonical_mark_style(st).unwrap_or(st);
-        if raw_body.starts_with("mark ") && resolved == st {
-            return Cow::Borrowed(raw_body);
-        }
-        return Cow::Owned(if after_style.is_empty() {
-            format!("mark {resolved}")
-        } else {
-            format!("mark {resolved} {after_style}")
-        });
-    }
-
-    if let Some(rest) = strip_kw_ci(raw_body, "xref") {
-        if let Some((bidir, targets)) = strip_leading_arrow(rest) {
-            let arrow = if bidir { "<->" } else { "->" };
-            let targets_norm = normalize_ref_dashes(targets);
-            let canon_prefix = if bidir { "xref <-> " } else { "xref -> " };
-            if raw_body.strip_prefix(canon_prefix) == Some(targets_norm.as_ref()) {
-                return Cow::Borrowed(raw_body);
+    let Some(&first) = raw_body.as_bytes().first() else {
+        return Cow::Borrowed(raw_body);
+    };
+    match first {
+        b'm' | b'M' => {
+            if let Some(rest) = strip_kw_ci(raw_body, "mark") {
+                let (st, after_style) = match rest.find(char::is_whitespace) {
+                    Some(i) => (&rest[..i], rest[i..].trim()),
+                    None => (rest, ""),
+                };
+                let resolved = canonical_mark_style(st).unwrap_or(st);
+                if raw_body.starts_with("mark ") && resolved == st {
+                    return Cow::Borrowed(raw_body);
+                }
+                return Cow::Owned(if after_style.is_empty() {
+                    format!("mark {resolved}")
+                } else {
+                    format!("mark {resolved} {after_style}")
+                });
             }
-            return Cow::Owned(format!("xref {arrow} {targets_norm}"));
-        }
-        if raw_body.starts_with("xref ") {
             return Cow::Borrowed(raw_body);
         }
-        return Cow::Owned(format!("xref {rest}"));
-    }
-
-    if let Some(rest) = strip_kw_ci(raw_body, "link").or_else(|| strip_kw_ci(raw_body, "cf")) {
-        if let Some((bidir, targets)) = strip_leading_arrow(rest) {
-            if !targets.is_empty() {
-                let arrow = if bidir { "<->" } else { "->" };
-                let targets_norm = normalize_ref_dashes(targets);
-                return Cow::Owned(format!("xref {arrow} {targets_norm}"));
+        b'x' | b'X' => {
+            if let Some(rest) = strip_kw_ci(raw_body, "xref") {
+                if let Some((bidir, targets)) = strip_leading_arrow(rest) {
+                    let arrow = if bidir { "<->" } else { "->" };
+                    let targets_norm = normalize_ref_dashes(targets);
+                    let canon_prefix = if bidir { "xref <-> " } else { "xref -> " };
+                    if raw_body.strip_prefix(canon_prefix) == Some(targets_norm.as_ref()) {
+                        return Cow::Borrowed(raw_body);
+                    }
+                    return Cow::Owned(format!("xref {arrow} {targets_norm}"));
+                }
+                if raw_body.starts_with("xref ") {
+                    return Cow::Borrowed(raw_body);
+                }
+                return Cow::Owned(format!("xref {rest}"));
             }
+            return Cow::Borrowed(raw_body);
         }
+        b'n' | b'N' => {
+            if let Some(tail) = strip_note_colon_ci(raw_body) {
+                if raw_body == "note:" || (raw_body.starts_with("note: ") && tail == &raw_body[6..]) {
+                    return Cow::Borrowed(raw_body);
+                }
+                return Cow::Owned(if tail.is_empty() {
+                    "note:".to_string()
+                } else {
+                    format!("note: {tail}")
+                });
+            }
+            if let Some(rest) = strip_kw_ci(raw_body, "note") {
+                if raw_body.starts_with("note ") {
+                    return Cow::Borrowed(raw_body);
+                }
+                return Cow::Owned(format!("note {rest}"));
+            }
+            return Cow::Borrowed(raw_body);
+        }
+        b'r' | b'R' => {
+            if let Some(rest) = strip_kw_ci(raw_body, "read") {
+                if raw_body.starts_with("read ") {
+                    return Cow::Borrowed(raw_body);
+                }
+                return Cow::Owned(format!("read {rest}"));
+            }
+            return Cow::Borrowed(raw_body);
+        }
+        b'h' | b'H' => {
+            if let Some(rest) = strip_kw_ci(raw_body, "hl").or_else(|| strip_kw_ci(raw_body, "highlight")) {
+                let (st, after_style) = match rest.find(char::is_whitespace) {
+                    Some(i) => (&rest[..i], rest[i..].trim()),
+                    None => (rest, ""),
+                };
+                let resolved = canonical_mark_style(st).unwrap_or(st);
+                return Cow::Owned(if after_style.is_empty() {
+                    format!("mark {resolved}")
+                } else {
+                    format!("mark {resolved} {after_style}")
+                });
+            }
+            return Cow::Borrowed(raw_body);
+        }
+        b'l' | b'L' | b'c' | b'C' => {
+            if let Some(rest) = strip_kw_ci(raw_body, "link").or_else(|| strip_kw_ci(raw_body, "cf")) {
+                if let Some((bidir, targets)) = strip_leading_arrow(rest) {
+                    if !targets.is_empty() {
+                        let arrow = if bidir { "<->" } else { "->" };
+                        let targets_norm = normalize_ref_dashes(targets);
+                        return Cow::Owned(format!("xref {arrow} {targets_norm}"));
+                    }
+                }
+            }
+            return Cow::Borrowed(raw_body);
+        }
+        _ => {}
     }
 
     if let Some((bidir, targets)) = strip_leading_arrow(raw_body) {
@@ -606,13 +641,6 @@ pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
             let targets_norm = normalize_ref_dashes(targets);
             return Cow::Owned(format!("xref {arrow} {targets_norm}"));
         }
-    }
-
-    if let Some(rest) = strip_kw_ci(raw_body, "read") {
-        if raw_body.starts_with("read ") {
-            return Cow::Borrowed(raw_body);
-        }
-        return Cow::Owned(format!("read {rest}"));
     }
 
     Cow::Borrowed(raw_body)
@@ -686,7 +714,7 @@ struct Meta<'a> {
     verified_date: Option<&'a str>,
     rel: Option<&'static str>,
     date: Option<&'a str>,
-    plan: Option<String>,
+    plan: Option<Cow<'a, str>>,
     tr: Option<Cow<'a, str>>,
     invalid: Vec<Cow<'a, str>>,
 }
@@ -751,31 +779,38 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
     if !trimmed.ends_with(']') {
         return (trimmed.trim(), None, None);
     }
-    // Scan left-to-right tracking string quotes to find the real matching `[` outside quotes.
-    // Safe on bytes because `"`, `\`, `[` are ASCII (< 0x80) and cannot appear inside multi-byte UTF-8.
-    let mut in_quote = false;
-    let mut escaped = false;
-    let mut open_idx = None;
-    for (i, &b) in trimmed.as_bytes().iter().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
+    let bytes = trimmed.as_bytes();
+    // Fast path: when there are no quotes anywhere on the line, the matching `[` is simply the last `[`.
+    let open_idx = if !bytes.contains(&b'"') {
+        bytes.iter().rposition(|&b| b == b'[')
+    } else {
+        // Scan left-to-right tracking string quotes to find the real matching `[` outside quotes.
+        // Safe on bytes because `"`, `\`, `[` are ASCII (< 0x80) and cannot appear inside multi-byte UTF-8.
+        let mut in_quote = false;
+        let mut escaped = false;
+        let mut idx = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' && in_quote {
+                escaped = true;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = !in_quote;
+                continue;
+            }
+            if !in_quote && b == b'[' {
+                idx = Some(i);
+            }
         }
-        if b == b'\\' && in_quote {
-            escaped = true;
-            continue;
+        if in_quote {
+            return (trimmed.trim(), None, Some("unterminated quote before ']'"));
         }
-        if b == b'"' {
-            in_quote = !in_quote;
-            continue;
-        }
-        if !in_quote && b == b'[' {
-            open_idx = Some(i);
-        }
-    }
-    if in_quote {
-        return (trimmed.trim(), None, Some("unterminated quote before ']'"));
-    }
+        idx
+    };
     let Some(start) = open_idx else {
         return (trimmed.trim(), None, Some("unmatched ']'"));
     };
@@ -783,7 +818,7 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
     let mut meta = Meta::default();
     for_each_meta_part(inside, |part| {
         if let Some(rest) = strip_kw_ci(part, "plan") {
-            if let Some((plan_name, rem)) = parse_quoted_prefix(rest.trim()) {
+            if let Some((plan_name, rem)) = parse_quoted_prefix_cow(rest.trim()) {
                 if rem.is_empty() {
                     meta.plan = Some(plan_name);
                     return;
@@ -867,7 +902,25 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
 #[inline]
 pub(crate) fn strip_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
-    if !bytes.contains(&b'#') {
+    let Some(first_hash) = bytes.iter().position(|&b| b == b'#') else {
+        return line;
+    };
+    // Fast pre-check: a `#` can only start a comment if preceded by start-of-line/whitespace
+    // AND followed by EOL, space, tab, or another `#`. Tagged lines (`#study #grace`) bail immediately.
+    let mut has_comment_candidate = false;
+    let mut idx = first_hash;
+    while idx < bytes.len() {
+        if bytes[idx] == b'#' {
+            let prev_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
+            let next = bytes.get(idx + 1).copied();
+            if prev_ok && matches!(next, None | Some(b' ') | Some(b'\t') | Some(b'#')) {
+                has_comment_candidate = true;
+                break;
+            }
+        }
+        idx += 1;
+    }
+    if !has_comment_candidate {
         return line;
     }
     let mut in_quote = false;
@@ -1033,92 +1086,102 @@ fn push_sorted_tags_into(out: &mut String, prefix_if_nonempty: &str, raw: &str) 
 }
 
 fn push_canonical_statement_tags(out: &mut String, body: &str) {
-    if body == "note:" {
-        out.push_str("note:");
-        return;
-    }
-    if let Some(rest) = body.strip_prefix("note: ") {
-        match push_sorted_tags_into(out, "note: ", rest) {
-            Ok(true) => {}
-            Ok(false) => out.push_str("note:"),
-            Err(()) => out.push_str(body),
-        }
-        return;
-    }
-    if let Some(rest) = body.strip_prefix("tag ") {
-        match push_sorted_tags_into(out, "tag ", rest) {
-            Ok(true) => {}
-            Ok(false) | Err(()) => out.push_str(body),
-        }
-        return;
-    }
-    if let Some(rest) = body.strip_prefix("mark ") {
-        let rest = rest.trim();
-        let (st, after_style) = match rest.find(char::is_whitespace) {
-            Some(i) => (&rest[..i], rest[i..].trim()),
-            None => (rest, ""),
-        };
-        if after_style.is_empty() {
-            out.push_str("mark ");
-            out.push_str(st);
-            return;
-        }
-        if after_style.starts_with('"') {
-            if let Some(end_idx) = find_quoted_prefix_end(after_style) {
-                let quote_slice = &after_style[..=end_idx];
-                let tail = after_style[end_idx + 1..].trim();
+    match body.as_bytes().first() {
+        Some(b'm') => {
+            if let Some(rest) = body.strip_prefix("mark ") {
+                let rest = rest.trim();
+                let (st, after_style) = match rest.find(char::is_whitespace) {
+                    Some(i) => (&rest[..i], rest[i..].trim()),
+                    None => (rest, ""),
+                };
+                if after_style.is_empty() {
+                    out.push_str("mark ");
+                    out.push_str(st);
+                    return;
+                }
+                if after_style.starts_with('"') {
+                    if let Some(end_idx) = find_quoted_prefix_end(after_style) {
+                        let quote_slice = &after_style[..=end_idx];
+                        let tail = after_style[end_idx + 1..].trim();
+                        let saved = out.len();
+                        out.push_str("mark ");
+                        out.push_str(st);
+                        out.push(' ');
+                        out.push_str(quote_slice);
+                        if push_sorted_tags_into(out, " ", tail).is_ok() {
+                            return;
+                        }
+                        out.truncate(saved);
+                    }
+                    out.push_str(body);
+                    return;
+                }
                 let saved = out.len();
                 out.push_str("mark ");
                 out.push_str(st);
-                out.push(' ');
-                out.push_str(quote_slice);
-                if push_sorted_tags_into(out, " ", tail).is_ok() {
+                if push_sorted_tags_into(out, " ", after_style).is_ok() {
                     return;
                 }
                 out.truncate(saved);
-            }
-            out.push_str(body);
-            return;
-        }
-        let saved = out.len();
-        out.push_str("mark ");
-        out.push_str(st);
-        if push_sorted_tags_into(out, " ", after_style).is_ok() {
-            return;
-        }
-        out.truncate(saved);
-        out.push_str(body);
-        return;
-    }
-    if let Some(rest) = body.strip_prefix("note ") {
-        let rest = rest.trim();
-        if let Some(end_idx) = find_quoted_prefix_end(rest) {
-            let quote_slice = &rest[..=end_idx];
-            let tail = rest[end_idx + 1..].trim();
-            let saved = out.len();
-            out.push_str("note ");
-            out.push_str(quote_slice);
-            if push_sorted_tags_into(out, " ", tail).is_ok() {
+                out.push_str(body);
                 return;
             }
-            out.truncate(saved);
         }
-        out.push_str(body);
-        return;
+        Some(b'n') => {
+            if body == "note:" {
+                out.push_str("note:");
+                return;
+            }
+            if let Some(rest) = body.strip_prefix("note: ") {
+                match push_sorted_tags_into(out, "note: ", rest) {
+                    Ok(true) => {}
+                    Ok(false) => out.push_str("note:"),
+                    Err(()) => out.push_str(body),
+                }
+                return;
+            }
+            if let Some(rest) = body.strip_prefix("note ") {
+                let rest = rest.trim();
+                if let Some(end_idx) = find_quoted_prefix_end(rest) {
+                    let quote_slice = &rest[..=end_idx];
+                    let tail = rest[end_idx + 1..].trim();
+                    let saved = out.len();
+                    out.push_str("note ");
+                    out.push_str(quote_slice);
+                    if push_sorted_tags_into(out, " ", tail).is_ok() {
+                        return;
+                    }
+                    out.truncate(saved);
+                }
+                out.push_str(body);
+                return;
+            }
+        }
+        Some(b't') => {
+            if let Some(rest) = body.strip_prefix("tag ") {
+                match push_sorted_tags_into(out, "tag ", rest) {
+                    Ok(true) => {}
+                    Ok(false) | Err(()) => out.push_str(body),
+                }
+                return;
+            }
+        }
+        _ => {}
     }
     out.push_str(body);
 }
 
-fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
+#[inline]
+fn parse_quoted_prefix_cow(s: &str) -> Option<(Cow<'_, str>, &str)> {
     let rest = s.strip_prefix('"')?;
     let bytes = rest.as_bytes();
-    // Fast path: no backslash escapes before closing quote -> single memcpy allocation
+    // Fast path: no backslash escapes before closing quote -> zero-allocation borrow
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'\\' {
             break;
         }
         if b == b'"' {
-            return Some((rest[..i].to_string(), rest[i + 1..].trim()));
+            return Some((Cow::Borrowed(&rest[..i]), rest[i + 1..].trim()));
         }
     }
     let mut out = String::with_capacity(rest.len().min(128));
@@ -1134,11 +1197,16 @@ fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
             continue;
         }
         if ch == '"' {
-            return Some((out, rest[i + 1..].trim()));
+            return Some((Cow::Owned(out), rest[i + 1..].trim()));
         }
         out.push(ch);
     }
     None
+}
+
+#[inline]
+fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
+    parse_quoted_prefix_cow(s).map(|(c, rem)| (c.into_owned(), rem))
 }
 
 /// Parses legacy inline `note "..." [#tags]` while recovering unescaped inner double quotes
@@ -1194,24 +1262,31 @@ fn parse_legacy_note_quoted(s: &str) -> Option<(String, &str)> {
     Some(first)
 }
 
-fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
-    let raw_by_str = meta
-        .and_then(|m| m.by.as_deref())
-        .or(header.by.as_deref())
-        .unwrap_or("human:unknown");
-    let raw_by = raw_by_str.to_string();
-
-    let mut invalid_by = false;
-    let actor_kind = match parse_actor(raw_by_str) {
-        Some((k, _)) => k,
-        None => {
-            if meta.and_then(|m| m.by.as_deref()).is_some() {
-                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by_str}'")));
+fn resolve_blame(
+    header: &DocHeader,
+    header_actor_kind: &ActorKind,
+    header_actor_valid: bool,
+    meta: Option<&Meta<'_>>,
+    inherit_header_date: bool,
+    line: usize,
+    diags: &mut Vec<Diagnostic>,
+) -> Blame {
+    let meta_by = meta.and_then(|m| m.by.as_deref());
+    let (raw_by_str, actor_kind, invalid_by) = match meta_by {
+        Some(mb) => match parse_actor(mb) {
+            Some((k, _)) => (mb, k, false),
+            None => {
+                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{mb}'")));
+                (mb, ActorKind::Human, true)
             }
-            invalid_by = true;
-            ActorKind::Human
-        }
+        },
+        None => (
+            header.by.as_deref().unwrap_or("human:unknown"),
+            header_actor_kind.clone(),
+            !header_actor_valid,
+        ),
     };
+    let raw_by = raw_by_str.to_string();
 
     let via_str = meta.and_then(|m| m.via.as_deref());
     let mut via_kind: Option<ActorKind> = None;
@@ -1274,6 +1349,11 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         }
     }
 
+    let date = meta
+        .and_then(|m| m.date)
+        .map(str::to_string)
+        .or_else(|| if inherit_header_date { header.date.clone() } else { None });
+
     Blame {
         by: raw_by,
         actor_kind,
@@ -1281,7 +1361,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         status,
         verified_by,
         verified_date,
-        date: meta.and_then(|m| m.date).map(str::to_string).or_else(|| header.date.clone()),
+        date,
         extra_meta,
     }
 }
@@ -1467,7 +1547,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             apply_tags: Vec<String>,
         },
     }
-    struct OpenNote<'a> {
+    struct OpenNote {
         ref_str: String,
         line: usize,
         end_line: usize,
@@ -1475,28 +1555,30 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         shorthand_bullet: bool,
         tags: Vec<String>,
         blame: Blame,
-        lines: Vec<(usize, &'a str)>,
     }
 
     let mut header_actor_kind = ActorKind::Human;
+    let mut header_actor_valid = true;
     let mut block: Option<Block> = None;
-    let mut open_note: Option<OpenNote<'_>> = None;
+    let mut open_note: Option<OpenNote> = None;
+    let mut note_lines: Vec<(usize, &str)> = Vec::with_capacity(8);
     let mut open_draft_fence: Option<(usize, usize, usize, bool)> = None;
 
-    let flush_note = |open: &mut Option<OpenNote<'_>>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
+    let flush_note = |open: &mut Option<OpenNote>,
+                      nlines: &mut Vec<(usize, &str)>,
+                      arts: &mut Vec<Artifact>,
+                      ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
-            if n.lines.is_empty() {
+            if nlines.is_empty() {
                 ds.push(Diagnostic::new(n.line, "warning", "W006", "Empty note: block"));
             } else {
-                let min_indent = n
-                    .lines
+                let min_indent = nlines
                     .iter()
                     .filter(|(_, s)| !s.is_empty())
                     .map(|(ind, _)| *ind)
                     .min()
                     .unwrap_or(0);
-                let cap: usize = n
-                    .lines
+                let cap: usize = nlines
                     .iter()
                     .map(|(ind, s)| {
                         if s.is_empty() {
@@ -1507,7 +1589,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     })
                     .sum();
                 let mut text = String::with_capacity(cap);
-                for (i, (ind, s)) in n.lines.into_iter().enumerate() {
+                for (i, &(ind, s)) in nlines.iter().enumerate() {
                     if i > 0 {
                         text.push('\n');
                     }
@@ -1519,6 +1601,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         text.push_str(s);
                     }
                 }
+                nlines.clear();
                 let inline_refs = extract_inline_refs(&text);
                 arts.push(Artifact::Note {
                     line: n.line,
@@ -1532,16 +1615,19 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     source_file: None,
                 });
             }
+        } else {
+            nlines.clear();
         }
     };
 
     let flush_block = |blk: &mut Option<Block>,
-                       open: &mut Option<OpenNote<'_>>,
+                       open: &mut Option<OpenNote>,
+                       nlines: &mut Vec<(usize, &str)>,
                        arts: &mut Vec<Artifact>,
                        chs: &mut Vec<ChainDef>,
                        rls: &mut Vec<RuleDef>,
                        ds: &mut Vec<Diagnostic>| {
-        flush_note(open, arts, ds);
+        flush_note(open, nlines, arts, ds);
         if let Some(b) = blk.take() {
             match b {
                 Block::Ref(_) => {}
@@ -1606,37 +1692,37 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             if n.shorthand_bullet {
                 let raw_trimmed = trimmed_start.trim_end();
                 if raw_trimmed.is_empty() {
-                    flush_note(&mut open_note, &mut artifacts, &mut diags);
+                    flush_note(&mut open_note, &mut note_lines, &mut artifacts, &mut diags);
                     continue;
                 }
                 if indent >= n.indent && is_shorthand_bullet_line(raw_trimmed) {
-                    n.lines.push((indent, raw_trimmed));
+                    note_lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
                 if indent > n.indent && !looks_like_ref_statement_start(raw_trimmed) {
-                    n.lines.push((indent, raw_trimmed));
+                    note_lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
-                flush_note(&mut open_note, &mut artifacts, &mut diags);
+                flush_note(&mut open_note, &mut note_lines, &mut artifacts, &mut diags);
             } else {
                 let raw_trimmed = trimmed_start.trim_end();
                 if raw_trimmed.is_empty() {
                     if next_nonempty_indent(lines.rest()) > n.indent {
-                        n.lines.push((0, ""));
+                        note_lines.push((0, ""));
                         n.end_line = line_num;
                         continue;
                     }
-                    flush_note(&mut open_note, &mut artifacts, &mut diags);
+                    flush_note(&mut open_note, &mut note_lines, &mut artifacts, &mut diags);
                     continue;
                 }
                 if indent > n.indent {
-                    n.lines.push((indent, raw_trimmed));
+                    note_lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
-                flush_note(&mut open_note, &mut artifacts, &mut diags);
+                flush_note(&mut open_note, &mut note_lines, &mut artifacts, &mut diags);
             }
         }
 
@@ -1647,7 +1733,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         if let Some((open_indent, fence_len, _)) = draft_fence_open(raw_line) {
             let owned_by_ref = open_indent > 0 && matches!(block, Some(Block::Ref(_)));
             if !owned_by_ref {
-                flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+                flush_block(&mut block, &mut open_note, &mut note_lines, &mut artifacts, &mut chains, &mut rules, &mut diags);
             }
             open_draft_fence = Some((line_num, open_indent, fence_len, false));
             continue;
@@ -1658,7 +1744,9 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         if let Some(Block::Ref(ref anchor)) = block {
             let raw_trimmed = trimmed_start.trim_end();
             if is_shorthand_bullet_line(raw_trimmed) {
-                let blame = resolve_blame(&header, None, line_num, &mut diags);
+                let blame = resolve_blame(&header, &header_actor_kind, header_actor_valid, None, true, line_num, &mut diags);
+                note_lines.clear();
+                note_lines.push((indent, raw_trimmed));
                 open_note = Some(OpenNote {
                     ref_str: anchor.clone(),
                     line: line_num,
@@ -1667,7 +1755,6 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     shorthand_bullet: true,
                     tags: Vec::new(),
                     blame,
-                    lines: vec![(indent, raw_trimmed)],
                 });
                 continue;
             }
@@ -1682,7 +1769,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         let trimmed = trimmed_cow.as_ref();
 
         if indent == 0 {
-            flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+            flush_block(&mut block, &mut open_note, &mut note_lines, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
             if let Some(rest) = strip_kw_ci(trimmed, "title") {
                 if let Some((t, tail)) = parse_quoted_prefix(rest.trim()) {
@@ -1720,8 +1807,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             } else if let Some(rest) = strip_kw_ci(trimmed, "by") {
                 let actor = decode_actor_wire_full(rest).into_owned();
                 match parse_actor(&actor) {
-                    Some((k, _)) => header_actor_kind = k,
-                    None => diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'"))),
+                    Some((k, _)) => {
+                        header_actor_kind = k;
+                        header_actor_valid = true;
+                    }
+                    None => {
+                        header_actor_kind = ActorKind::Human;
+                        header_actor_valid = false;
+                        diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'")));
+                    }
                 }
                 header.by = Some(actor);
                 continue;
@@ -1761,7 +1855,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
-                    let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
+                    let blame = resolve_blame(&header, &header_actor_kind, header_actor_valid, meta.as_ref(), true, line_num, &mut diags);
                     block = Some(Block::Chain { name, line: line_num, end_line: line_num, rel, blame, refs: Vec::new() });
                     continue;
                 }
@@ -1781,7 +1875,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
-                    let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
+                    let blame = resolve_blame(&header, &header_actor_kind, header_actor_valid, meta.as_ref(), true, line_num, &mut diags);
                     block = Some(Block::Rule {
                         name,
                         line: line_num,
@@ -1860,8 +1954,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         ));
                     }
                 }
+                let body_cow = normalize_ref_statement_body(raw_body);
+                let body = body_cow.as_ref();
+                let is_read_stmt = body.starts_with("read ");
+
                 let blame = if meta.is_none() {
-                    let status = if matches!(header_actor_kind, ActorKind::Ai | ActorKind::Tool) {
+                    let status = if matches!(header_actor_kind, ActorKind::Ai | ActorKind::Tool) || !header_actor_valid {
                         "proposed"
                     } else {
                         "verified"
@@ -1873,15 +1971,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         status,
                         verified_by: None,
                         verified_date: None,
-                        date: header.date.clone(),
+                        date: if is_read_stmt { None } else { header.date.clone() },
                         extra_meta: Vec::new(),
                     }
                 } else {
-                    resolve_blame(&header, meta.as_ref(), line_num, &mut diags)
+                    resolve_blame(&header, &header_actor_kind, header_actor_valid, meta.as_ref(), !is_read_stmt, line_num, &mut diags)
                 };
-
-                let body_cow = normalize_ref_statement_body(raw_body);
-                let body = body_cow.as_ref();
 
                 if let Some(rest) = body.strip_prefix("mark ") {
                     let rest = rest.trim();
@@ -1933,24 +2028,35 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                             None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{targets}'"))),
                         }
                     } else {
-                        for t in targets.split(',') {
+                        let mut iter = targets.split(',').peekable();
+                        let mut blame_opt = Some(blame);
+                        while let Some(t) = iter.next() {
+                            let is_last = iter.peek().is_none();
                             match parse_ref_canonical(t) {
-                                Some(canon) => artifacts.push(Artifact::Xref {
-                                    line: line_num,
-                                    from: anchor.clone(),
-                                    to: canon,
-                                    bidirectional: bidir,
-                                    rel: rel_str.to_string(),
-                                    blame: blame.clone(),
-                                    from_chain: false,
-                                    source_file: None,
-                                }),
+                                Some(canon) => {
+                                    let b = if is_last {
+                                        blame_opt.take().unwrap()
+                                    } else {
+                                        blame_opt.as_ref().unwrap().clone()
+                                    };
+                                    artifacts.push(Artifact::Xref {
+                                        line: line_num,
+                                        from: anchor.clone(),
+                                        to: canon,
+                                        bidirectional: bidir,
+                                        rel: rel_str.to_string(),
+                                        blame: b,
+                                        from_chain: false,
+                                        source_file: None,
+                                    });
+                                }
                                 None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{t}'"))),
                             }
                         }
                     }
                 } else if body == "note:" || body.starts_with("note: ") {
                     let tags = parse_tags_strict(&body[5..], line_num, &mut diags);
+                    note_lines.clear();
                     open_note = Some(OpenNote {
                         ref_str: anchor.clone(),
                         line: line_num,
@@ -1959,7 +2065,6 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         shorthand_bullet: false,
                         tags,
                         blame,
-                        lines: Vec::new(),
                     });
                 } else if let Some(rest) = body.strip_prefix("note ") {
                     match parse_legacy_note_quoted(rest.trim()) {
@@ -1982,7 +2087,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 } else if let Some(rest) = body.strip_prefix("read ") {
                     let (plan, tr) = match meta {
-                        Some(m) => (m.plan, m.tr.map(Cow::into_owned)),
+                        Some(m) => (m.plan.map(Cow::into_owned), m.tr.map(Cow::into_owned)),
                         None => (None, None),
                     };
                     if !rest.as_bytes().contains(&b',') {
@@ -2008,19 +2113,28 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         }
                     } else {
                         let mut any_date = false;
-                        for dt in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        let mut iter = rest.split(',').map(str::trim).filter(|s| !s.is_empty()).peekable();
+                        let mut blame_opt = Some(blame);
+                        let mut plan_opt = plan;
+                        let mut tr_opt = tr;
+                        while let Some(dt) = iter.next() {
                             any_date = true;
+                            let is_last = iter.peek().is_none();
                             if !is_iso_date(dt) {
                                 diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
                             } else {
-                                let mut rb = blame.clone();
+                                let (mut rb, p, t) = if is_last {
+                                    (blame_opt.take().unwrap(), plan_opt.take(), tr_opt.take())
+                                } else {
+                                    (blame_opt.as_ref().unwrap().clone(), plan_opt.clone(), tr_opt.clone())
+                                };
                                 rb.date = Some(dt.to_string());
                                 artifacts.push(Artifact::Read {
                                     line: line_num,
                                     ref_str: anchor.clone(),
                                     date: dt.to_string(),
-                                    plan: plan.clone(),
-                                    tr: tr.clone(),
+                                    plan: p,
+                                    tr: t,
                                     blame: rb,
                                     source_file: None,
                                 });
@@ -2037,7 +2151,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         }
     }
 
-    flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
+    flush_block(&mut block, &mut open_note, &mut note_lines, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
     if let Some((open_line, _, _, _)) = open_draft_fence.take() {
         diags.push(Diagnostic::new(
@@ -2236,17 +2350,26 @@ pub fn validate_proposal_fragment(source: &str) -> ProposalValidation {
     }
 }
 
-fn escape_leaf_quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\r' | '\n' => out.push(' '),
-            _ => out.push(ch),
+#[inline]
+fn push_leaf_quoted(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'\\' | b'"' | b'\r' | b'\n') {
+            if i > start {
+                out.push_str(&s[start..i]);
+            }
+            match b {
+                b'\\' => out.push_str("\\\\"),
+                b'"' => out.push_str("\\\""),
+                _ => out.push(' '),
+            }
+            start = i + 1;
         }
     }
-    out
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
+    }
 }
 
 fn format_meta(meta: &Meta<'_>) -> String {
@@ -2255,7 +2378,11 @@ fn format_meta(meta: &Meta<'_>) -> String {
         parts.push(format!("rel {r}"));
     }
     if let Some(ref p) = meta.plan {
-        parts.push(format!("plan \"{}\"", escape_leaf_quoted(p)));
+        let mut s = String::with_capacity(p.len() + 7);
+        s.push_str("plan \"");
+        push_leaf_quoted(&mut s, p);
+        s.push('"');
+        parts.push(s);
     }
     if let Some(ref b) = meta.by {
         parts.push(format!("by {}", format_actor(b)));
@@ -2313,7 +2440,7 @@ fn push_meta_bracket(out: &mut String, meta: &Meta<'_>) {
     if let Some(ref p) = meta.plan {
         sep(out);
         out.push_str("plan \"");
-        out.push_str(&escape_leaf_quoted(p));
+        push_leaf_quoted(out, p);
         out.push('"');
     }
     if let Some(ref b) = meta.by {
@@ -2770,11 +2897,11 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
 
-        if contains_chain_arrow(trimmed)
-            && !body.starts_with("mark ")
+        if !body.starts_with("mark ")
+            && !body.starts_with("read ")
             && !body.starts_with("note ")
             && !body.starts_with("where ")
-            && !body.starts_with("read ")
+            && contains_chain_arrow(trimmed)
             && split_chain_segments(trimmed)
                 .first()
                 .is_some_and(|first| parse_ref_canonical(first).is_some())
@@ -2815,9 +2942,9 @@ fn push_json_blame(out: &mut String, b: &Blame) {
     let actor_id = b.by.split_once(':').map(|(_, id)| id).unwrap_or(b.by.as_str());
     out.push_str("{\"by\":");
     push_json_escaped(out, &b.by);
-    out.push_str(",\"actorKind\":");
-    push_json_escaped(out, actor_kind_str(&b.actor_kind));
-    out.push_str(",\"actorId\":");
+    out.push_str(",\"actorKind\":\"");
+    out.push_str(actor_kind_str(&b.actor_kind));
+    out.push_str("\",\"actorId\":");
     push_json_escaped(out, actor_id);
     if let Some(ref via) = b.via {
         out.push_str(",\"via\":");
