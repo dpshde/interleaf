@@ -1,12 +1,19 @@
 #![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
 
 pub mod bridge;
+pub mod container;
 pub mod export;
 mod andcross;
 mod bible_rs;
 mod commentary;
 mod thml;
 
+pub use container::{
+    decode_base64, detect_container_format, embed_leaf_in_container, embed_leaf_in_pdf,
+    embed_leaf_in_png, encode_base64, extract_leaf_from_container, extract_leaf_from_pdf,
+    extract_leaf_from_png, is_pdf, is_png, ContainerExtractResult, ContainerFormat,
+};
 pub use export::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
     ExportMarkdownOptions, ObsidianVaultExport, ObsidianVaultFile,

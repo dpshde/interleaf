@@ -13,7 +13,10 @@ use interleaf_core::{
     parse_document, parse_query_parts_json, safe_canonicalize_document, search_error_json,
     CorpusIndex, LayerIndexStore,
 };
-use interleaf_import::bridge::{export_html_json, export_markdown_json, import_to_leaf_json};
+use interleaf_import::bridge::{
+    embed_leaf_container_json, export_html_json, export_markdown_json,
+    extract_leaf_container_json, import_to_leaf_json,
+};
 use interleaf_import::{export_to_csv, export_to_json};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -259,6 +262,16 @@ pub extern "C" fn interleaf_export_json(source: *const c_char) -> *mut c_char {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn interleaf_extract_leaf_container(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(extract_leaf_container_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_embed_leaf_container(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(embed_leaf_container_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
     string_to_cptr(eng_verse_counts_json())
 }
@@ -440,5 +453,27 @@ mod tests {
         interleaf_free_string(conv_ptr);
         assert!(conv_out.contains("@ROM.8.28"));
         assert!(conv_out.contains("via tool:convert"));
+
+        // PNG + PDF container embed & extract over C-FFI JSON ABI
+        let tiny_pdf_b64 = interleaf_import::encode_base64(
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n",
+        );
+        let embed_req = CString::new(format!(
+            r#"{{"bytesBase64":"{tiny_pdf_b64}","leaf":"by human:dylan\n@ROM.8.1\n  mark gold\n","filename":"romans-8.leaf"}}"#
+        ))
+        .unwrap();
+        let embed_ptr = interleaf_embed_leaf_container(embed_req.as_ptr());
+        let embed_out = unsafe { CStr::from_ptr(embed_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(embed_ptr);
+        assert!(embed_out.contains("\"ok\":true") && embed_out.contains("\"format\":\"pdf\""));
+        let b64_marker = "\"bytesBase64\":\"";
+        let b64_start = embed_out.find(b64_marker).unwrap() + b64_marker.len();
+        let b64_end = b64_start + embed_out[b64_start..].find('"').unwrap();
+        let stamped_b64 = &embed_out[b64_start..b64_end];
+        let ext_req = CString::new(format!(r#"{{"bytesBase64":"{stamped_b64}"}}"#)).unwrap();
+        let ext_ptr = interleaf_extract_leaf_container(ext_req.as_ptr());
+        let ext_out = unsafe { CStr::from_ptr(ext_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(ext_ptr);
+        assert!(ext_out.contains("\"ok\":true") && ext_out.contains("@ROM.8.1") && ext_out.contains("romans-8.leaf"));
     }
 }

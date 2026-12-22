@@ -45,6 +45,8 @@ internal object InterleafNative {
     @JvmStatic external fun exportHtml(input: ByteArray): ByteArray
     @JvmStatic external fun exportCsv(input: ByteArray): ByteArray
     @JvmStatic external fun exportJson(input: ByteArray): ByteArray
+    @JvmStatic external fun extractLeafContainer(input: ByteArray): ByteArray
+    @JvmStatic external fun embedLeafContainer(input: ByteArray): ByteArray
     @JvmStatic external fun completeLeaf(input: ByteArray): ByteArray
     @JvmStatic external fun loadSearchPack(input: ByteArray): ByteArray
     @JvmStatic external fun searchScripture(input: ByteArray): ByteArray
@@ -651,4 +653,17 @@ object InterleafCore {
     fun exportCsv(source: String): String = str(InterleafNative.exportCsv(utf8(source)))
 
     fun exportJson(source: String): String = str(InterleafNative.exportJson(utf8(source)))
+
+    fun extractLeafContainerJson(bytesBase64: String): String {
+        val payload = JSONObject().put("bytesBase64", bytesBase64)
+        return str(InterleafNative.extractLeafContainer(utf8(payload.toString())))
+    }
+
+    fun embedLeafContainerJson(bytesBase64: String, leaf: String, filename: String? = null): String {
+        val payload = JSONObject().put("bytesBase64", bytesBase64).put("leaf", leaf)
+        if (!filename.isNullOrEmpty()) {
+            payload.put("filename", filename)
+        }
+        return str(InterleafNative.embedLeafContainer(utf8(payload.toString())))
+    }
 }

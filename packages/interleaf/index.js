@@ -449,7 +449,75 @@ function buildEngine(instance) {
     exportJson(source) {
       return call("wasm_export_json", String(source ?? ""));
     },
+    extractLeafContainer(bytesOrBase64) {
+      let b64;
+      if (typeof bytesOrBase64 === "string") {
+        b64 = bytesOrBase64;
+      } else {
+        const bytes = toBytes(bytesOrBase64);
+        if (!bytes) {
+          return { ok: false, format: null, leaf: null, filename: null, error: "Expected Uint8Array, ArrayBuffer, or base64 string" };
+        }
+        b64 = bytesToBase64(bytes);
+      }
+      const raw = call("wasm_extract_leaf_container", JSON.stringify({ bytesBase64: b64 }));
+      return raw ? JSON.parse(raw) : { ok: false, format: null, leaf: null, filename: null, error: "Empty WASM response" };
+    },
+    embedLeafContainer(bytesOrBase64, leaf, options = {}) {
+      let b64;
+      if (typeof bytesOrBase64 === "string") {
+        b64 = bytesOrBase64;
+      } else {
+        const bytes = toBytes(bytesOrBase64);
+        if (!bytes) {
+          return { ok: false, format: null, bytes: null, error: "Expected Uint8Array, ArrayBuffer, or base64 string" };
+        }
+        b64 = bytesToBase64(bytes);
+      }
+      const payload = {
+        bytesBase64: b64,
+        leaf: String(leaf ?? ""),
+        ...(options?.filename ? { filename: String(options.filename) } : {}),
+      };
+      const raw = call("wasm_embed_leaf_container", JSON.stringify(payload));
+      if (!raw) {
+        return { ok: false, format: null, bytes: null, error: "Empty WASM response" };
+      }
+      const parsed = JSON.parse(raw);
+      return {
+        ok: Boolean(parsed.ok),
+        format: parsed.format ?? null,
+        bytes: parsed.ok && parsed.bytesBase64 ? base64ToBytes(parsed.bytesBase64) : null,
+        error: parsed.error ?? null,
+      };
+    },
   });
+}
+
+function bytesToBase64(bytes) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  if (typeof Buffer !== "undefined") {
+    const b = Buffer.from(b64, "base64");
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice();
+  }
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
 }
 
 /**

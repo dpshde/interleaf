@@ -5,6 +5,7 @@
 package leaf
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -992,6 +993,91 @@ func ExportJSON(source string) string {
 		return ""
 	}
 	return out
+}
+
+// ContainerExtractResult is returned by ExtractLeafContainer for PNG (`iTXt`) and PDF (`/EmbeddedFiles`).
+type ContainerExtractResult struct {
+	OK       bool    `json:"ok"`
+	Format   *string `json:"format"`
+	Leaf     *string `json:"leaf"`
+	Filename *string `json:"filename"`
+	Error    *string `json:"error"`
+}
+
+// ContainerEmbedResult is returned by EmbedLeafContainer for PNG (`iTXt`) and PDF (`/EmbeddedFiles`).
+type ContainerEmbedResult struct {
+	OK     bool
+	Format string
+	Bytes  []byte
+	Error  string
+}
+
+// ExtractLeafContainer extracts an embedded UTF-8 `.leaf` document from PNG (`iTXt`) or PDF (`/EmbeddedFiles`)
+// bytes via the single-source Rust WASM engine.
+func ExtractLeafContainer(data []byte) (ContainerExtractResult, error) {
+	if len(data) == 0 {
+		return ContainerExtractResult{OK: true}, nil
+	}
+	payload, err := json.Marshal(struct {
+		BytesBase64 string `json:"bytesBase64"`
+	}{BytesBase64: base64.StdEncoding.EncodeToString(data)})
+	if err != nil {
+		return ContainerExtractResult{}, err
+	}
+	out, err := callWasm("wasm_extract_leaf_container", string(payload))
+	if err != nil {
+		return ContainerExtractResult{}, err
+	}
+	var res ContainerExtractResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ContainerExtractResult{}, fmt.Errorf("decode container extract: %w", err)
+	}
+	return res, nil
+}
+
+// EmbedLeafContainer embeds UTF-8 `.leaf` source inside PNG (`iTXt`) or PDF (`/EmbeddedFiles` incremental update)
+// bytes via the single-source Rust WASM engine.
+func EmbedLeafContainer(data []byte, leafSource, filename string) (ContainerEmbedResult, error) {
+	payload, err := json.Marshal(struct {
+		BytesBase64 string `json:"bytesBase64"`
+		Leaf        string `json:"leaf"`
+		Filename    string `json:"filename,omitempty"`
+	}{
+		BytesBase64: base64.StdEncoding.EncodeToString(data),
+		Leaf:        leafSource,
+		Filename:    filename,
+	})
+	if err != nil {
+		return ContainerEmbedResult{}, err
+	}
+	out, err := callWasm("wasm_embed_leaf_container", string(payload))
+	if err != nil {
+		return ContainerEmbedResult{}, err
+	}
+	var wire struct {
+		OK          bool    `json:"ok"`
+		Format      *string `json:"format"`
+		BytesBase64 *string `json:"bytesBase64"`
+		Error       *string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &wire); err != nil {
+		return ContainerEmbedResult{}, fmt.Errorf("decode container embed: %w", err)
+	}
+	res := ContainerEmbedResult{OK: wire.OK}
+	if wire.Format != nil {
+		res.Format = *wire.Format
+	}
+	if wire.Error != nil {
+		res.Error = *wire.Error
+	}
+	if wire.OK && wire.BytesBase64 != nil {
+		raw, err := base64.StdEncoding.DecodeString(*wire.BytesBase64)
+		if err != nil {
+			return ContainerEmbedResult{}, fmt.Errorf("decode embedded container bytes: %w", err)
+		}
+		res.Bytes = raw
+	}
+	return res, nil
 }
 
 // MergeLeafForSync executes Rust's semantic 2-way union or 3-way `.leaf` merge,

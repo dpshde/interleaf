@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
-import { extractLeafFromPng } from "./engrave/png-meta";
+import { extractLeafFromContainer } from "./engrave/png-meta";
 import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument, todayIsoDate } from "./core/parser";
@@ -180,16 +180,18 @@ let fileDropBridgeInstalled = false;
 async function readImportableFile(file: File): Promise<ImportedDiskFile> {
   const lower = file.name.toLowerCase();
   const isPng = file.type === "image/png" || lower.endsWith(".png");
-  if (isPng) {
+  const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
+  if (isPng || isPdf) {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const embedded = extractLeafFromPng(bytes);
-    if (embedded) {
+    const extracted = extractLeafFromContainer(bytes);
+    if (extracted.ok && extracted.leaf) {
+      const fallbackName = file.name.replace(/\.(?:png|pdf)$/i, ".leaf");
       return {
-        filename: file.name.replace(/\.png$/i, ".leaf"),
-        content: embedded,
+        filename: extracted.filename || fallbackName,
+        content: extracted.leaf,
       };
     }
-    return { filename: file.name, content: "\u0000image" };
+    return { filename: file.name, content: isPdf ? "\u0000pdf" : "\u0000image" };
   }
   if (/\.(jpe?g|webp|heic)$/i.test(lower)) {
     return { filename: file.name, content: "\u0000image" };
@@ -1072,11 +1074,11 @@ function detectBinaryFileKind(filename: string, content: string): string | null 
   }
   if (content === "\u0000image") {
     return ext === "png"
-      ? "This PNG has no embedded Interleaf .leaf metadata. Drop engraved Interleaf PNG cards here, or use capture.interleaf.bible to transcribe handwritten photos."
+      ? "This PNG has no embedded Interleaf .leaf metadata. Drop engraved or stamped Interleaf PNGs here, or use capture.interleaf.bible to transcribe handwritten photos."
       : `Photo .${ext} files require handwriting OCR — drop them on capture.interleaf.bible to transcribe into .leaf.`;
   }
-  if (content.startsWith("%PDF-") || ext === "pdf") {
-    return "PDF documents cannot be imported directly. Export your highlights or notes as plain text, Markdown (.md), CSV, or .leaf first.";
+  if (content === "\u0000pdf" || content.startsWith("%PDF-") || ext === "pdf") {
+    return "This PDF has no embedded Interleaf .leaf data. Drop stamped Interleaf PDFs here, or export your notes as .leaf, Markdown (.md), CSV, or plain text.";
   }
   if (content.startsWith("SQLite format 3") || ext === "sqlite" || ext === "db" || ext === "sqlite3") {
     return "SQLite database files cannot be imported directly. Export your notes from Logos, Accordance, or Bible software as CSV, JSON, Markdown, or plain text first.";

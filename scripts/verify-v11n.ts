@@ -588,6 +588,22 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       engraveModelSrc.includes("serializeDocumentWasm("),
     "src/engrave/model.ts must delegate .leaf serialization to Rust core serializeDocumentWasm",
   );
+  const pngMetaTs = readRepoFile("src/engrave/png-meta.ts");
+  assert(
+    pngMetaTs.includes("embedLeafContainerWasm(") &&
+      pngMetaTs.includes("extractLeafContainerWasm(") &&
+      !pngMetaTs.includes("function buildItxtChunk(") &&
+      !pngMetaTs.includes("crc32("),
+    "src/engrave/png-meta.ts must delegate PNG/PDF .leaf containers to single-source Rust WASM",
+  );
+  const pngMetaSwift = readRepoFile("ios/Interleaf/Core/PngLeafMeta.swift");
+  assert(
+    pngMetaSwift.includes("InterleafFFI.embedLeafContainer(") &&
+      pngMetaSwift.includes("InterleafFFI.extractLeafContainer(") &&
+      !pngMetaSwift.includes("crcTable") &&
+      !pngMetaSwift.includes("chunkITXt"),
+    "ios/Interleaf/Core/PngLeafMeta.swift must delegate PNG/PDF .leaf containers to single-source Rust C-FFI",
+  );
   const iosEngraverSrc = readRepoFile("ios/Interleaf/Core/NoteEngraver.swift");
   assert(
     !iosEngraverSrc.includes("metaParts.append(\"verified ") &&

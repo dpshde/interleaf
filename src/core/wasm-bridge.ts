@@ -59,6 +59,8 @@ interface InterleafWasmExports {
   wasm_export_html(ptr: number, len: number): number;
   wasm_export_csv(ptr: number, len: number): number;
   wasm_export_json(ptr: number, len: number): number;
+  wasm_extract_leaf_container(ptr: number, len: number): number;
+  wasm_embed_leaf_container(ptr: number, len: number): number;
   wasm_eng_verse_counts(ptr: number, len: number): number;
   wasm_complete_leaf(ptr: number, len: number): number;
   wasm_load_search_pack(ptr: number, len: number): number;
@@ -219,6 +221,8 @@ export type WasmFnName =
   | "wasm_export_html"
   | "wasm_export_csv"
   | "wasm_export_json"
+  | "wasm_extract_leaf_container"
+  | "wasm_embed_leaf_container"
   | "wasm_eng_verse_counts"
   | "wasm_complete_leaf"
   | "wasm_load_search_pack"
@@ -718,4 +722,93 @@ export function planCaptureWasm(request: Record<string, unknown>): {
         plan: Record<string, unknown>;
       })
     : { ok: false, upgradedCount: 0, xrefCount: 0, plan: {} };
+}
+
+export type LeafContainerFormat = "png" | "pdf";
+
+export interface ContainerExtractResult {
+  readonly ok: boolean;
+  readonly format: LeafContainerFormat | null;
+  readonly leaf: string | null;
+  readonly filename: string | null;
+  readonly error: string | null;
+}
+
+export interface ContainerEmbedResult {
+  readonly ok: boolean;
+  readonly format: LeafContainerFormat | null;
+  readonly bytes: Uint8Array | null;
+  readonly error: string | null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const bufCtor = (globalThis as { Buffer?: { from(b: Uint8Array): { toString(enc: string): string } } }).Buffer;
+  if (bufCtor) {
+    return bufCtor.from(bytes).toString("base64");
+  }
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bufCtor = (globalThis as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
+  if (bufCtor) {
+    const b = bufCtor.from(b64, "base64");
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice();
+  }
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export function extractLeafContainerWasm(bytes: Uint8Array): ContainerExtractResult {
+  if (bytes.length === 0) {
+    return { ok: true, format: null, leaf: null, filename: null, error: null };
+  }
+  const raw = callWasm(
+    "wasm_extract_leaf_container",
+    JSON.stringify({ bytesBase64: bytesToBase64(bytes) }),
+  );
+  if (!raw) {
+    return { ok: false, format: null, leaf: null, filename: null, error: "Empty WASM response" };
+  }
+  return JSON.parse(raw) as ContainerExtractResult;
+}
+
+export function embedLeafContainerWasm(
+  bytes: Uint8Array,
+  leaf: string,
+  filename?: string,
+): ContainerEmbedResult {
+  const raw = callWasm(
+    "wasm_embed_leaf_container",
+    JSON.stringify({
+      bytesBase64: bytesToBase64(bytes),
+      leaf,
+      ...(filename ? { filename } : {}),
+    }),
+  );
+  if (!raw) {
+    return { ok: false, format: null, bytes: null, error: "Empty WASM response" };
+  }
+  const parsed = JSON.parse(raw) as {
+    readonly ok: boolean;
+    readonly format: LeafContainerFormat | null;
+    readonly bytesBase64: string | null;
+    readonly error: string | null;
+  };
+  return {
+    ok: parsed.ok,
+    format: parsed.format,
+    bytes: parsed.ok && parsed.bytesBase64 ? base64ToBytes(parsed.bytesBase64) : null,
+    error: parsed.error,
+  };
 }

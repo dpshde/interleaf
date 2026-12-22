@@ -23,6 +23,7 @@ import {
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
 import { mergeLeafForSync } from "../core/sync-merge";
 import { engMaxVerse, findPhraseSpan, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
+import { extractLeafFromContainer } from "../engrave/png-meta";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
 import {
   fetchLibraryCatalog,
@@ -2426,7 +2427,37 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   });
 
   const loadUploadedFile = (file: File): void => {
-    if (/\.(note|mark|rmdoc|png|jpe?g|webp)$/i.test(file.name)) {
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".png") || lower.endsWith(".pdf")) {
+      void file.arrayBuffer().then((buf) => {
+        withWasm(() => {
+          const extracted = extractLeafFromContainer(new Uint8Array(buf));
+          if (extracted.ok && extracted.leaf) {
+            importFilename = extracted.filename || file.name.replace(/\.(?:png|pdf)$/i, ".leaf");
+            importInputText = extracted.leaf;
+            importFeedback = "";
+            importFeedbackActionHref = null;
+            importFeedbackActionLabel = null;
+            renderPortability();
+            return;
+          }
+          importFeedbackKind = "info";
+          importFeedbackShowWorkbench = false;
+          if (lower.endsWith(".pdf")) {
+            importFeedbackActionHref = null;
+            importFeedbackActionLabel = null;
+            importFeedback = `${file.name} has no embedded Interleaf .leaf data. Drop stamped Interleaf PDFs here, or export notes as .leaf, Markdown, CSV, or plain text.`;
+          } else {
+            importFeedbackActionHref = "https://capture.interleaf.bible";
+            importFeedbackActionLabel = "Open Capture";
+            importFeedback = `${file.name} has no embedded .leaf metadata — open Capture to transcribe handwritten notes verbatim into .leaf.`;
+          }
+          renderPortability();
+        });
+      });
+      return;
+    }
+    if (/\.(note|mark|rmdoc|jpe?g|webp)$/i.test(file.name)) {
       importFeedbackKind = "info";
       importFeedbackShowWorkbench = false;
       importFeedbackActionHref = "https://capture.interleaf.bible";

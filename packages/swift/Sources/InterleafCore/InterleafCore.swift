@@ -484,6 +484,44 @@ public enum InterleafCore {
     public static func exportJSON(_ source: String) -> String {
         source.withCString { takeString(interleaf_export_json($0)) }
     }
+
+    public static func extractLeafContainer(from data: Data) -> ContainerExtractResult {
+        guard let json = encodeJSON(["bytesBase64": data.base64EncodedString()]) else {
+            return ContainerExtractResult(ok: false, format: nil, leaf: nil, filename: nil, error: "Encoding error")
+        }
+        let out = json.withCString { takeString(interleaf_extract_leaf_container($0)) }
+        return decode(ContainerExtractResult.self, from: out)
+            ?? ContainerExtractResult(ok: false, format: nil, leaf: nil, filename: nil, error: "Decoding error")
+    }
+
+    public static func embedLeafContainer(
+        _ leaf: String,
+        in data: Data,
+        filename: String? = nil
+    ) -> ContainerEmbedResult {
+        var payload: [String: Any] = [
+            "bytesBase64": data.base64EncodedString(),
+            "leaf": leaf,
+        ]
+        if let filename, !filename.isEmpty {
+            payload["filename"] = filename
+        }
+        guard let json = encodeJSON(payload) else {
+            return ContainerEmbedResult(ok: false, format: nil, data: nil, error: "Encoding error")
+        }
+        let out = json.withCString { takeString(interleaf_embed_leaf_container($0)) }
+        struct Wire: Decodable {
+            let ok: Bool
+            let format: String?
+            let bytesBase64: String?
+            let error: String?
+        }
+        guard let wire = decode(Wire.self, from: out) else {
+            return ContainerEmbedResult(ok: false, format: nil, data: nil, error: "Decoding error")
+        }
+        let decodedData = (wire.ok ? wire.bytesBase64.flatMap { Data(base64Encoded: $0) } : nil)
+        return ContainerEmbedResult(ok: wire.ok, format: wire.format, data: decodedData, error: wire.error)
+    }
 }
 
 // MARK: - Public Value Models
@@ -737,4 +775,19 @@ public struct IntelliSenseResult: Codable, Sendable, Hashable {
     public let context: String
     public let label: String
     public let items: [IntelliSenseItem]
+}
+
+public struct ContainerExtractResult: Codable, Sendable, Hashable {
+    public let ok: Bool
+    public let format: String?
+    public let leaf: String?
+    public let filename: String?
+    public let error: String?
+}
+
+public struct ContainerEmbedResult: Sendable, Hashable {
+    public let ok: Bool
+    public let format: String?
+    public let data: Data?
+    public let error: String?
 }

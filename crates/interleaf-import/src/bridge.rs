@@ -1,13 +1,16 @@
 //! Transport-agnostic JSON bridge helpers for `interleaf-import` shared by `interleaf-wasm`
 //! and `interleaf-ffi`.
 
+use crate::container::{
+    decode_base64, embed_leaf_in_container, encode_base64, extract_leaf_from_container,
+};
 use crate::{
     detect_import_format, export_to_html, export_to_markdown, export_to_obsidian_vault,
     import_to_leaf, map_color_to_style, normalize_date, normalize_external_ref,
     parse_reference_verses_option, ExportMarkdownOptions, ImportOptions,
 };
 use interleaf_core::json::{
-    parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
+    parse_json, push_json_escaped, push_json_opt_str, push_json_str_array, push_json_usize, JsonVal,
 };
 
 fn parse_export_md_opts(val: Option<&JsonVal>, default_obsidian: bool) -> ExportMarkdownOptions {
@@ -192,6 +195,83 @@ pub fn export_html_json(raw: &str) -> String {
         .and_then(JsonVal::as_bool)
         .unwrap_or(true);
     export_to_html(src, include_rules)
+}
+
+/// Extracts an embedded UTF-8 `.leaf` document from a PNG (`iTXt`) or PDF (`/EmbeddedFiles`)
+/// container passed as `{"bytesBase64":"..."}`.
+pub fn extract_leaf_container_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"ok":false,"format":null,"leaf":null,"filename":null,"error":"Invalid input JSON"}"#
+            .to_string();
+    };
+    let b64 = val
+        .get("bytesBase64")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("");
+    let bytes = match decode_base64(b64) {
+        Ok(b) => b,
+        Err(e) => {
+            let mut out = String::with_capacity(e.len() + 64);
+            out.push_str(r#"{"ok":false,"format":null,"leaf":null,"filename":null,"error":"#);
+            push_json_escaped(&mut out, &e);
+            out.push('}');
+            return out;
+        }
+    };
+    let res = extract_leaf_from_container(&bytes);
+    let mut out = String::with_capacity(res.leaf.as_ref().map_or(0, String::len) + 96);
+    out.push_str(r#"{"ok":true,"format":"#);
+    push_json_opt_str(&mut out, res.format.map(|f| f.as_str()));
+    out.push_str(r#","leaf":"#);
+    push_json_opt_str(&mut out, res.leaf.as_deref());
+    out.push_str(r#","filename":"#);
+    push_json_opt_str(&mut out, res.filename.as_deref());
+    out.push_str(r#","error":null}"#);
+    out
+}
+
+/// Embeds a UTF-8 `.leaf` document into a PNG (`iTXt`) or PDF (`/EmbeddedFiles` incremental update)
+/// container passed as `{"bytesBase64":"...","leaf":"...","filename":"study.leaf"}`.
+pub fn embed_leaf_container_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"ok":false,"format":null,"bytesBase64":null,"error":"Invalid input JSON"}"#
+            .to_string();
+    };
+    let b64 = val
+        .get("bytesBase64")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("");
+    let leaf = val.get("leaf").and_then(JsonVal::as_str).unwrap_or("");
+    let filename = val.get("filename").and_then(JsonVal::as_str);
+    let bytes = match decode_base64(b64) {
+        Ok(b) => b,
+        Err(e) => {
+            let mut out = String::with_capacity(e.len() + 64);
+            out.push_str(r#"{"ok":false,"format":null,"bytesBase64":null,"error":"#);
+            push_json_escaped(&mut out, &e);
+            out.push('}');
+            return out;
+        }
+    };
+    match embed_leaf_in_container(&bytes, leaf, filename) {
+        Ok((format, stamped)) => {
+            let encoded = encode_base64(&stamped);
+            let mut out = String::with_capacity(encoded.len() + 64);
+            out.push_str(r#"{"ok":true,"format":"#);
+            push_json_escaped(&mut out, format.as_str());
+            out.push_str(r#","bytesBase64":"#);
+            push_json_escaped(&mut out, &encoded);
+            out.push_str(r#","error":null}"#);
+            out
+        }
+        Err(e) => {
+            let mut out = String::with_capacity(e.len() + 64);
+            out.push_str(r#"{"ok":false,"format":null,"bytesBase64":null,"error":"#);
+            push_json_escaped(&mut out, &e);
+            out.push('}');
+            out
+        }
+    }
 }
 
 #[cfg(test)]

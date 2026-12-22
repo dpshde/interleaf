@@ -14,9 +14,9 @@ use interleaf_core::{
     LayerIndexStore,
 };
 use interleaf_import::bridge::{
-    detect_import_format_json, export_html_json, export_markdown_json, export_obsidian_json,
-    import_to_leaf_json, map_color_to_style_json, normalize_date_str,
-    normalize_external_ref_json,
+    detect_import_format_json, embed_leaf_container_json, export_html_json, export_markdown_json,
+    export_obsidian_json, extract_leaf_container_json, import_to_leaf_json,
+    map_color_to_style_json, normalize_date_str, normalize_external_ref_json,
 };
 use interleaf_import::{export_to_csv, export_to_json};
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
@@ -286,6 +286,16 @@ pub extern "C" fn wasm_export_csv(ptr: *const u8, len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_export_json(ptr: *const u8, len: usize) -> *mut u8 {
     write_output(&export_to_json(read_input(ptr, len)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_extract_leaf_container(ptr: *const u8, len: usize) -> *mut u8 {
+    write_output(&extract_leaf_container_json(read_input(ptr, len)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_embed_leaf_container(ptr: *const u8, len: usize) -> *mut u8 {
+    write_output(&embed_leaf_container_json(read_input(ptr, len)))
 }
 
 #[unsafe(no_mangle)]

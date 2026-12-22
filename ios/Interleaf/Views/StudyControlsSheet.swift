@@ -667,7 +667,7 @@ struct StudyControlsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("Supports .leaf, engraved .png cards, Logos, YouVersion, bible-rs, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
+                    Text("Supports .leaf, stamped .png & .pdf files, Logos, YouVersion, bible-rs, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
                         .font(InterleafFonts.ui(12))
                         .foregroundStyle(p.inkFaint)
                 }

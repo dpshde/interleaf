@@ -102,6 +102,7 @@ interface AppState {
   sourceKind: SourceModality;
   title: string;
   tag: string;
+  sourcePages: ReadonlyArray<{ page: number; dataUrl: string }>;
 }
 
 const state: AppState = {
@@ -129,6 +130,7 @@ const state: AppState = {
   sourceKind: "text",
   title: "Study Capture",
   tag: "#capture",
+  sourcePages: [],
 };
 
 const liveSpeech = new LiveSpeechTranscriber();
@@ -1164,6 +1166,9 @@ function renderSourcePages(
   pages: ReadonlyArray<{ page: number; dataUrl: string }>,
   openByDefault = false,
 ): void {
+  state.sourcePages = pages;
+  const stampBtn = el<HTMLButtonElement>("download-stamped-png-btn");
+  if (stampBtn) stampBtn.hidden = pages.length === 0;
   const drawer = el<HTMLDetailsElement>("source-pages-drawer");
   const grid = el<HTMLDivElement>("source-pages-grid");
   if (pages.length === 0) {
@@ -1383,6 +1388,19 @@ async function handleFiles(
     }
 
     if (fileKind === "image") {
+      if (file.type === "image/png" || file.name.toLowerCase().endsWith(".png")) {
+        const extracted = state.engine.extractLeafContainer(new Uint8Array(await file.arrayBuffer()));
+        if (extracted.ok && extracted.leaf) {
+          el<HTMLTextAreaElement>("notes-input").value = extracted.leaf;
+          el<HTMLButtonElement>("load-sample-btn").hidden = true;
+          const cleanTitle = deriveFileTitle(file, "Stamped PNG");
+          state.title = cleanTitle;
+          setNotice(`${displayName} · extracted embedded .leaf`);
+          applyRawLeafEdit(extracted.leaf);
+          el("result-section").hidden = false;
+          return;
+        }
+      }
       const dataUrl = await imageFileToDataUrl(file);
       await transcribeInkPages([{ page: 1, dataUrl }], {
         fileName: displayName,
@@ -1891,6 +1909,64 @@ async function boot(): Promise<void> {
     a.download = `${state.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "capture"}.leaf`;
     a.click();
     URL.revokeObjectURL(url);
+  });
+
+  const dataUrlToPngBytes = async (dataUrl: string): Promise<Uint8Array> => {
+    const pngPrefix = "data:image/png;base64,";
+    if (dataUrl.startsWith(pngPrefix)) {
+      const bin = atob(dataUrl.slice(pngPrefix.length));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Could not render image to PNG."));
+      i.src = dataUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D unavailable.");
+    ctx.drawImage(img, 0, 0);
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encoding failed."))), "image/png");
+    });
+    return new Uint8Array(await pngBlob.arrayBuffer());
+  };
+
+  el<HTMLButtonElement>("download-stamped-png-btn").addEventListener("click", async () => {
+    if (!state.engine || state.sourcePages.length === 0) return;
+    const active = getActiveLeafText();
+    if (!active) return;
+    // Always embed a standalone Part I .leaf document (with header) so the PNG is a self-contained seed
+    const standalone = toggleLeafHeader(active, true, getHeaderBlock());
+    const slug = state.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "capture";
+    try {
+      for (let idx = 0; idx < state.sourcePages.length; idx++) {
+        const page = state.sourcePages[idx];
+        const pngBytes = await dataUrlToPngBytes(page.dataUrl);
+        const embedded = state.engine.embedLeafContainer(pngBytes, standalone);
+        if (!embedded.ok || !embedded.bytes) {
+          throw new Error(embedded.error || "Failed to stamp PNG.");
+        }
+        const blob = new Blob([new Uint8Array(embedded.bytes)], { type: "image/png" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download =
+          state.sourcePages.length === 1
+            ? `${slug}-interleaf.png`
+            : `${slug}-p${page.page}-interleaf.png`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      flashIconOk(el<HTMLButtonElement>("download-stamped-png-btn"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create stamped PNG.");
+    }
   });
 
   el("push-vault-btn").addEventListener("click", async () => {

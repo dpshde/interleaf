@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 import XCTest
 @testable import Interleaf
@@ -1004,6 +1005,59 @@ by human:dylan
         let reembedded = PngLeafMeta.embedLeaf(updatedLeaf, in: embedded)
         XCTAssertEqual(PngLeafMeta.extractLeaf(from: reembedded), updatedLeaf)
         XCTAssertLessThan(reembedded.count, embedded.count + 8, "Re-embedding must replace prior interleaf chunk")
+    }
+
+    func testPdfLeafContainerRoundTripAndPDFKitValidity() throws {
+        // Generate a real Apple CoreGraphics/UIKit PDF document (uses real Quartz xref structure)
+        let bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let pdfRenderer = UIGraphicsPDFRenderer(bounds: bounds)
+        let basePdf = pdfRenderer.pdfData { ctx in
+            ctx.beginPage()
+            let title: NSString = "Romans 8 Study Handout"
+            title.draw(at: CGPoint(x: 48, y: 48), withAttributes: [.font: UIFont.systemFont(ofSize: 20)])
+        }
+
+        XCTAssertTrue(PngLeafMeta.isPdf(basePdf))
+        XCTAssertNil(PngLeafMeta.extractLeaf(from: basePdf), "Plain CoreGraphics PDF has no embedded .leaf")
+        let plainPdfExtract = PngLeafMeta.extractContainer(from: basePdf)
+        XCTAssertTrue(plainPdfExtract.ok)
+        XCTAssertEqual(plainPdfExtract.format, "pdf")
+        XCTAssertNil(plainPdfExtract.leaf)
+
+        let sampleLeaf = """
+        title "Romans 8 — πνεῦμα & מֶלֶךְ"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1
+          note: #grace #spirit
+            No condemnation — πνεῦμα (G4151) & מֶלֶךְ (H4428)
+        """
+        let stamped = PngLeafMeta.embedLeaf(sampleLeaf, in: basePdf, filename: "romans-8.leaf")
+        XCTAssertTrue(PngLeafMeta.isPdf(stamped))
+        XCTAssertGreaterThan(stamped.count, basePdf.count)
+
+        // Apple's real PDFKit parser must open the stamped PDF with all pages and text intact!
+        let parsedPdf = try XCTUnwrap(PDFDocument(data: stamped), "Apple PDFKit must open stamped PDF cleanly")
+        XCTAssertEqual(parsedPdf.pageCount, 1)
+        XCTAssertTrue(parsedPdf.page(at: 0)?.string?.contains("Romans 8 Study Handout") == true)
+
+        // Single-source Rust FFI recovers exact UTF-8 Greek/Hebrew .leaf and filename
+        let extracted = PngLeafMeta.extractContainer(from: stamped)
+        XCTAssertTrue(extracted.ok)
+        XCTAssertEqual(extracted.format, "pdf")
+        XCTAssertEqual(extracted.leaf, sampleLeaf)
+        XCTAssertEqual(extracted.filename, "romans-8.leaf")
+
+        // Re-stamping appends a newer incremental update; PDFKit still opens it and extract returns latest revision
+        let updatedLeaf = "title \"Updated\"\nv11n eng\nby human:dylan\n\n@GEN.1.1\n  note:\n    Creation\n"
+        let restamped = PngLeafMeta.embedLeaf(updatedLeaf, in: stamped, filename: "romans-8-v2.leaf")
+        let reparsedPdf = try XCTUnwrap(PDFDocument(data: restamped), "Apple PDFKit must open re-stamped PDF cleanly")
+        XCTAssertEqual(reparsedPdf.pageCount, 1)
+        let extracted2 = PngLeafMeta.extractContainer(from: restamped)
+        XCTAssertTrue(extracted2.ok)
+        XCTAssertEqual(extracted2.leaf, updatedLeaf)
+        XCTAssertEqual(extracted2.filename, "romans-8-v2.leaf")
     }
 
     @MainActor

@@ -872,6 +872,31 @@ export interface InterleafEngine {
   exportHtml(source: string, options?: { readonly includeRules?: boolean }): string;
   exportCsv(source: string): string;
   exportJson(source: string): string;
+  extractLeafContainer(
+    bytesOrBase64: ArrayBuffer | ArrayBufferView | string,
+  ): LeafContainerExtractResult;
+  embedLeafContainer(
+    bytesOrBase64: ArrayBuffer | ArrayBufferView | string,
+    leaf: string,
+    options?: { readonly filename?: string },
+  ): LeafContainerEmbedResult;
+}
+
+export type LeafContainerFormat = "png" | "pdf";
+
+export interface LeafContainerExtractResult {
+  readonly ok: boolean;
+  readonly format: LeafContainerFormat | null;
+  readonly leaf: string | null;
+  readonly filename: string | null;
+  readonly error: string | null;
+}
+
+export interface LeafContainerEmbedResult {
+  readonly ok: boolean;
+  readonly format: LeafContainerFormat | null;
+  readonly bytes: Uint8Array | null;
+  readonly error: string | null;
 }
 
 export function createInterleafSync(

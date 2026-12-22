@@ -6,6 +6,7 @@ Loads the bundled `libinterleaf_ffi` C-ABI dynamic library via Python's stdlib
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
@@ -58,6 +59,8 @@ __all__ = [
     "export_html",
     "export_csv",
     "export_json",
+    "extract_leaf_container",
+    "embed_leaf_container",
     "complete_leaf",
     "load_search_pack",
     "search_scripture",
@@ -144,6 +147,8 @@ _FFI_STR1_FUNCS: tuple[str, ...] = (
     "interleaf_export_html",
     "interleaf_export_csv",
     "interleaf_export_json",
+    "interleaf_extract_leaf_container",
+    "interleaf_embed_leaf_container",
     "interleaf_complete_leaf",
     "interleaf_load_search_pack",
     "interleaf_search_scripture",
@@ -637,6 +642,36 @@ class InterleafEngine:
     def export_json(self, source: str) -> str:
         return self._call1("interleaf_export_json", source)
 
+    def extract_leaf_container(self, data: Union[bytes, bytearray, memoryview, str]) -> dict[str, Any]:
+        b64 = data if isinstance(data, str) else base64.b64encode(bytes(data)).decode("ascii")
+        out = self._call_json("interleaf_extract_leaf_container", {"bytesBase64": b64})
+        if not out:
+            return {"ok": False, "format": None, "leaf": None, "filename": None, "error": "empty ffi response"}
+        return json.loads(out)
+
+    def embed_leaf_container(
+        self,
+        data: Union[bytes, bytearray, memoryview, str],
+        leaf: str,
+        *,
+        filename: Optional[str] = None,
+    ) -> dict[str, Any]:
+        b64 = data if isinstance(data, str) else base64.b64encode(bytes(data)).decode("ascii")
+        payload: dict[str, Any] = {"bytesBase64": b64, "leaf": leaf}
+        if filename:
+            payload["filename"] = filename
+        out = self._call_json("interleaf_embed_leaf_container", payload)
+        if not out:
+            return {"ok": False, "format": None, "bytes": None, "error": "empty ffi response"}
+        parsed = json.loads(out)
+        raw_b64 = parsed.get("bytesBase64")
+        return {
+            "ok": bool(parsed.get("ok")),
+            "format": parsed.get("format"),
+            "bytes": base64.b64decode(raw_b64) if parsed.get("ok") and raw_b64 else None,
+            "error": parsed.get("error"),
+        }
+
 
 _DEFAULT_ENGINE: Optional[InterleafEngine] = None
 
@@ -801,6 +836,17 @@ def export_csv(source: str) -> str:
 
 def export_json(source: str) -> str:
     return load_interleaf().export_json(source)
+
+def extract_leaf_container(data: Union[bytes, bytearray, memoryview, str]) -> dict[str, Any]:
+    return load_interleaf().extract_leaf_container(data)
+
+def embed_leaf_container(
+    data: Union[bytes, bytearray, memoryview, str],
+    leaf: str,
+    *,
+    filename: Optional[str] = None,
+) -> dict[str, Any]:
+    return load_interleaf().embed_leaf_container(data, leaf, filename=filename)
 
 def complete_leaf(request: Mapping[str, Any]) -> dict[str, Any]:
     return load_interleaf().complete_leaf(request)

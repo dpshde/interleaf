@@ -980,7 +980,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                   >${renderYouVersionConnectIconSvg()}<span data-yv-connect-label>Connect YouVersion</span></button>
                   <input
                     type="file"
-                    accept=".txt,.md,.markdown,.note,.mark,.rmdoc,.png,.jpg,.jpeg,.webp,.json,.csv,.tsv,.html,.htm,.jsonl,.leaf"
+                    accept=".txt,.md,.markdown,.note,.mark,.rmdoc,.png,.pdf,.jpg,.jpeg,.webp,.json,.csv,.tsv,.html,.htm,.jsonl,.leaf"
                     hidden
                     data-import-file-input
                   />

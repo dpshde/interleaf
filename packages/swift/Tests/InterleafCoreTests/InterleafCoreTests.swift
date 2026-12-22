@@ -173,6 +173,26 @@ final class InterleafCoreTests: XCTestCase {
         XCTAssertTrue(InterleafCore.exportCSV(imported.source).contains("ROM.8.1"))
         XCTAssertTrue(InterleafCore.exportJSON(imported.source).contains("ROM.8.1"))
 
+        let tinyPdf = Data(
+            ("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            + "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            + "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+            + "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+            + "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n").utf8
+        )
+        let stampedPdf = InterleafCore.embedLeafContainer(imported.source, in: tinyPdf, filename: "notes.leaf")
+        XCTAssertTrue(stampedPdf.ok)
+        XCTAssertEqual(stampedPdf.format, "pdf")
+        if let outBytes = stampedPdf.data {
+            let extracted = InterleafCore.extractLeafContainer(from: outBytes)
+            XCTAssertTrue(extracted.ok)
+            XCTAssertEqual(extracted.format, "pdf")
+            XCTAssertEqual(extracted.leaf, imported.source)
+            XCTAssertEqual(extracted.filename, "notes.leaf")
+        } else {
+            XCTFail("Expected stamped PDF bytes")
+        }
+
         XCTAssertTrue(InterleafCore.validateProposal("by human:dylan\n@ROM.8.1\n  note: [via tool:capture]\n    Note.\n").ok)
         XCTAssertFalse(InterleafCore.completeLeaf(["mode": "script", "text": "@ROM.8.1\n  m", "cursor": 12, "manual": true]).context.isEmpty)
         XCTAssertTrue(InterleafCore.registerLayer(key: "swift-test", source: "by source:test\n@ROM.8.1\n  note:\n    Overlay.\n"))

@@ -18,7 +18,12 @@ import {
   parseNoteBlocks,
   tokenizeNoteInline,
 } from "../src/engrave/layout";
-import { embedLeafInPng, extractLeafFromPng } from "../src/engrave/png-meta";
+import {
+  embedLeafInContainer,
+  embedLeafInPng,
+  extractLeafFromContainer,
+  extractLeafFromPng,
+} from "../src/engrave/png-meta";
 import { buildStoreZip, crc32 } from "../src/engrave/zip";
 
 let assertions = 0;
@@ -344,6 +349,36 @@ const unicodeLeaf = 'title "G2631 κατάκριμα · H4428 מֶלֶךְ"\nv11
 assert(
   extractLeafFromPng(embedLeafInPng(TINY_PNG, unicodeLeaf)) === unicodeLeaf,
   "PNG iTXt round-trip preserves UTF-8 Greek & Hebrew cleanly",
+);
+
+// 14. PDF EmbeddedFiles + /AF .leaf container round-trip (single-source Rust WASM!)
+const TINY_PDF = encoder.encode(
+  "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n",
+);
+const plainPdfExtract = extractLeafFromContainer(TINY_PDF);
+assert(
+  plainPdfExtract.ok && plainPdfExtract.format === "pdf" && plainPdfExtract.leaf === null,
+  "Plain PDF without .leaf attachment detects pdf format with leaf=null",
+);
+const stampedPdf = embedLeafInContainer(TINY_PDF, unicodeLeaf, "romans-8.leaf");
+assert(
+  stampedPdf.ok && stampedPdf.format === "pdf" && stampedPdf.bytes !== null && stampedPdf.bytes.length > TINY_PDF.length,
+  "embedLeafInContainer appends PDF EmbeddedFile cleanly",
+);
+const extractedPdf = extractLeafFromContainer(stampedPdf.bytes!);
+assert(
+  extractedPdf.ok &&
+    extractedPdf.format === "pdf" &&
+    extractedPdf.leaf === unicodeLeaf &&
+    extractedPdf.filename === "romans-8.leaf",
+  "extractLeafFromContainer recovers exact UTF-8 Greek/Hebrew .leaf and filename from stamped PDF",
+);
+const reStampedPdf = embedLeafInContainer(stampedPdf.bytes!, chapLeaf, "romans-8-v2.leaf");
+assert(reStampedPdf.ok && reStampedPdf.bytes !== null, "Re-stamping a PDF succeeds cleanly");
+const extractedPdf2 = extractLeafFromContainer(reStampedPdf.bytes!);
+assert(
+  extractedPdf2.ok && extractedPdf2.leaf === chapLeaf && extractedPdf2.filename === "romans-8-v2.leaf",
+  "Re-stamping a PDF recovers the latest .leaf revision cleanly",
 );
 
 console.log(`ALL NOTE ENGRAVER CHECKS PASSED (${assertions} assertions).`);

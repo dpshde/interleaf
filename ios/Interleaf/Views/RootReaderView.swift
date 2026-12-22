@@ -195,10 +195,10 @@ struct RootReaderView: View {
             )
             .allowsHitTesting(false)
         )
-        // Native iOS Files Importer (supports .leaf, engraved .png, photos for offline Vision OCR, .txt, .md, .html, .csv, .json)
+        // Native iOS Files Importer (supports .leaf, stamped .png/.pdf, photos for offline Vision OCR, .txt, .md, .html, .csv, .json)
         .fileImporter(
             isPresented: $fileImporterPresented,
-            allowedContentTypes: [.plainText, .html, .commaSeparatedText, .json, .image, .data],
+            allowedContentTypes: [.plainText, .html, .commaSeparatedText, .json, .image, .pdf, .data],
             allowsMultipleSelection: true
         ) { result in
             switch result {

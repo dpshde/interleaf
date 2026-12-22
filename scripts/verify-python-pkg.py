@@ -179,6 +179,21 @@ def run_assertions(unpack_dir: Path, wheel_name: str) -> int:
     check("ROM.8.1" in leaf.export_csv(imported["source"]), "export_csv")
     check(len(json.loads(leaf.export_json(imported["source"]))["artifacts"]) == 1, "export_json")
 
+    tiny_pdf = (
+        b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+        b"xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+        b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n"
+    )
+    stamped_pdf = leaf.embed_leaf_container(tiny_pdf, imported["source"], filename="notes.leaf")
+    check(stamped_pdf["ok"] and stamped_pdf["format"] == "pdf" and isinstance(stamped_pdf["bytes"], bytes), "embed_leaf_container pdf")
+    extracted_pdf = leaf.extract_leaf_container(stamped_pdf["bytes"])
+    check(
+        extracted_pdf["ok"] and extracted_pdf["format"] == "pdf" and extracted_pdf["leaf"] == imported["source"] and extracted_pdf["filename"] == "notes.leaf",
+        "extract_leaf_container pdf",
+    )
+
     comp = leaf.complete_leaf({"mode": "script", "text": "@ROM.8.1\n  m", "cursor": 12, "manual": True})
     check(isinstance(comp.get("items"), list), "complete_leaf")
     prop = leaf.validate_proposal("by human:dylan\n@ROM.8.1\n  note: [via tool:capture]\n    Margin note.\n")

@@ -127,6 +127,8 @@ doneGlobal:
 		return cmdMerge(args)
 	case "import":
 		return cmdImport(args)
+	case "stamp":
+		return cmdStamp(g, args)
 	case "export":
 		return cmdExport(g, args)
 	case "sync":
@@ -1140,7 +1142,8 @@ Usage:
   interleaf convert [--write] [--scope <REF>] [--hint <text>] [--keep-note] [path...]
                                                          Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
   interleaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
-  interleaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
+  interleaf import <path... | -> [options]               Import .leaf, stamped .png/.pdf, route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
+  interleaf stamp <file.png|file.pdf> [study.leaf]       Embed a .leaf study file inside a PNG (iTXt) or PDF (/EmbeddedFiles) container
   interleaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
   interleaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder
   interleaf bench                                        Run 50-year lifelong archive benchmark (20,000 annotations)

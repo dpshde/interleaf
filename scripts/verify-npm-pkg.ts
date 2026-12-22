@@ -173,6 +173,31 @@ assert(syncLeaf.exportObsidian(imported.source).files.length >= 2, "exportObsidi
 assert(syncLeaf.exportHtml(imported.source).includes("<!doctype html>") || syncLeaf.exportHtml(imported.source).includes("<!DOCTYPE html>"), "exportHtml must return HTML document");
 assert(syncLeaf.exportCsv(imported.source).includes("ROM.8.1"), "exportCsv must include ROM.8.1");
 assert(JSON.parse(syncLeaf.exportJson(imported.source)).artifacts.length === 1, "exportJson must parse as JSON IR");
+
+// Container embed/extract (PNG iTXt + PDF EmbeddedFiles) via single-source Rust WASM
+const tinyPng = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+  0xae, 0x42, 0x60, 0x82,
+]);
+const stampedPng = syncLeaf.embedLeafContainer(tinyPng, imported.source);
+assert(stampedPng.ok && stampedPng.format === "png" && stampedPng.bytes instanceof Uint8Array, "embedLeafContainer(png) must succeed");
+const extractedPng = syncLeaf.extractLeafContainer(stampedPng.bytes!);
+assert(extractedPng.ok && extractedPng.format === "png" && extractedPng.leaf === imported.source, "extractLeafContainer(png) must round-trip exact UTF-8 .leaf");
+
+const tinyPdf = new TextEncoder().encode(
+  "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n",
+);
+const stampedPdf = syncLeaf.embedLeafContainer(tinyPdf, imported.source, { filename: "notes.leaf" });
+assert(stampedPdf.ok && stampedPdf.format === "pdf" && stampedPdf.bytes instanceof Uint8Array, "embedLeafContainer(pdf) must succeed");
+const extractedPdf = syncLeaf.extractLeafContainer(stampedPdf.bytes!);
+assert(
+  extractedPdf.ok && extractedPdf.format === "pdf" && extractedPdf.leaf === imported.source && extractedPdf.filename === "notes.leaf",
+  "extractLeafContainer(pdf) must round-trip exact UTF-8 .leaf and filename",
+);
 assert(syncLeaf.normalizeTag("  #Study/John:3! ") === "#study-john-3", "normalizeTag must delegate to Rust WASM");
 const viaToks = syncLeaf.tokenizeLine("  note: [by human:dylan, via tool:capture, date 2026-12-19]");
 assert(
@@ -278,6 +303,8 @@ try {
   loadInterleaf,
   tokenizeLeafLine,
   tokenizeLeafScript,
+  type LeafContainerEmbedResult,
+  type LeafContainerExtractResult,
   type ImportResult,
   type InterleafEngine,
   type LeafHighlightToken,
@@ -304,6 +331,8 @@ async function check(bytes: Uint8Array): Promise<void> {
   const fixed: string = engine.applyMutation(fixPayload);
   const scopedFmtRaw: string = engine.applyMutation(scopedFmtPayload);
   const imp: ImportResult = engine.importToLeaf(next, { format: "leaf" });
+  const stamped: LeafContainerEmbedResult = engine.embedLeafContainer(bytes, next, { filename: "study.leaf" });
+  const extracted: LeafContainerExtractResult = engine.extractLeafContainer(stamped.bytes ?? bytes);
   const obs: ObsidianVaultExport = engine.exportObsidian(imp.source);
   const normTag: string | null = engine.normalizeTag("#Grace");
   const search: ScriptureSearchResponse = engine.searchScripture("hope", { limit: 5 });
@@ -317,6 +346,8 @@ async function check(bytes: Uint8Array): Promise<void> {
   void scopedFmt.hasConvertDrafts;
   void convScoped.hasElidedProse;
   void obs.files.length;
+  void stamped.ok;
+  void extracted.leaf;
   void normTag;
   void search.results.length;
   void toks.length;

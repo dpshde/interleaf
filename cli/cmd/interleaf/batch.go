@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -87,6 +88,7 @@ func collectImportPaths(inputs []string) ([]string, error) {
 		".md": true, ".markdown": true, ".html": true, ".htm": true,
 		".txt": true, ".csv": true, ".tsv": true, ".json": true,
 		".jsonl": true, ".ndjson": true, ".leaf": true,
+		".png": true, ".pdf": true,
 	}
 	var out []string
 	for _, raw := range inputs {
@@ -500,6 +502,35 @@ func cmdImport(args []string) error {
 		return nil
 	}
 
+	isBinaryContainer := func(b []byte) bool {
+		if len(b) >= 24 && bytes.Equal(b[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+			return true
+		}
+		headLen := len(b)
+		if headLen > 1024 {
+			headLen = 1024
+		}
+		return bytes.Contains(b[:headLen], []byte("%PDF-"))
+	}
+
+	importRawBytes := func(name string, b []byte) error {
+		if isBinaryContainer(b) {
+			res, err := leaf.ExtractLeafContainer(b)
+			if err != nil {
+				return fmt.Errorf("extract .leaf from %q: %w", name, err)
+			}
+			if !res.OK || res.Leaf == nil || strings.TrimSpace(*res.Leaf) == "" {
+				return fmt.Errorf("no embedded Interleaf .leaf data found in %q", name)
+			}
+			leafName := strings.TrimSuffix(name, filepath.Ext(name)) + ".leaf"
+			if res.Filename != nil && strings.TrimSpace(*res.Filename) != "" {
+				leafName = *res.Filename
+			}
+			return importOne(leafName, *res.Leaf)
+		}
+		return importOne(name, string(b))
+	}
+
 	var diskInputs []string
 	for _, raw := range fs.Args() {
 		if raw == "-" {
@@ -507,7 +538,7 @@ func cmdImport(args []string) error {
 			if err != nil {
 				return fmt.Errorf("read stdin: %w", err)
 			}
-			if err := importOne("stdin.txt", string(b)); err != nil {
+			if err := importRawBytes("stdin.txt", b); err != nil {
 				return err
 			}
 		} else {
@@ -524,7 +555,7 @@ func cmdImport(args []string) error {
 			if err != nil {
 				return fmt.Errorf("read %q: %w", p, err)
 			}
-			if err := importOne(p, string(b)); err != nil {
+			if err := importRawBytes(p, b); err != nil {
 				return err
 			}
 		}
@@ -789,5 +820,91 @@ func cmdBench() error {
 	if s.Errors > 0 {
 		return fmt.Errorf("benchmark produced %d parse error(s)", s.Errors)
 	}
+	return nil
+}
+
+func cmdStamp(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("stamp", flag.ContinueOnError)
+	leafFlag := fs.String("leaf", "", "Path to .leaf study file to embed (default: global -f or second positional arg)")
+	outFlag := fs.String("out", "", "Output path for stamped PNG or PDF (default: <stem>-interleaf.<ext>)")
+	outShort := fs.String("o", "", "Shorthand for --out")
+	writeInPlace := fs.Bool("write", false, "Overwrite target PNG or PDF in place")
+	writeShort := fs.Bool("w", false, "Shorthand for --write")
+	nameFlag := fs.String("name", "", "Embedded .leaf filename inside PDF attachments (default: basename of .leaf file)")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: interleaf stamp <target.png|target.pdf> [study.leaf] [--leaf <study.leaf>] [--out <out> | --write]")
+	}
+	containerPath := fs.Arg(0)
+	leafPath := strings.TrimSpace(*leafFlag)
+	if leafPath == "" && fs.NArg() >= 2 {
+		leafPath = fs.Arg(1)
+	}
+	if leafPath == "" {
+		leafPath = strings.TrimSpace(g.file)
+	}
+	if leafPath == "" {
+		return errors.New("stamp requires a .leaf file (pass as second argument, --leaf <study.leaf>, or global -f <study.leaf>)")
+	}
+
+	containerBytes, err := os.ReadFile(containerPath)
+	if err != nil {
+		return fmt.Errorf("read container %q: %w", containerPath, err)
+	}
+	var leafBytes []byte
+	if leafPath == "-" {
+		leafBytes, err = io.ReadAll(os.Stdin)
+	} else {
+		leafBytes, err = os.ReadFile(leafPath)
+	}
+	if err != nil {
+		return fmt.Errorf("read .leaf %q: %w", leafPath, err)
+	}
+	leafSource := string(leafBytes)
+	if strings.TrimSpace(leafSource) == "" {
+		return errors.New("cannot stamp empty .leaf source")
+	}
+
+	embeddedName := strings.TrimSpace(*nameFlag)
+	if embeddedName == "" && leafPath != "-" {
+		embeddedName = filepath.Base(leafPath)
+	}
+
+	res, err := leaf.EmbedLeafContainer(containerBytes, leafSource, embeddedName)
+	if err != nil {
+		return err
+	}
+	if !res.OK || len(res.Bytes) == 0 {
+		msg := res.Error
+		if msg == "" {
+			msg = "unsupported container format (expected PNG or PDF)"
+		}
+		return fmt.Errorf("stamp %q: %s", containerPath, msg)
+	}
+
+	targetOut := strings.TrimSpace(*outFlag)
+	if targetOut == "" {
+		targetOut = strings.TrimSpace(*outShort)
+	}
+	if targetOut == "" {
+		if *writeInPlace || *writeShort {
+			targetOut = containerPath
+		} else {
+			ext := filepath.Ext(containerPath)
+			stem := strings.TrimSuffix(containerPath, ext)
+			if ext == "" {
+				ext = "." + res.Format
+			}
+			targetOut = stem + "-interleaf" + ext
+		}
+	}
+
+	if err := os.WriteFile(targetOut, res.Bytes, 0o644); err != nil {
+		return fmt.Errorf("write %q: %w", targetOut, err)
+	}
+	fmt.Fprintf(os.Stderr, "Stamped %s (%s, %d bytes) with .leaf (%d bytes)\n",
+		targetOut, strings.ToUpper(res.Format), len(res.Bytes), len(leafBytes))
 	return nil
 }

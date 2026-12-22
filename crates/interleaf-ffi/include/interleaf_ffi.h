@@ -44,6 +44,8 @@ char *interleaf_export_markdown(const char *input_json);
 char *interleaf_export_html(const char *input_json);
 char *interleaf_export_csv(const char *source);
 char *interleaf_export_json(const char *source);
+char *interleaf_extract_leaf_container(const char *input_json);
+char *interleaf_embed_leaf_container(const char *input_json);
 char *interleaf_eng_verse_counts(void);
 char *interleaf_complete_leaf(const char *input_json);
 char *interleaf_load_search_pack(const char *pack_json);

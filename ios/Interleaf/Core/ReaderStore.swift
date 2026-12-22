@@ -2911,6 +2911,14 @@ final class ReaderStore {
                     // Plain PNG photo/screenshot without embedded .leaf metadata -> run offline Vision OCR!
                     ocrImages.append((url.lastPathComponent, rawData))
                 }
+            } else if PngLeafMeta.isPdf(rawData) || url.pathExtension.lowercased() == "pdf" {
+                let extracted = PngLeafMeta.extractContainer(from: rawData)
+                if extracted.ok, let embeddedLeaf = extracted.leaf {
+                    let baseName = extracted.filename ?? "\(url.deletingPathExtension().lastPathComponent).leaf"
+                    texts.append((baseName, embeddedLeaf))
+                } else if firstError == nil {
+                    firstError = "This PDF has no embedded Interleaf .leaf data."
+                }
             } else if OfflineVisionOCR.isSupportedImageURL(url) || OfflineVisionOCR.isSupportedImageData(rawData) {
                 ocrImages.append((url.lastPathComponent, rawData))
             } else if let content = String(data: rawData, encoding: .utf8),

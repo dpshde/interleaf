@@ -718,6 +718,52 @@ enum InterleafFFI {
         inputJSON.withCString { takeString(interleaf_plan_capture($0)) }
     }
 
+    nonisolated static func extractLeafContainer(from data: Data) -> CoreContainerExtractResult {
+        guard !data.isEmpty,
+              let str = encodeJSON(["bytesBase64": data.base64EncodedString()])
+        else {
+            return CoreContainerExtractResult(ok: true, format: nil, leaf: nil, filename: nil, error: nil)
+        }
+        let out = str.withCString { takeString(interleaf_extract_leaf_container($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreContainerExtractResult.self, from: outData)
+        else {
+            return CoreContainerExtractResult(ok: false, format: nil, leaf: nil, filename: nil, error: "Failed to decode container extract result")
+        }
+        return res
+    }
+
+    nonisolated static func embedLeafContainer(
+        _ leaf: String,
+        in data: Data,
+        filename: String? = nil
+    ) -> CoreContainerEmbedResult {
+        var payload: [String: Any] = [
+            "bytesBase64": data.base64EncodedString(),
+            "leaf": leaf,
+        ]
+        if let filename, !filename.isEmpty {
+            payload["filename"] = filename
+        }
+        guard let str = encodeJSON(payload) else {
+            return CoreContainerEmbedResult(ok: false, format: nil, data: nil, error: "Failed to encode container embed payload")
+        }
+        let out = str.withCString { takeString(interleaf_embed_leaf_container($0)) }
+        struct Wire: Decodable {
+            let ok: Bool
+            let format: String?
+            let bytesBase64: String?
+            let error: String?
+        }
+        guard let outData = out.data(using: .utf8),
+              let wire = try? decoder.decode(Wire.self, from: outData)
+        else {
+            return CoreContainerEmbedResult(ok: false, format: nil, data: nil, error: "Failed to decode container embed result")
+        }
+        let decoded = wire.ok ? wire.bytesBase64.flatMap { Data(base64Encoded: $0) } : nil
+        return CoreContainerEmbedResult(ok: wire.ok, format: wire.format, data: decoded, error: wire.error)
+    }
+
     struct ScopedFormatResponse: Codable, Sendable, Hashable {
         let text: String
         let changed: Bool
@@ -776,6 +822,21 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         hasElidedProse = try c.decode(Bool.self, forKey: .hasElidedProse)
         paraphraseLinks = try c.decodeIfPresent([CoreConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
     }
+}
+
+struct CoreContainerExtractResult: Codable, Sendable, Hashable {
+    let ok: Bool
+    let format: String?
+    let leaf: String?
+    let filename: String?
+    let error: String?
+}
+
+struct CoreContainerEmbedResult: Sendable, Hashable {
+    let ok: Bool
+    let format: String?
+    let data: Data?
+    let error: String?
 }
 
 struct CoreProposalValidation: Codable, Sendable, Hashable {

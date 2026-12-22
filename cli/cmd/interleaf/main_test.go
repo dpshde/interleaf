@@ -303,12 +303,65 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("scoped convert with embedded SearchPackV3 must preserve paraphrase note right above 2CO.12.8 xref:\n%s", afterScopedConv)
 	}
 
-	// 8. Pretty single-document reading preview (`interleaf read --pretty`)
+	// 8. Stamp & import PNG / PDF self-carrying .leaf containers
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+		0xae, 0x42, 0x60, 0x82,
+	}
+	tinyPDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n186\n%%EOF\n")
+	rawPNGPath := filepath.Join(dir, "scan.png")
+	rawPDFPath := filepath.Join(dir, "handout.pdf")
+	if err := os.WriteFile(rawPNGPath, tinyPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPDFPath, tinyPDF, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	containerLeafPath := filepath.Join(dir, "seed.leaf")
+	if err := os.WriteFile(containerLeafPath, []byte("title \"Keepsake\"\nv11n eng\nby human:dylan\n\n@PHP.4.7\n  note:\n    Peace that transcends understanding.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Unstamped PNG/PDF import must fail cleanly instead of producing garbage
+	if err := run([]string{"import", rawPDFPath}); err == nil {
+		t.Fatalf("expected import of unstamped PDF to return an error")
+	}
+	// Stamp PNG (default sibling `-interleaf.png`) and PDF (explicit `--out` + `--name`)
+	if err := run([]string{"stamp", rawPNGPath, containerLeafPath}); err != nil {
+		t.Fatalf("stamp png failed: %v", err)
+	}
+	stampedPNGPath := filepath.Join(dir, "scan-interleaf.png")
+	stampedPDFPath := filepath.Join(dir, "handout-stamped.pdf")
+	if err := run([]string{"stamp", rawPDFPath, containerLeafPath, "--out", stampedPDFPath, "--name", "handout.leaf"}); err != nil {
+		t.Fatalf("stamp pdf failed: %v", err)
+	}
+	// Import both back into a fresh study.leaf
+	importedFromPNG := filepath.Join(dir, "from-png.leaf")
+	if err := run([]string{"import", stampedPNGPath, "--into", importedFromPNG}); err != nil {
+		t.Fatalf("import stamped png failed: %v", err)
+	}
+	fromPNGRaw, _ := os.ReadFile(importedFromPNG)
+	if !strings.Contains(string(fromPNGRaw), "@PHP.4.7") || !strings.Contains(string(fromPNGRaw), "Peace that transcends") {
+		t.Fatalf("expected stamped PNG .leaf content:\n%s", string(fromPNGRaw))
+	}
+	importedFromPDF := filepath.Join(dir, "from-pdf.leaf")
+	if err := run([]string{"import", stampedPDFPath, "--into", importedFromPDF}); err != nil {
+		t.Fatalf("import stamped pdf failed: %v", err)
+	}
+	fromPDFRaw, _ := os.ReadFile(importedFromPDF)
+	if !strings.Contains(string(fromPDFRaw), "@PHP.4.7") || !strings.Contains(string(fromPDFRaw), "Peace that transcends") {
+		t.Fatalf("expected stamped PDF .leaf content:\n%s", string(fromPDFRaw))
+	}
+
+	// 9. Pretty single-document reading preview (`interleaf read --pretty`)
 	if err := run([]string{"read", "--pretty", "--no-color", "--width", "76", scopedPath}); err != nil {
 		t.Fatalf("read --pretty failed: %v", err)
 	}
 
-	// 9. 50-year archive benchmark (20,000 annotations)
+	// 10. 50-year archive benchmark (20,000 annotations)
 	if err := run([]string{"bench"}); err != nil {
 		t.Fatalf("bench failed: %v", err)
 	}
