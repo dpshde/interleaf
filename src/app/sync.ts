@@ -54,6 +54,19 @@ import {
 
 const lineCountCache = new Map<string, number>();
 
+function buildEmailVcardDataUri(address: string): string {
+  const vcard = [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:Interleaf",
+    `EMAIL;TYPE=INTERNET:${address}`,
+    "NOTE:Email Bible notes, scans, voice memos, text PDFs, or .leaf files. Add +tag before @ or #tag in Subject.",
+    "END:VCARD",
+    "",
+  ].join("\r\n");
+  return `data:text/vcard;charset=utf-8,${encodeURIComponent(vcard)}`;
+}
+
 function countNonEmptyLinesCached(source: string): number {
   const hit = lineCountCache.get(source);
   if (hit !== undefined) return hit;
@@ -1245,14 +1258,24 @@ export function renderSyncHistoryTab(
                           icon(h, I.mail, 13),
                           "Email-to-.leaf",
                         ),
-                        h.span
-                          .class(
-                            "sync-pill",
-                            model.emailIngestConfigured && model.emailIngestAddress ? "is-ok" : "is-warn",
-                          )
-                          .children(
-                            model.emailIngestConfigured && model.emailIngestAddress ? "Active" : "Setup",
-                          ),
+                        h.span.class("email-ingest-head-right").children(
+                          h.span
+                            .class(
+                              "sync-pill",
+                              model.emailIngestConfigured && model.emailIngestAddress ? "is-ok" : "is-warn",
+                            )
+                            .children(
+                              model.emailIngestConfigured && model.emailIngestAddress ? "Active" : "Setup",
+                            ),
+                          h.button
+                            .class("space-row-export")
+                            .attr("type", "button")
+                            .attr("disabled", model.emailIngestLoading ? "true" : undefined)
+                            .attr("aria-label", "Refresh email activity")
+                            .attr("title", "Refresh activity")
+                            .on("click", Msg.EmailIngestAction({ action: "get" }))
+                            .children(icon(h, I.refresh, 11)),
+                        ),
                       ),
                       model.emailIngestAddress
                         ? h.div.class("email-ingest-addr-row").children(
@@ -1271,6 +1294,22 @@ export function renderSyncHistoryTab(
                                 .attr("title", model.emailIngestCopied ? "Copied" : "Copy address")
                                 .on("click", Msg.CopyEmailIngestAddress())
                                 .children(icon(h, model.emailIngestCopied ? I.check : I.copy, 12)),
+                              h.a
+                                .class("space-row-export")
+                                .attr(
+                                  "href",
+                                  `mailto:${encodeURIComponent(model.emailIngestAddress)}?subject=${encodeURIComponent("Study Notes")}`,
+                                )
+                                .attr("aria-label", "Open in Mail")
+                                .attr("title", "Open in Mail")
+                                .children(icon(h, I.paperPlane, 12)),
+                              h.a
+                                .class("space-row-export")
+                                .attr("href", buildEmailVcardDataUri(model.emailIngestAddress))
+                                .attr("download", "Interleaf.vcf")
+                                .attr("aria-label", "Save Contact")
+                                .attr("title", "Save Contact (.vcf)")
+                                .children(icon(h, I.userPlus, 12)),
                               h.button
                                 .class("space-row-export")
                                 .attr("type", "button")
@@ -1298,6 +1337,22 @@ export function renderSyncHistoryTab(
                               .on("click", Msg.EmailIngestAction({ action: "disable" }))
                               .children("Disable"),
                           ),
+                      model.emailIngestAddress
+                        ? h.div.class("email-ingest-guide").children(
+                            h.div.class("email-ingest-guide-row").children(
+                              h.span.class("email-ingest-guide-k").children("Send"),
+                              h.span
+                                .class("email-ingest-guide-v")
+                                .children("Text · Photos · Voice · Text PDF · .leaf · .rmdoc · .note"),
+                            ),
+                            h.div.class("email-ingest-guide-row").children(
+                              h.span.class("email-ingest-guide-k").children("Tag"),
+                              h.span
+                                .class("email-ingest-guide-v")
+                                .children("+tag before @ or #tag in Subject · arrives proposed"),
+                            ),
+                          )
+                        : null,
                       model.emailIngestRecent.length > 0
                         ? (() => {
                             const ev = model.emailIngestRecent[0]!;
@@ -1327,21 +1382,26 @@ export function renderSyncHistoryTab(
                           })()
                         : null,
                     )
-                  : h.div.class("sync-bar-head").children(
-                      h.span.class("obs-meta email-ingest-label").children(
-                        icon(h, I.mail, 13),
-                        "Email-to-.leaf",
+                  : h.div.class("room-active-col").children(
+                      h.div.class("sync-bar-head").children(
+                        h.span.class("obs-meta email-ingest-label").children(
+                          icon(h, I.mail, 13),
+                          "Email-to-.leaf",
+                        ),
+                        model.emailIngestLoading
+                          ? h.span.class("sync-micro-hint").children("Loading…")
+                          : !model.emailIngestLoaded || model.emailIngestConfigured
+                            ? h.button
+                                .class("drop-pill")
+                                .attr("type", "button")
+                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                .on("click", Msg.EmailIngestAction({ action: "enable" }))
+                                .children(model.emailIngestBusy ? "Enabling…" : "Enable")
+                            : h.span.class("sync-micro-hint").children("Unavailable"),
                       ),
-                      model.emailIngestLoading
-                        ? h.span.class("sync-micro-hint").children("Loading…")
-                        : !model.emailIngestLoaded || model.emailIngestConfigured
-                          ? h.button
-                              .class("drop-pill")
-                              .attr("type", "button")
-                              .attr("disabled", model.emailIngestBusy ? "true" : undefined)
-                              .on("click", Msg.EmailIngestAction({ action: "enable" }))
-                              .children(model.emailIngestBusy ? "Enabling…" : "Enable")
-                          : h.span.class("sync-micro-hint").children("Unavailable"),
+                      h.span
+                        .class("email-ingest-lead")
+                        .children("Email notes, scans, voice memos, text PDFs, or .leaf files straight to your study."),
                     ),
                 model.emailIngestError
                   ? h.div.class("sync-error").children(h.span.children(model.emailIngestError))

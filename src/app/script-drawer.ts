@@ -3174,6 +3174,13 @@ export function renderScriptDrawer(
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")
+                    .attr("title", "Email notes, scans, voice memos, PDFs, or .leaf files straight to your study")
+                    .on("click", Msg.OpenSyncPanel())
+                    .children("Email"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
                     .attr("title", "Mount open-licensed commentaries, creeds, Church Fathers, and cross-references")
                     .on("click", Msg.OpenLibraryImport())
                     .children("Library"),

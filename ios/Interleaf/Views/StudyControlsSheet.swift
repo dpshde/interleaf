@@ -513,7 +513,7 @@ struct StudyControlsSheet: View {
                 }
 
                 if let addr = email.address, !addr.isEmpty {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Button {
                             store.copyEmailIngestAddress()
                         } label: {
@@ -537,6 +537,28 @@ struct StudyControlsSheet: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Copy address")
+
+                        Button {
+                            openEmailCompose(address: addr)
+                        } label: {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open in Mail")
+
+                        Button {
+                            shareEmailContactCard(address: addr)
+                        } label: {
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Save Contact")
 
                         Button {
                             store.enableOrRotateEmailIngest()
@@ -566,6 +588,27 @@ struct StudyControlsSheet: View {
                     .padding(.trailing, 4)
                     .padding(.vertical, 3)
                     .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Send")
+                                .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                                .frame(width: 30, alignment: .leading)
+                            Text("Text · Photos · Voice · Text PDF · .leaf · .rmdoc · .note")
+                                .font(InterleafFonts.ui(11.5))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Tag")
+                                .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                                .frame(width: 30, alignment: .leading)
+                            Text("+tag before @ or #tag in Subject · arrives proposed")
+                                .font(InterleafFonts.ui(11.5))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                    }
                 } else {
                     HStack(spacing: 8) {
                         Text("Inbound Email Routing not configured")
@@ -641,6 +684,10 @@ struct StudyControlsSheet: View {
                             .foregroundStyle(p.inkFaint)
                     }
                 }
+                Text("Email notes, scans, voice memos, text PDFs, or .leaf files straight to your study.")
+                    .font(InterleafFonts.ui(11.5))
+                    .foregroundStyle(p.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let err = store.emailIngestError {
@@ -648,6 +695,37 @@ struct StudyControlsSheet: View {
                     .font(InterleafFonts.ui(11.5))
                     .foregroundStyle(p.accentInk)
             }
+        }
+    }
+
+    private func openEmailCompose(address: String) {
+        var comps = URLComponents()
+        comps.scheme = "mailto"
+        comps.path = address
+        comps.queryItems = [URLQueryItem(name: "subject", value: "Study Notes")]
+        guard let url = comps.url else { return }
+        InterleafHaptics.tap()
+        UIApplication.shared.open(url)
+    }
+
+    private func shareEmailContactCard(address: String) {
+        let vcard = [
+            "BEGIN:VCARD",
+            "VERSION:3.0",
+            "FN:Interleaf",
+            "EMAIL;TYPE=INTERNET:\(address)",
+            "NOTE:Email Bible notes, scans, voice memos, text PDFs, or .leaf files. Add +tag before @ or #tag in Subject.",
+            "END:VCARD",
+            "",
+        ].joined(separator: "\r\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Interleaf.vcf")
+        do {
+            try vcard.write(to: url, atomically: true, encoding: .utf8)
+            InterleafHaptics.soft()
+            exportSharePayload = ExportSharePayload(url: url)
+        } catch {
+            InterleafHaptics.warning()
+            store.showToast("Could not prepare Contact card")
         }
     }
 

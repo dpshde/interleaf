@@ -1472,17 +1472,33 @@ function formatShortAge(unixSec: number): string {
   return `${Math.floor(diff / 86400)}d`;
 }
 
+function buildEmailVcardDataUri(address: string): string {
+  const vcard = [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:Interleaf",
+    `EMAIL;TYPE=INTERNET:${address}`,
+    "NOTE:Email Bible notes, scans, voice memos, text PDFs, or .leaf files. Add +tag before @ or #tag in Subject.",
+    "END:VCARD",
+    "",
+  ].join("\r\n");
+  return `data:text/vcard;charset=utf-8,${encodeURIComponent(vcard)}`;
+}
+
 function setupEmailIngestPanel(): void {
   const toggleBtn = el<HTMLButtonElement>("email-ingest-btn");
   const panel = el<HTMLElement>("email-panel");
   const refreshBtn = el<HTMLButtonElement>("email-refresh-btn");
   const closeBtn = el<HTMLButtonElement>("email-close-btn");
   const statusPill = el<HTMLSpanElement>("email-status-pill");
+  const signedOutView = el<HTMLDivElement>("email-signedout-view");
   const disabledView = el<HTMLDivElement>("email-disabled-view");
   const enabledView = el<HTMLDivElement>("email-enabled-view");
   const addrEl = el<HTMLElement>("email-address");
   const enableBtn = el<HTMLButtonElement>("email-enable-btn");
   const copyBtn = el<HTMLButtonElement>("email-copy-btn");
+  const composeLink = el<HTMLAnchorElement>("email-compose-link");
+  const vcardLink = el<HTMLAnchorElement>("email-vcard-link");
   const rotateBtn = el<HTMLButtonElement>("email-rotate-btn");
   const disableBtn = el<HTMLButtonElement>("email-disable-btn");
   const feedbackEl = el<HTMLDivElement>("email-feedback");
@@ -1552,11 +1568,21 @@ function setupEmailIngestPanel(): void {
       statusPill.textContent = "Setup";
       statusPill.dataset.state = "warn";
     }
+    signedOutView.hidden = true;
     refreshBtn.hidden = !enabled;
     disabledView.hidden = enabled;
     enabledView.hidden = !enabled;
     addrEl.textContent = activeAddress ?? "Inbound Email Routing not configured";
     copyBtn.disabled = !activeAddress;
+    if (activeAddress) {
+      composeLink.href = `mailto:${encodeURIComponent(activeAddress)}?subject=${encodeURIComponent("Study Notes")}`;
+      composeLink.hidden = false;
+      vcardLink.href = buildEmailVcardDataUri(activeAddress);
+      vcardLink.hidden = false;
+    } else {
+      composeLink.hidden = true;
+      vcardLink.hidden = true;
+    }
     renderRecent(Array.isArray(data.recent) ? data.recent : []);
     if (enabled && !configured) {
       setFeedback("Set INTERLEAF_CAPTURE_EMAIL_DOMAIN to activate inbound routing.", "err");
@@ -1582,12 +1608,18 @@ function setupEmailIngestPanel(): void {
     }
   };
 
-  if (state.signedIn && state.vaultAvailable) toggleBtn.hidden = false;
+  if (state.vaultAvailable) toggleBtn.hidden = false;
+  if (!state.signedIn) {
+    statusPill.hidden = true;
+    signedOutView.hidden = false;
+    disabledView.hidden = true;
+    enabledView.hidden = true;
+  }
 
   const setOpen = (open: boolean) => {
     panel.hidden = !open;
     toggleBtn.setAttribute("aria-expanded", String(open));
-    if (open && !loadedOnce) {
+    if (open && state.signedIn && !loadedOnce) {
       loadedOnce = true;
       void callEmailApi("GET");
     }

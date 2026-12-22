@@ -21,17 +21,18 @@
         <span class="ic-user" id="user-name" hidden></span>
         <button
           type="button"
-          class="ic-link-btn ic-link-icon"
+          class="ic-link-btn ic-email-trigger"
           id="email-ingest-btn"
-          title="Email-to-.leaf"
+          title="Email notes straight to your .leaf"
           aria-label="Email-to-.leaf"
           aria-expanded="false"
           hidden
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="4" width="20" height="16" rx="2" />
             <path d="M22 7l-10 6L2 7" />
           </svg>
+          <span>Email</span>
         </button>
         <a class="ic-link-btn" id="auth-link" href="/auth/login" hidden>Sign in</a>
       </div>
@@ -60,7 +61,13 @@
           </div>
         </div>
 
+        <div id="email-signedout-view" class="ic-email-disabled" hidden>
+          <p class="ic-email-lead">Email notes, scans, voice memos, text PDFs, or <code>.leaf</code> files straight to your study.</p>
+          <a class="ic-primary-btn ic-link-primary" href="/auth/login">Sign in</a>
+        </div>
+
         <div id="email-disabled-view" class="ic-email-disabled">
+          <p class="ic-email-lead">Email notes, scans, voice memos, text PDFs, or <code>.leaf</code> files straight to your study.</p>
           <button type="button" class="ic-primary-btn" id="email-enable-btn">Enable</button>
         </div>
 
@@ -74,6 +81,20 @@
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                 </svg>
               </button>
+              <a class="ic-ghost-icon" id="email-compose-link" href="#" title="Open in Mail" aria-label="Open in Mail" hidden>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              </a>
+              <a class="ic-ghost-icon" id="email-vcard-link" href="#" download="Interleaf.vcf" title="Save Contact (.vcf)" aria-label="Save Contact" hidden>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                  <circle cx="8.5" cy="7" r="4" />
+                  <line x1="20" y1="8" x2="20" y2="14" />
+                  <line x1="23" y1="11" x2="17" y2="11" />
+                </svg>
+              </a>
               <button type="button" class="ic-ghost-icon" id="email-rotate-btn" title="Rotate address" aria-label="Rotate address">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
@@ -88,6 +109,16 @@
                   <path d="M14 11v6" />
                 </svg>
               </button>
+            </div>
+          </div>
+          <div class="ic-email-guide" id="email-guide">
+            <div class="ic-email-guide-row">
+              <span class="ic-email-guide-k">Send</span>
+              <span class="ic-email-guide-v">Text · Photos · Voice · Text PDF · .leaf · .rmdoc · .note</span>
+            </div>
+            <div class="ic-email-guide-row">
+              <span class="ic-email-guide-k">Tag</span>
+              <span class="ic-email-guide-v"><code>+tag</code> before <code>@</code> or <code>#tag</code> in Subject · lands <code>proposed</code></span>
             </div>
           </div>
           <div id="email-feedback" class="ic-email-feedback" role="status" hidden></div>
