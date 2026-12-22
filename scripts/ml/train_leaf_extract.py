@@ -551,10 +551,14 @@ def compute_metrics(model: LeafExtractModel, loader: DataLoader, device: torch.d
     role_ok = role_tot = 0
     border_ok = border_tot = 0
     split_tp = split_fp = split_fn = 0
-    noise_tp = noise_fp = noise_fn = 0
-    para_tp = para_fp = para_fn = 0
     cont_ok = cont_tot = 0
     rel_ok = rel_tot = 0
+    role_cm = np.zeros((len(ROLE_NAMES), len(ROLE_NAMES)), dtype=np.int64)
+    border_cm = np.zeros((len(BORDER_NAMES), len(BORDER_NAMES)), dtype=np.int64)
+    right_conf_sum = 0.0
+    right_conf_n = 0
+    wrong_conf_sum = 0.0
+    wrong_conf_n = 0
 
     with torch.no_grad():
         for input_ids, attn_mask, first_pos, last_pos, word_mask, roles, borders, cont, rel in loader:
@@ -582,13 +586,30 @@ def compute_metrics(model: LeafExtractModel, loader: DataLoader, device: torch.d
             tot_loss += float((loss_r + 1.2 * loss_b + 0.5 * loss_c + 0.6 * loss_rl).item())
             n_batches += 1
 
-            r_pred = r_log.argmax(dim=-1)
+            r_probs = F.softmax(r_log, dim=-1)
+            r_conf, r_pred = r_probs.max(dim=-1)
             b_pred = b_log.argmax(dim=-1)
             c_pred = (c_log > 0.0).float()
             rl_pred = rl_log.argmax(dim=-1)
 
             vm = word_mask
-            role_ok += int((r_pred[vm] == roles[vm]).sum().item())
+            r_t_np = roles[vm].cpu().numpy()
+            r_p_np = r_pred[vm].cpu().numpy()
+            b_t_np = borders[vm].cpu().numpy()
+            b_p_np = b_pred[vm].cpu().numpy()
+            np.add.at(role_cm, (r_t_np, r_p_np), 1)
+            np.add.at(border_cm, (b_t_np, b_p_np), 1)
+
+            correct_mask = r_pred[vm] == roles[vm]
+            rc = r_conf[vm]
+            if correct_mask.any():
+                right_conf_sum += float(rc[correct_mask].sum().item())
+                right_conf_n += int(correct_mask.sum().item())
+            if (~correct_mask).any():
+                wrong_conf_sum += float(rc[~correct_mask].sum().item())
+                wrong_conf_n += int((~correct_mask).sum().item())
+
+            role_ok += int(correct_mask.sum().item())
             role_tot += int(vm.sum().item())
             border_ok += int((b_pred[vm] == borders[vm]).sum().item())
             border_tot += int(vm.sum().item())
@@ -598,38 +619,93 @@ def compute_metrics(model: LeafExtractModel, loader: DataLoader, device: torch.d
                 rel_ok += int((rl_pred[rel_valid] == rel[rel_valid]).sum().item())
                 rel_tot += int(rel_valid.sum().item())
 
-            # Binary F1 for non-NONE splits, NOISE words, and PARAPHRASE words
             sp_p = b_pred[vm] > 0
             sp_t = borders[vm] > 0
             split_tp += int((sp_p & sp_t).sum().item())
             split_fp += int((sp_p & ~sp_t).sum().item())
             split_fn += int((~sp_p & sp_t).sum().item())
 
-            ns_p = r_pred[vm] == 4
-            ns_t = roles[vm] == 4
-            noise_tp += int((ns_p & ns_t).sum().item())
-            noise_fp += int((ns_p & ~ns_t).sum().item())
-            noise_fn += int((~ns_p & ns_t).sum().item())
-
-            pr_p = r_pred[vm] == 1
-            pr_t = roles[vm] == 1
-            para_tp += int((pr_p & pr_t).sum().item())
-            para_fp += int((pr_p & ~pr_t).sum().item())
-            para_fn += int((~pr_p & pr_t).sum().item())
-
     def f1(tp: int, fp: int, fn: int) -> float:
         return (2.0 * tp) / max(1, 2 * tp + fp + fn)
+
+    def cls_prf(cm: np.ndarray, idx: int) -> Tuple[float, float, float]:
+        tp = int(cm[idx, idx])
+        fp = int(cm[:, idx].sum() - tp)
+        fn = int(cm[idx, :].sum() - tp)
+        p = tp / max(1, tp + fp)
+        r = tp / max(1, tp + fn)
+        return round(p, 4), round(r, 4), round(f1(tp, fp, fn), 4)
+
+    comm_p, comm_r, comm_f1 = cls_prf(role_cm, 0)
+    para_p, para_r, para_f1 = cls_prf(role_cm, 1)
+    noise_p, noise_r, noise_f1 = cls_prf(role_cm, 4)
+    comm_to_noise = round(int(role_cm[0, 4]) / max(1, int(role_cm[0, :].sum())), 4)
 
     return {
         "loss": round(tot_loss / max(1, n_batches), 4),
         "role_acc": round(role_ok / max(1, role_tot), 4),
         "border_acc": round(border_ok / max(1, border_tot), 4),
         "split_f1": round(f1(split_tp, split_fp, split_fn), 4),
-        "paraphrase_f1": round(f1(para_tp, para_fp, para_fn), 4),
-        "noise_f1": round(f1(noise_tp, noise_fp, noise_fn), 4),
+        "comm_prec": comm_p,
+        "comm_rec": comm_r,
+        "comm_f1": comm_f1,
+        "paraphrase_f1": para_f1,
+        "noise_prec": noise_p,
+        "noise_rec": noise_r,
+        "noise_f1": noise_f1,
+        "comm_to_noise_rate": comm_to_noise,
+        "conf_right": round(right_conf_sum / max(1, right_conf_n), 4),
+        "conf_wrong": round(wrong_conf_sum / max(1, wrong_conf_n), 4),
         "cont_acc": round(cont_ok / max(1, cont_tot), 4),
         "rel_acc": round(rel_ok / max(1, rel_tot), 4),
+        "role_cm": role_cm.tolist(),
+        "border_cm": border_cm.tolist(),
     }
+
+
+def fit_and_fold_temperature(model: LeafExtractModel, val_loader: DataLoader, device: torch.device) -> Tuple[float, float]:
+    """Post-hoc temperature scaling on held-out val set folded directly into head weights/biases
+    (zero extra parameters, zero runtime cost) so softmax probabilities are calibrated."""
+    model.eval()
+    r_logits_all, r_targets_all = [], []
+    b_logits_all, b_targets_all = [], []
+    with torch.no_grad():
+        for input_ids, attn_mask, first_pos, last_pos, word_mask, roles, borders, _, _ in val_loader:
+            b_log, r_log, _, _ = model(
+                input_ids.to(device),
+                attn_mask.to(device),
+                first_pos.to(device),
+                last_pos.to(device),
+                quantize=True,
+            )
+            vm = word_mask.to(device)
+            r_logits_all.append(r_log[vm].float().cpu())
+            r_targets_all.append(roles.to(device)[vm].cpu())
+            b_logits_all.append(b_log[vm].float().cpu())
+            b_targets_all.append(borders.to(device)[vm].cpu())
+
+    r_logits = torch.cat(r_logits_all, dim=0)
+    r_targets = torch.cat(r_targets_all, dim=0)
+    b_logits = torch.cat(b_logits_all, dim=0)
+    b_targets = torch.cat(b_targets_all, dim=0)
+
+    def best_temp(logits: torch.Tensor, targets: torch.Tensor) -> float:
+        best_t, best_nll = 1.0, float("inf")
+        for t_int in range(70, 260, 5):
+            t = t_int / 100.0
+            nll = float(F.cross_entropy(logits / t, targets).item())
+            if nll < best_nll:
+                best_nll, best_t = nll, t
+        return best_t
+
+    t_role = best_temp(r_logits, r_targets)
+    t_border = best_temp(b_logits, b_targets)
+    with torch.no_grad():
+        model.head_role.weight.div_(t_role)
+        model.head_role.bias.div_(t_role)
+        model.head_border.weight.div_(t_border)
+        model.head_border.bias.div_(t_border)
+    return t_role, t_border
 
 
 def main() -> None:
@@ -674,8 +750,12 @@ def main() -> None:
     qat_start = 1 if args.smoke else args.qat_start_epoch
 
     train_ds = LeafExtractDataset(args.data_dir / "train.jsonl.gz", vocab_map, max_examples=max_tr)
-    val_ds = LeafExtractDataset(args.data_dir / "val.jsonl.gz", vocab_map, max_examples=max_va)
-    print(f"[data] train={len(train_ds)} val={len(val_ds)} tokenized in {time.time()-t0:.1f}s", flush=True)
+    val_ds_all = LeafExtractDataset(args.data_dir / "val.jsonl.gz", vocab_map, max_examples=max_va)
+    # Red-team fix #6: strictly separate temperature-calibration slice from final held-out eval slice!
+    cal_n = min(1000, max(100, len(val_ds_all) // 6))
+    val_cal_ds = torch.utils.data.Subset(val_ds_all, list(range(cal_n)))
+    val_eval_ds = torch.utils.data.Subset(val_ds_all, list(range(cal_n, len(val_ds_all))))
+    print(f"[data] train={len(train_ds)} val_cal={len(val_cal_ds)} val_eval={len(val_eval_ds)} tokenized in {time.time()-t0:.1f}s", flush=True)
 
     num_workers = min(2, os.cpu_count() or 2) if device.type == "cuda" else 0
     train_loader = DataLoader(
@@ -686,8 +766,16 @@ def main() -> None:
         pin_memory=(device.type == "cuda"),
         collate_fn=collate_batch,
     )
+    val_cal_loader = DataLoader(
+        val_cal_ds,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=(device.type == "cuda"),
+        collate_fn=collate_batch,
+    )
     val_loader = DataLoader(
-        val_ds,
+        val_eval_ds,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=num_workers,
@@ -695,19 +783,21 @@ def main() -> None:
         collate_fn=collate_batch,
     )
 
-    model = LeafExtractModel.from_pretrained_bert(old_ids, dropout=0.20).to(device)
+    model = LeafExtractModel.from_pretrained_bert(old_ids, dropout=0.22).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[model] params={n_params:,} (int8 weights ~{n_params/1e6:.2f} MB)", flush=True)
 
-    # Upweight non-NONE split borders & minority roles for crisp F1 across all classes
-    border_weights = torch.tensor([1.0, 4.5, 3.5, 4.0], device=device)
-    role_weights = torch.tensor([1.0, 1.0, 1.25, 1.4, 1.3], device=device)
+    # Sweet-spot balanced weighting: protect commentary from false noise drops while keeping
+    # crisp errand recall & sharp virtual borders (2 fp16 warmup epochs before QAT).
+    border_weights = torch.tensor([1.0, 3.0, 3.6, 4.0], device=device)
+    role_weights = torch.tensor([1.10, 1.0, 1.15, 1.20, 1.00], device=device)
+    rel_weights = torch.tensor([1.0, 1.4, 0.70, 2.4, 1.2, 1.6], device=device)
 
     # Check initial random-head baseline before any gradient step
     init_val = compute_metrics(model, val_loader, device, quantize=False, border_weights=border_weights)
-    print(f"[epoch 0 init] {json.dumps(init_val)}", flush=True)
+    print(f"[epoch 0 init] {json.dumps({k: v for k, v in init_val.items() if not k.endswith('_cm')})}", flush=True)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.06)
     total_steps = max(1, len(train_loader) * epochs)
     warmup_steps = max(10, int(0.08 * total_steps))
 
@@ -721,6 +811,7 @@ def main() -> None:
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
 
     best_score = -1.0
+    min_qat_loss = float("inf")
     best_path = args.out_dir / "best.pt"
     history = []
 
@@ -751,8 +842,16 @@ def main() -> None:
                     roles.reshape(-1),
                     weight=role_weights,
                     ignore_index=-100,
-                    label_smoothing=0.04,
+                    label_smoothing=0.03,
                 )
+                # Explicit asymmetric guard: penalize false `commentary/paraphrase -> noise` drops!
+                study_mask = word_mask & ((roles == 0) | (roles == 1))
+                if study_mask.any():
+                    p_noise_on_study = F.softmax(r_log[study_mask].float(), dim=-1)[:, 4]
+                    loss_false_drop = p_noise_on_study.mean()
+                else:
+                    loss_false_drop = torch.tensor(0.0, device=device)
+
                 loss_b = F.cross_entropy(
                     b_log.reshape(-1, len(BORDER_NAMES)),
                     borders.reshape(-1),
@@ -762,11 +861,11 @@ def main() -> None:
                 loss_c = F.binary_cross_entropy_with_logits(c_log[word_mask], cont[word_mask])
                 rel_valid = rel != -100
                 loss_rl = (
-                    F.cross_entropy(rl_log[rel_valid], rel[rel_valid])
+                    F.cross_entropy(rl_log[rel_valid], rel[rel_valid], weight=rel_weights)
                     if rel_valid.any()
                     else torch.tensor(0.0, device=device)
                 )
-                loss = loss_r + 1.2 * loss_b + 0.5 * loss_c + 0.6 * loss_rl
+                loss = loss_r + 0.25 * loss_false_drop + 1.25 * loss_b + 0.5 * loss_c + 0.6 * loss_rl
 
             if use_fp16:
                 scaler.scale(loss).backward()
@@ -792,22 +891,34 @@ def main() -> None:
         val_m["sec"] = round(time.time() - ep_t0, 1)
         history.append(val_m)
 
-        # Selection metric emphasizes split_f1 + paraphrase_f1 + noise_f1 + role_acc (preferring QAT once enabled)
+        if use_qat:
+            min_qat_loss = min(min_qat_loss, val_m["loss"])
+        loss_drift_pen = max(0.0, val_m["loss"] - min_qat_loss) if use_qat else 0.0
         composite = (
-            0.30 * val_m["role_acc"]
-            + 0.25 * val_m["split_f1"]
-            + 0.25 * val_m["paraphrase_f1"]
-            + 0.20 * val_m["noise_f1"]
+            0.22 * val_m["comm_f1"]
+            + 0.20 * val_m["noise_prec"]
+            + 0.14 * val_m["noise_rec"]
+            + 0.18 * val_m["paraphrase_f1"]
+            + 0.26 * val_m["split_f1"]
+            - 0.05 * loss_drift_pen
         )
-        print(f"[epoch {ep}/{epochs}] {json.dumps(val_m)} score={composite:.4f}", flush=True)
+        print(
+            f"[epoch {ep}/{epochs}] {json.dumps({k: v for k, v in val_m.items() if not k.endswith('_cm')})} score={composite:.4f}",
+            flush=True,
+        )
         if (use_qat or ep == epochs) and composite > best_score:
             best_score = composite
             torch.save(model.state_dict(), best_path)
 
-    # Load best QAT checkpoint and verify QAT quantized validation metrics
+    # Load best QAT checkpoint, fold post-hoc temperature scaling fit ONLY on disjoint `val_cal_loader`,
+    # and evaluate final QAT quantized metrics strictly on untouched `val_loader`!
     model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
+    t_role, t_border = fit_and_fold_temperature(model, val_cal_loader, device)
+    print(f"[calibration] folded temperature scaling T_role={t_role:.2f} T_border={t_border:.2f}", flush=True)
     final_q8 = compute_metrics(model, val_loader, device, quantize=True, border_weights=border_weights)
-    print(f"[final best QAT int8] {json.dumps(final_q8)}", flush=True)
+    final_q8["temp_role"] = t_role
+    final_q8["temp_border"] = t_border
+    print(f"[final best QAT int8] {json.dumps({k: v for k, v in final_q8.items() if not k.endswith('_cm')})}", flush=True)
 
     # Export JSON pack
     model_cpu = model.cpu().eval()

@@ -80,11 +80,21 @@ MONTHS = [
     ("Sep", "September"), ("Oct", "October"), ("Nov", "November"), ("Dec", "December"),
 ]
 WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sun", "Wed", "Thu"]
-NOTEBOOK_TITLES = [
+NOTEBOOK_TITLES_TRAIN = [
     "HV Sermon Notes Bible", "Grace Church — Sunday AM", "Sunday Evening Service",
     "Men's Bible Study", "Small Group Notes", "Morning Quiet Time", "Evening Devotions",
-    "Bible Study Notes", "Midweek Teaching", "Youth Group Study", "Chapel Notes",
-    "Supernote Margin Notes", "reMarkable Study Notebook", "Fall Sermon Series",
+    "Bible Study Notes", "Midweek Teaching", "Youth Group Study",
+]
+NOTEBOOK_TITLES_VAL = [
+    "Chapel Notes", "Supernote Margin Notes", "reMarkable Study Notebook",
+    "Fall Sermon Series", "Sunday AM Study Journal",
+]
+SUBJECTS_TRAIN = [
+    "Sunday sermon notes", "Morning reading notes", "Bible study reflections",
+    "Study thoughts", "Small group prep", "Wednesday night study",
+]
+SUBJECTS_VAL = [
+    "Quiet time notes", "Weekend teaching summary", "Scripture meditation",
 ]
 
 EMAIL_SIGNATURES_TRAIN = [
@@ -212,8 +222,10 @@ VAGUE_DEVOTIONAL_VAL = [
 STUDY_OPENERS_TRAIN = [
     "Notice how", "Look at how", "Why does", "What does it mean that",
     "Wild to see how", "Key point:", "Takeaway:", "Huge contrast:",
-    "Important observation:", "Question for group:", "Don't miss how",
-    "Watch how", "Hard truth:", "Big theme here:", "",
+    "Important observation:", "Question for group:", "Don't miss how", "",
+]
+STUDY_OPENERS_VAL = [
+    "Watch how", "Hard truth:", "Big theme here:", "Worth noting:", "",
 ]
 STUDY_OBSERVATIONS_TRAIN = [
     "{entity} responds with fear instead of trusting God's promise here.",
@@ -279,6 +291,77 @@ STUDY_OBSERVATIONS_VAL = [
     "true wisdom begins with reverence rather than clever strategy.",
     "this confronts how fast we rationalize compromise under social pressure.",
     "lament here isn't unbelief — it is faith bringing honest grief to God.",
+]
+
+# Modern casual, conversational 1st-person personal Bible study reflections
+# (strictly disjoint train vs val; prevents formal-only commentary register shortcuts!)
+CASUAL_REFLECTIONS_TRAIN = [
+    "Man, this hits hard — {entity} is reacting the exact same way I do under pressure.",
+    "Honestly I feel called out reading this because I still try to control the outcome.",
+    "Wait — why does {entity} keep questioning God right after seeing a miracle?",
+    "Not gonna lie, I relate way too much to {entity} dragging his feet here.",
+    "Wild how the writer doesn't sugarcoat {entity}'s failure at all.",
+    "Super convicting: I act like I trust God until plans actually get disrupted.",
+    "This hits different when you read the whole chapter in one sitting.",
+    "I used to read this backwards — it's about God's loyalty, not my performance.",
+    "Whoa, never noticed how blunt {entity} is with God in verse {v1}.",
+    "I love how raw and unfiltered the psalmist's honesty is here.",
+    "Low-key terrifying how fast comfort turns into spiritual autopilot.",
+    "Oof, that line about {topic} stings because I rationalize the exact same thing.",
+    "Makes way more sense when you remember what happened two chapters earlier.",
+    "Seriously refreshing to see Scripture admit that waiting feels exhausting.",
+    "I keep forgetting this isn't a self-help tip — it's a rescue.",
+    "Crazy how {entity} looks totally confident in public while panicking inside.",
+    "Wait a second, God doesn't even scold {entity} first — He feeds him and lets him sleep.",
+    "Honestly this wrecks my excuse that I need all the answers before obeying.",
+    "Feels weird at first, until you realize ancient covenants worked like a blood oath.",
+    "I definitely missed this detail before: {entity} never even asks God before acting.",
+    "So encouraging that God still works through people who stumble badly.",
+    "That contrast between verse {v1} and verse {v2} just blew my mind.",
+    "I always skim past this part, but it's actually the hinge of the whole argument.",
+    "Reminds me how easy it is to envy people who seem totally unbothered by compromise.",
+    "Pretty humbling that Jesus welcomes questions from honest doubters.",
+    "My default reaction is anxiety, yet the text points straight back to God's character.",
+    "Funny how the disciples completely miss the point right after hearing the parable.",
+    "Hard not to see myself in the older brother standing outside the party mad.",
+    "I need to stop reading {topic} as a burden and start reading it as a gift.",
+    "Whoa — the narrator literally slows down the camera on this single conversation.",
+    "Honestly I would have reacted just like {entity} if I were standing there.",
+    "Really struck me this morning that faithfulness looks ordinary most days.",
+    "Kinda shocking how casual the crowd is right before judgment hits.",
+    "I love that the Bible doesn't hide how messy real faith actually feels.",
+    "Wait — this totally flips how we measure success in ministry and work.",
+    "Super helpful reminder that feelings lag behind what is already true in Christ.",
+    "Reading this again today, I noticed how often the word 'remember' shows up.",
+    "Man, I complain about way smaller inconveniences than what {entity} faced here.",
+    "Glad I slowed down on verse {v1} instead of rushing through my reading plan.",
+    "Weird detail, yet it shows God cares about mundane faithfulness, not just big moments.",
+    "I struggle with this every single week — wanting God's blessing without His timing.",
+    "Totally changes the tone once you notice who the audience actually is.",
+    "It's comforting that honest lament still counts as real prayer.",
+    "Honestly this exposes how quickly I drift back into keeping score.",
+    "Such a vivid picture: pruning hurts, even when the gardener is gentle.",
+    "Never realized {entity} was quoting an older psalm word for word right here.",
+    "Makes me want to ask better questions instead of jumping straight to clichés.",
+    "This passage is way sharper than how people usually quote it out of context.",
+]
+CASUAL_REFLECTIONS_VAL = [
+    "Honestly this caught me off guard — I didn't expect {entity} to back down so fast.",
+    "Man, reading verse {v1} alongside verse {v2} completely changed how I see this.",
+    "Wait — why would {entity} hide when God already promised to go with him?",
+    "I relate to this way more than I'd like to admit whenever life gets unpredictable.",
+    "Wild that the author spends six whole verses unpacking one tiny phrase about {topic}.",
+    "Super humbling to realize how quickly I demand proof before taking one step.",
+    "Not gonna lie, I used to skip this chapter because it felt repetitive.",
+    "Refreshing to see genuine doubt voiced out loud instead of fake positivity.",
+    "Hits hard today: obedience in the dark matters more than loud promises.",
+    "Never noticed how ironic {entity}'s speech sounds once you know the ending.",
+    "Oof, my own impatience looks painfully close to the crowd grumbling in the desert.",
+    "I love how tender God's response is even when {entity} is completely worn out.",
+    "Makes total sense why the apostle pauses to address objections right here.",
+    "Crazy how easy it is to mistake busyness for actual devotion.",
+    "Honestly I needed to sit with this verse instead of checking off a reading box.",
+    "Wait a minute — the blessing comes before any command is even given.",
 ]
 
 CONTINUATION_TEMPLATES_TRAIN = [
@@ -421,9 +504,17 @@ def load_resources(corpus_path: Path, suggestions_path: Path, canon_cache_path: 
     return verses, books, syn_map, entities, topics, sections, popular_refs
 
 
-def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[str]]:
+def load_optional_hf_augment(verses: Sequence[Tuple[str, str, str, List[str]]]) -> Tuple[List[str], List[str], List[str], List[str]]:
     """Optionally load real open-domain English sentences (NOISE) and real Bible commentary
-    sentences (COMMENTARY) on Colab using `datasets` — gracefully returns empty lists offline."""
+    sentences (COMMENTARY) on Colab using `datasets` — gracefully returns empty lists offline.
+
+    Red-team hygiene guards:
+      - Excludes social/emotion datasets (go_emotions) to prevent casual-tone register bias.
+      - Excludes `unfoldingword` translator meta-notes from commentary.
+      - Builds a 5-gram index over all 31,086 BSB+KJV verses so unquoted verbatim Bible quotes
+        inside historic commentaries never contaminate the COMMENTARY class.
+      - Normalizes lowercase deduplication keys across train/val so no near-duplicate leaks.
+    """
     tr_noise: List[str] = []
     va_noise: List[str] = []
     tr_comm: List[str] = []
@@ -433,16 +524,31 @@ def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[st
     except Exception:
         return tr_noise, va_noise, tr_comm, va_comm
 
-    # 1. Real everyday personal errands, reminders, shopping, calendar, banking & chat (NOISE)
+    # Build 5-gram Scripture quote guard to scrub unquoted verse lemmas out of commentaries
+    verse_5grams = set()
+    for _, bsb, kjv, _ in verses:
+        for txt in (bsb, kjv):
+            ws = re.findall(r"[a-z]+", txt.lower())
+            for i in range(len(ws) - 4):
+                verse_5grams.add(tuple(ws[i : i + 5]))
+
+    def contains_verse_5gram(sent: str) -> bool:
+        ws = re.findall(r"[a-z]+", sent.lower())
+        for i in range(len(ws) - 4):
+            if tuple(ws[i : i + 5]) in verse_5grams:
+                return True
+        return False
+
+    # 1. Real everyday personal errands, reminders, shopping, calendar, banking & logistics (NOISE).
     biblical_guard = re.compile(
-        r"\b(?:bible|scripture|gospel|christ|jesus|lord|yahweh|psalm|romans|genesis|apostle|covenant|sermon|sin|salvation|god)\b",
+        r"\b(?:bible|scripture|gospel|christ|jesus|lord|yahweh|psalm|romans|genesis|apostle|covenant|sermon|sin|salvation|god|prophet|temple|pray|church|faith|grace|mercy)\b",
         re.I,
     )
     hf_noise_specs = (
         ("clinc/clinc_oos", "plus", "train", "text", 15000),
         ("PolyAI/banking77", None, "train", "text", 8000),
-        ("google-research-datasets/go_emotions", "simplified", "train", "text", 8000),
     )
+    seen_noise = set()
     for ds_name, cfg, split, col, cap in hf_noise_specs:
         try:
             ds = load_dataset(ds_name, cfg, split=split) if cfg else load_dataset(ds_name, split=split)
@@ -450,9 +556,17 @@ def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[st
             for row in ds:
                 raw = str(row.get(col, "")).strip()
                 sent = re.split(r"(?<=[.!?])\s+", raw)[0].strip()
+                norm_k = re.sub(r"\s+", " ", sent.lower())
                 wc = len(sent.split())
-                if 4 <= wc <= 20 and not biblical_guard.search(sent) and "http" not in sent.lower() and "[name]" not in sent.lower():
-                    if is_val_key(sent):
+                if (
+                    4 <= wc <= 20
+                    and norm_k not in seen_noise
+                    and not biblical_guard.search(sent)
+                    and "http" not in norm_k
+                    and "[name]" not in norm_k
+                ):
+                    seen_noise.add(norm_k)
+                    if is_val_key(norm_k):
                         va_noise.append(sent)
                     else:
                         tr_noise.append(sent)
@@ -464,23 +578,28 @@ def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[st
             print(f"[hf-augment] skipped {ds_name}: {exc}", flush=True)
 
     # 2. Real human Bible study & commentary sentences from dpshade22/open-bible-commentaries
+    ref_or_archaic_guard = re.compile(
+        r"(?:\b\d+:\d+\b|\b(?:chap|ver|vv|v|ch|ps|rom|gen|mat|exod|deut|isa|jer|ezek|cor|gal|eph|heb|rev|viz|ibid)\.\s*\d*|\b(?:thou|thee|thy|thine|shalt|saith|hath|doth|ye)\b|\b(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)\.\s*\d|\balternate translation\b|\byour language\b)",
+        re.I,
+    )
+    seen_comm = set()
     try:
         from huggingface_hub import HfApi, hf_hub_download  # type: ignore
 
         api = HfApi()
         all_files = [
             f for f in api.list_repo_files("dpshade22/open-bible-commentaries", repo_type="dataset")
-            if f.endswith(".leaf")
+            if f.endswith(".leaf") and "unfoldingword" not in f.lower()
         ]
-        # Prefer modern/study translation notes & broad commentaries across OT and NT
         preferred = [
             f for f in all_files
-            if any(k in f.lower() for k in ("unfoldingword", "barnes", "henry", "calvin", "spurgeon", "jfb", "gill", "clarke", "wesley"))
+            if any(k in f.lower() for k in ("barnes", "henry", "calvin", "spurgeon", "jfb", "gill", "clarke", "wesley"))
         ]
         ordered = preferred + [f for f in all_files if f not in preferred]
         added_c = 0
-        per_file_cap = 2500
-        total_cap = 28000
+        scrubbed_quotes = 0
+        per_file_cap = 2000
+        total_cap = 24000
         for fname in ordered[:40]:
             try:
                 local = hf_hub_download("dpshade22/open-bible-commentaries", fname, repo_type="dataset")
@@ -496,15 +615,22 @@ def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[st
                         continue
                     for sent in re.split(r"(?<=[.!?])\s+", body):
                         sent = sent.strip()
+                        norm_k = re.sub(r"\s+", " ", sent.lower())
                         wc = len(sent.split())
                         if (
                             5 <= wc <= 24
+                            and norm_k not in seen_comm
                             and '"' not in sent
                             and "“" not in sent
-                            and not re.search(r"\b\d+:\d+\b", sent)
-                            and not re.search(r"\b(?:chap\.|ver\.|viz\.|ibid)\b", sent, re.I)
+                            and "'" not in sent.replace("'s", "").replace("n't", "")
+                            and "*" not in sent
+                            and not ref_or_archaic_guard.search(sent)
                         ):
-                            if is_val_key(sent):
+                            if contains_verse_5gram(sent):
+                                scrubbed_quotes += 1
+                                continue
+                            seen_comm.add(norm_k)
+                            if is_val_key(norm_k):
                                 va_comm.append(sent)
                             else:
                                 tr_comm.append(sent)
@@ -516,7 +642,10 @@ def load_optional_hf_augment() -> Tuple[List[str], List[str], List[str], List[st
                         break
             if added_c >= total_cap:
                 break
-        print(f"[hf-augment] loaded {added_c} real commentary sentences from open-bible-commentaries", flush=True)
+        print(
+            f"[hf-augment] loaded {added_c} clean commentary sentences (scrubbed {scrubbed_quotes} inline verse quotes)",
+            flush=True,
+        )
     except Exception as exc:
         print(f"[hf-augment] skipped open-bible-commentaries: {exc}", flush=True)
 
@@ -529,7 +658,7 @@ def sample_date_meta(rng: random.Random, is_val: bool) -> str:
     day = rng.randint(1, 28)
     yr = rng.choice([2024, 2025, 2026])
     wd = rng.choice(WEEKDAYS)
-    title = rng.choice(NOTEBOOK_TITLES)
+    title = rng.choice(NOTEBOOK_TITLES_VAL if is_val else NOTEBOOK_TITLES_TRAIN)
     if style == 0:
         return f"{mon_s} {day}, {yr}"
     if style == 1:
@@ -543,19 +672,21 @@ def sample_date_meta(rng: random.Random, is_val: bool) -> str:
     if style == 5:
         return f"Page {rng.randint(1, 48)}" if rng.random() < 0.6 else f"p. {rng.randint(1, 48)}"
     if style == 6:
-        subj = rng.choice(["Sunday sermon notes", "Morning reading notes", "Bible study reflections", "Study thoughts", "Small group prep"])
+        subj = rng.choice(SUBJECTS_VAL if is_val else SUBJECTS_TRAIN)
         return f"Subject: {subj}"
     return rng.choice([
         "---------- Forwarded message ---------",
         "Begin forwarded message:",
         f"From: {rng.choice(PEOPLE_NAMES_VAL if is_val else PEOPLE_NAMES_TRAIN)} <reader@example.com>",
         f"Date: {wd[:3]}, {day:02d} {mon_s} {yr} 08:15:00 -0500",
+        f"Date: {mon_s} {day}, {yr}",
+        f"Page {rng.randint(1, 30)} of {rng.randint(31, 80)}",
         title,
     ])
 
 
-def sample_noise(rng: random.Random, is_val: bool, extra_open: Sequence[str]) -> str:
-    if extra_open and rng.random() < 0.65:
+def sample_noise(rng: random.Random, is_val: bool, extra_open: Sequence[str], allow_vague_devotional: bool = False) -> str:
+    if extra_open and rng.random() < 0.58:
         return rng.choice(extra_open)
     people = PEOPLE_NAMES_VAL if is_val else PEOPLE_NAMES_TRAIN
     person = rng.choice(people)
@@ -564,15 +695,15 @@ def sample_noise(rng: random.Random, is_val: bool, extra_open: Sequence[str]) ->
     when = rng.choice(["tonight", "tomorrow", "this weekend", "next week", "after work"])
 
     r = rng.random()
-    if r < 0.30:
+    if r < 0.36:
         act = rng.choice(ERRAND_ACTIONS_VAL if is_val else ERRAND_ACTIONS_TRAIN)
         item = rng.choice(ERRAND_ITEMS_VAL if is_val else ERRAND_ITEMS_TRAIN)
         tail = rng.choice(["", " after church", " on the way home", f" before {time_s}", f" {when}"])
         return f"{act} {item}{tail}".strip()
-    if r < 0.62:
+    if r < 0.72:
         tpl = rng.choice(WORK_TASKS_VAL if is_val else WORK_TASKS_TRAIN)
         return tpl.format(person=person, day=day, time=time_s, when=when)
-    if r < 0.84:
+    if r < (0.90 if allow_vague_devotional else 1.0):
         tpl = rng.choice(PRAYER_REQUESTS_VAL if is_val else PRAYER_REQUESTS_TRAIN)
         return tpl.format(person=person, day=day)
     return rng.choice(VAGUE_DEVOTIONAL_VAL if is_val else VAGUE_DEVOTIONAL_TRAIN)
@@ -585,15 +716,21 @@ def sample_commentary(
     topics: Sequence[str],
     extra_comm: Sequence[str],
 ) -> str:
-    if extra_comm and rng.random() < 0.72:
-        return rng.choice(extra_comm)
-    obs = rng.choice(STUDY_OBSERVATIONS_VAL if is_val else STUDY_OBSERVATIONS_TRAIN)
     ent = rng.choice(entities) if entities else "Paul"
     top = rng.choice(topics) if topics else "grace"
     v1 = rng.randint(1, 20)
     v2 = v1 + rng.randint(1, 5)
+    roll = rng.random()
+    # Balanced register mix: ~46% real formal commentaries, ~28% modern casual 1st-person
+    # personal study reflections, ~26% structured modern study observations.
+    if extra_comm and roll < 0.46:
+        return rng.choice(extra_comm)
+    if roll < 0.74:
+        tpl = rng.choice(CASUAL_REFLECTIONS_VAL if is_val else CASUAL_REFLECTIONS_TRAIN)
+        return tpl.format(entity=ent, topic=top, v1=v1, v2=v2)
+    obs = rng.choice(STUDY_OBSERVATIONS_VAL if is_val else STUDY_OBSERVATIONS_TRAIN)
     body = obs.format(entity=ent, topic=top, v1=v1, v2=v2)
-    opener = rng.choice(STUDY_OPENERS_TRAIN)
+    opener = rng.choice(STUDY_OPENERS_VAL if is_val else STUDY_OPENERS_TRAIN)
     if opener and not body[0].isupper():
         return f"{opener} {body}"
     return body[0].upper() + body[1:]
@@ -696,6 +833,11 @@ def format_random_ref(books: Sequence[dict], rng: random.Random, spoken: bool = 
 def maybe_corrupt_surface(segments: List[Segment], rng: random.Random, strip_punct_prob: float, lower_prob: float) -> List[Segment]:
     do_strip = rng.random() < strip_punct_prob
     do_lower = rng.random() < lower_prob
+    # Red-team fix #1: inject mid-sentence hard line wraps (`\n` with border=NONE) on ~12%
+    # of docs (and only 1 long segment per doc) so `[NL]` never becomes a 100%-deterministic
+    # shortcut while preserving crisp line-break borders on sermon bullets and emails!
+    do_hard_wrap = rng.random() < 0.12
+    wrapped_once = False
     out: List[Segment] = []
     for seg in segments:
         t = seg.text
@@ -704,6 +846,12 @@ def maybe_corrupt_surface(segments: List[Segment], rng: random.Random, strip_pun
             t = re.sub(r"\s{2,}", " ", t).strip()
         if do_lower:
             t = t.lower()
+        if do_hard_wrap and not wrapped_once and seg.role in (ROLE_COMMENTARY, ROLE_PARAPHRASE, ROLE_NOISE):
+            ws = t.split(" ")
+            if len(ws) >= 9:
+                cut = rng.randint(4, len(ws) - 4)
+                t = " ".join(ws[:cut]) + "\n" + " ".join(ws[cut:])
+                wrapped_once = True
         if not t or not split_raw_words(t):
             t = seg.text
         out.append(Segment(t, seg.role, seg.border_after, seg.continues_prev, seg.rel, seg.joiner_after))
@@ -886,26 +1034,44 @@ def generate_example(
         return compile_segments_to_example(segs, "email_ingest")
 
     # 6. Hard-Negative Noise & Date Blocks (10%)
-    if fam_roll < 0.92:
+    if fam_roll < 0.90:
         segs = []
         if rng.random() < 0.35:
             segs.append(Segment(sample_date_meta(rng, is_val), ROLE_DATE_META, BORDER_TOPIC, 0, REL_SEE, "\n"))
         for _ in range(rng.randint(1, 4)):
             bullet = "- " if rng.random() < 0.45 else ""
-            segs.append(Segment(bullet + sample_noise(rng, is_val, extra_noise), ROLE_NOISE, BORDER_THOUGHT, 0, REL_SEE, "\n" if rng.random() < 0.6 else " "))
+            segs.append(Segment(bullet + sample_noise(rng, is_val, extra_noise, allow_vague_devotional=True), ROLE_NOISE, BORDER_THOUGHT, 0, REL_SEE, "\n" if rng.random() < 0.6 else " "))
         segs = maybe_corrupt_surface(segs, rng, 0.40, 0.45)
         return compile_segments_to_example(segs, "noise_trap")
 
-    # 7. Ref-Prefixed Note + Bare Paraphrase Xref & Multi-Paraphrase Chains (8%)
+    # 7. Standalone Commentary Paragraphs & Mid-Document Crops (5%)
+    # Red-team fix #3: eliminates train/serving skew when `convert.rs` passes a scoped paragraph
+    # after stripping its `@REF` header, or when sliding window #2+ starts mid-document!
+    if fam_roll < 0.95:
+        segs = []
+        for si in range(rng.randint(1, 4)):
+            is_cont = si > 0 and rng.random() < 0.45
+            txt = rng.choice(cont_pool) if is_cont else sample_commentary(rng, is_val, entities, topics, extra_comm)
+            segs.append(Segment(txt, ROLE_COMMENTARY, BORDER_THOUGHT, 1 if is_cont else 0, REL_SEE, " " if rng.random() < 0.65 else "\n"))
+        if rng.random() < 0.35:
+            segs[-1].border_after = BORDER_TOPIC
+            segs[-1].joiner_after = "\n"
+            segs.append(Segment(sample_noise(rng, is_val, extra_noise), ROLE_NOISE, BORDER_NONE, 0, REL_SEE))
+        segs = maybe_corrupt_surface(segs, rng, 0.25, 0.25)
+        return compile_segments_to_example(segs, "standalone_commentary")
+
+    # 8. Ref-Prefixed Note + Bare Paraphrase Xref & Multi-Paraphrase Chains (5%)
     segs = []
     if rng.random() < 0.55:
         sep = rng.choice([" -", ":", " —"])
         segs.append(Segment(format_random_ref(books, rng) + sep, ROLE_REF_CUE, BORDER_CLAUSE, 0, REL_SEE, " "))
         segs.append(Segment(sample_commentary(rng, is_val, entities, topics, extra_comm), ROLE_COMMENTARY, BORDER_THOUGHT, 0, REL_SEE, "\n"))
-        segs.append(Segment(("- " if rng.random() < 0.6 else "") + sample_paraphrase(verses, pop_verses, sections, syn_map, rng), ROLE_PARAPHRASE, BORDER_NONE, 0, REL_ALLUDES))
+        p_rel = rng.choice([REL_ALLUDES, REL_QUOTES, REL_PARALLEL, REL_FULFILLS, REL_CONTRASTS])
+        segs.append(Segment(("- " if rng.random() < 0.6 else "") + sample_paraphrase(verses, pop_verses, sections, syn_map, rng), ROLE_PARAPHRASE, BORDER_NONE, 0, p_rel))
     else:
         for pi in range(rng.randint(2, 3)):
-            segs.append(Segment(sample_paraphrase(verses, pop_verses, sections, syn_map, rng), ROLE_PARAPHRASE, BORDER_THOUGHT, 0, REL_ALLUDES if pi > 0 else REL_QUOTES, " " if rng.random() < 0.65 else "\n"))
+            lead = "and " if (pi > 0 and rng.random() < 0.40) else ""
+            segs.append(Segment(lead + sample_paraphrase(verses, pop_verses, sections, syn_map, rng), ROLE_PARAPHRASE, BORDER_THOUGHT, 0, REL_ALLUDES if pi > 0 else REL_QUOTES, " " if rng.random() < 0.65 else "\n"))
     segs = maybe_corrupt_surface(segs, rng, 0.45, 0.40)
     return compile_segments_to_example(segs, "paraphrase_chain")
 
@@ -925,24 +1091,27 @@ def main() -> None:
     verses, books, syn_map, entities, topics, sections, popular_refs = load_resources(
         args.corpus, args.suggestions, args.canon_cache
     )
-    tr_noise, va_noise, tr_comm, va_comm = load_optional_hf_augment() if args.hf_augment else ([], [], [], [])
+    tr_noise, va_noise, tr_comm, va_comm = load_optional_hf_augment(verses) if args.hf_augment else ([], [], [], [])
 
     train_verses = [v for v in verses if not is_val_verse(v[0])]
     val_verses = [v for v in verses if is_val_verse(v[0])]
     train_pop = [v for v in train_verses if v[0] in popular_refs]
     val_pop = [v for v in val_verses if v[0] in popular_refs]
+    # Red-team fix #4: split section titles strictly by chapter holdout hash too!
+    train_sections = [s for s in sections if not is_val_verse(s[0])]
+    val_sections = [s for s in sections if is_val_verse(s[0])]
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
 
-    def build_split(count: int, v_pool, p_pool, x_noise, x_comm, is_val: bool, out_path: Path):
+    def build_split(count: int, v_pool, p_pool, sec_pool, x_noise, x_comm, is_val: bool, out_path: Path):
         written = 0
         fam_counts: Dict[str, int] = {}
         role_counts = [0] * 5
         border_counts = [0] * 4
         with gzip.open(out_path, "wt", encoding="utf-8", compresslevel=6) as f:
             while written < count:
-                ex = generate_example(rng, v_pool, p_pool, books, syn_map, entities, topics, sections, x_noise, x_comm, is_val)
+                ex = generate_example(rng, v_pool, p_pool, books, syn_map, entities, topics, sec_pool, x_noise, x_comm, is_val)
                 if ex is None:
                     continue
                 f.write(json.dumps(ex, ensure_ascii=False) + "\n")
@@ -954,8 +1123,8 @@ def main() -> None:
                     border_counts[b] += 1
         return written, fam_counts, role_counts, border_counts
 
-    tr_n, tr_fam, tr_roles, tr_borders = build_split(args.train_count, train_verses, train_pop, tr_noise, tr_comm, False, args.out_dir / "train.jsonl.gz")
-    va_n, va_fam, va_roles, va_borders = build_split(args.val_count, val_verses, val_pop, va_noise, va_comm, True, args.out_dir / "val.jsonl.gz")
+    tr_n, tr_fam, tr_roles, tr_borders = build_split(args.train_count, train_verses, train_pop, train_sections, tr_noise, tr_comm, False, args.out_dir / "train.jsonl.gz")
+    va_n, va_fam, va_roles, va_borders = build_split(args.val_count, val_verses, val_pop, val_sections, va_noise, va_comm, True, args.out_dir / "val.jsonl.gz")
 
     bible_vocab_words = set()
     for _, bsb, kjv, _ in verses:

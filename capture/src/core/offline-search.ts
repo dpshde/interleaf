@@ -426,26 +426,43 @@ export function applyOfflineSearchToPlan(
     if (decision.kind === "note") {
       // Paraphrase-as-xref rule: when a bare paraphrase bullet/line sits under an active passage
       // and matches a verse *outside* that passage, emit a clean `xref -> TARGET` on the active passage.
+      const isMlParaphrase =
+        Boolean(mlDoc?.ok) &&
+        (mlDoc?.spans.length ?? 0) > 0 &&
+        mlDoc!.spans.every((s) => s.role === "paraphrase" && s.roleConf >= 0.55);
+      const rawWordCount = sp.rawText.trim().split(/\s+/).filter(Boolean).length;
       if (
-        mlDoc?.ok &&
-        mlDoc.spans.length > 0 &&
         sp.detectedRefs.length === 0 &&
         !decision.to_ref &&
-        mlDoc.spans.every((s) => s.role === "paraphrase" && s.roleConf >= 0.65)
+        (isMlParaphrase || (rawWordCount >= 4 && rawWordCount <= 14))
       ) {
         const pRes = searchEngine.search(sp.rawText, 6);
         const p1 = pRes.results[0];
         const p2 = pRes.results[1];
         const pRatio = p1 && p2 && p2.score > 0 ? p1.score / p2.score : p1 ? 2.5 : 0;
         const pOverlap = p1 ? countVerseContentOverlap(sp.rawText, p1.text) : 0;
+        const mlMatch =
+          isMlParaphrase &&
+          ((p1 && p1.score >= 90 && pRatio >= 1.5 && pOverlap >= 1) ||
+            (p1 &&
+              p1.score >= 55 &&
+              (pRatio >= 1.4 || (p2 && sameLocalPassage(p1, p2)) || p1.score >= 95) &&
+              pOverlap >= 2));
+        const verbatimQuoteMatch =
+          !isMlParaphrase &&
+          Boolean(p1) &&
+          rawWordCount <= 12 &&
+          p1!.score >= 65 &&
+          pRatio >= 1.5 &&
+          pOverlap >= 2;
         if (
           p1 &&
           !engine.refInScope(p1.ref, decision.ref) &&
           p1.ref !== decision.ref &&
-          ((p1.score >= 90 && pRatio >= 1.5 && pOverlap >= 1) ||
-            (p1.score >= 55 && (pRatio >= 1.4 || (p2 && sameLocalPassage(p1, p2)) || p1.score >= 95) && pOverlap >= 2))
+          (mlMatch || verbatimQuoteMatch)
         ) {
-          const rel = mlDoc.spans[0].xrefRel === "see" ? "alludes" : mlDoc.spans[0].xrefRel;
+          const mlRel = isMlParaphrase ? mlDoc!.spans[0].xrefRel : "alludes";
+          const rel = mlRel === "see" ? "alludes" : mlRel;
           next[key] = {
             kind: "xref",
             ref: decision.ref,

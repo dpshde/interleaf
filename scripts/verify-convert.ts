@@ -537,14 +537,65 @@ if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) 
       },
     },
     {
-      id: "unpunctuated_lowercase_saul_and_proverbs_paraphrase_xref",
-      source: "by human:dylan\n\n:::\nsaul panics waiting for samuel the fear of man lays a snare\n:::\n",
+      id: "unpunctuated_rom12_inline_allusion_1jn2",
+      source: "by human:dylan\n\n:::\nRomans 12:2\nRenewal of the mind resists cultural pressure do not love the world or anything in the world\n:::\n",
       check: (_preview, full) => {
         const doc = parseDocument(full);
         const notes = doc.artifacts.filter((a) => a.kind === "note");
         const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
-        assert(notes.some((n) => n.ref === "1SA.13.8"), `Expected 1SA.13.8 note, got ${JSON.stringify(notes)}`);
-        assert(xrefs.some((x) => x.from === "1SA.13.8" && x.to === "PRO.29.25"), `Expected 1SA.13.8 -> PRO.29.25 xref, got ${JSON.stringify(xrefs)}`);
+        assert(
+          notes.some((n) => n.ref === "ROM.12.2" && n.text.includes("Renewal of the mind resists cultural pressure")),
+          `Expected verbatim ROM.12.2 note, got ${JSON.stringify(notes)}`,
+        );
+        assert(
+          xrefs.some((x) => x.from === "ROM.12.2" && x.to === "1JN.2.15"),
+          `Expected ROM.12.2 -> 1JN.2.15 xref, got ${JSON.stringify(xrefs)}`,
+        );
+      },
+    },
+    {
+      id: "hard_wrap_ocr_note_and_clutter",
+      source: "by human:dylan\n\n:::\nMicah 6:8\nJustice, mercy, and humble walking\nreplace hollow ritual sacrifices.\nScan from Apple Notes\nPick up dry cleaning at 4pm\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        assert(doc.diagnostics.every((d) => d.severity !== "error"), `Hard-wrapped note emitted parse errors: ${JSON.stringify(doc.diagnostics)}`);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "MIC.6.8", `Expected 1 MIC.6.8 note, got ${JSON.stringify(notes)}`);
+        assert(notes[0].text.includes("replace hollow ritual sacrifices."), "Hard-wrapped second line lost");
+        assert(!notes[0].text.toLowerCase().includes("apple notes") && !notes[0].text.toLowerCase().includes("dry cleaning"), "OCR scan/errand clutter leaked");
+      },
+    },
+    {
+      id: "casual_first_person_reflections_never_dropped",
+      source: "by human:dylan\n\n:::\n1 Kings 19:5-7\nHonestly love that God's first prescription for burned-out Elijah isn't a lecture — it's bread, water, and a nap.\n\nGalatians 6:9\nSometimes doing the right thing feels completely invisible for months — easy to get cynical and tap out early.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.some((n) => n.ref === "1KI.19.5-7" && n.text.includes("bread, water, and a nap")), `Dropped casual 1KI.19.5-7 note: ${JSON.stringify(notes)}`);
+        assert(notes.some((n) => n.ref === "GAL.6.9" && n.text.includes("tap out early")), `Dropped casual GAL.6.9 note: ${JSON.stringify(notes)}`);
+      },
+    },
+    {
+      id: "forwarded_email_rfc_date_and_clutter",
+      source: "by human:dylan\n\n:::\nFrom: Rachel <rachel@example.com>\nDate: Sun, 06 Sep 2026 11:20:00 -0400\nSubject: Morning sermon thoughts\n\nColossians 3:1-3\nEthics flows from hidden union with the risen Christ, never from willpower alone.\n\nText Ben about borrowing his pressure washer\nSent from Proton Mail\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "COL.3.1-3", `Expected 1 COL.3.1-3 note, got ${JSON.stringify(notes)}`);
+        assert(full.includes("date 2026-09-06"), `Expected RFC-2822 extracted date 2026-09-06 in:\n${full}`);
+        assert(!notes[0].text.toLowerCase().includes("pressure washer") && !notes[0].text.toLowerCase().includes("proton mail"), "Email errand/signature leaked");
+      },
+    },
+    {
+      id: "zero_mutation_markdown_commentary",
+      source: "by human:dylan\n\n:::\nRomans 3:24\n**Justification** != _sanctification_: declared righteous freely by grace through redemption in Christ.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(
+          notes.some((n) => n.ref === "ROM.3.24" && n.text.includes("**Justification** != _sanctification_: declared righteous freely by grace through redemption in Christ.")),
+          `Markdown commentary mutated or elided: ${JSON.stringify(notes)}`,
+        );
       },
     },
     {

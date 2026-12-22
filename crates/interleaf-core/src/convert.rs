@@ -980,10 +980,114 @@ fn shares_content_stem(a: &str, b: &str) -> bool {
     })
 }
 
+/// Extracts an unambiguous ISO `YYYY-MM-DD` date from a `DateMeta` span that may contain
+/// multiple metadata lines (`Subject: ...\nDate: Nov 14, 2026`), prefixes (`Date:`, `Sent:`,
+/// `Written:`, `On `), leading weekdays (`Mon,`), or trailing notebook titles / timestamps.
+fn extract_date_from_meta_text(raw: &str, today_iso: &str) -> Option<String> {
+    for raw_line in raw.lines() {
+        let mut s = raw_line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        for prefix in ["date:", "sent:", "written:", "updated:", "on "] {
+            if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                s = s[prefix.len()..].trim();
+                break;
+            }
+        }
+        // Strip leading weekday (`Mon,`, `Tuesday,`, `Wed `)
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        let start_idx = if let Some(first) = toks.first() {
+            let f = first.trim_end_matches(',').to_ascii_lowercase();
+            if matches!(
+                f.as_str(),
+                "mon" | "monday" | "tue" | "tues" | "tuesday" | "wed" | "wednesday"
+                    | "thu" | "thur" | "thurs" | "thursday" | "fri" | "friday"
+                    | "sat" | "saturday" | "sun" | "sunday"
+            ) {
+                1
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let rest_toks = &toks[start_idx..];
+        if rest_toks.is_empty() {
+            continue;
+        }
+        let cleaned = rest_toks.join(" ");
+        if let Some(iso) = resolve_natural_date(&cleaned, today_iso) {
+            return Some(iso);
+        }
+        // Try leading 3-token, 2-token, or 1-token windows (handles `Nov 14, 2026 — Notes` or RFC-2822 times)
+        for win in [3usize, 2, 1] {
+            if rest_toks.len() >= win {
+                let cand = rest_toks[..win].join(" ");
+                let cand = cand.trim_end_matches(|c: char| matches!(c, ',' | ';' | '—' | '-'));
+                if let Some(iso) = resolve_natural_date(cand, today_iso) {
+                    return Some(iso);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Defense-in-depth guard: returns `true` when `text` shares at least 2 distinct content stems
+/// with the active Scripture passage's verse text (e.g. a casual personal reflection naming
+/// Jonah + plant under `@JON.4.9`, or slipped + arrogant under `@PSA.73.2-3`), preventing
+/// false-positive `noise` drops from ever discarding a real study note.
+fn line_echoes_active_scope(
+    text: &str,
+    scope: &ParsedRef,
+    corpus: &CorpusIndex,
+    tr: &str,
+) -> bool {
+    let q_words = extract_content_words(text);
+    if q_words.len() < 2 {
+        return false;
+    }
+    let refs = crate::refs::expand_ref_to_verses(&scope.canonical);
+    if refs.is_empty() {
+        return false;
+    }
+    let mut passage_stems: BTreeSet<String> = BTreeSet::new();
+    for r in refs.iter().take(30) {
+        if let Some(&idx) = corpus.by_ref.get(r) {
+            if let Some(v) = corpus.verses.get(idx) {
+                for w in extract_content_words(v.text_for(tr)) {
+                    passage_stems.insert(simple_word_root(&w).to_string());
+                }
+                for ent in &v.entities {
+                    for w in extract_content_words(ent) {
+                        passage_stems.insert(simple_word_root(&w).to_string());
+                    }
+                }
+            }
+        }
+    }
+    if passage_stems.is_empty() {
+        return false;
+    }
+    let mut matched: BTreeSet<&str> = BTreeSet::new();
+    for w in &q_words {
+        let rw = simple_word_root(w);
+        if passage_stems.contains(rw) {
+            matched.insert(rw);
+            if matched.len() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct DraftClause {
     text: String,
     from_pivot: bool,
     ml_noise: bool,
+    ml_commentary: bool,
     ml_cont: bool,
 }
 
@@ -1002,6 +1106,7 @@ fn split_paragraph_into_clauses(item_lines: &[String]) -> Vec<DraftClause> {
                     text: part.to_string(),
                     from_pivot,
                     ml_noise: false,
+                    ml_commentary: false,
                     ml_cont: false,
                 });
             }
@@ -1016,7 +1121,10 @@ enum ClauseAnchor {
     /// Verse matched inside the active scope or explicitly via `[[REF]]` (commentary note).
     SameScope(String),
     /// Verse matched *outside* an active scope (`@REF` owner or hint) -> cross-passage `xref`.
-    CrossPassageXref(String),
+    CrossPassageXref {
+        target: String,
+        pure_paraphrase: bool,
+    },
     /// Standalone verse match (no active scope), carrying whether the clause is a pure paraphrase.
     Standalone {
         ref_str: String,
@@ -1073,7 +1181,10 @@ fn resolve_clause(
             }
             if let Some(g) = search_ground_global_info(main_query, c, s, tr, false) {
                 if !ref_in_scope(&g.canonical_ref, &sc.canonical) {
-                    ClauseAnchor::CrossPassageXref(g.canonical_ref)
+                    ClauseAnchor::CrossPassageXref {
+                        target: g.canonical_ref,
+                        pure_paraphrase: g.pure_paraphrase,
+                    }
                 } else if !is_verse_level(sc) {
                     ClauseAnchor::SameScope(g.canonical_ref)
                 } else {
@@ -1194,10 +1305,12 @@ fn render_emitted_statements(
                 let meta = format_convert_meta(None, today_iso, header_date);
                 out.push(format!("  note:{tag_str}{meta}"));
                 for ln in lines {
-                    if ln.trim().is_empty() {
-                        out.push(String::new());
-                    } else {
-                        out.push(format!("    {}", ln.trim_end()));
+                    for sub in ln.split('\n') {
+                        if sub.trim().is_empty() {
+                            out.push(String::new());
+                        } else {
+                            out.push(format!("    {}", sub.trim_end()));
+                        }
                     }
                 }
             }
@@ -1454,23 +1567,44 @@ pub fn convert_draft_blocks_with_options(
 
                 if let Some(ref doc) = ml_doc {
                     if !doc.spans.is_empty() && extract_inline_refs(&joined).is_empty() {
+                        // Extract natural date from any high-confidence DateMeta span (even in
+                        // multi-line email headers like `Subject: ...\nDate: Nov 14, 2026`).
+                        for sp in &doc.spans {
+                            if sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.72 {
+                                if let Some(iso) = extract_date_from_meta_text(
+                                    &joined[sp.byte_start..sp.byte_end],
+                                    today_iso,
+                                ) {
+                                    block_date_override = Some(iso);
+                                }
+                            }
+                        }
+
                         // Pure DateMeta line (e.g. `Oct 19, 2026`, `Page 4`, `Subject: ...`)
                         let all_date_meta = doc
                             .spans
                             .iter()
                             .all(|sp| sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.72);
                         if all_date_meta {
-                            if let Some(iso) = resolve_natural_date(joined.trim(), today_iso) {
-                                block_date_override = Some(iso);
+                            if block_date_override.is_none() {
+                                if let Some(iso) = extract_date_from_meta_text(joined.trim(), today_iso) {
+                                    block_date_override = Some(iso);
+                                }
                             }
                             continue;
                         }
 
                         // Pure Noise line (`Buy coffee filters`, `Pray for Mark's surgery`, `Sent from my reMarkable`)
-                        let all_noise = doc
-                            .spans
-                            .iter()
-                            .all(|sp| sp.role == ExtractRole::Noise && sp.role_conf >= 0.75);
+                        let noise_thresh = if scope_ctx.is_some() { 0.68 } else { 0.72 };
+                        let echoes_scope = scope_ctx
+                            .zip(corpus)
+                            .map(|(sc, c)| line_echoes_active_scope(&joined, sc, c, tr))
+                            .unwrap_or(false);
+                        let all_noise = !echoes_scope
+                            && doc
+                                .spans
+                                .iter()
+                                .all(|sp| sp.role == ExtractRole::Noise && sp.role_conf >= noise_thresh);
                         if all_noise {
                             unmatched_chunks.push(item_lines);
                             continue;
@@ -1610,6 +1744,7 @@ pub fn convert_draft_blocks_with_options(
                                 text: joined.trim().to_string(),
                                 from_pivot: false,
                                 ml_noise: false,
+                                ml_commentary: false,
                                 ml_cont: false,
                             }]
                         }
@@ -1629,6 +1764,7 @@ pub fn convert_draft_blocks_with_options(
                             text: q_text,
                             from_pivot: false,
                             ml_noise: false,
+                            ml_commentary: false,
                             ml_cont: false,
                         }]
                     };
@@ -1637,8 +1773,8 @@ pub fn convert_draft_blocks_with_options(
                 // Noise/DateMeta spans with ExtractModel's exact UTF-8 byte-offset spans!
                 if let Some(ref doc) = ml_doc {
                     let has_ml_noise_span = doc.spans.iter().any(|sp| {
-                        matches!(sp.role, ExtractRole::Noise | ExtractRole::DateMeta)
-                            && sp.role_conf >= 0.72
+                        (sp.role == ExtractRole::Noise && sp.role_conf >= 0.68)
+                            || (sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.68)
                     });
                     if !is_bullet && doc.spans.len() >= 2 && (clauses.len() == 1 || has_ml_noise_span) {
                         let mut ml_clauses = Vec::with_capacity(doc.spans.len());
@@ -1646,13 +1782,21 @@ pub fn convert_draft_blocks_with_options(
                         for sp in &doc.spans {
                             let slice = joined[sp.byte_start..sp.byte_end].trim();
                             if !slice.is_empty() {
+                                let echoes = scope_ctx
+                                    .zip(corpus)
+                                    .map(|(sc, c)| line_echoes_active_scope(slice, sc, c, tr))
+                                    .unwrap_or(false);
+                                let noise_thresh = if scope_ctx.is_some() { 0.68 } else { 0.70 };
                                 ml_clauses.push(DraftClause {
                                     text: slice.to_string(),
                                     from_pivot: prev_topic,
-                                    ml_noise: (sp.role == ExtractRole::Noise
-                                        && sp.role_conf >= 0.72)
+                                    ml_noise: (!echoes
+                                        && sp.role == ExtractRole::Noise
+                                        && sp.role_conf >= noise_thresh)
                                         || (sp.role == ExtractRole::DateMeta
-                                            && sp.role_conf >= 0.72),
+                                            && sp.role_conf >= 0.68),
+                                    ml_commentary: sp.role == ExtractRole::Commentary
+                                        && sp.role_conf >= 0.55,
                                     ml_cont: sp.continues_prev_prob >= 0.55,
                                 });
                             }
@@ -1686,9 +1830,15 @@ pub fn convert_draft_blocks_with_options(
                                         }
                                     }
                                 }
-                                if w_total > 0
+                                let echoes = scope_ctx
+                                    .zip(corpus)
+                                    .map(|(sc, c)| line_echoes_active_scope(&cl.text, sc, c, tr))
+                                    .unwrap_or(false);
+                                let noise_thresh = if scope_ctx.is_some() { 0.68 } else { 0.70 };
+                                if !echoes
+                                    && w_total > 0
                                     && w_noise * 4 >= w_total * 3
-                                    && (conf_sum / w_noise as f32) >= 0.72
+                                    && (conf_sum / w_noise as f32) >= noise_thresh
                                 {
                                     cl.ml_noise = true;
                                 }
@@ -1731,16 +1881,36 @@ pub fn convert_draft_blocks_with_options(
                             continue;
                         }
                         match res.anchor {
-                            ClauseAnchor::CrossPassageXref(target) => {
-                                if target != sc.canonical && !cross_targets.contains(&target) {
-                                    cross_targets.push(target);
-                                }
-                                if let Some((xt, _)) = res.inline_xref {
-                                    if xt != sc.canonical && !cross_targets.contains(&xt) {
-                                        cross_targets.push(xt);
+                            ClauseAnchor::CrossPassageXref {
+                                target,
+                                pure_paraphrase,
+                            } => {
+                                // Never silently elide a span classified as user Commentary or a
+                                // long non-verbatim reflection into a bare xref — preserve the
+                                // user's verbatim prose, while still linking pure verse quotes!
+                                if cl.ml_commentary {
+                                    if pure_paraphrase
+                                        && target != sc.canonical
+                                        && !cross_targets.contains(&target)
+                                    {
+                                        cross_targets.push(target);
+                                    }
+                                    commentary_clauses.push(cl.text);
+                                } else {
+                                    if target != sc.canonical && !cross_targets.contains(&target) {
+                                        cross_targets.push(target);
+                                    }
+                                    if let Some((xt, _)) = res.inline_xref {
+                                        if xt != sc.canonical && !cross_targets.contains(&xt) {
+                                            cross_targets.push(xt);
+                                        }
+                                    }
+                                    if !pure_paraphrase && word_count(&cl.text) >= 22 {
+                                        commentary_clauses.push(cl.text);
+                                    } else {
+                                        cross_prose.push(cl.text);
                                     }
                                 }
-                                cross_prose.push(cl.text);
                             }
                             ClauseAnchor::SameScope(ref_str) => {
                                 same_notes.push((ref_str, cl.text, res.inline_xref));
@@ -1943,7 +2113,7 @@ pub fn convert_draft_blocks_with_options(
                                 }
                             }
                         }
-                        ClauseAnchor::CrossPassageXref(_) | ClauseAnchor::None => {
+                        ClauseAnchor::CrossPassageXref { .. } | ClauseAnchor::None => {
                             unmatched_chunks.push(item_lines);
                         }
                     }
@@ -1960,7 +2130,10 @@ pub fn convert_draft_blocks_with_options(
                             ref_str,
                             pure_paraphrase,
                         } => Some((ref_str, pure_paraphrase)),
-                        ClauseAnchor::CrossPassageXref(r) => Some((r, true)),
+                        ClauseAnchor::CrossPassageXref {
+                            target: r,
+                            pure_paraphrase,
+                        } => Some((r, pure_paraphrase)),
                         ClauseAnchor::None => None,
                     };
                     if let Some((canon_ref, is_pure)) = cl_anchor {

@@ -117,6 +117,7 @@ pub struct WordPrediction {
     pub border_logits: [f32; 4],
     pub continues_prev_prob: f32,
     pub xref_rel_idx: usize,
+    pub xref_rel_logits: [f32; 6],
 }
 
 #[derive(Debug, Clone)]
@@ -863,6 +864,7 @@ impl ExtractModel {
         let mut acc_c = vec![0.0f32; total];
         let mut acc_rl = vec![[0.0f32; 6]; total];
         let mut acc_n = vec![0.0f32; total];
+        let mut acc_bn = vec![0.0f32; total];
 
         let mut w_start = 0usize;
         while w_start < total {
@@ -871,17 +873,26 @@ impl ExtractModel {
             if count == 0 {
                 break;
             }
+            let is_final_win = w_start + count >= total;
             let preds = self.run_window(&ids, &spans);
             for (local_i, (b, r, c, rl)) in preds.into_iter().enumerate() {
                 let gi = w_start + local_i;
-                // Slightly down-weight window edges when overlapped by another window
+                // Slightly down-weight window edges when overlapped by another window.
+                // Red-team fix #3: do not average `border` from the final word before `[SEP]`
+                // of a non-final window (training sets `borders[-1] = NONE`, so the next
+                // overlapping window owns that boundary with full right context!).
                 let wt = if total > count && (local_i < 4 || local_i + 4 >= count) {
                     0.5f32
                 } else {
                     1.0f32
                 };
+                let wt_b = if !is_final_win && local_i + 1 == count {
+                    0.0f32
+                } else {
+                    wt
+                };
                 for k in 0..4 {
-                    acc_b[gi][k] += b[k] * wt;
+                    acc_b[gi][k] += b[k] * wt_b;
                 }
                 for k in 0..5 {
                     acc_r[gi][k] += r[k] * wt;
@@ -891,8 +902,9 @@ impl ExtractModel {
                     acc_rl[gi][k] += rl[k] * wt;
                 }
                 acc_n[gi] += wt;
+                acc_bn[gi] += wt_b;
             }
-            if w_start + count >= total {
+            if is_final_win {
                 break;
             }
             let overlap = (count / 3).min(48);
@@ -903,11 +915,12 @@ impl ExtractModel {
         let mut words = Vec::with_capacity(total);
         for i in 0..total {
             let inv = if acc_n[i] > 0.0 { 1.0 / acc_n[i] } else { 1.0 };
+            let inv_b = if acc_bn[i] > 0.0 { 1.0 / acc_bn[i] } else { 1.0 };
             let mut b_log = [0.0f32; 4];
             let mut r_log = [0.0f32; 5];
             let mut rl_log = [0.0f32; 6];
             for k in 0..4 {
-                b_log[k] = acc_b[i][k] * inv;
+                b_log[k] = acc_b[i][k] * inv_b;
             }
             for k in 0..5 {
                 r_log[k] = acc_r[i][k] * inv;
@@ -938,6 +951,7 @@ impl ExtractModel {
                 border_logits: b_log,
                 continues_prev_prob: cont_prob,
                 xref_rel_idx: rl_idx,
+                xref_rel_logits: rl_log,
             });
         }
 
@@ -1000,23 +1014,18 @@ fn stitch_word_predictions_to_spans(words: &[WordPrediction]) -> Vec<ExtractedSp
                 sum_r[k] += w.role_logits[k];
             }
             for k in 0..6 {
-                sum_rl[k] += w.role_logits[1].max(w.role_logits[2]).max(0.0) * 0.0
-                    + (if w.xref_rel_idx == k { 1.0 } else { 0.0 });
+                sum_rl[k] += w.xref_rel_logits[k];
             }
             sum_c += w.continues_prev_prob;
         }
         for v in &mut sum_r {
             *v /= count;
         }
-        let (r_idx, r_conf) = argmax_softmax(&sum_r);
-        let mut best_rl = 0usize;
-        let mut best_rl_cnt = -1.0f32;
-        for (k, &cnt) in sum_rl.iter().enumerate() {
-            if cnt > best_rl_cnt {
-                best_rl_cnt = cnt;
-                best_rl = k;
-            }
+        for v in &mut sum_rl {
+            *v /= count;
         }
+        let (r_idx, r_conf) = argmax_softmax(&sum_r);
+        let (best_rl, _) = argmax_softmax(&sum_rl);
         out.push(ExtractedSpan {
             byte_start: words[s_idx].byte_start,
             byte_end: words[e_idx].byte_end,
