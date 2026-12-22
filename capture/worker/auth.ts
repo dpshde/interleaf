@@ -13,6 +13,8 @@ export interface CaptureEnv {
   AI_LIMITER?: RateLimiterBinding;
   OCR_LIMITER?: RateLimiterBinding;
   AUTH_LIMITER?: RateLimiterBinding;
+  /** Optional custom inbound Email Routing domain (e.g. `in.interleaf.bible`), set via `INTERLEAF_CAPTURE_EMAIL_DOMAIN`. */
+  EMAIL_INGEST_DOMAIN?: string;
 }
 
 export type AuthResult =
@@ -339,6 +341,29 @@ export async function pushFragmentToVault(
       method: "PATCH",
       headers,
       body: leafFragment,
+    }),
+  );
+}
+
+/** Proxy authenticated Email-to-.leaf management calls (`/api/me/email-ingest`) over `env.VAULT`. */
+export async function proxyEmailIngestManagement(
+  request: Request,
+  env: CaptureEnv,
+  method: "GET" | "POST" | "DELETE",
+): Promise<Response> {
+  if (!env.VAULT) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "Vault service binding is not configured." }),
+      { status: 503, headers: { "content-type": "application/json; charset=utf-8" } },
+    );
+  }
+  const headers = buildVaultAuthHeaders(request, {
+    accept: "application/json",
+  });
+  return env.VAULT.fetch(
+    new Request(`${SERVICE_VAULT_ORIGIN}/api/me/email-ingest`, {
+      method,
+      headers,
     }),
   );
 }

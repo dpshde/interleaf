@@ -1406,6 +1406,88 @@ async function handleFiles(
   }
 }
 
+interface EmailIngestPayload {
+  ok?: boolean;
+  enabled?: boolean;
+  address?: string | null;
+  error?: string;
+}
+
+function setupEmailIngestPanel(): void {
+  const toggleBtn = el<HTMLButtonElement>("email-ingest-btn");
+  const panel = el<HTMLElement>("email-panel");
+  const closeBtn = el<HTMLButtonElement>("email-close-btn");
+  const statusPill = el<HTMLSpanElement>("email-status-pill");
+  const disabledView = el<HTMLDivElement>("email-disabled-view");
+  const enabledView = el<HTMLDivElement>("email-enabled-view");
+  const addrEl = el<HTMLElement>("email-address");
+  const enableBtn = el<HTMLButtonElement>("email-enable-btn");
+  const copyBtn = el<HTMLButtonElement>("email-copy-btn");
+  const rotateBtn = el<HTMLButtonElement>("email-rotate-btn");
+  const disableBtn = el<HTMLButtonElement>("email-disable-btn");
+  const feedbackEl = el<HTMLDivElement>("email-feedback");
+
+  let activeAddress: string | null = null;
+  let loadedOnce = false;
+
+  const setFeedback = (msg: string | null, tone: "ok" | "err" = "ok") => {
+    feedbackEl.hidden = !msg;
+    feedbackEl.textContent = msg ?? "";
+    feedbackEl.dataset.tone = tone;
+  };
+
+  const renderEmailState = (data: EmailIngestPayload) => {
+    const enabled = Boolean(data.enabled && data.address);
+    activeAddress = enabled ? (data.address ?? null) : null;
+    statusPill.textContent = enabled ? "Active" : "Off";
+    statusPill.dataset.state = enabled ? "on" : "off";
+    disabledView.hidden = enabled;
+    enabledView.hidden = !enabled;
+    addrEl.textContent = activeAddress ?? "";
+  };
+
+  const callEmailApi = async (method: "GET" | "POST" | "DELETE", btn?: HTMLButtonElement, okMsg?: string) => {
+    if (btn) btn.disabled = true;
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/capture/email", { method });
+      const data = (await res.json().catch(() => null)) as EmailIngestPayload | null;
+      if (!res.ok || !data?.ok) {
+        setFeedback(data?.error ?? "Email ingest request failed.", "err");
+      } else {
+        renderEmailState(data);
+        if (okMsg) setFeedback(okMsg, "ok");
+      }
+    } catch {
+      setFeedback("Could not reach server.", "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  if (state.signedIn && state.vaultAvailable) toggleBtn.hidden = false;
+
+  const setOpen = (open: boolean) => {
+    panel.hidden = !open;
+    toggleBtn.setAttribute("aria-expanded", String(open));
+    if (open && !loadedOnce) {
+      loadedOnce = true;
+      void callEmailApi("GET");
+    }
+  };
+
+  toggleBtn.addEventListener("click", () => setOpen(Boolean(panel.hidden)));
+  closeBtn.addEventListener("click", () => setOpen(false));
+  enableBtn.addEventListener("click", () => void callEmailApi("POST", enableBtn));
+  rotateBtn.addEventListener("click", () => void callEmailApi("POST", rotateBtn, "Address rotated — old address revoked."));
+  disableBtn.addEventListener("click", () => void callEmailApi("DELETE", disableBtn));
+  copyBtn.addEventListener("click", async () => {
+    if (!activeAddress) return;
+    await navigator.clipboard.writeText(activeAddress);
+    flashIconOk(copyBtn);
+  });
+}
+
 async function boot(): Promise<void> {
   const [engine, meRes] = await Promise.all([
     getBrowserInterleaf(),
@@ -1447,8 +1529,11 @@ async function boot(): Promise<void> {
     }
   }
 
-  const authErr = new URLSearchParams(window.location.search).get("auth_error");
+  const params = new URLSearchParams(window.location.search);
+  const authErr = params.get("auth_error");
   if (authErr) setError(`Sign-in failed (${authErr}).`);
+
+  setupEmailIngestPanel();
 
   const notesInput = el<HTMLTextAreaElement>("notes-input");
   const sampleBtn = el<HTMLButtonElement>("load-sample-btn");
@@ -1456,6 +1541,16 @@ async function boot(): Promise<void> {
     sampleBtn.hidden = notesInput.value.trim().length > 0;
   };
   notesInput.addEventListener("input", syncSampleVisibility);
+
+  // PWA Web Share Target (`/?title=...&text=...&url=...`): pre-fill composer cleanly with zero backend state
+  const sharedParts = [params.get("title"), params.get("text"), params.get("url")]
+    .map((s) => (s ?? "").trim())
+    .filter(Boolean);
+  if (sharedParts.length > 0) {
+    notesInput.value = sharedParts.join("\n");
+    syncSampleVisibility();
+    window.history.replaceState({}, "", window.location.pathname);
+  }
 
   sampleBtn.addEventListener("click", () => {
     notesInput.value = SAMPLE_NOTES;

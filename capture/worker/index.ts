@@ -1,19 +1,12 @@
 // @ts-expect-error — Cloudflare Workers bundles `.wasm` as WebAssembly.Module
 import rawInterleafWasm from "../../packages/interleaf/interleaf_wasm.wasm";
 import type { InterleafEngine } from "../../packages/interleaf/index.js";
-import {
-  extractBsbChapterTargets,
-  formatBsbPassageContext,
-  loadBsbVersesForTargets,
-} from "../src/core/bsb-grounding.js";
-import { compileAndVerifyCapture } from "../src/core/compiler.js";
 import { getSyncInterleaf } from "../src/core/interleaf-bridge.js";
-import type { BsbVerse, CapturePrecision, SourceModality, VerbatimSpan } from "../src/core/types.js";
-import { createVerbatimSpans, splitRawSegmentsWithParagraphs } from "../src/core/verbatim.js";
+import type { CapturePrecision, SourceModality } from "../src/core/types.js";
+import { splitRawSegmentsWithParagraphs } from "../src/core/verbatim.js";
 import {
   runVisionHandwritingOcr,
   runWhisperTranscribe,
-  runZeroProseRouter,
   ZERO_PROSE_ROUTER_MODEL,
 } from "./ai-router.js";
 import {
@@ -23,10 +16,23 @@ import {
   handleOAuthCallback,
   handleOAuthLogin,
   handleOAuthLogout,
+  proxyEmailIngestManagement,
   pushFragmentToVault,
   resolveVaultAuth,
   type CaptureEnv,
 } from "./auth.js";
+import {
+  handleCaptureEmail,
+  ingestRawEmail,
+  type InboundEmailMessageLike,
+} from "./email-ingest.js";
+import {
+  MAX_SPANS_PER_REQUEST,
+  MAX_TOTAL_CHARS,
+  routeAndCompileCapture,
+} from "./pipeline.js";
+
+export { handleCaptureEmail, ingestRawEmail };
 
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const MAX_TRANSCRIBE_REQUEST_BYTES = 14 * 1024 * 1024;
@@ -36,8 +42,6 @@ const MAX_OCR_TOTAL_CHARS = 10 * 1024 * 1024;
 const MAX_OCR_REQUEST_BYTES = 11 * 1024 * 1024;
 const MAX_ROUTE_REQUEST_BYTES = 256 * 1024;
 const MAX_PUSH_REQUEST_BYTES = 512 * 1024;
-const MAX_SPANS_PER_REQUEST = 80;
-const MAX_TOTAL_CHARS = 36_000;
 const VALID_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
 const PAGE_CSP = [
@@ -102,22 +106,6 @@ function normalizePrecision(raw: unknown): CapturePrecision {
 function getWorkerEngine(override?: InterleafEngine): InterleafEngine {
   if (override) return override;
   return getSyncInterleaf(rawInterleafWasm as WebAssembly.Module);
-}
-
-/**
- * Load CC0 BSB verses for the chapter(s) referenced in `spans` / `chapterHint`
- * directly via the zero-hop `env.VAULT` Service Binding to `interleaf`.
- */
-async function loadWorkerBsbVerses(
-  spans: readonly VerbatimSpan[],
-  engine: InterleafEngine,
-  chapterHint: string | null,
-  env: CaptureEnv,
-): Promise<BsbVerse[]> {
-  if (!env.VAULT) return [];
-  const targets = extractBsbChapterTargets(spans, engine, chapterHint);
-  if (targets.length === 0) return [];
-  return loadBsbVersesForTargets(targets, (url) => env.VAULT!.fetch(new Request(url)));
 }
 
 async function handleTranscribe(
@@ -201,64 +189,47 @@ async function handleTranscribe(
   }
 
   const rawSegments = splitRawSegmentsWithParagraphs(transcript, "voice").slice(0, MAX_SPANS_PER_REQUEST);
-  const spans = await createVerbatimSpans(
-    rawSegments.map((s) => s.text),
-    "voice",
+  const out = await routeAndCompileCapture(
+    {
+      lines: rawSegments.map((s) => s.text),
+      extras: rawSegments.map((s) => ({ paragraph: s.paragraph })),
+      sourceKind: "voice",
+      chapterHint,
+      precision,
+      humanActor: auth.actor,
+      tag: "#voice",
+      title: chapterHint ? `Voice Reflection — ${chapterHint}` : "Voice Reflection",
+      compileAllModes: true,
+    },
+    env,
     engine,
-    rawSegments.map((s) => ({ paragraph: s.paragraph })),
   );
-  const bsbVerses = await loadWorkerBsbVerses(spans, engine, chapterHint, env);
-  const passageContext = formatBsbPassageContext(bsbVerses);
-  const routed = env.AI
-    ? await runZeroProseRouter(env.AI, spans, engine, {
-        chapterHint,
-        precision,
-        sourceLabel: "voice",
-        passageContext,
-      })
-    : { plan: null };
-  const plan = routed.plan;
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const baseOpts = {
-    dateIso: todayIso,
-    precision,
-    chapterHint,
-    humanActor: auth.actor,
-    aiActor: "ai:cf-gemma-4-26b",
-    tag: "#voice",
-    title: chapterHint ? `Voice Reflection — ${chapterHint}` : "Voice Reflection",
-    bsbVerses,
-  };
-
-  const pending = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "pending" });
-  const verified = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "verified" });
-  const human = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "human" });
+  const { pending, verified, human } = out;
 
   return noStoreJson({
     ok: true,
-    routerModel: routed.model ?? ZERO_PROSE_ROUTER_MODEL,
+    routerModel: out.routerModel,
     transcript,
     chapter: pending.chapter,
     precision: pending.precision,
-    spans,
-    plan,
+    spans: out.spans,
+    plan: out.plan,
     blocks: pending.blocks,
     verseBlocks: pending.verseBlocks,
     filtered: pending.filtered,
     leafPending: pending.leafFragment,
-    leafVerified: verified.leafFragment,
-    leafHuman: human.leafFragment,
+    leafVerified: verified!.leafFragment,
+    leafHuman: human!.leafFragment,
     leafDocumentPending: pending.leafDocument,
-    leafDocumentHuman: human.leafDocument,
+    leafDocumentHuman: human!.leafDocument,
     shareText: pending.shareText,
     proof: pending.proof,
     actor: auth.actor,
     dateIso: pending.dateIso,
     detectedNoteDate: pending.detectedNoteDate,
     fallbackUsed: pending.fallbackUsed,
-    bsbGrounded: bsbVerses.length > 0,
-    ...(routed.error ? { aiError: routed.error } : {}),
+    bsbGrounded: out.bsbGrounded,
+    ...(out.aiError ? { aiError: out.aiError } : {}),
   });
 }
 
@@ -417,58 +388,46 @@ async function handleRoute(
     ...(typeof paragraphsArr[idx] === "number" ? { paragraph: paragraphsArr[idx] as number } : {}),
   }));
 
-  const spans = await createVerbatimSpans(rawLines, sourceKind, engine, extras);
-  const bsbVerses = await loadWorkerBsbVerses(spans, engine, chapterHint, env);
-  const passageContext = formatBsbPassageContext(bsbVerses);
-  const routed = env.AI
-    ? await runZeroProseRouter(env.AI, spans, engine, {
-        chapterHint,
-        precision,
-        sourceLabel: sourceKind,
-        passageContext,
-      })
-    : { plan: null };
-  const plan = routed.plan;
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const baseOpts = {
-    dateIso: todayIso,
-    precision,
-    chapterHint,
-    humanActor: auth.actor,
-    aiActor: "ai:cf-gemma-4-26b",
-    tag,
-    title,
-    bsbVerses,
-  };
-
-  const pending = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "pending" });
-  const verified = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "verified" });
-  const human = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "human" });
+  const out = await routeAndCompileCapture(
+    {
+      lines: rawLines,
+      extras,
+      sourceKind,
+      chapterHint,
+      precision,
+      humanActor: auth.actor,
+      tag,
+      title,
+      compileAllModes: true,
+    },
+    env,
+    engine,
+  );
+  const { pending, verified, human } = out;
 
   return noStoreJson({
     ok: true,
-    routerModel: routed.model ?? ZERO_PROSE_ROUTER_MODEL,
+    routerModel: out.routerModel,
     chapter: pending.chapter,
     precision: pending.precision,
-    spans,
-    plan,
+    spans: out.spans,
+    plan: out.plan,
     blocks: pending.blocks,
     verseBlocks: pending.verseBlocks,
     filtered: pending.filtered,
     leafPending: pending.leafFragment,
-    leafVerified: verified.leafFragment,
-    leafHuman: human.leafFragment,
+    leafVerified: verified!.leafFragment,
+    leafHuman: human!.leafFragment,
     leafDocumentPending: pending.leafDocument,
-    leafDocumentHuman: human.leafDocument,
+    leafDocumentHuman: human!.leafDocument,
     shareText: pending.shareText,
     proof: pending.proof,
     actor: auth.actor,
     dateIso: pending.dateIso,
     detectedNoteDate: pending.detectedNoteDate,
     fallbackUsed: pending.fallbackUsed,
-    bsbGrounded: bsbVerses.length > 0,
-    ...(routed.error ? { aiError: routed.error } : {}),
+    bsbGrounded: out.bsbGrounded,
+    ...(out.aiError ? { aiError: out.aiError } : {}),
   });
 }
 
@@ -523,6 +482,68 @@ async function handlePush(
   });
 }
 
+function resolveEmailIngestDomain(request: Request, env: CaptureEnv): {
+  domain: string;
+  configured: boolean;
+} {
+  const explicit = env.EMAIL_INGEST_DOMAIN?.trim().toLowerCase();
+  if (explicit) return { domain: explicit, configured: true };
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    if (host.startsWith("capture.") && host.length > "capture.".length) {
+      return { domain: `in.${host.slice("capture.".length)}`, configured: false };
+    }
+    if (host && host !== "localhost" && !/^\d+(?:\.\d+){3}$/.test(host)) {
+      return { domain: `in.${host}`, configured: false };
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return { domain: "in.localhost", configured: false };
+}
+
+async function handleEmailSettings(
+  request: Request,
+  env: CaptureEnv,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "POST" && method !== "DELETE") {
+    return noStoreJson({ ok: false, error: "Method not allowed." }, 405);
+  }
+  if (method !== "GET") {
+    const csrfErr = checkSameOriginPost(request);
+    if (csrfErr) return noStoreJson({ ok: false, error: csrfErr }, 403);
+  }
+
+  const auth = await resolveVaultAuth(request, env, { requireAuth: true });
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  if (!env.VAULT) {
+    return noStoreJson({ ok: false, error: "Vault service binding is not configured." }, 503);
+  }
+
+  const upstream = await proxyEmailIngestManagement(request, env, method);
+  const data = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!upstream.ok || !data) {
+    return noStoreJson(
+      { ok: false, error: (data?.error as string | undefined) ?? "Email ingest request failed." },
+      upstream.status,
+    );
+  }
+
+  const { domain, configured } = resolveEmailIngestDomain(request, env);
+  const token = typeof data.token === "string" && data.token ? data.token : null;
+  return noStoreJson(
+    {
+      ok: true,
+      ...data,
+      emailDomain: domain,
+      emailRoutingConfigured: configured,
+      address: token ? `${token}@${domain}` : null,
+    },
+    upstream.status,
+  );
+}
+
 export async function handleCaptureFetch(
   request: Request,
   env: CaptureEnv,
@@ -539,6 +560,7 @@ export async function handleCaptureFetch(
       books: engine.booksCatalog().length,
       aiBound: Boolean(env.AI),
       vaultBound: Boolean(env.VAULT),
+      emailIngestConfigured: Boolean(env.EMAIL_INGEST_DOMAIN?.trim()),
     });
   }
 
@@ -568,7 +590,13 @@ export async function handleCaptureFetch(
       actor: auth.actor,
       aiAvailable: Boolean(env.AI),
       vaultAvailable: Boolean(env.VAULT),
+      emailIngestConfigured: Boolean(env.EMAIL_INGEST_DOMAIN?.trim()),
     });
+  }
+
+  if (path === "/api/capture/email") {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+    return handleEmailSettings(request, env);
   }
 
   if (path === "/api/capture/transcribe") {
@@ -606,5 +634,14 @@ export async function handleCaptureFetch(
 export default {
   fetch(request: Request, env: CaptureEnv): Promise<Response> {
     return handleCaptureFetch(request, env);
+  },
+  async email(
+    message: InboundEmailMessageLike,
+    env: CaptureEnv,
+    ctx: { waitUntil(p: Promise<unknown>): void },
+  ): Promise<void> {
+    const task = handleCaptureEmail(message, env, getWorkerEngine());
+    ctx.waitUntil(task);
+    await task;
   },
 };

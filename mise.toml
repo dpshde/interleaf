@@ -208,6 +208,11 @@ depends = ["wasm"]
 dir = "capture"
 run = "bunx vite --host 0.0.0.0 --port 4182"
 
+[tasks."capture:email-try"]
+description = "Launch local Email-to-.leaf sandbox (real UserLeafDO + Capture UI on :4190; supports `-- --once`, `-- --eml <file>`, `-- --png <file>`)"
+depends = ["wasm"]
+run = "bun run capture/scripts/try-email.ts"
+
 [tasks."capture:deploy"]
 description = "Verify clean trunk and deploy isolated Interleaf Capture Worker (capture.interleaf.bible) to Cloudflare"
 depends = ["check:deploy", "check:capture"]

@@ -19,12 +19,15 @@ import {
   hasLeafProposeScope,
   hasLeafWriteScope,
   hasReadScope,
+  makeEmailIngestToken,
   makeLiveShareToken,
   makeToken,
+  parseEmailIngestToken,
   parseLiveShareToken,
   parseScopes,
   scopeAllowsKind,
   sha256Hex,
+  timingSafeEqualStr,
   withRequestCors,
 } from "./auth/clients";
 import {
@@ -41,6 +44,7 @@ import {
   canonicalizeDocumentWasm,
   evaluateQueryWasm,
   exportMarkdownWasm,
+  formatActorWasm,
   formatDocumentWasm,
   hasSemanticLeafChangesWasm,
   importToLeafWasm,
@@ -85,6 +89,15 @@ export const SHRINK_GUARD_MIN_DROP = 20;
 export const SHRINK_GUARD_RATIO_DENOM = 4;
 const PRE_SHRINK_BACKUP_SOURCE_KEY = "pre_shrink_backup_source";
 const PRE_SHRINK_BACKUP_META_KEY = "pre_shrink_backup_meta";
+const EMAIL_INGEST_HASH_KEY = "email_ingest_token_hash";
+const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
+const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
+
+export interface EmailIngestStatus {
+  enabled: boolean;
+  token: string | null;
+  createdAt: number | null;
+}
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
 
@@ -392,6 +405,22 @@ export class UserLeafEngine {
       key,
       value,
     );
+  }
+
+  private deleteMeta(key: string): void {
+    this.sql.exec("DELETE FROM leaf_meta WHERE key = ?1", key);
+  }
+
+  private getEmailIngestStatus(): EmailIngestStatus {
+    const token = this.getMeta(EMAIL_INGEST_TOKEN_KEY);
+    const hash = this.getMeta(EMAIL_INGEST_HASH_KEY);
+    const enabled = Boolean(token && hash);
+    const createdAtRaw = Number(this.getMeta(EMAIL_INGEST_CREATED_KEY) ?? "0") || 0;
+    return {
+      enabled,
+      token: enabled ? token : null,
+      createdAt: enabled && createdAtRaw > 0 ? createdAtRaw : null,
+    };
   }
 
   public currentRev(): number {
@@ -1670,6 +1699,11 @@ export class UserLeafEngine {
       return this.handlePublicLiveShare(request, url);
     }
 
+    // Capability-token Email-to-.leaf ingest endpoints (`/v1/ingest/email/*`)
+    if (url.pathname.startsWith("/v1/ingest/email/")) {
+      return this.handleEmailIngest(request, url);
+    }
+
     const isWs =
       url.pathname === "/api/me/ws" ||
       url.pathname === "/v2/ws" ||
@@ -1778,6 +1812,214 @@ export class UserLeafEngine {
         "content-disposition": `inline; filename="${safeStem}.leaf"`,
       },
     });
+  }
+
+  /**
+   * Shared additive `.leaf` fragment merge used by both `PATCH /v1/leaf` and `POST /v1/ingest/email/push`.
+   * Enforces idempotency, Rust WASM proposal validation (`leaf:propose`), semantic diffing, and WS broadcast.
+   */
+  private applyLeafFragmentPatch(opts: {
+    userId: string;
+    rawFragment: string;
+    fullWrite: boolean;
+    allowImplicitByHeader: boolean;
+    idempotencyKey: string | null;
+    opKind: string;
+    originClientId: string | null;
+    wantPlain: boolean;
+  }): Response {
+    const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(opts.userId);
+    if (opts.idempotencyKey) {
+      const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", opts.idempotencyKey).toArray();
+      if (dup.length > 0) {
+        if (opts.wantPlain) {
+          return new Response(currentSource, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(currentLeafRev),
+              "x-leaf-strategy": "duplicate",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        return jsonResp(
+          { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
+          200,
+          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
+        );
+      }
+    }
+
+    if (!opts.rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
+    if (new TextEncoder().encode(opts.rawFragment).length > MAX_LEAF_BYTES) {
+      return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
+    }
+
+    const rawOwnerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), opts.userId);
+    const ownerActor = formatActorWasm(rawOwnerActor) || "human:reader";
+    const fragment =
+      opts.allowImplicitByHeader && !hasTopLevelByHeader(opts.rawFragment)
+        ? `by ${ownerActor}\n\n${opts.rawFragment}`
+        : opts.rawFragment;
+
+    let parsedFragment: WorkerParsedDoc | null = null;
+    if (!opts.fullWrite) {
+      const check = validateProposalWasm(fragment);
+      if (!check.ok) {
+        if (check.kind === "forbidden_actor") {
+          return jsonResp({ ok: false, error: "insufficient_scope", detail: check.error }, 403);
+        }
+        return jsonResp(
+          {
+            ok: false,
+            error: check.error ?? "Proposal validation failed.",
+            diagnostics: check.diagnostics,
+          },
+          422,
+        );
+      }
+    } else {
+      parsedFragment = parseDocumentWasm(fragment);
+      const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
+      if (errors.length > 0) {
+        return jsonResp(
+          {
+            ok: false,
+            error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
+            diagnostics: parsedFragment.diagnostics,
+          },
+          422,
+        );
+      }
+    }
+
+    // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
+    const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
+    const nextSource = formatDocumentWasm(merged.merged);
+    const prevDoc = this.getParsedDoc(currentSource);
+    const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
+    if (!hasSemanticLeafChangesWasm(currentSource, nextSource)) {
+      if (opts.idempotencyKey) {
+        this.sql.exec(
+          "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          opts.idempotencyKey,
+          ownerActor,
+          opts.opKind,
+          JSON.stringify({ strategy: "unchanged", added: 0 }),
+          this.now(),
+        );
+      }
+      if (opts.wantPlain) {
+        return new Response(currentSource, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "text/plain; charset=utf-8",
+            etag: formatLeafEtag(currentLeafRev),
+            "x-leaf-strategy": "unchanged",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+      return jsonResp(
+        { ok: true, rev: currentLeafRev, changed: false, duplicate: false, added: 0, strategy: "unchanged" },
+        200,
+        { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
+      );
+    }
+
+    const nextRev = this.bumpRev();
+    const nextLeafRev = this.bumpLeafRev();
+    const entryCount = countParsedEntries(parsedNext);
+    const actor = (parsedFragment ?? parseDocumentWasm(fragment)).header.by?.trim() || ownerActor;
+    const opId = opts.idempotencyKey || `${opts.opKind}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    this.setMeta("source", nextSource);
+    this.cacheParsedDoc(nextSource, parsedNext);
+    this.recordLeafRev(nextLeafRev, nextSource);
+    this.setMeta("last_direct_leaf_rev", String(nextRev));
+    this.markColdBackupDirty();
+    this.sql.exec(
+      "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      opId,
+      actor,
+      opts.opKind,
+      JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount }),
+      this.now(),
+    );
+
+    const snapshot = this.buildSnapshot(opts.userId, parsedNext);
+    this.broadcastFn({
+      rev: nextRev,
+      leafRev: nextLeafRev,
+      leafChanged: true,
+      actor,
+      snapshot,
+      originClientId: opts.originClientId,
+    });
+    if (opts.wantPlain) {
+      return new Response(nextSource, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "content-type": "text/plain; charset=utf-8",
+          etag: formatLeafEtag(nextLeafRev),
+          "x-leaf-strategy": merged.strategy,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
+    return jsonResp(
+      {
+        ok: true,
+        rev: nextLeafRev,
+        changed: true,
+        duplicate: false,
+        added: merged.stats.keptRemote,
+        strategy: merged.strategy,
+      },
+      200,
+      { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
+    );
+  }
+
+  private async handleEmailIngest(request: Request, url: URL): Promise<Response> {
+    const method = request.method.toUpperCase();
+    const parsed = parseEmailIngestToken(request.headers.get("x-interleaf-ingest-token"));
+    if (!parsed) {
+      return jsonResp({ ok: false, error: "Invalid or missing email ingest token." }, 401);
+    }
+    const storedHash = this.getMeta(EMAIL_INGEST_HASH_KEY);
+    if (!storedHash || !timingSafeEqualStr(await sha256Hex(parsed.secret), storedHash)) {
+      return jsonResp({ ok: false, error: "Invalid or revoked email ingest address." }, 401);
+    }
+
+    const subPath = url.pathname.slice("/v1/ingest/email/".length).replace(/\/+$/, "");
+    if (subPath === "resolve" && method === "GET") {
+      this.ensureCurrentRevCached(parsed.userId);
+      const rawActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), parsed.userId);
+      return jsonResp({ ok: true, userId: parsed.userId, actor: formatActorWasm(rawActor) || "human:reader" });
+    }
+
+    if (subPath === "push" && method === "POST") {
+      return this.applyLeafFragmentPatch({
+        userId: parsed.userId,
+        rawFragment: await request.text(),
+        fullWrite: false,
+        allowImplicitByHeader: true,
+        idempotencyKey: request.headers.get("idempotency-key")?.trim() || null,
+        opKind: "email-ingest",
+        originClientId: "email-ingest",
+        wantPlain: false,
+      });
+    }
+
+    return jsonResp({ ok: false, error: "not found" }, 404);
   }
 
   private async handleV1Leaf(
@@ -2046,153 +2288,17 @@ export class UserLeafEngine {
       }
 
       if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
-      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
-      if (idempotencyKey) {
-        const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
-        if (dup.length > 0) {
-          if (wantPlain) {
-            return new Response(currentSource, {
-              status: 200,
-              headers: {
-                ...CORS_HEADERS,
-                "content-type": "text/plain; charset=utf-8",
-                etag: formatLeafEtag(currentLeafRev),
-                "x-leaf-strategy": "duplicate",
-                "cache-control": "no-store",
-                "referrer-policy": "no-referrer",
-              },
-            });
-          }
-          return jsonResp(
-            { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
-            200,
-            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
-          );
-        }
-      }
-
-      const rawFragment = await request.text();
-      if (!rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
-      if (new TextEncoder().encode(rawFragment).length > MAX_LEAF_BYTES) {
-        return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
-      }
-
       const fullWrite = hasLeafWriteScope(token.scopes);
-      const ownerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-      // Trusted `leaf:write` clients may omit top-level `by` in short PATCH fragments without a prior GET.
-      const fragment =
-        fullWrite && !hasTopLevelByHeader(rawFragment) ? `by ${ownerActor}\n\n${rawFragment}` : rawFragment;
-
-      let parsedFragment: WorkerParsedDoc | null = null;
-      if (!fullWrite) {
-        const check = validateProposalWasm(fragment);
-        if (!check.ok) {
-          if (check.kind === "forbidden_actor") {
-            return jsonResp({ ok: false, error: "insufficient_scope", detail: check.error }, 403);
-          }
-          return jsonResp(
-            {
-              ok: false,
-              error: check.error ?? "Proposal validation failed.",
-              diagnostics: check.diagnostics,
-            },
-            422,
-          );
-        }
-      } else {
-        parsedFragment = parseDocumentWasm(fragment);
-        const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
-        if (errors.length > 0) {
-          return jsonResp(
-            {
-              ok: false,
-              error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
-              diagnostics: parsedFragment.diagnostics,
-            },
-            422,
-          );
-        }
-      }
-
-      // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
-      const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
-      const nextSource = formatDocumentWasm(merged.merged);
-      const prevDoc = this.getParsedDoc(currentSource);
-      const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
-      if (!hasSemanticLeafChangesWasm(currentSource, nextSource)) {
-        if (wantPlain) {
-          return new Response(currentSource, {
-            status: 200,
-            headers: {
-              ...CORS_HEADERS,
-              "content-type": "text/plain; charset=utf-8",
-              etag: formatLeafEtag(currentLeafRev),
-              "x-leaf-strategy": "unchanged",
-              "cache-control": "no-store",
-              "referrer-policy": "no-referrer",
-            },
-          });
-        }
-        return jsonResp(
-          { ok: true, rev: currentLeafRev, changed: false, added: 0, strategy: "unchanged" },
-          200,
-          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
-        );
-      }
-
-      const nextRev = this.bumpRev();
-      const nextLeafRev = this.bumpLeafRev();
-      const entryCount = countParsedEntries(parsedNext);
-      const actor = (parsedFragment ?? parseDocumentWasm(fragment)).header.by?.trim() || ownerActor;
-      const opId = idempotencyKey || `v1-patch-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      this.setMeta("source", nextSource);
-      this.cacheParsedDoc(nextSource, parsedNext);
-      this.recordLeafRev(nextLeafRev, nextSource);
-      this.setMeta("last_direct_leaf_rev", String(nextRev));
-      this.markColdBackupDirty();
-      this.sql.exec(
-        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        opId,
-        actor,
-        fullWrite ? "v1-patch" : "v1-propose",
-        JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount }),
-        this.now(),
-      );
-
-      const snapshot = this.buildSnapshot(userId, parsedNext);
-      this.broadcastFn({
-        rev: nextRev,
-        leafRev: nextLeafRev,
-        leafChanged: true,
-        actor,
-        snapshot,
+      return this.applyLeafFragmentPatch({
+        userId,
+        rawFragment,
+        fullWrite,
+        allowImplicitByHeader: fullWrite,
+        idempotencyKey,
+        opKind: fullWrite ? "v1-patch" : "v1-propose",
         originClientId: token.clientId,
+        wantPlain,
       });
-      if (wantPlain) {
-        return new Response(nextSource, {
-          status: 200,
-          headers: {
-            ...CORS_HEADERS,
-            "content-type": "text/plain; charset=utf-8",
-            etag: formatLeafEtag(nextLeafRev),
-            "x-leaf-strategy": merged.strategy,
-            "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-          },
-        });
-      }
-      return jsonResp(
-        {
-          ok: true,
-          rev: nextLeafRev,
-          changed: true,
-          added: merged.stats.keptRemote,
-          strategy: merged.strategy,
-        },
-        200,
-        { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
-      );
     }
 
     if (method === "PUT") {
@@ -2911,6 +3017,33 @@ export class UserLeafEngine {
         .toArray()[0] as { token?: string } | undefined;
       this.sql.exec("DELETE FROM live_shares WHERE id = ?1", id);
       return jsonResp({ revoked: true, token: row?.token ?? null });
+    }
+
+    // 12d. Capability-token Email-to-.leaf ingest management (`GET/POST/DELETE /api/me/email-ingest`)
+    if (path === "/api/me/email-ingest" && method === "GET") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      return jsonResp(this.getEmailIngestStatus());
+    }
+
+    if (path === "/api/me/email-ingest" && method === "POST") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      this.ensureInitializedLeaf(userId);
+      const wasEnabled = Boolean(this.getMeta(EMAIL_INGEST_HASH_KEY));
+      const tok = makeEmailIngestToken(userId);
+      const secretHash = await sha256Hex(tok.secret);
+      const nowSec = Math.floor(this.now() / 1000);
+      this.setMeta(EMAIL_INGEST_HASH_KEY, secretHash);
+      this.setMeta(EMAIL_INGEST_TOKEN_KEY, tok.raw);
+      this.setMeta(EMAIL_INGEST_CREATED_KEY, String(nowSec));
+      return jsonResp({ ...this.getEmailIngestStatus(), rotated: wasEnabled }, wasEnabled ? 200 : 201);
+    }
+
+    if (path === "/api/me/email-ingest" && method === "DELETE") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      this.deleteMeta(EMAIL_INGEST_HASH_KEY);
+      this.deleteMeta(EMAIL_INGEST_TOKEN_KEY);
+      this.deleteMeta(EMAIL_INGEST_CREATED_KEY);
+      return jsonResp({ ok: true, ...this.getEmailIngestStatus() });
     }
 
     // 13. Owner account/library erasure (`DELETE /api/me/account` or `DELETE /v2/library`)
