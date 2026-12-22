@@ -99,7 +99,10 @@ function chapterOfCanonical(canonicalRef: string): string | null {
 
 function isSameOrParentScope(childRef: string, candidateRef: string): boolean {
   if (childRef === candidateRef) return true;
-  if (childRef.startsWith(`${candidateRef}.`)) return true;
+  if (childRef.startsWith(`${candidateRef}.`) || candidateRef.startsWith(`${childRef}.`)) return true;
+  const chA = chapterOfCanonical(childRef);
+  const chB = chapterOfCanonical(candidateRef);
+  if (chA && chB && chA === chB) return true;
   const childMatch = /^([1-4]?[A-Z]{2,3}|S3Y|PS2)\.(\d{1,3})/.exec(childRef);
   const rangeMatch = /^([1-4]?[A-Z]{2,3}|S3Y|PS2)\.(\d{1,3})-(\d{1,3})$/.exec(candidateRef);
   if (childMatch && rangeMatch && childMatch[1] === rangeMatch[1]) {
@@ -505,7 +508,8 @@ export async function compileAndVerifyCapture(
       // Collect primary target + any additional explicit refs on the same `cf.` line (e.g. `cf. Rom 5:1, Gal 2:16`)
       const targetRefs = [parsedTo.canonical];
       for (const extra of sp.detectedRefs) {
-        if (extra !== canonicalRef && !targetRefs.includes(extra)) {
+        const covered = targetRefs.some((t) => isSameOrParentScope(t, extra));
+        if (!isSameOrParentScope(canonicalRef, extra) && !covered) {
           targetRefs.push(extra);
         }
       }
@@ -532,14 +536,15 @@ export async function compileAndVerifyCapture(
     const companionTargets: string[] = [];
     if (rawToRef) {
       const parsedTo = engine.parseRef(rawToRef);
-      if (parsedTo && parsedTo.canonical !== canonicalRef) {
+      if (parsedTo && !isSameOrParentScope(canonicalRef, parsedTo.canonical)) {
         companionTargets.push(parsedTo.canonical);
       } else if (!parsedTo) {
         invalidRefsRejected.push(rawToRef);
       }
     }
     for (const extra of sp.detectedRefs) {
-      if (!isSameOrParentScope(canonicalRef, extra) && !companionTargets.includes(extra)) {
+      const alreadyCovered = companionTargets.some((t) => isSameOrParentScope(t, extra));
+      if (!isSameOrParentScope(canonicalRef, extra) && !alreadyCovered) {
         companionTargets.push(extra);
       }
     }

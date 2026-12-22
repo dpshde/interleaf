@@ -77,7 +77,7 @@ function getRefScanner(engine: InterleafEngine): RefScanner {
     .sort((a, b) => b.length - a.length)
     .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp(
-    `\\b(${escaped.join("|")})\\.?\\s+(\\d{1,3})(?:(?:\\s*(?:[-–—]|and|&)\\s*(\\d{1,3})\\b(?!\\s*[:./-]\\s*\\d))|(?:[:.](\\d{1,3})(?:\\s*[-–—]\\s*(\\d{1,3}))?))?\\b`,
+    `\\b(${escaped.join("|")})\\.?(?:\\s+(?:chapters?|ch\\.?))?\\s+(\\d{1,3})(?:(?:\\s*(?:[-–—]|and|&)\\s*(\\d{1,3})\\b(?!\\s*[:./-]\\s*\\d))|(?:(?:[:.]|\\s+(?:verses?|vv?\\.?)(?:\\s+(?:number|no\\.?))?\\s+)(\\d{1,3})(?:\\s*[-–—]\\s*(\\d{1,3}))?))?\\b`,
     "gi",
   );
   const scanner: RefScanner = { regex: pattern, aliasToCode };

@@ -777,6 +777,11 @@ fn search_ground_global_info(
         })
         .count();
     let q_content = q_cw.len();
+    // Reject ultra-short generic slogans (`"I believe in Jesus."`, `"I believe he rose again."`)
+    // that share <= 2 common words without a strong verbatim phrase or high entity score.
+    if q_content <= 2 && verbatim_ng < 4 && top1.score < 85.0 {
+        return None;
+    }
     let extra_content = q_content.saturating_sub(local_overlap);
     let pure_paraphrase = (verbatim_ng >= 5 && extra_content <= 3)
         || (q_content > 0 && local_overlap * 2 >= q_content && extra_content <= 3);
@@ -3190,12 +3195,49 @@ fn parse_ordinal_verse_cue(
         }
     }
 
-    // Single-chapter explicit `verse 6` / `v. 6` / `vv. 6-7`
+fn parse_small_verse_number(word: &str) -> Option<u16> {
+    if let Ok(n) = word.parse::<u16>() {
+        return Some(n);
+    }
+    match word {
+        "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "eleven" => Some(11),
+        "twelve" => Some(12),
+        "thirteen" => Some(13),
+        "fourteen" => Some(14),
+        "fifteen" => Some(15),
+        "sixteen" => Some(16),
+        "seventeen" => Some(17),
+        "eighteen" => Some(18),
+        "nineteen" => Some(19),
+        "twenty" => Some(20),
+        "thirty" => Some(30),
+        "forty" => Some(40),
+        "fifty" => Some(50),
+        _ => None,
+    }
+}
+
+    // Single-chapter explicit `verse 6` / `verse four` / `verse number 13` / `v. 6` / `vv. 6-7`
     if scope.end_chapter.is_none() || scope.end_chapter == scope.chapter {
         if let Some(ch) = scope.chapter {
             for i in 0..words.len() {
                 if matches!(words[i], "verse" | "verses" | "v" | "vv") {
-                    if let Some(Ok(v1)) = words.get(i + 1).map(|s| s.parse::<u16>()) {
+                    let num_idx = if matches!(words.get(i + 1), Some(&"number" | &"no")) {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    if let Some(v1) = words.get(num_idx).and_then(|s| parse_small_verse_number(s)) {
                         let cand1 = format!("{}.{}.{}", scope.book, ch, v1);
                         if parse_ref(&cand1).is_some() {
                             return Some(cand1);
@@ -3206,6 +3248,18 @@ fn parse_ordinal_verse_cue(
         }
     }
     None
+}
+
+fn is_same_or_overlapping_scope(a: &str, b: &str) -> bool {
+    if a == b || ref_in_scope(a, b) || ref_in_scope(b, a) {
+        return true;
+    }
+    if let (Some(pa), Some(pb)) = (parse_ref(a), parse_ref(b)) {
+        if pa.book == pb.book && pa.chapter.is_some() && pa.chapter == pb.chapter {
+            return true;
+        }
+    }
+    false
 }
 
 fn ground_capture_span_in_bsb(
@@ -3563,19 +3617,27 @@ pub fn plan_capture(
                     let psp = para_spans[0];
                     let pslice = raw_text[psp.byte_start..psp.byte_end].trim();
                     if let Some(pg) = search_ground_global_info(pslice, c, s, tr, true) {
-                        let rel = if psp.xref_rel == "see" {
-                            "alludes"
-                        } else {
-                            psp.xref_rel
-                        };
-                        extracted_xref = Some((pg.canonical_ref, rel));
-                        let comm_text = comm_spans
-                            .iter()
-                            .map(|cs| raw_text[cs.byte_start..cs.byte_end].trim())
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        if word_count(&comm_text) >= 3 {
-                            main_query = comm_text;
+                        let same_as_act = active_ref
+                            .as_ref()
+                            .is_some_and(|act| is_same_or_overlapping_scope(&pg.canonical_ref, &act.canonical));
+                        if !same_as_act {
+                            let lex_rel = infer_capture_xref_rel(raw_text);
+                            let rel = if lex_rel != "see" {
+                                lex_rel
+                            } else if psp.xref_rel == "see" || psp.xref_rel == "contrasts" {
+                                "alludes"
+                            } else {
+                                psp.xref_rel
+                            };
+                            extracted_xref = Some((pg.canonical_ref, rel));
+                            let comm_text = comm_spans
+                                .iter()
+                                .map(|cs| raw_text[cs.byte_start..cs.byte_end].trim())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            if word_count(&comm_text) >= 3 {
+                                main_query = comm_text;
+                            }
                         }
                     }
                 }
@@ -3585,7 +3647,25 @@ pub fn plan_capture(
         // 6. Prose span mentioning explicit canonical ref(s)
         if !sp.detected_refs.is_empty() {
             if active_ref.is_none() {
-                active_ref = parse_ref(&sp.detected_refs[0]);
+                // If earlier grounded verses already established a chapter, don't let a passing
+                // mid-sentence citation (`as Paul says in 1 Corinthians 15`) hijack `active_ref`.
+                let low = raw_text.to_ascii_lowercase();
+                let is_passing = low.contains("as paul ")
+                    || low.contains("as peter ")
+                    || low.contains("as it says in ")
+                    || low.contains("like paul ")
+                    || low.contains("echoes ")
+                    || low.contains("reminds me of ");
+                if is_passing {
+                    if let Some((ref lg, _)) = last_grounded {
+                        if let Some(ch) = lg.chapter {
+                            active_ref = parse_ref(&format!("{}.{ch}", lg.book));
+                        }
+                    }
+                }
+                if active_ref.is_none() {
+                    active_ref = parse_ref(&sp.detected_refs[0]);
+                }
             }
             let prev_ref = last_grounded.as_ref().map(|(r, _)| r.clone());
             let grounded = active_ref
@@ -3600,12 +3680,12 @@ pub fn plan_capture(
             let cited = sp
                 .detected_refs
                 .iter()
-                .find(|r| r.as_str() != target.canonical.as_str())
+                .find(|r| !is_same_or_overlapping_scope(r, &target.canonical))
                 .cloned()
                 .or_else(|| {
                     extracted_xref
                         .as_ref()
-                        .filter(|(xr, _)| xr != &target.canonical)
+                        .filter(|(xr, _)| !is_same_or_overlapping_scope(xr, &target.canonical))
                         .map(|(xr, _)| xr.clone())
                 })
                 .unwrap_or_default();
@@ -3650,21 +3730,25 @@ pub fn plan_capture(
                     let wc = word_count(raw_text);
                     if is_ml_para || (4..=12).contains(&wc) {
                         if let Some(pg) = search_ground_global_info(raw_text, c, s, tr, true) {
-                            if pg.canonical_ref != act.canonical
-                                && !ref_in_scope(&pg.canonical_ref, &act.canonical)
+                            if !is_same_or_overlapping_scope(&pg.canonical_ref, &act.canonical)
                                 && (is_ml_para || pg.pure_paraphrase)
                             {
-                                let rel = ml_doc
-                                    .as_ref()
-                                    .and_then(|d| d.spans.first())
-                                    .map(|ps| {
-                                        if ps.xref_rel == "see" {
-                                            "alludes"
-                                        } else {
-                                            ps.xref_rel
-                                        }
-                                    })
-                                    .unwrap_or("alludes");
+                                let lex_rel = infer_capture_xref_rel(raw_text);
+                                let rel = if lex_rel != "see" {
+                                    lex_rel
+                                } else {
+                                    ml_doc
+                                        .as_ref()
+                                        .and_then(|d| d.spans.first())
+                                        .map(|ps| {
+                                            if ps.xref_rel == "see" || ps.xref_rel == "contrasts" {
+                                                "alludes"
+                                            } else {
+                                                ps.xref_rel
+                                            }
+                                        })
+                                        .unwrap_or("alludes")
+                                };
                                 plan.push((
                                     sp.id,
                                     CaptureSpanDecision {
@@ -3718,7 +3802,7 @@ pub fn plan_capture(
                 last_grounded = Some((p, sp.paragraph));
             }
             let (to_ref, rel) = match extracted_xref {
-                Some((xr, xrel)) if xr != final_ref_str => {
+                Some((xr, xrel)) if !is_same_or_overlapping_scope(&xr, &final_ref_str) => {
                     xref_count += 1;
                     (xr, xrel)
                 }
@@ -4177,5 +4261,26 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
             ),
             6
         );
+
+        // Spoken `<Book> chapter <N>`, `<ch> verse [number] <v>`, word ordinals, and self-scope xref guard
+        assert_eq!(parse_ref("Luke chapter 24").unwrap().canonical, "LUK.24");
+        assert_eq!(parse_ref("Luke chapter 24 verse 1").unwrap().canonical, "LUK.24.1");
+        assert_eq!(parse_ref("Luke chapter 19 verse number 10").unwrap().canonical, "LUK.19.10");
+        assert_eq!(parse_ref("John ch. 12").unwrap().canonical, "JHN.12");
+        assert!(parse_ref("chapter 24").is_none());
+        assert!(parse_ref("Rom 8 verse").is_none());
+
+        let luk24 = parse_ref("LUK.24").unwrap();
+        assert_eq!(
+            parse_ordinal_verse_cue("In verse four, two men stood by them.", &luk24, &[], None).as_deref(),
+            Some("LUK.24.4")
+        );
+        assert_eq!(
+            parse_ordinal_verse_cue("Look at verse number 13 on the Emmaus road.", &luk24, &[], None).as_deref(),
+            Some("LUK.24.13")
+        );
+        assert!(is_same_or_overlapping_scope("PSA.23", "PSA.23.2"));
+        assert!(is_same_or_overlapping_scope("PSA.23.5", "PSA.23"));
+        assert!(!is_same_or_overlapping_scope("LUK.24", "LUK.19.10"));
     }
 }

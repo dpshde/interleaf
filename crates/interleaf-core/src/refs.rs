@@ -243,11 +243,39 @@ fn parse_num_pair(part: &str) -> Option<(u16, Option<u16>)> {
     let mut i = 0;
     let mut first: Option<u16> = None;
     let mut second: Option<u16> = None;
+    let mut saw_verse_kw = false;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'.' || b == b':' || b.is_ascii_whitespace() {
             i += 1;
             continue;
+        }
+        // Allow spoken verse separator between chapter and verse (`Luke 24 verse 1`, `Luke 19 verse number 10`, `Rom 8 v. 28`)
+        if first.is_some() && second.is_none() && b.is_ascii_alphabetic() {
+            let w_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let kw = &part[w_start..i];
+            if !saw_verse_kw
+                && (kw.eq_ignore_ascii_case("verse")
+                    || kw.eq_ignore_ascii_case("verses")
+                    || kw.eq_ignore_ascii_case("v")
+                    || kw.eq_ignore_ascii_case("vv"))
+            {
+                if i < bytes.len() && bytes[i] == b'.' {
+                    i += 1;
+                }
+                saw_verse_kw = true;
+                continue;
+            }
+            if saw_verse_kw && (kw.eq_ignore_ascii_case("number") || kw.eq_ignore_ascii_case("no")) {
+                if i < bytes.len() && bytes[i] == b'.' {
+                    i += 1;
+                }
+                continue;
+            }
+            return None;
         }
         if !b.is_ascii_digit() {
             return None;
@@ -275,6 +303,9 @@ fn parse_num_pair(part: &str) -> Option<(u16, Option<u16>)> {
         } else {
             return None;
         }
+    }
+    if saw_verse_kw && second.is_none() {
+        return None;
     }
     Some((first?, second))
 }
@@ -404,8 +435,25 @@ fn split_book_and_nums(s: &str) -> Option<(&'static BookMeta, &str)> {
 
     let book_raw = s[..split_at].trim().trim_end_matches('.');
     let num_part = s[split_at..].trim().trim_start_matches('.').trim();
-    let book = lookup_book(book_raw)?;
-    Some((book, num_part))
+    if let Some(book) = lookup_book(book_raw) {
+        return Some((book, num_part));
+    }
+    // Spoken/written chapter designator (`Luke chapter 24`, `John ch. 12`, `1 Corinthians chapter 15`)
+    if !num_part.is_empty() {
+        if let Some((prefix, last_word)) = book_raw.rsplit_once(|c: char| c.is_ascii_whitespace()) {
+            let lw = last_word.trim_end_matches('.');
+            if lw.eq_ignore_ascii_case("chapter")
+                || lw.eq_ignore_ascii_case("chapters")
+                || lw.eq_ignore_ascii_case("ch")
+            {
+                let stripped = prefix.trim().trim_end_matches('.');
+                if let Some(book) = lookup_book(stripped) {
+                    return Some((book, num_part));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Fast check for whether trimmed `s` can possibly match a bare book name/alias

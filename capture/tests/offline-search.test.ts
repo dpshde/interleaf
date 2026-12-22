@@ -13,6 +13,7 @@ import {
 import {
   buildDeterministicFallbackPlan,
   createVerbatimSpans,
+  scanCanonicalRefs,
   splitRawSegmentsWithParagraphs,
 } from "../src/core/verbatim.js";
 
@@ -304,6 +305,18 @@ Jonathan literally says nothing can hinder the Lord from saving by many or by fe
       );
       // Zero scattered parroted note created on PRO.29.25!
       expect(pCompiled.blocks.some((b) => b.ref === "PRO.29.25")).toBe(false);
+
+      // Spoken `<Book> chapter <N>` / `verse number <V>` refs, self-scope xref suppression, and short-slogan guard
+      expect(
+        scanCanonicalRefs("Luke chapter 24 and Luke chapter 19 verse number 10 and Isaiah chapter 53.", engine),
+      ).toEqual(["LUK.24", "LUK.19.10", "ISA.53"]);
+      const sloganSpans = await createVerbatimSpans(["I believe in Jesus.", "I believe he rose again."], "text", engine);
+      const sloganUp = applyOfflineSearchToPlan(sloganSpans, {}, engine, mlEngine);
+      const sloganCompiled = await compileAndVerifyCapture(sloganSpans, sloganUp.plan, engine, {
+        mode: "pending",
+        precision: "verse",
+      });
+      expect(sloganCompiled.blocks.length).toBe(0);
     });
   });
 }
