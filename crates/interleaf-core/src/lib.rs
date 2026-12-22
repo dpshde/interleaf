@@ -977,11 +977,22 @@ rule "Tag Romans 8 marks"
             }
         }
 
-        // 2. Documents (20 vectors + format idempotence)
+        // 2. Documents (partitioned by part: 1|2 and tier + format idempotence)
         let docs = root.get("documents").and_then(|v| v.as_arr()).expect("missing documents array");
         assert!(!docs.is_empty());
+        let mut p1_canonical = 0usize;
+        let mut p1_compat = 0usize;
+        let mut p2_ext = 0usize;
         for d in docs {
             let id = d.get("id").and_then(|v| v.as_str()).expect("doc id");
+            let part = d.get("part").and_then(|v| v.as_i64()).unwrap_or_else(|| panic!("{id}: missing integer 'part'"));
+            let tier = d.get("tier").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{id}: missing string 'tier'"));
+            match (part, tier) {
+                (1, "canonical") => p1_canonical += 1,
+                (1, "compat") => p1_compat += 1,
+                (2, "rule") | (2, "draft") => p2_ext += 1,
+                _ => panic!("{id}: invalid (part={part}, tier={tier:?}) combination"),
+            }
             let source = d.get("source").and_then(|v| v.as_str()).expect("doc source");
             let doc = parse_document(source);
             let errs: Vec<&str> = doc
@@ -1075,6 +1086,10 @@ rule "Tag Romans 8 marks"
             let f2 = format_document(&f1);
             assert_eq!(f1, f2, "{}: format_document not idempotent", id);
         }
+        assert!(
+            p1_canonical >= 30 && p1_compat >= 8 && p2_ext >= 13,
+            "unexpected vector partition counts: p1_canonical={p1_canonical}, p1_compat={p1_compat}, p2_ext={p2_ext}"
+        );
 
         // 3. Corpus-free queries & strict query error vectors
         #[cfg(feature = "full")]

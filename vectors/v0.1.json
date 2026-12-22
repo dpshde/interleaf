@@ -3,111 +3,339 @@
   "description": "Language-agnostic conformance vectors for the trimmed v0.1 Bible study artifacts spec.",
   "queryFixture": "title \"Romans 8 — Life in the Spirit\"\nv11n eng\nby human:dylan\ndate 2026-12-15\n\n@ROM\n  note \"Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel.\" #intro\n\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n  note \"Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).\" #overview\n\n@ROM.8.1-2\n  mark blue \"no condemnation\" #justification\n  mark gold \"law of the Spirit of life\" #spirit\n  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n  note: #justification\n    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.\n    - \"No condemnation\" (G2631 katakrima) answers the verdict of [[ROM.5.16]].\n    - Why does Paul open ch. 8 with a courtroom verdict right after ch. 7?\n\n@ROM.8.15-17\n  mark underline \"Abba, Father!\" #adoption\n  xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]\n  note \"Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]].\" [by ai:gemini-4-neon]\n\n@ROM.8.28-30\n  mark green \"work together for the good\" #providence\n  xref -> GEN.3.15 [rel alludes, by human:pastor-mark, date 2026-12-08]\n  note \"Golden chain of redemption — all five verbs are aorist, grounded in God's purpose.\" [by human:pastor-mark]\n\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]\n  note \"Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift.\"\n\n@ISA.52.13-53.12\n  note \"The Fourth Servant Song spans across the chapter break (52:13–53:12).\" #servant\n\nchain \"Seed of the Woman\" [rel fulfills, by human:dylan]\n  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9\n\nrule \"Spirit (G4151) in Romans 8\" [by ai:gemini-4-neon]\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n",
   "refs": [
-    { "input": "ROM.8.1", "canonical": "ROM.8.1", "label": "Romans 8:1", "verses": ["ROM.8.1"] },
-    { "input": "Rom 8:1-4", "canonical": "ROM.8.1-4", "label": "Romans 8:1–4", "verses": ["ROM.8.1", "ROM.8.2", "ROM.8.3", "ROM.8.4"] },
-    { "input": "rom8:15", "canonical": "ROM.8.15", "label": "Romans 8:15", "verses": ["ROM.8.15"] },
-    { "input": "ps 51 1", "canonical": "PSA.51.1", "label": "Psalms 51:1", "verses": ["PSA.51.1"] },
-    { "input": "ISA.52.13-53.12", "canonical": "ISA.52.13-53.12", "label": "Isaiah 52:13–53:12", "minVerses": 15 },
-    { "input": "Isa 52:13-53:12", "canonical": "ISA.52.13-53.12", "label": "Isaiah 52:13–53:12", "minVerses": 15 },
-    { "input": "GEN.1.1-2.3", "canonical": "GEN.1.1-2.3", "label": "Genesis 1:1–2:3", "minVerses": 34 },
-    { "input": "ROM.7.24-8.4", "canonical": "ROM.7.24-8.4", "label": "Romans 7:24–8:4", "minVerses": 6 },
-    { "input": "ROM.13.14", "canonical": "ROM.13.14", "label": "Romans 13:14", "verses": ["ROM.13.14"] },
-    { "input": "ROM.13.15", "invalid": true },
-    { "input": "MAT.12.50", "canonical": "MAT.12.50", "label": "Matthew 12:50", "verses": ["MAT.12.50"] },
-    { "input": "MAT.12.51", "invalid": true },
-    { "input": "ROM.99.1", "invalid": true },
-    { "input": "ROM.8.999", "invalid": true },
-    { "input": "TOB.4.15", "canonical": "TOB.4.15", "label": "Tobit 4:15", "verses": ["TOB.4.15"] },
-    { "input": "Wisdom 2:23", "canonical": "WIS.2.23", "label": "Wisdom of Solomon 2:23", "verses": ["WIS.2.23"] },
-    { "input": "Sirach 2:1-3", "canonical": "SIR.2.1-3", "label": "Sirach 2:1–3", "verses": ["SIR.2.1", "SIR.2.2", "SIR.2.3"] },
-    { "input": "1 Maccabees 2:50", "canonical": "1MA.2.50", "label": "1 Maccabees 2:50", "verses": ["1MA.2.50"] },
-    { "input": "2MA.12.45", "canonical": "2MA.12.45", "label": "2 Maccabees 12:45", "verses": ["2MA.12.45"] },
-    { "input": "BAR.6.1-73", "canonical": "BAR.6.1-73", "label": "Baruch 6:1–73", "minVerses": 73 },
-    { "input": "S3Y.1.29", "canonical": "S3Y.1.29", "label": "Song of the Three Young Men 1:29", "verses": ["S3Y.1.29"] },
-    { "input": "PS2.1.1", "canonical": "PS2.1.1", "label": "Psalm 151 1:1", "verses": ["PS2.1.1"] },
-    { "input": "4MA.1.1", "canonical": "4MA.1.1", "label": "4 Maccabees 1:1", "verses": ["4MA.1.1"] },
-    { "input": "DAG.13.1-64", "canonical": "DAG.13.1-64", "label": "Daniel (Greek) 13:1–64", "minVerses": 64 },
-    { "input": "TOB.15.1", "invalid": true },
-    { "input": "WIS.1.17", "invalid": true },
-    { "input": "JHN.3.16-JHN.4.2", "canonical": "JHN.3.16-4.2", "label": "John 3:16–4:2", "minVerses": 23 },
-    { "input": "1CO.12.31-1CO.13.4", "canonical": "1CO.12.31-13.4", "label": "1 Corinthians 12:31–13:4", "minVerses": 5 },
-    { "input": "JON.3-JON.4", "canonical": "JON.3-4", "label": "Jonah 3–4", "minVerses": 21 },
-    { "input": "JHN.3.16-JHN.3.18", "canonical": "JHN.3.16-18", "label": "John 3:16–18", "verses": ["JHN.3.16", "JHN.3.17", "JHN.3.18"] },
-    { "input": "GEN.50.26-EXO.1.1", "invalid": true }
+    {
+      "input": "ROM.8.1",
+      "canonical": "ROM.8.1",
+      "label": "Romans 8:1",
+      "verses": [
+        "ROM.8.1"
+      ]
+    },
+    {
+      "input": "Rom 8:1-4",
+      "canonical": "ROM.8.1-4",
+      "label": "Romans 8:1–4",
+      "verses": [
+        "ROM.8.1",
+        "ROM.8.2",
+        "ROM.8.3",
+        "ROM.8.4"
+      ]
+    },
+    {
+      "input": "rom8:15",
+      "canonical": "ROM.8.15",
+      "label": "Romans 8:15",
+      "verses": [
+        "ROM.8.15"
+      ]
+    },
+    {
+      "input": "ps 51 1",
+      "canonical": "PSA.51.1",
+      "label": "Psalms 51:1",
+      "verses": [
+        "PSA.51.1"
+      ]
+    },
+    {
+      "input": "ISA.52.13-53.12",
+      "canonical": "ISA.52.13-53.12",
+      "label": "Isaiah 52:13–53:12",
+      "minVerses": 15
+    },
+    {
+      "input": "Isa 52:13-53:12",
+      "canonical": "ISA.52.13-53.12",
+      "label": "Isaiah 52:13–53:12",
+      "minVerses": 15
+    },
+    {
+      "input": "GEN.1.1-2.3",
+      "canonical": "GEN.1.1-2.3",
+      "label": "Genesis 1:1–2:3",
+      "minVerses": 34
+    },
+    {
+      "input": "ROM.7.24-8.4",
+      "canonical": "ROM.7.24-8.4",
+      "label": "Romans 7:24–8:4",
+      "minVerses": 6
+    },
+    {
+      "input": "ROM.13.14",
+      "canonical": "ROM.13.14",
+      "label": "Romans 13:14",
+      "verses": [
+        "ROM.13.14"
+      ]
+    },
+    {
+      "input": "ROM.13.15",
+      "invalid": true
+    },
+    {
+      "input": "MAT.12.50",
+      "canonical": "MAT.12.50",
+      "label": "Matthew 12:50",
+      "verses": [
+        "MAT.12.50"
+      ]
+    },
+    {
+      "input": "MAT.12.51",
+      "invalid": true
+    },
+    {
+      "input": "ROM.99.1",
+      "invalid": true
+    },
+    {
+      "input": "ROM.8.999",
+      "invalid": true
+    },
+    {
+      "input": "TOB.4.15",
+      "canonical": "TOB.4.15",
+      "label": "Tobit 4:15",
+      "verses": [
+        "TOB.4.15"
+      ]
+    },
+    {
+      "input": "Wisdom 2:23",
+      "canonical": "WIS.2.23",
+      "label": "Wisdom of Solomon 2:23",
+      "verses": [
+        "WIS.2.23"
+      ]
+    },
+    {
+      "input": "Sirach 2:1-3",
+      "canonical": "SIR.2.1-3",
+      "label": "Sirach 2:1–3",
+      "verses": [
+        "SIR.2.1",
+        "SIR.2.2",
+        "SIR.2.3"
+      ]
+    },
+    {
+      "input": "1 Maccabees 2:50",
+      "canonical": "1MA.2.50",
+      "label": "1 Maccabees 2:50",
+      "verses": [
+        "1MA.2.50"
+      ]
+    },
+    {
+      "input": "2MA.12.45",
+      "canonical": "2MA.12.45",
+      "label": "2 Maccabees 12:45",
+      "verses": [
+        "2MA.12.45"
+      ]
+    },
+    {
+      "input": "BAR.6.1-73",
+      "canonical": "BAR.6.1-73",
+      "label": "Baruch 6:1–73",
+      "minVerses": 73
+    },
+    {
+      "input": "S3Y.1.29",
+      "canonical": "S3Y.1.29",
+      "label": "Song of the Three Young Men 1:29",
+      "verses": [
+        "S3Y.1.29"
+      ]
+    },
+    {
+      "input": "PS2.1.1",
+      "canonical": "PS2.1.1",
+      "label": "Psalm 151 1:1",
+      "verses": [
+        "PS2.1.1"
+      ]
+    },
+    {
+      "input": "4MA.1.1",
+      "canonical": "4MA.1.1",
+      "label": "4 Maccabees 1:1",
+      "verses": [
+        "4MA.1.1"
+      ]
+    },
+    {
+      "input": "DAG.13.1-64",
+      "canonical": "DAG.13.1-64",
+      "label": "Daniel (Greek) 13:1–64",
+      "minVerses": 64
+    },
+    {
+      "input": "TOB.15.1",
+      "invalid": true
+    },
+    {
+      "input": "WIS.1.17",
+      "invalid": true
+    },
+    {
+      "input": "JHN.3.16-JHN.4.2",
+      "canonical": "JHN.3.16-4.2",
+      "label": "John 3:16–4:2",
+      "minVerses": 23
+    },
+    {
+      "input": "1CO.12.31-1CO.13.4",
+      "canonical": "1CO.12.31-13.4",
+      "label": "1 Corinthians 12:31–13:4",
+      "minVerses": 5
+    },
+    {
+      "input": "JON.3-JON.4",
+      "canonical": "JON.3-4",
+      "label": "Jonah 3–4",
+      "minVerses": 21
+    },
+    {
+      "input": "JHN.3.16-JHN.3.18",
+      "canonical": "JHN.3.16-18",
+      "label": "John 3:16–18",
+      "verses": [
+        "JHN.3.16",
+        "JHN.3.17",
+        "JHN.3.18"
+      ]
+    },
+    {
+      "input": "GEN.50.26-EXO.1.1",
+      "invalid": true
+    }
   ],
   "documents": [
     {
       "id": "strict-missing-by",
+      "part": 1,
+      "tier": "canonical",
       "source": "@ROM.8.1\n  mark gold\n",
-      "expectErrors": ["E001"]
+      "expectErrors": [
+        "E001"
+      ]
     },
     {
       "id": "strict-invalid-actor",
+      "part": 1,
+      "tier": "canonical",
       "source": "by dylan\n@ROM.8.1\n  mark gold\n",
-      "expectErrors": ["E002"]
+      "expectErrors": [
+        "E002"
+      ]
     },
     {
       "id": "strict-ai-cannot-self-verify-header",
+      "part": 1,
+      "tier": "compat",
       "source": "by ai:gemini-4-neon\nstatus verified\n@ROM.8.1\n  mark blue\n",
-      "expectErrors": ["E003"]
+      "expectErrors": [
+        "E003"
+      ]
     },
     {
       "id": "strict-ai-cannot-self-verify-inline",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@ROM.8.1\n  xref -> ROM.5.1 [by ai:claude-sonnet-4, status verified]\n",
-      "expectErrors": ["E003"]
+      "expectErrors": [
+        "E003"
+      ]
     },
     {
       "id": "strict-only-human-can-verify",
+      "part": 1,
+      "tier": "canonical",
       "source": "by ai:gemini-4-neon\n@ROM.8.1\n  mark blue [verified ai:claude-sonnet-4]\n",
-      "expectErrors": ["E005"]
+      "expectErrors": [
+        "E005"
+      ]
     },
     {
       "id": "structural-ai-proposed-by-default",
+      "part": 1,
+      "tier": "canonical",
       "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\"\n",
       "expectErrors": [],
-      "expectFirstBlame": { "by": "ai:claude-sonnet-4", "status": "proposed", "verifiedBy": null }
+      "expectFirstBlame": {
+        "by": "ai:claude-sonnet-4",
+        "status": "proposed",
+        "verifiedBy": null
+      }
     },
     {
       "id": "structural-ai-verified-by-human",
+      "part": 1,
+      "tier": "canonical",
       "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\" [verified human:dylan 2026-12-15]\n",
       "expectErrors": [],
-      "expectFirstBlame": { "by": "ai:claude-sonnet-4", "status": "verified", "verifiedBy": "human:dylan" }
+      "expectFirstBlame": {
+        "by": "ai:claude-sonnet-4",
+        "status": "verified",
+        "verifiedBy": "human:dylan"
+      }
     },
     {
       "id": "multiline-outline-note-with-quotes",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1-2\n  note: #justification\n    - \"No condemnation\" answers [[ROM.5.16]].\n    - Union with Christ replaces defeat in ch. 7.\n",
       "expectErrors": [],
       "expectArtifacts": 1,
-      "expectInlineRefs": ["ROM.5.16"]
+      "expectInlineRefs": [
+        "ROM.5.16"
+      ]
     },
     {
       "id": "cross-chapter-pericope-block",
-      "source": "by human:dylan\n@ISA.52.13-53.12\n  note \"Fourth Servant Song\" #servant\n",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n@ISA.52.13-53.12\n  note: #servant\n    Fourth Servant Song\n",
       "expectErrors": [],
       "expectArtifacts": 1,
       "expectFirstRef": "ISA.52.13-53.12"
     },
     {
       "id": "catholic-deuterocanon-document",
-      "source": "v11n eng\nby human:dylan\n@WIS.2.23\n  note \"God created mankind for incorruption.\" #wisdom\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n",
+      "part": 1,
+      "tier": "canonical",
+      "source": "v11n eng\nby human:dylan\n@WIS.2.23\n  note: #wisdom\n    God created mankind for incorruption.\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n",
       "expectErrors": [],
       "expectArtifacts": 3,
       "expectFirstRef": "WIS.2.23"
     },
     {
       "id": "strict-reject-unsupported-v11n",
+      "part": 1,
+      "tier": "canonical",
       "source": "v11n org\nby human:dylan\n@ROM.8.1\n  mark gold\n",
-      "expectErrors": ["E007"]
+      "expectErrors": [
+        "E007"
+      ]
     },
     {
       "id": "forward-compatible-unknown-meta-warns",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  mark gold [lemma G2631, date 2026-12-18]\n",
       "expectErrors": [],
-      "expectWarnings": ["W004"],
+      "expectWarnings": [
+        "W004"
+      ],
       "expectArtifacts": 1
     },
     {
       "id": "chain-default-rel-see",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\nchain \"Grace Thread\"\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n",
       "expectErrors": [],
       "expectChainRel": "see",
@@ -115,6 +343,8 @@
     },
     {
       "id": "chain-explicit-rel-fulfills",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\nchain \"Seed of the Woman\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n",
       "expectErrors": [],
       "expectChainRel": "fulfills",
@@ -122,75 +352,111 @@
     },
     {
       "id": "multiline-note-with-blank-paragraph-line",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  note: #study\n    First paragraph.\n\n    Second paragraph after blank line!\n",
       "expectErrors": [],
       "expectArtifacts": 1
     },
     {
       "id": "strict-reject-stray-trailing-token",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  mark blue \"no condemnation\" stray_word #tag\n",
-      "expectErrors": ["E018"]
+      "expectErrors": [
+        "E018"
+      ]
     },
     {
       "id": "brackets-inside-quoted-note",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@ROM.8.1\n  note \"See [bracketed text] in the manuscript\"\n",
       "expectErrors": [],
       "expectArtifacts": 1
     },
     {
       "id": "read-touch-log-and-plan",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n",
       "expectErrors": [],
       "expectArtifacts": 3
     },
     {
       "id": "read-invalid-date-rejected",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8\n  read 2026-13-45\n",
-      "expectErrors": ["E019"]
+      "expectErrors": [
+        "E019"
+      ]
     },
     {
       "id": "book-and-chapter-level-notes",
-      "source": "by human:dylan\n@ROM\n  note \"Paul's letter to Rome.\" #intro\n@ROM.8\n  note \"No condemnation to no separation.\" #overview\n",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n@ROM\n  note: #intro\n    Paul's letter to Rome.\n@ROM.8\n  note: #overview\n    No condemnation to no separation.\n",
       "expectErrors": [],
       "expectArtifacts": 2,
       "expectFirstRef": "ROM"
     },
     {
       "id": "strict-rule-unknown-where-field",
+      "part": 2,
+      "tier": "rule",
       "source": "by human:dylan\nrule \"Typo\"\n  where stongs = G4151\n  mark gold\n",
-      "expectErrors": ["E016"]
+      "expectErrors": [
+        "E016"
+      ]
     },
     {
       "id": "per-statement-tr-open-code",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  mark gold \"lovingkindness\" #chesed [tr KJV]\n  read 2026-12-15 [tr ESV]\n",
       "expectErrors": [],
       "expectArtifacts": 3
     },
     {
       "id": "deprecated-header-translation-warns",
+      "part": 1,
+      "tier": "compat",
       "source": "translation BSB\nby human:dylan\n@ROM.8.1\n  mark gold [translation KJV]\n",
       "expectErrors": [],
-      "expectWarnings": ["W002"],
+      "expectWarnings": [
+        "W002"
+      ],
       "expectArtifacts": 1
     },
     {
       "id": "rule-auto-tag-notes",
-      "source": "by human:dylan\n@ROM.8.1\n  note \"Covenant acquittal in Christ.\"\nrule \"Tag covenant notes\"\n  where kind = note and text ~ /covenant/i\n  tag #covenant #promise\n",
+      "part": 2,
+      "tier": "rule",
+      "source": "by human:dylan\n@ROM.8.1\n  note:\n    Covenant acquittal in Christ.\nrule \"Tag covenant notes\"\n  where kind = note and text ~ /covenant/i\n  tag #covenant #promise\n",
       "expectErrors": [],
       "expectArtifacts": 1
     },
     {
       "id": "rule-tag-rejects-invalid-token",
+      "part": 2,
+      "tier": "rule",
       "source": "by human:dylan\nrule \"Bad tag\"\n  where kind = note\n  tag not_a_tag\n",
-      "expectErrors": ["E018"]
+      "expectErrors": [
+        "E018"
+      ]
     },
     {
       "id": "rule-canonical-has-predicate",
+      "part": 2,
+      "tier": "rule",
       "source": "by human:dylan\nrule \"Annotated Romans 8\"\n  where ref in ROM.8 and has note\n  mark gold #annotated\n",
       "expectErrors": []
     },
     {
       "id": "via-tool-mediation-proposed",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, date 2026-12-20]\n    Plans are good, but ultimately it's God who establishes our steps.\n",
       "expectErrors": [],
       "expectArtifacts": 1,
@@ -203,6 +469,8 @@
     },
     {
       "id": "via-ai-mediation-human-verified",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@1CO.10.23\n  note: [via ai:cf-gemma-4-26b, verified human:dylan 2026-12-20, date 2026-12-20]\n    We like laws, but laws don't require faith.\n",
       "expectErrors": [],
       "expectArtifacts": 1,
@@ -215,11 +483,17 @@
     },
     {
       "id": "via-tool-status-verified-rejected",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, status verified]\n    Plans are good.\n",
-      "expectErrors": ["E003"]
+      "expectErrors": [
+        "E003"
+      ]
     },
     {
       "id": "quoted-spaced-human-and-source-actors",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:\"Dylan Shade\"\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:\"Dylan Shade\" 2026-12-20]\n  note: [by source:\"Lewis, C. S.\"]\n    Grace does not annul justice.\n",
       "expectErrors": [],
       "expectArtifacts": 2,
@@ -231,9 +505,13 @@
     },
     {
       "id": "unquoted-spaced-verified-fails-closed",
+      "part": 1,
+      "tier": "canonical",
       "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark gold [verified human:Dylan Shade 2026-12-20]\n",
       "expectErrors": [],
-      "expectWarnings": ["W004"],
+      "expectWarnings": [
+        "W004"
+      ],
       "expectArtifacts": 1,
       "expectFirstBlame": {
         "by": "ai:claude-sonnet-4",
@@ -243,129 +521,212 @@
     },
     {
       "id": "ai-actor-with-space-rejected",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:\"Dylan Shade\"\n@ROM.8.1\n  mark gold [by ai:\"claude 4\"]\n",
-      "expectErrors": ["E002"]
+      "expectErrors": [
+        "E002"
+      ]
     },
     {
       "id": "draft-fence-top-level-warns-w007",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, God establishes our steps.\n:::\n",
       "expectErrors": [],
-      "expectWarnings": ["W007"],
+      "expectWarnings": [
+        "W007"
+      ],
       "expectArtifacts": 0
     },
     {
       "id": "draft-fence-indented-owned-by-ref-warns-w007",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Stirred up their spirits.\n  :::\n",
       "expectErrors": [],
-      "expectWarnings": ["W007"],
+      "expectWarnings": [
+        "W007"
+      ],
       "expectArtifacts": 1
     },
     {
       "id": "draft-fence-empty-closed-silent",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n:::\n:::\n",
       "expectErrors": [],
       "expectArtifacts": 0
     },
     {
       "id": "draft-fence-four-colons-embeds-triple-colons",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n::::\nLiteral ::: inside draft\n::::\n",
       "expectErrors": [],
-      "expectWarnings": ["W007"],
+      "expectWarnings": [
+        "W007"
+      ],
       "expectArtifacts": 0
     },
     {
       "id": "draft-fence-inside-note-body-literal",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n@ROM.8.1\n  note:\n    :::\n    Literal colons inside note prose.\n    :::\n",
       "expectErrors": [],
       "expectArtifacts": 1
     },
     {
       "id": "draft-fence-unclosed-top-level-e017",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n:::\nStill typing a rough thought\n",
-      "expectErrors": ["E017"]
+      "expectErrors": [
+        "E017"
+      ]
     },
     {
       "id": "draft-fence-unclosed-indented-e017",
+      "part": 2,
+      "tier": "draft",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Still typing inside passage\n",
-      "expectErrors": ["E017"]
+      "expectErrors": [
+        "E017"
+      ]
     },
     {
       "id": "diag-invalid-ref-out-of-bounds-e004",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.13.15\n  mark gold\n",
-      "expectErrors": ["E004"]
+      "expectErrors": [
+        "E004"
+      ]
     },
     {
       "id": "diag-incomplete-rule-e006",
+      "part": 2,
+      "tier": "rule",
       "source": "by human:dylan\nrule \"Missing action\"\n  where ref in ROM.8\n",
-      "expectErrors": ["E006"]
+      "expectErrors": [
+        "E006"
+      ]
     },
     {
       "id": "diag-unexpected-top-level-e009",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\nRomans 8:1\n",
-      "expectErrors": ["E009"]
+      "expectErrors": [
+        "E009"
+      ]
     },
     {
       "id": "diag-indented-outside-block-e010",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n  mark gold\n",
-      "expectErrors": ["E010"]
+      "expectErrors": [
+        "E010"
+      ]
     },
     {
       "id": "diag-unknown-mark-style-e011",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  mark chartreuse\n",
-      "expectErrors": ["E011"]
+      "expectErrors": [
+        "E011"
+      ]
     },
     {
       "id": "diag-malformed-rule-body-e012",
+      "part": 2,
+      "tier": "rule",
       "source": "by human:dylan\nrule \"Bad body\"\n  where ref in ROM.8\n  bogus line\n  mark gold\n",
-      "expectErrors": ["E012"]
+      "expectErrors": [
+        "E012"
+      ]
     },
     {
       "id": "diag-malformed-xref-arrow-e013",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  xref ROM.5.1\n",
-      "expectErrors": ["E013"]
+      "expectErrors": [
+        "E013"
+      ]
     },
     {
       "id": "diag-malformed-legacy-note-e014",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@ROM.8.1\n  note \"unterminated\n",
-      "expectErrors": ["E014"]
+      "expectErrors": [
+        "E014"
+      ]
     },
     {
       "id": "diag-unknown-statement-in-ref-e015",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  bookmark favorite\n",
-      "expectErrors": ["E015"]
+      "expectErrors": [
+        "E015"
+      ]
     },
     {
       "id": "diag-chain-too-short-w001",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\nchain \"Single hop\"\n  ROM.8.1\n",
       "expectErrors": [],
-      "expectWarnings": ["W001"]
+      "expectWarnings": [
+        "W001"
+      ]
     },
     {
       "id": "diag-non-canonical-ref-w003",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@Rom 8:1\n  mark gold\n",
       "expectErrors": [],
-      "expectWarnings": ["W003"],
+      "expectWarnings": [
+        "W003"
+      ],
       "expectArtifacts": 1
     },
     {
       "id": "diag-redundant-status-w005",
+      "part": 1,
+      "tier": "compat",
       "source": "by human:dylan\n@ROM.8.1\n  mark gold [status verified]\n",
       "expectErrors": [],
-      "expectWarnings": ["W005"],
+      "expectWarnings": [
+        "W005"
+      ],
       "expectArtifacts": 1
     },
     {
       "id": "diag-empty-note-block-w006",
+      "part": 1,
+      "tier": "canonical",
       "source": "by human:dylan\n@ROM.8.1\n  note:\n",
       "expectErrors": [],
-      "expectWarnings": ["W006"]
+      "expectWarnings": [
+        "W006"
+      ]
     }
   ],
   "queries": [
     {
       "id": "parens-or-preservation",
       "query": "verses where (ref in ROM.8 or ref in PSA.51) and strongs = G4151",
-      "expectClauses": ["(ref in ROM.8 or ref in PSA.51)", "strongs = G4151"],
+      "expectClauses": [
+        "(ref in ROM.8 or ref in PSA.51)",
+        "strongs = G4151"
+      ],
       "minHits": 10
     },
     {
@@ -748,25 +1109,45 @@
       "id": "word-boundary-over-midword-prefix",
       "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
       "quote": "no",
-      "expectSpans": [{ "start": 24, "end": 26 }]
+      "expectSpans": [
+        {
+          "start": 24,
+          "end": 26
+        }
+      ]
     },
     {
       "id": "trailing-space-matches-clean-whole-word",
       "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
       "quote": "no ",
-      "expectSpans": [{ "start": 24, "end": 26 }]
+      "expectSpans": [
+        {
+          "start": 24,
+          "end": 26
+        }
+      ]
     },
     {
       "id": "substring-fallback-when-no-whole-word",
       "text": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
       "quote": "condemn",
-      "expectSpans": [{ "start": 27, "end": 34 }]
+      "expectSpans": [
+        {
+          "start": 27,
+          "end": 34
+        }
+      ]
     },
     {
       "id": "single-char-word-whole-match",
       "text": "Jesus answered, “I am the way and the truth and the life.”",
       "quote": "I",
-      "expectSpans": [{ "start": 17, "end": 18 }]
+      "expectSpans": [
+        {
+          "start": 17,
+          "end": 18
+        }
+      ]
     },
     {
       "id": "single-char-word-no-midword-fallback",
@@ -778,26 +1159,50 @@
       "id": "smart-apostrophe-dash-and-whitespace-fold",
       "text": "God’s   steadfast love—endures forever! “Abba, Father!”",
       "quote": "God's steadfast love-endures",
-      "expectSpans": [{ "start": 0, "end": 30 }]
+      "expectSpans": [
+        {
+          "start": 0,
+          "end": 30
+        }
+      ]
     },
     {
       "id": "punctuation-bounded-phrase",
       "text": "And by Him we cry, “Abba, Father!”",
       "quote": "Abba, Father!",
-      "expectSpans": [{ "start": 20, "end": 33 }]
+      "expectSpans": [
+        {
+          "start": 20,
+          "end": 33
+        }
+      ]
     },
     {
       "id": "find-all-skips-midword-occurrences",
       "text": "Now no one says no to nowhere.",
       "quote": "no",
       "all": true,
-      "expectSpans": [{ "start": 4, "end": 6 }, { "start": 16, "end": 18 }]
+      "expectSpans": [
+        {
+          "start": 4,
+          "end": 6
+        },
+        {
+          "start": 16,
+          "end": 18
+        }
+      ]
     },
     {
       "id": "context-disambiguates-repeated-word",
       "text": "For in Christ Jesus the law of the Spirit of life set you free from the law of sin and death.",
       "quote": "law of sin",
-      "expectSpans": [{ "start": 72, "end": 82 }]
+      "expectSpans": [
+        {
+          "start": 72,
+          "end": 82
+        }
+      ]
     }
   ]
 }

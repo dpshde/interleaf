@@ -88,8 +88,22 @@ for (const r of vectors.refs) {
   }
 }
 
-// 2. Document & strict-blame vectors (11 cases)
+// 2. Document & strict-blame vectors (partitioned by part: 1|2 and tier)
+const VALID_DOC_TIERS = new Set(["canonical", "compat", "rule", "draft"]);
+let part1CanonicalCount = 0;
+let part1CompatCount = 0;
+let part2Count = 0;
 for (const d of vectors.documents) {
+  assert(d.part === 1 || d.part === 2, `${d.id}: missing or invalid 'part' (expected 1 or 2)`);
+  assert(VALID_DOC_TIERS.has(d.tier), `${d.id}: missing or invalid 'tier' (${String(d.tier)})`);
+  if (d.part === 1) {
+    assert(d.tier === "canonical" || d.tier === "compat", `${d.id}: part 1 tier must be canonical or compat`);
+    if (d.tier === "canonical") part1CanonicalCount++;
+    else part1CompatCount++;
+  } else {
+    assert(d.tier === "rule" || d.tier === "draft", `${d.id}: part 2 tier must be rule or draft`);
+    part2Count++;
+  }
   const doc = parseDocument(d.source);
   const errs = doc.diagnostics.filter((x) => x.severity === "error").map((x) => x.code);
   const warns = doc.diagnostics.filter((x) => x.severity === "warning").map((x) => x.code);
@@ -132,7 +146,13 @@ for (const d of vectors.documents) {
   const f1 = formatDocument(d.source);
   const f2 = formatDocument(f1);
   assert(f1 === f2, `${d.id}: formatDocument not idempotent`);
+  if (d.part === 1 && d.tier === "canonical") {
+    assert(!/\n\s*note\s+"/.test(d.source), `${d.id}: Part I canonical vector must use canonical 'note:', not inline shorthand`);
+  }
 }
+assert(part1CanonicalCount >= 30, `expected >=30 Part I canonical doc vectors, got ${part1CanonicalCount}`);
+assert(part1CompatCount >= 8, `expected >=8 Part I compat doc vectors, got ${part1CompatCount}`);
+assert(part2Count >= 13, `expected >=13 Part II doc vectors, got ${part2Count}`);
 
 // 3. Query & shorthand vectors (self-contained via vectors.queryFixture)
 const baseDoc = parseDocument(vectors.queryFixture);

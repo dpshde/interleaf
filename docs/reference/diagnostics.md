@@ -26,7 +26,7 @@ Errors (`E001`–`E019`; `E008` is reserved) fail validation with an exact line 
 | `E011` | Unknown `mark` style | Use `gold`, `blue`, `green`, `pink`, `purple`, `orange`, or `underline` |
 | `E012` | Malformed `rule` body | Use `where <expr>`, `mark <style> [#tag...]`, or `tag <#tag...>` inside a `rule` |
 | `E013` | Malformed `xref` | Include `->` or `<->` arrow (`xref -> ROM.5.1 [rel parallel]`) |
-| `E014` | Malformed legacy inline `note "..."` string | Use canonical `note:` with indented body lines (or quote the inline string cleanly) |
+| `E014` | Malformed inline shorthand `note "..."` string | Use canonical `note:` with indented body lines (or quote the inline string cleanly) |
 | `E015` | Unknown statement inside `@REF` | Use `mark`, `xref`, `note:`, or `read` (or wrap rough notes in `::: ... :::`) |
 | `E016` | Invalid `where` query in `rule` | Check field, operator, and value types ([Query Language](/docs/query/queries)) |
 | `E017` | Unclosed `"..."`, `[...]`, or `:::` draft fence (top-level or `@REF`-owned) | Close string, metadata bracket, or matching `:::` fence |

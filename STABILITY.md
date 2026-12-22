@@ -17,10 +17,10 @@ Interleaf exists so a plain-text `.leaf` file written today stays legible and va
 
 `v1.0.0` will be stamped only after **all** of the following hold (and explicit human approval is granted):
 
-1. **External-client proof:** At least 2–3 independent clients outside the primary web/iOS apps ship on `interleaf-core`, WASM, C-FFI, or an independent Part I parser passing `vectors/v0.1.json`.
+1. **External-client proof:** At least 2–3 independent clients outside the primary web/iOS apps ship on `interleaf-core`, WASM, C-FFI, or an independent Part I parser passing the `part: 1`, `tier: "canonical"` slice of `vectors/v0.1.json` (plus `refs` and `phraseMatches`).
 2. **Grammar edge closure:** Real-world usage across `::: ... :::`, `via`, `rule`, and `chain` yields no unresolved specification ambiguities or parser divergences.
 3. **Distribution completeness:** Core registries (`npm`, `crates.io`, `PyPI`, `SwiftPM`, `Maven Central`, and GitHub Releases) publish from a single lockstep release workflow (`mise run release`).
-4. **Canonical conformance lock:** `vectors/v0.1.json` covers every normative Part I rule and active diagnostic code (`E001`–`E019`, `W001`–`W007`), frozen as `vectors/v1.0.json` on release day.
+4. **Canonical conformance lock:** `vectors/v0.1.json` tags every document vector with `part` (`1 | 2`) and `tier` (`canonical | compat | rule | draft`), covers every normative Part I rule and active diagnostic code (`E001`–`E019`, `W001`–`W007`), and freezes as `vectors/v1.0.json` on release day.
 
 ## 3. The `v1.0.0` 30-Year Compatibility Guarantee
 

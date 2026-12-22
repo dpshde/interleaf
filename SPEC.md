@@ -22,7 +22,7 @@ It is designed around four durability rules:
 | Chain | `chain "Title" [meta]` + indented `REF -> REF -> REF` | Ordered multi-passage thread (default `rel see`) |
 | Metadata | `[by ..., via ..., verified ..., rel ..., plan "...", date ..., tr ...]` | Trailing strict metadata; unknown keys warn `W004` and preserve losslessly |
 
-**v1.0 Compatibility & Legacy Policy:** Part I canonical syntax is **`v1.0-rc1`** (additive-only going forward while gathering external client feedback before stamping `v1.0.0`; see [`STABILITY.md`](./STABILITY.md) for the v1.0.0 freeze gate and 30-year compatibility guarantee). Pre-0.1 shorthands (`note "..."`, `status`, top-level `translation`, `has =`) and typo normalization remain accepted by `interleaf-core` for forgiving editing and normalize cleanly on `fmt`; independent Part I writers only need to emit canonical syntax above.
+**v1.0 Compatibility & Authoring Shorthand Policy:** Part I canonical syntax is **`v1.0-rc1`** (additive-only going forward while gathering external client feedback before stamping `v1.0.0`; see [`STABILITY.md`](./STABILITY.md) for the v1.0.0 freeze gate and 30-year compatibility guarantee). Authoring shorthands (such as inline `note "..."`, bare `- ...` bullets, and typo aliases) plus deprecated forms (`status`, top-level `translation`, `has =`) remain accepted by `interleaf-core` for forgiving human input and normalize cleanly to canonical form on `fmt`. Independent Part I-only readers and writers only need to implement canonical Part I syntax and pass the `part: 1`, `tier: "canonical"` slice of `vectors/v0.1.json`.
 
 ---
 
@@ -81,7 +81,7 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
   * Optional `rel`: `quotes | alludes | fulfills | parallel | contrasts | see` (default `see`).
 * **`note: [#tag...] [meta]`** (canonical study note block)
   * Collects all lines indented deeper than `note:`, including single-line prose, multi-paragraph prose (blank lines followed by deeper-indented paragraphs), and `-` outlines. Supports inline `[[REF]]` links with zero quote escaping. Part I treats note bodies as verbatim plain UTF-8 text; clients may optionally style lightweight `*italic*` / `**bold**` inline emphasis (keeping `*` delimiters visible in Raw editors).
-  * Legacy `note "<text>" [#tag...] [meta]` is automatically converted into canonical `note:` by the parser and `fmt`.
+  * Inline shorthand `note "<text>" [#tag...] [meta]` (and bare `- ...` bullets) remains accepted by `interleaf-core` as forgiving human input and normalizes to canonical `note:` on `fmt` (`tier: "compat"` in `vectors/v0.1.json`). Canonical Part I examples, CLI/UI/agent outputs, and independent Part I-only parsers use `note:` exclusively.
 * **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** (reading touch log)
   * Records **only dates the user actually read the passage**—never unread future schedule days.
   * Optional `[plan "<name>"]` records which reading plan the completed read belonged to.
@@ -201,7 +201,7 @@ Colon container fences (`:::`, `::::`, optionally followed by a passage hint and
 | `E011` | error | Unknown `mark` style (expected `gold \| blue \| green \| pink \| purple \| orange \| underline` or mapped alias) |
 | `E012` | error | Malformed `rule` body (expected `where <expr>`, `mark <style>`, or `tag <#tag...>`) |
 | `E013` | error | Malformed `xref` statement (expected `->` or `<->` arrow before target references) |
-| `E014` | error | Malformed legacy inline `note "..."` string |
+| `E014` | error | Malformed inline shorthand `note "..."` string |
 | `E015` | error | Unknown statement inside an `@REF` block |
 | `E016` | error | Invalid Part II `where` expression inside a `rule` block |
 | `E017` | error | Unmatched `]`, unterminated string quote, or unclosed `:::` draft fence (top-level or `@REF`-owned) |
@@ -217,7 +217,11 @@ Colon container fences (`:::`, `::::`, optionally followed by a passage hint and
 
 ## 10. Conformance & Round-Trip Contract
 
-* **Self-contained vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors (covering every `E001`–`E019` and `W001`–`W007` code), phrase-span vectors, and `queryFixture` + query vectors. No client test suite may rely on out-of-band fixtures to prove conformance.
+* **Self-contained, tiered vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors (covering every `E001`–`E019` and `W001`–`W007` code), phrase-span vectors, and `queryFixture` + query vectors. Every document vector declares `"part": 1 | 2` and `"tier": "canonical" | "compat" | "rule" | "draft"`:
+  * **Part I Canonical (`part: 1, tier: "canonical"`):** Required minimum conformance target for independent Part I readers and writers (canonical header, `@REF`, `mark`, `xref`, `note:`, `read`, `chain`, `by`/`via`/`verified`, `v11n eng`, and core diagnostics—no quoted-note recovery, no typo aliases, no `where`/regex validator, and no `:::` draft fences).
+  * **Part I Authoring / Compat (`part: 1, tier: "compat"`):** Forgiving human authoring shorthands (`note "..."`, `E014`, `@Rom 8:1` `W003`) and deprecated-form guards (`status verified` `E003`/`W005`, top-level `translation` `W002`).
+  * **Part II Extensions (`part: 2, tier: "rule" | "draft"`):** Optional declarative `rule`/`where` (`E006`, `E012`, `E016`) and `:::` staging draft fences (`W007`, `E017`), alongside the top-level `queries` array.
+  No client test suite may rely on out-of-band fixtures to prove conformance.
 * **Formatter idempotence:** For every valid document `x`, `fmt(fmt(x)) == fmt(x)` MUST hold.
 * **Canonical phrase spans:** `find_phrase_spans` resolves phrase-mark quotes (`mark <style> "phrase"`) with word-boundary-first matching, punctuation/case/sigma folding, and UTF-16 code-unit spans for JS/DOM and Apple `NSRange` parity.
 * **Importers are non-normative:** Third-party format bridges (YouVersion, Logos, Obsidian, CSV, TSK, `route.bible`, JSON) emit valid Part I `.leaf` documents and are intentionally outside this specification so external schema churn never alters `.leaf`.
