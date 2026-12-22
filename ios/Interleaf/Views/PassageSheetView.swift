@@ -1894,10 +1894,42 @@ struct PassageSheetView: View {
     private func noteCard(_ note: NoteArtifact, existingLinked: Set<String>, palette p: ThemePalette) -> some View {
         let canEdit = store.isEditableSourceFile(note.sourceFile)
         let isEditing = editingNote?.id == note.id
+        let showVerseBadge = !selection.isChapterOrBook && (selection.verses.count > 1 || note.ref != selection.canonical)
+        let verseBadge = showVerseBadge ? BibleCanon.noteVerseBadgeLabel(note.ref, v11n: store.v11n) : nil
         let suggested = BibleCanon.extractProseRefs(note.text)
             .filter { !existingLinked.contains($0) && $0 != note.ref && $0 != selection.canonical }
 
         VStack(alignment: .leading, spacing: 10) {
+            if let verseBadge {
+                if isEditing {
+                    Text(verseBadge)
+                        .font(InterleafFonts.mono(11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(p.accentInk)
+                } else {
+                    Button {
+                        InterleafHaptics.tap()
+                        let expanded = BibleCanon.expandRefToVerses(note.ref)
+                        if let first = expanded.first, let last = expanded.last {
+                            store.openVerseSelection(anchor: first, focus: last)
+                        } else {
+                            store.openVerseSelection(anchor: note.ref)
+                        }
+                    } label: {
+                        Text(verseBadge)
+                            .font(InterleafFonts.mono(11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(p.accentInk)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(p.accentSoft.opacity(0.7), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("Focus \(BibleCanon.humanRefLabel(note.ref))")
+                }
+            }
+
             if isEditing {
                 TextEditor(text: $editingNoteDraft)
                     .font(InterleafFonts.serif(15.5))

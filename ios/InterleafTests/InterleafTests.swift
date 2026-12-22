@@ -3827,4 +3827,44 @@ by human:dylan
         XCTAssertFalse(store.source.contains("mark gold"))
         XCTAssertFalse(store.source.contains("read 2026-06-20"))
     }
+
+    func testUSFMSectionGroupingAndVerseBadgeLabels() {
+        let blocks: [ChapterBlock] = [
+            .heading(id: "h1", text: "A Call to Rebuild the Temple"),
+            .para(id: "p1", poetry: false, verses: ["HAG.1.1", "HAG.1.2", "HAG.1.3", "HAG.1.4", "HAG.1.5"]),
+            .para(id: "p2", poetry: false, verses: ["HAG.1.6", "HAG.1.7", "HAG.1.8", "HAG.1.9", "HAG.1.10"]),
+            .para(id: "p3", poetry: false, verses: ["HAG.1.11"]),
+            .heading(id: "h2", text: "Zerubbabel and the People Obey"),
+            .para(id: "p4", poetry: false, verses: ["HAG.1.12", "HAG.1.13", "HAG.1.14", "HAG.1.15"]),
+        ]
+        let sections = ReaderSectionGrouping.group(blocks: blocks, chapterKey: "HAG.1")
+        XCTAssertEqual(sections.count, 2)
+        XCTAssertEqual(sections[0].heading, "A Call to Rebuild the Temple")
+        XCTAssertEqual(sections[0].paragraphs.count, 3)
+        XCTAssertEqual(sections[0].verses.count, 11)
+        XCTAssertEqual(sections[0].verses.first, "HAG.1.1")
+        XCTAssertEqual(sections[0].verses.last, "HAG.1.11")
+        XCTAssertEqual(sections[1].heading, "Zerubbabel and the People Obey")
+        XCTAssertEqual(sections[1].verses, ["HAG.1.12", "HAG.1.13", "HAG.1.14", "HAG.1.15"])
+
+        // Leading paragraphs before any heading stay grouped in an implicit section
+        let leading = ReaderSectionGrouping.group(
+            blocks: [
+                .para(id: "p0", poetry: false, verses: ["GEN.4.1", "GEN.4.2", "GEN.4.3"]),
+                .heading(id: "h1", text: "The Descendants of Adam"),
+                .para(id: "p1", poetry: false, verses: ["GEN.4.4", "GEN.4.5"]),
+            ],
+            chapterKey: "GEN.4"
+        )
+        XCTAssertEqual(leading.count, 2)
+        XCTAssertNil(leading[0].heading)
+        XCTAssertEqual(leading[0].verses, ["GEN.4.1", "GEN.4.2", "GEN.4.3"])
+        XCTAssertEqual(leading[1].heading, "The Descendants of Adam")
+
+        // Compact verse badges for multi-verse passage sheet notes
+        XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("HAG.1.8", v11n: .eng), "v. 8")
+        XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("ROM.8.1-4", v11n: .eng), "vv. 1–4")
+        XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("PSA.51.1", v11n: .org), "v. 3")
+        XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("ISA.52.13-53.12", v11n: .eng), "Isaiah 52:13–53:12")
+    }
 }

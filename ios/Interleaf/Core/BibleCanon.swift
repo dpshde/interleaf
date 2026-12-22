@@ -191,6 +191,23 @@ enum BibleCanon {
         return VerseNumberDisplay(label: "\(verse)", shifted: false, note: nil)
     }
 
+    /// Formats a compact verse label for a note shown inside a multi-verse selection
+    /// or USFM section view (e.g. `v. 8`, `vv. 1–4`, or full ref if cross-chapter).
+    static func noteVerseBadgeLabel(_ noteRef: String, v11n: VersificationMode) -> String {
+        if let parsed = parseRef(noteRef),
+           let ch = parsed.chapter,
+           let vs = parsed.verseStart,
+           parsed.endChapter == nil || parsed.endChapter == ch {
+            let startLbl = displayVerseNumber(book: parsed.book, chapter: ch, verse: vs, v11n: v11n).label
+            if let ve = parsed.verseEnd, ve != vs {
+                let endLbl = displayVerseNumber(book: parsed.book, chapter: ch, verse: ve, v11n: v11n).label
+                return "vv. \(startLbl)–\(endLbl)"
+            }
+            return "v. \(startLbl)"
+        }
+        return humanRefLabel(noteRef)
+    }
+
     /// Strict human–AI display contract (DESIGN.md §1):
     /// Human names render cleanly (`dylan`, `Dylan Shade`, `Pastor Mark`); AI keeps explicit `ai:<model>`.
     static func formatActorDisplay(_ raw: String?, compactAi: Bool = false) -> String {

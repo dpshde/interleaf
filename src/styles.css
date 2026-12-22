@@ -2238,8 +2238,12 @@ body.is-dock-dragging * {
   letter-spacing: -0.005em;
 }
 
-.chapter-head-row + .section-heading {
+.chapter-head-row + .usfm-section > .section-heading {
   margin-top: 16px;
+}
+
+.usfm-section-body {
+  position: relative;
 }
 
 .para-row {
@@ -2470,6 +2474,28 @@ body.is-dock-dragging * {
     top: 6px;
   }
 
+  .usfm-section-body.has-open-sidenote {
+    display: grid;
+    grid-template-columns: 100% 230px;
+    column-gap: 34px;
+    align-items: start;
+  }
+
+  .usfm-section-body.has-open-sidenote > .usfm-section-paras {
+    grid-column: 1;
+    min-width: 0;
+  }
+
+  .usfm-section-body.has-open-sidenote > .wide-margin.is-section-margin {
+    grid-column: 2;
+    position: static;
+    top: auto;
+    left: auto;
+    width: 230px;
+    padding-top: 4px;
+    padding-bottom: 18px;
+  }
+
   .vbv-row.has-open-sidenote {
     display: grid;
     grid-template-columns: 100% 230px;
@@ -2535,6 +2561,12 @@ body.is-dock-dragging * {
     padding: 1px 4px 4px 2px;
   }
 
+  .sidenote-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
   .sidenote-body {
     font-family: var(--font-ui);
     font-size: 12px;
@@ -2550,6 +2582,10 @@ body.is-dock-dragging * {
     transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
 
+  .sidenote-body.is-section-group {
+    gap: 3px;
+  }
+
   .sidenote-body:hover {
     color: var(--ink);
     background: var(--subtle);
@@ -2557,16 +2593,18 @@ body.is-dock-dragging * {
 
   .sn-num {
     font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 700;
-    color: var(--accent);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent-ink);
   }
 
   .sn-count {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 500;
-    color: var(--ink-faint);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
   }
 
 }
@@ -3333,6 +3371,10 @@ body.is-dock-dragging * {
   gap: 6px;
 }
 
+.dock-notes-list.has-verse-refs {
+  gap: 10px;
+}
+
 .dock-note {
   display: flex;
   flex-direction: row;
@@ -3345,6 +3387,66 @@ body.is-dock-dragging * {
   border: 0;
   border-radius: 0;
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.dock-note.has-ref {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.dock-note-ref {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  min-width: 40px;
+  padding: 2px 5px;
+  margin: 1px 0 0 -5px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.dock-note-ref:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dock-note-ref:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dock-note.is-ai .dock-note-ref {
+  margin-left: 0;
+}
+
+.dock-note-edit-ref {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+}
+
+.dock-note-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 12px;
 }
 
 .dock-note.is-ai {
@@ -3377,7 +3479,8 @@ body.is-dock-dragging * {
   border-radius: var(--radius-xs);
 }
 
-.dock-note > .xref-rec-row {
+.dock-note > .xref-rec-row,
+.dock-note-content > .xref-rec-row {
   flex: 1 0 100%;
 }
 

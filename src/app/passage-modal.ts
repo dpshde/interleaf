@@ -76,7 +76,7 @@ import {
   resolveArtifactEditTarget,
   resolveGuiWriteTarget,
 } from "./script-scope";
-import { renderNoteRichLines } from "./reader-inline";
+import { formatNoteVerseBadge, renderNoteRichLines } from "./reader-inline";
 
 export interface LinkedPairNote {
   readonly note: NoteArtifact;
@@ -330,9 +330,13 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       : step;
   },
   OpenVerseDock: ($, { ref }) => {
+    const parsedRef = parseRef(ref);
+    const expanded = parsedRef && parsedRef.verseStart !== null ? expandRefToVerses(ref) : [];
+    const selAnchor = expanded.length > 0 ? expanded[0] : ref;
+    const selFocus = expanded.length > 0 ? expanded[expanded.length - 1] : ref;
     const step = $.evolve({
-      selAnchor: ref,
-      selFocus: ref,
+      selAnchor,
+      selFocus,
       isDragging: false,
       arrivalSpotlightVerses: [],
       selectedPhrase: null,
@@ -1992,167 +1996,194 @@ export function renderPassageModal(
                       ),
                     ),
                     selNotes.length > 0
-                      ? h.div.class("dock-notes-section").children(
-                          h.div.class("dock-section-head").children(
-                            icon(h, I.note, 12),
-                            selNotes.length === 1 ? "Note" : `Notes · ${selNotes.length}`,
-                          ),
-                          h.div.class("dock-notes-list").children(
-                            ...selNotes.map((n) => {
-                              const canEdit = isEditableSourceFile(model.layers, n.sourceFile);
-                              const pendingAi = isUnverifiedAi(n.blame);
-                              const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
-                              if (
-                                model.editingNoteStart === n.line &&
-                                (model.editingNoteFile ?? null) === (n.sourceFile ?? null)
-                              ) {
-                                return h.form
-                                  .key(`edit:${n.id}`)
-                                  .class("dock-note is-editing note-edit-form")
-                                  .on("submit", Msg.SaveEditNote())
-                                  .children(
-                                    h.textarea
-                                      .class("note-edit-area")
-                                      .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
-                                      .value(model.editingNoteDraft)
-                                      .on("input", ({ value }) => Msg.EditNoteInput({ value }))
-                                      .on(
-                                        "keydown",
-                                        ({ key, meta, ctrl }) => {
-                                          if (key === "Escape") return Msg.CancelEditNote();
-                                          if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
-                                          return undefined;
-                                        },
-                                        { preventDefault: true },
-                                      ),
-                                    h.div.class("note-edit-actions").children(
-                                      h.button
-                                        .class("ico-pill note-edit-save-btn")
-                                        .attr("type", "submit")
-                                        .attr("aria-label", "Save note")
-                                        .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
-                                        .children(icon(h, I.check, 13)),
-                                      h.button
-                                        .class("ico-pill")
-                                        .attr("type", "button")
-                                        .attr("aria-label", "Cancel edit")
-                                        .attr("title", "Cancel edit (Esc)")
-                                        .on("click", Msg.CancelEditNote())
-                                        .children(icon(h, I.close, 13)),
-                                      h.span
-                                        .class("note-edit-hint")
-                                        .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
-                                    ),
-                                  );
-                              }
-                              return h.article
-                                .key(n.id)
-                                .class(
-                                  "dock-note",
-                                  canEdit && "is-editable",
-                                  pendingAi && "is-ai",
-                                  !pendingAi && n.blame.verifiedBy && "is-verified",
-                                )
-                                .children(
-                                  canEdit
-                                    ? h.div
-                                        .class("dock-note-body is-editable")
-                                        .attr("role", "button")
-                                        .attr("tabindex", "0")
-                                        .attr("title", "Click to edit note")
-                                        .on(
-                                          "click",
-                                          Msg.StartEditNote({
-                                            startLine: n.line,
-                                            endLine: n.endLine,
-                                            text: n.text,
-                                            sourceFile: n.sourceFile ?? null,
-                                          }),
-                                        )
-                                        .on(
-                                          "keydown",
-                                          ({ key }) =>
-                                            key === "Enter" || key === " "
-                                              ? Msg.StartEditNote({
-                                                  startLine: n.line,
-                                                  endLine: n.endLine,
-                                                  text: n.text,
-                                                  sourceFile: n.sourceFile ?? null,
-                                                })
-                                              : undefined,
-                                          { preventDefault: true },
-                                        )
-                                        .children(...renderNoteRichLines(h, n.text, n.id))
-                                    : h.div
-                                        .class("dock-note-body")
-                                        .children(...renderNoteRichLines(h, n.text, n.id)),
-                                  (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
-                                    ? h.div.class("xref-rec-row is-in-note").children(
-                                        h.span.class("xref-rec-label").children("Add xref"),
-                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
-                                          renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
+                      ? (() => {
+                          const showNoteVerseBadges =
+                            !sel.isChapterOrBook &&
+                            (sel.verses.length > 1 || selNotes.some((n) => n.ref !== sel.canonical));
+                          return h.div.class("dock-notes-section").children(
+                            h.div.class("dock-section-head").children(
+                              icon(h, I.note, 12),
+                              selNotes.length === 1 ? "Note" : `Notes · ${selNotes.length}`,
+                            ),
+                            h.div
+                              .class("dock-notes-list", showNoteVerseBadges && "has-verse-refs")
+                              .children(
+                                ...selNotes.map((n) => {
+                                  const canEdit = isEditableSourceFile(model.layers, n.sourceFile);
+                                  const pendingAi = isUnverifiedAi(n.blame);
+                                  const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
+                                  const verseBadge = showNoteVerseBadges
+                                    ? formatNoteVerseBadge(n.ref, model.viewV11n)
+                                    : null;
+                                  if (
+                                    model.editingNoteStart === n.line &&
+                                    (model.editingNoteFile ?? null) === (n.sourceFile ?? null)
+                                  ) {
+                                    return h.form
+                                      .key(`edit:${n.id}`)
+                                      .class("dock-note is-editing note-edit-form")
+                                      .on("submit", Msg.SaveEditNote())
+                                      .children(
+                                        verseBadge
+                                          ? h.span.class("dock-note-edit-ref").children(verseBadge)
+                                          : null,
+                                        h.textarea
+                                          .class("note-edit-area")
+                                          .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
+                                          .value(model.editingNoteDraft)
+                                          .on("input", ({ value }) => Msg.EditNoteInput({ value }))
+                                          .on(
+                                            "keydown",
+                                            ({ key, meta, ctrl }) => {
+                                              if (key === "Escape") return Msg.CancelEditNote();
+                                              if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
+                                              return undefined;
+                                            },
+                                            { preventDefault: true },
+                                          ),
+                                        h.div.class("note-edit-actions").children(
+                                          h.button
+                                            .class("ico-pill note-edit-save-btn")
+                                            .attr("type", "submit")
+                                            .attr("aria-label", "Save note")
+                                            .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
+                                            .children(icon(h, I.check, 13)),
+                                          h.button
+                                            .class("ico-pill")
+                                            .attr("type", "button")
+                                            .attr("aria-label", "Cancel edit")
+                                            .attr("title", "Cancel edit (Esc)")
+                                            .on("click", Msg.CancelEditNote())
+                                            .children(icon(h, I.close, 13)),
+                                          h.span
+                                            .class("note-edit-hint")
+                                            .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
                                         ),
-                                      )
-                                    : null,
-                                  h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
-                                    n.tags.length > 0
-                                      ? h.div.class("dock-note-tags").children(
-                                          ...n.tags.map((t) => {
-                                            const isAuto = computedSet.has(t.toLowerCase());
-                                            return h.button
-                                              .key(`ntg:${t}`)
-                                              .class("dock-note-tag", isAuto && "is-auto")
-                                              .attr("type", "button")
-                                              .attr(
-                                                "title",
-                                                isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
-                                              )
-                                              .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
-                                              .children(t);
-                                          }),
+                                      );
+                                  }
+                                  const noteBodyAndFoot = [
+                                    canEdit
+                                      ? h.div
+                                          .class("dock-note-body is-editable")
+                                          .attr("role", "button")
+                                          .attr("tabindex", "0")
+                                          .attr("title", "Click to edit note")
+                                          .on(
+                                            "click",
+                                            Msg.StartEditNote({
+                                              startLine: n.line,
+                                              endLine: n.endLine,
+                                              text: n.text,
+                                              sourceFile: n.sourceFile ?? null,
+                                            }),
+                                          )
+                                          .on(
+                                            "keydown",
+                                            ({ key }) =>
+                                              key === "Enter" || key === " "
+                                                ? Msg.StartEditNote({
+                                                    startLine: n.line,
+                                                    endLine: n.endLine,
+                                                    text: n.text,
+                                                    sourceFile: n.sourceFile ?? null,
+                                                  })
+                                                : undefined,
+                                            { preventDefault: true },
+                                          )
+                                          .children(...renderNoteRichLines(h, n.text, n.id))
+                                      : h.div
+                                          .class("dock-note-body")
+                                          .children(...renderNoteRichLines(h, n.text, n.id)),
+                                    (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
+                                      ? h.div.class("xref-rec-row is-in-note").children(
+                                          h.span.class("xref-rec-label").children("Add xref"),
+                                          ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
+                                            renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
+                                          ),
                                         )
                                       : null,
-                                    h.div.class("dock-note-meta").children(
-                                      renderSendToLeafControl(h, model, {
-                                        artifactKey: `note:${n.id}`,
-                                        sourceFile: n.sourceFile,
-                                        compact: false,
-                                        buildMsg: (targetId) =>
-                                          Msg.SendArtifactToLeaf({
-                                            artifactKey: `note:${n.id}`,
-                                            targetId,
-                                            kind: "note",
-                                            ref: n.ref,
-                                            text: n.text,
-                                            tags: [...n.tags],
-                                            by: n.blame.by,
-                                            date: n.blame.date ?? null,
-                                            verifiedBy: n.blame.verifiedBy ?? null,
-                                            verifiedDate: n.blame.verifiedDate ?? null,
-                                            originFile: n.sourceFile ?? null,
-                                          }),
-                                      }),
-                                      h.button
-                                        .class("dock-note-share-btn")
-                                        .attr("type", "button")
-                                        .attr("aria-label", "Engrave note as image card")
-                                        .attr("title", "Engrave note as Washi image card")
-                                        .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
-                                        .children(icon(h, I.export, 12)),
-                                      blamePill(
-                                        h,
-                                        n.blame,
-                                        n.line,
-                                        n.endLine,
-                                        n.sourceFile,
-                                        isEditableSourceFile(model.layers, n.sourceFile),
+                                    h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
+                                      n.tags.length > 0
+                                        ? h.div.class("dock-note-tags").children(
+                                            ...n.tags.map((t) => {
+                                              const isAuto = computedSet.has(t.toLowerCase());
+                                              return h.button
+                                                .key(`ntg:${t}`)
+                                                .class("dock-note-tag", isAuto && "is-auto")
+                                                .attr("type", "button")
+                                                .attr(
+                                                  "title",
+                                                  isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
+                                                )
+                                                .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
+                                                .children(t);
+                                            }),
+                                          )
+                                        : null,
+                                      h.div.class("dock-note-meta").children(
+                                        renderSendToLeafControl(h, model, {
+                                          artifactKey: `note:${n.id}`,
+                                          sourceFile: n.sourceFile,
+                                          compact: false,
+                                          buildMsg: (targetId) =>
+                                            Msg.SendArtifactToLeaf({
+                                              artifactKey: `note:${n.id}`,
+                                              targetId,
+                                              kind: "note",
+                                              ref: n.ref,
+                                              text: n.text,
+                                              tags: [...n.tags],
+                                              by: n.blame.by,
+                                              date: n.blame.date ?? null,
+                                              verifiedBy: n.blame.verifiedBy ?? null,
+                                              verifiedDate: n.blame.verifiedDate ?? null,
+                                              originFile: n.sourceFile ?? null,
+                                            }),
+                                        }),
+                                        h.button
+                                          .class("dock-note-share-btn")
+                                          .attr("type", "button")
+                                          .attr("aria-label", "Engrave note as image card")
+                                          .attr("title", "Engrave note as Washi image card")
+                                          .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
+                                          .children(icon(h, I.export, 12)),
+                                        blamePill(
+                                          h,
+                                          n.blame,
+                                          n.line,
+                                          n.endLine,
+                                          n.sourceFile,
+                                          isEditableSourceFile(model.layers, n.sourceFile),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                );
-                            }),
-                          ),
-                        )
+                                  ];
+                                  return h.article
+                                    .key(n.id)
+                                    .class(
+                                      "dock-note",
+                                      verseBadge && "has-ref",
+                                      canEdit && "is-editable",
+                                      pendingAi && "is-ai",
+                                      !pendingAi && n.blame.verifiedBy && "is-verified",
+                                    )
+                                    .children(
+                                      ...(verseBadge
+                                        ? [
+                                            h.button
+                                              .class("dock-note-ref")
+                                              .attr("type", "button")
+                                              .attr("title", `Focus ${humanRefLabel(n.ref)}`)
+                                              .on("click", Msg.OpenVerseDock({ ref: n.ref }))
+                                              .children(verseBadge),
+                                            h.div.class("dock-note-content").children(...noteBodyAndFoot),
+                                          ]
+                                        : noteBodyAndFoot),
+                                    );
+                                }),
+                              ),
+                          );
+                        })()
                       : null,
                     ...selXrefs.map((x) => {
                       const target =

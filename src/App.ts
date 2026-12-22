@@ -103,7 +103,12 @@ import {
   resolveDockPos,
   resolveNearestDockEdge,
 } from "./app/gestures";
-import { renderInlineNote, renderInlineVerseText, resolveWholeVerseMark } from "./app/reader-inline";
+import {
+  groupChapterBlocksIntoSections,
+  renderInlineNote,
+  renderInlineVerseText,
+  resolveWholeVerseMark,
+} from "./app/reader-inline";
 import { shellHandlers } from "./app/shell-handlers";
 
 export { resolveDockPos, resolveNearestDockEdge };
@@ -1910,115 +1915,8 @@ export const App = AppDef.make({
                 ? h.p.class("chapter-loading").children(`Loading ${humanRefLabel(chapKey)}…`)
                 : null,
 
-              ...blocks.map((block, bIdx) => {
-                if (block.kind === "heading") {
-                  return h.h2.key(`h:${chapKey}:${bIdx}`).class("section-heading").children(block.text);
-                }
-
-                // Collect verified sidenotes for this paragraph, grouped by anchor verse
-                const paraSideNotes: Array<{
-                  ref: string;
-                  verseLabel: string;
-                  notes: NoteArtifact[];
-                }> = [];
-                const sideNotesByRef = new Map<
-                  string,
-                  { ref: string; verseLabel: string; notes: NoteArtifact[] }
-                >();
-                const seenNoteIds = new Set<string>();
-                for (const vr of block.verses) {
-                  const v = VERSE_BY_REF.get(vr);
-                  if (!v) continue;
-                  for (const n of notesByVerse.get(vr) ?? []) {
-                    if (isUnverifiedAi(n.blame) || seenNoteIds.has(n.id)) continue;
-                    // Anchor sidenote on the first verse of its range
-                    if (expandRefToVerses(n.ref)[0] !== vr) continue;
-                    seenNoteIds.add(n.id);
-                    let group = sideNotesByRef.get(vr);
-                    if (!group) {
-                      group = {
-                        ref: vr,
-                        verseLabel: displayVerseNumber(v, model.viewV11n).label,
-                        notes: [],
-                      };
-                      sideNotesByRef.set(vr, group);
-                      paraSideNotes.push(group);
-                    }
-                    group.notes.push(n);
-                  }
-                }
-
+              ...(() => {
                 const isVbv = model.layout === "vbv";
-                const renderSidenote = (
-                  {
-                    ref,
-                    verseLabel,
-                    notes,
-                  }: {
-                    ref: string;
-                    verseLabel: string;
-                    notes: NoteArtifact[];
-                  },
-                  showVerseNum: boolean,
-                ) => {
-                  const isExpanded = model.marginNotes === "preview";
-                  const noteCountLabel =
-                    notes.length > 1 ? `${notes.length} notes` : "note";
-                  return h.div
-                    .key(`sn:${ref}`)
-                    .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
-                    .children(
-                      h.div.class("sidenote-head").children(
-                        h.button
-                          .class("sidenote-toggle")
-                          .attr("type", "button")
-                          .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
-                          .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
-                          .on("click", Msg.OpenVerseDock({ ref }))
-                          .children(
-                            icon(h, I.note, 12),
-                            showVerseNum ? h.span.class("sn-num").children(verseLabel) : null,
-                            notes.length > 1
-                              ? h.span
-                                  .class("sn-count")
-                                  .children(showVerseNum ? `· ${notes.length}` : String(notes.length))
-                              : null,
-                          ),
-                      ),
-                      isExpanded
-                        ? h.div
-                            .class("sidenote-body")
-                            .attr("role", "button")
-                            .attr("tabindex", "0")
-                            .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
-                            .on("click", Msg.OpenVerseDock({ ref }))
-                            .on(
-                              "keydown",
-                              ({ key }) =>
-                                key === "Enter" || key === " "
-                                  ? Msg.OpenVerseDock({ ref })
-                                  : undefined,
-                              { preventDefault: true },
-                            )
-                            .children(
-                              ...notes.map((note) =>
-                                h.div
-                                  .key(`sn-item:${note.id}`)
-                                  .class("sidenote-item")
-                                  .children(
-                                    renderInlineNote(
-                                      h,
-                                      note.text,
-                                      note.tags,
-                                      note.computedTags,
-                                    ),
-                                  ),
-                              ),
-                            )
-                        : null,
-                    );
-                };
-
                 const spotlightSet = new Set(model.arrivalSpotlightVerses);
                 const hasArrivalSpotlight = spotlightSet.size > 0;
 
@@ -2140,71 +2038,265 @@ export const App = AppDef.make({
                     );
                 };
 
-                if (isVbv) {
+                const renderVbvSidenote = ({
+                  ref,
+                  verseLabel,
+                  notes,
+                }: {
+                  ref: string;
+                  verseLabel: string;
+                  notes: NoteArtifact[];
+                }) => {
+                  const isExpanded = model.marginNotes === "preview";
+                  const noteCountLabel = notes.length > 1 ? `${notes.length} notes` : "note";
                   return h.div
-                    .key(`p:${chapKey}:${bIdx}`)
-                    .class("para-row", block.poetry && "is-poetry", "is-vbv")
+                    .key(`sn:${ref}`)
+                    .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
                     .children(
-                      h.div.class("bible-para").children(
-                        ...block.verses.map((vr) => {
-                          const node = renderVerseNode(vr);
-                          if (!node) return null;
-                          const sn = sideNotesByRef.get(vr);
-                          const hasOpenSn = Boolean(
-                            sn && model.marginNotes === "preview",
-                          );
-                          return h.div
-                            .key(`vr:${vr}`)
-                            .class("vbv-row", hasOpenSn && "has-open-sidenote")
-                            .children(
-                              node,
-                              sn
-                                ? h.aside
-                                    .class("wide-margin is-vbv-margin")
-                                    .children(renderSidenote(sn, false))
-                                : null,
-                            );
-                        }),
+                      h.div.class("sidenote-head").children(
+                        h.button
+                          .class("sidenote-toggle")
+                          .attr("type", "button")
+                          .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
+                          .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                          .on("click", Msg.OpenVerseDock({ ref }))
+                          .children(
+                            icon(h, I.note, 12),
+                            notes.length > 1
+                              ? h.span.class("sn-count").children(String(notes.length))
+                              : null,
+                          ),
                       ),
+                      isExpanded
+                        ? h.div
+                            .class("sidenote-body")
+                            .attr("role", "button")
+                            .attr("tabindex", "0")
+                            .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                            .on("click", Msg.OpenVerseDock({ ref }))
+                            .on(
+                              "keydown",
+                              ({ key }) =>
+                                key === "Enter" || key === " "
+                                  ? Msg.OpenVerseDock({ ref })
+                                  : undefined,
+                              { preventDefault: true },
+                            )
+                            .children(
+                              ...notes.map((note) =>
+                                h.div
+                                  .key(`sn-item:${note.id}`)
+                                  .class("sidenote-item")
+                                  .children(
+                                    renderInlineNote(
+                                      h,
+                                      note.text,
+                                      note.tags,
+                                      note.computedTags,
+                                    ),
+                                  ),
+                              ),
+                            )
+                        : null,
                     );
-                }
+                };
 
-                const paraWashes = block.verses.map(resolveVerseBgWash);
+                const seenChapterNoteIds = new Set<string>();
+                return groupChapterBlocksIntoSections(chapKey, blocks).map((section) => {
+                  const sectionGroups: Array<{
+                    ref: string;
+                    verseLabel: string;
+                    notes: NoteArtifact[];
+                  }> = [];
+                  const sideNotesByRef = new Map<
+                    string,
+                    { ref: string; verseLabel: string; notes: NoteArtifact[] }
+                  >();
+                  let totalSectionNotes = 0;
 
-                return h.div
-                  .key(`p:${chapKey}:${bIdx}`)
-                  .class("para-row", block.poetry && "is-poetry")
-                  .children(
-                    h.p.class("bible-para").children(
-                      ...block.verses.flatMap((vr, vIdx) => {
-                        const wash = paraWashes[vIdx];
-                        const isSpot = spotlightSet.has(vr);
-                        const joinPrev = Boolean(
-                          wash &&
-                            vIdx > 0 &&
-                            paraWashes[vIdx - 1] === wash &&
-                            (!hasArrivalSpotlight || isSpot === spotlightSet.has(block.verses[vIdx - 1])),
-                        );
-                        const joinNext = Boolean(
-                          wash &&
-                            vIdx < block.verses.length - 1 &&
-                            paraWashes[vIdx + 1] === wash &&
-                            (!hasArrivalSpotlight || isSpot === spotlightSet.has(block.verses[vIdx + 1])),
-                        );
-                        const node = renderVerseNode(vr, joinPrev, joinNext);
-                        if (!node) return [];
-                        return vIdx < block.verses.length - 1 && !joinNext ? [node, h.text(" ")] : [node];
-                      }),
-                    ),
+                  for (const vr of section.verses) {
+                    const v = VERSE_BY_REF.get(vr);
+                    if (!v) continue;
+                    for (const n of notesByVerse.get(vr) ?? []) {
+                      if (isUnverifiedAi(n.blame) || seenChapterNoteIds.has(n.id)) continue;
+                      // Anchor sidenote on the first verse of its range
+                      if (expandRefToVerses(n.ref)[0] !== vr) continue;
+                      seenChapterNoteIds.add(n.id);
+                      let group = sideNotesByRef.get(vr);
+                      if (!group) {
+                        group = {
+                          ref: vr,
+                          verseLabel: displayVerseNumber(v, model.viewV11n).label,
+                          notes: [],
+                        };
+                        sideNotesByRef.set(vr, group);
+                        sectionGroups.push(group);
+                      }
+                      group.notes.push(n);
+                      totalSectionNotes++;
+                    }
+                  }
 
-                    // Quiet wide-margin sidenotes (desktop only, never breaks Scripture flow!)
-                    paraSideNotes.length > 0
-                      ? h.aside.class("wide-margin").children(
-                          ...paraSideNotes.map((sn) => renderSidenote(sn, true)),
-                        )
-                      : null,
-                  );
-              }),
+                  const headingEl = section.heading
+                    ? h.h2.key(`h:${section.id}`).class("section-heading").children(section.heading)
+                    : null;
+
+                  if (isVbv) {
+                    return h.div
+                      .key(section.id)
+                      .class("usfm-section")
+                      .children(
+                        headingEl,
+                        ...section.paragraphs.map((para) =>
+                          h.div
+                            .key(`p:${chapKey}:${para.blockIdx}`)
+                            .class("para-row", para.poetry && "is-poetry", "is-vbv")
+                            .children(
+                              h.div.class("bible-para").children(
+                                ...para.verses.map((vr) => {
+                                  const node = renderVerseNode(vr);
+                                  if (!node) return null;
+                                  const sn = sideNotesByRef.get(vr);
+                                  const hasOpenSn = Boolean(
+                                    sn && model.marginNotes === "preview",
+                                  );
+                                  return h.div
+                                    .key(`vr:${vr}`)
+                                    .class("vbv-row", hasOpenSn && "has-open-sidenote")
+                                    .children(
+                                      node,
+                                      sn
+                                        ? h.aside
+                                            .class("wide-margin is-vbv-margin")
+                                            .children(renderVbvSidenote(sn))
+                                        : null,
+                                    );
+                                }),
+                              ),
+                            ),
+                        ),
+                      );
+                  }
+
+                  const isExpanded = model.marginNotes === "preview";
+                  const hasOpenSectionSn = totalSectionNotes > 0 && isExpanded;
+                  const sectionLabel = section.heading ?? humanRefLabel(section.canonicalRef);
+                  const sectionCountLabel =
+                    totalSectionNotes > 1 ? `${totalSectionNotes} notes` : "note";
+
+                  return h.div
+                    .key(section.id)
+                    .class("usfm-section")
+                    .children(
+                      headingEl,
+                      h.div
+                        .class("usfm-section-body", hasOpenSectionSn && "has-open-sidenote")
+                        .children(
+                          h.div.class("usfm-section-paras").children(
+                            ...section.paragraphs.map((para) => {
+                              const paraWashes = para.verses.map(resolveVerseBgWash);
+                              return h.div
+                                .key(`p:${chapKey}:${para.blockIdx}`)
+                                .class("para-row", para.poetry && "is-poetry")
+                                .children(
+                                  h.p.class("bible-para").children(
+                                    ...para.verses.flatMap((vr, vIdx) => {
+                                      const wash = paraWashes[vIdx];
+                                      const isSpot = spotlightSet.has(vr);
+                                      const joinPrev = Boolean(
+                                        wash &&
+                                          vIdx > 0 &&
+                                          paraWashes[vIdx - 1] === wash &&
+                                          (!hasArrivalSpotlight ||
+                                            isSpot === spotlightSet.has(para.verses[vIdx - 1])),
+                                      );
+                                      const joinNext = Boolean(
+                                        wash &&
+                                          vIdx < para.verses.length - 1 &&
+                                          paraWashes[vIdx + 1] === wash &&
+                                          (!hasArrivalSpotlight ||
+                                            isSpot === spotlightSet.has(para.verses[vIdx + 1])),
+                                      );
+                                      const node = renderVerseNode(vr, joinPrev, joinNext);
+                                      if (!node) return [];
+                                      return vIdx < para.verses.length - 1 && !joinNext
+                                        ? [node, h.text(" ")]
+                                        : [node];
+                                    }),
+                                  ),
+                                );
+                            }),
+                          ),
+
+                          // Single grouped wide-margin sidenote cue per USFM section (desktop only)
+                          totalSectionNotes > 0
+                            ? h.aside.class("wide-margin is-section-margin").children(
+                                h.div
+                                  .key(`sn:${section.id}`)
+                                  .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
+                                  .children(
+                                    h.div.class("sidenote-head").children(
+                                      h.button
+                                        .class("sidenote-toggle")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Open ${sectionCountLabel} in ${sectionLabel}`)
+                                        .attr("title", `Open ${sectionCountLabel} in ${sectionLabel}`)
+                                        .on("click", Msg.OpenVerseDock({ ref: section.canonicalRef }))
+                                        .children(
+                                          icon(h, I.note, 12),
+                                          totalSectionNotes > 1
+                                            ? h.span.class("sn-count").children(String(totalSectionNotes))
+                                            : null,
+                                        ),
+                                    ),
+                                    isExpanded
+                                      ? h.div.class("sidenote-groups").children(
+                                          ...sectionGroups.map((grp) => {
+                                            const grpCount =
+                                              grp.notes.length > 1
+                                                ? `${grp.notes.length} notes`
+                                                : "note";
+                                            return h.div
+                                              .key(`sng:${grp.ref}`)
+                                              .class("sidenote-body is-section-group")
+                                              .attr("role", "button")
+                                              .attr("tabindex", "0")
+                                              .attr("title", `Open ${grpCount} on v. ${grp.verseLabel}`)
+                                              .on("click", Msg.OpenVerseDock({ ref: grp.ref }))
+                                              .on(
+                                                "keydown",
+                                                ({ key }) =>
+                                                  key === "Enter" || key === " "
+                                                    ? Msg.OpenVerseDock({ ref: grp.ref })
+                                                    : undefined,
+                                                { preventDefault: true },
+                                              )
+                                              .children(
+                                                h.span.class("sn-num").children(`v. ${grp.verseLabel}`),
+                                                ...grp.notes.map((note) =>
+                                                  h.div
+                                                    .key(`sn-item:${note.id}`)
+                                                    .class("sidenote-item")
+                                                    .children(
+                                                      renderInlineNote(
+                                                        h,
+                                                        note.text,
+                                                        note.tags,
+                                                        note.computedTags,
+                                                      ),
+                                                    ),
+                                                ),
+                                              );
+                                          }),
+                                        )
+                                      : null,
+                                  ),
+                              )
+                            : null,
+                        ),
+                    );
+                });
+              })(),
               (() => {
                 const chapPrev = prevLoadedChapter(chapKey);
                 const chapNext = nextLoadedChapter(chapKey);

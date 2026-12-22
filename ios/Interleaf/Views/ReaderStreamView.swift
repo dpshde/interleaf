@@ -1,6 +1,48 @@
 import SwiftUI
 import UIKit
 
+/// Pure, testable USFM section grouping for chapter layout blocks so Prose-mode notes
+/// aggregate by pericope heading rather than synthetic paragraph chunks.
+struct ChapterSectionParagraph: Identifiable, Equatable {
+    let id: String
+    let poetry: Bool
+    let verses: [String]
+}
+
+struct ChapterSectionGroup: Identifiable, Equatable {
+    let id: String
+    let heading: String?
+    let paragraphs: [ChapterSectionParagraph]
+    let verses: [String]
+}
+
+enum ReaderSectionGrouping {
+    static func group(blocks: [ChapterBlock], chapterKey: String) -> [ChapterSectionGroup] {
+        var raw: [(heading: String?, paragraphs: [ChapterSectionParagraph], verses: [String])] = []
+        for block in blocks {
+            switch block {
+            case .heading(_, let text):
+                raw.append((heading: text, paragraphs: [], verses: []))
+            case .para(let id, let poetry, let verses):
+                if raw.isEmpty {
+                    raw.append((heading: nil, paragraphs: [], verses: []))
+                }
+                let idx = raw.count - 1
+                raw[idx].paragraphs.append(ChapterSectionParagraph(id: id, poetry: poetry, verses: verses))
+                raw[idx].verses.append(contentsOf: verses)
+            }
+        }
+        return raw.enumerated().map { idx, sec in
+            ChapterSectionGroup(
+                id: "sec:\(chapterKey):\(idx)",
+                heading: sec.heading,
+                paragraphs: sec.paragraphs,
+                verses: sec.verses
+            )
+        }
+    }
+}
+
 /// Pure, testable geometry & gesture rules for iOS bidirectional infinite scroll and horizontal chapter swipes.
 enum ReaderChapterNavigationMath {
     /// Resolves which visible chapter is currently at the top of the viewport for both upward and downward scroll.
@@ -861,23 +903,62 @@ struct ReaderStreamView: View {
             }
         }
 
-        // Paragraphs & section headings — direct children of LazyVStack so each paragraph materializes lazily
-        ForEach(blocks) { block in
-            switch block {
-            case .heading(_, let text):
-                Text(text)
-                    .font(InterleafFonts.serif(17.5, weight: .medium, italic: true))
-                    .foregroundStyle(p.inkSoft)
-                    .padding(.top, 16)
-                    .padding(.bottom, 10)
-                    .opacity(spotlightActive ? spotlightDim : 1.0)
-                    .animation(spotlightAnim, value: spotlightActive)
+        // Paragraphs & USFM section headings — flattened directly into LazyVStack so each paragraph materializes lazily
+        let sections = ReaderSectionGrouping.group(blocks: blocks, chapterKey: chapKey)
+        ForEach(sections) { section in
+            let sectionNotes = store.layout == .paragraph ? collectMarginNotes(verseRefs: section.verses) : []
 
-            case .para(let blockId, let poetry, let verseRefs):
-                let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
+            if section.heading != nil || (store.layout == .paragraph && !sectionNotes.isEmpty) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let heading = section.heading {
+                        Text(heading)
+                            .font(InterleafFonts.serif(17.5, weight: .medium, italic: true))
+                            .foregroundStyle(p.inkSoft)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if store.layout == .paragraph && !sectionNotes.isEmpty,
+                       let firstVerse = section.verses.first,
+                       let lastVerse = section.verses.last {
+                        let countLabel = sectionNotes.count > 1 ? "\(sectionNotes.count) notes" : "note"
+                        let sectionTitle = section.heading ?? BibleCanon.humanRefLabel(BibleCanon.buildVerseRange(anchor: firstVerse, focus: lastVerse).canonical)
+                        Button {
+                            InterleafHaptics.tap()
+                            store.clearArrivalSpotlight()
+                            store.openVerseSelection(anchor: firstVerse, focus: lastVerse)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "text.quote")
+                                    .font(.system(size: 11, weight: .semibold))
+                                if sectionNotes.count > 1 {
+                                    Text("\(sectionNotes.count)")
+                                        .font(InterleafFonts.mono(11, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                            }
+                            .foregroundStyle(p.inkSoft)
+                            .padding(.horizontal, 7)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .help("Open \(countLabel) in \(sectionTitle)")
+                        .accessibilityLabel("Open \(countLabel) in \(sectionTitle)")
+                    }
+                }
+                .padding(.top, section.heading != nil ? 16 : 4)
+                .padding(.bottom, section.heading != nil ? 10 : 6)
+                .opacity(spotlightActive ? spotlightDim : 1.0)
+                .animation(spotlightAnim, value: spotlightActive)
+            }
+
+            ForEach(section.paragraphs) { para in
+                let loadedVerses = para.verses.compactMap { store.corpus.verse($0) }
                 if !loadedVerses.isEmpty {
                     let paraSpotlight: Set<String> = spotlightActive
-                        ? Set(verseRefs.filter { store.arrivalSpotlightVerses.contains($0) })
+                        ? Set(para.verses.filter { store.arrivalSpotlightVerses.contains($0) })
                         : []
                     let isParaDimmed = spotlightActive && paraSpotlight.isEmpty
 
@@ -926,12 +1007,12 @@ struct ReaderStreamView: View {
                                 cancelDragSelection()
                             }
                         )
-                        .padding(.leading, poetry ? 14 : 0)
+                        .padding(.leading, para.poetry ? 14 : 0)
                         .opacity(isParaDimmed ? spotlightDim : 1.0)
                         .animation(spotlightAnim, value: isParaDimmed)
 
-                        if store.marginNotes == .preview {
-                            let previewNotes = collectParagraphMarginNotes(verseRefs: verseRefs)
+                        if store.layout == .vbv && store.marginNotes == .preview {
+                            let previewNotes = collectMarginNotes(verseRefs: para.verses)
                             if !previewNotes.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(previewNotes, id: \.note.id) { item in
@@ -960,8 +1041,34 @@ struct ReaderStreamView: View {
                         }
                     }
                     .padding(.bottom, store.layout == .vbv ? 10 : 18)
-                    .id(blockId)
+                    .id(para.id)
                 }
+            }
+
+            if store.layout == .paragraph && store.marginNotes == .preview && !sectionNotes.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(sectionNotes, id: \.note.id) { item in
+                        InterleavedNoteCardView(
+                            eyebrow: "NOTE · \(item.verseLabel)",
+                            eyebrowTint: p.accentInk,
+                            note: item.note,
+                            palette: p,
+                            onTapCard: {
+                                store.clearArrivalSpotlight()
+                                store.openVerseSelection(anchor: item.verseRef)
+                            },
+                            onTapTag: { tag in
+                                store.clearArrivalSpotlight()
+                                store.omniInput = "artifacts where tag = \(tag)"
+                                store.openPanel = .omnibox
+                            }
+                        )
+                    }
+                }
+                .padding(.top, 2)
+                .padding(.bottom, 14)
+                .opacity(spotlightActive ? spotlightDim : 1.0)
+                .animation(spotlightAnim, value: spotlightActive)
             }
         }
 
@@ -1099,7 +1206,7 @@ struct ReaderStreamView: View {
         }
     }
 
-    private func collectParagraphMarginNotes(verseRefs: [String]) -> [(verseRef: String, verseLabel: String, note: NoteArtifact)] {
+    private func collectMarginNotes(verseRefs: [String]) -> [(verseRef: String, verseLabel: String, note: NoteArtifact)] {
         var out: [(String, String, NoteArtifact)] = []
         var seen: Set<String> = []
         for vr in verseRefs {

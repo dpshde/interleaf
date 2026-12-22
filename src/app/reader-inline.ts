@@ -1,11 +1,114 @@
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { expandRefToVerses, type Translation, type VerseEntry } from "../core/bible";
+import {
+  buildVerseRange,
+  type ChapterBlock,
+  displayVerseNumber,
+  expandRefToVerses,
+  humanRefLabel,
+  parseRef,
+  type Translation,
+  type VerseEntry,
+  type Versification,
+} from "../core/bible";
 import { STRONGS_WORD_PATTERNS } from "../core/omnibox-clauses";
 import type { MarkArtifact, MarkStyle } from "../core/parser";
 import { findPhraseSpan, findPhraseSpans } from "../core/wasm-bridge";
 import { demoStudyProvider, STRONGS_BY_CODE, VERSE_BY_REF } from "../demo-provider";
 import { Msg, renderNoteInlineSegments } from "./def";
+
+export interface ChapterSectionParagraph {
+  readonly blockIdx: number;
+  readonly poetry: boolean;
+  readonly verses: readonly string[];
+}
+
+export interface ChapterSectionGroup {
+  readonly id: string;
+  readonly heading: string | null;
+  readonly paragraphs: readonly ChapterSectionParagraph[];
+  readonly verses: readonly string[];
+  readonly canonicalRef: string;
+}
+
+/**
+ * Partitions a chapter's layout blocks into USFM pericope sections anchored by
+ * section headings (`heading` blocks). Any paragraphs appearing before the first
+ * heading are collected into a leading implicit section (`heading: null`) so no
+ * verses or margin notes are ever orphaned.
+ */
+export function groupChapterBlocksIntoSections(
+  chapKey: string,
+  blocks: readonly ChapterBlock[],
+): readonly ChapterSectionGroup[] {
+  const raw: Array<{
+    heading: string | null;
+    paragraphs: ChapterSectionParagraph[];
+    verses: string[];
+  }> = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block.kind === "heading") {
+      raw.push({ heading: block.text, paragraphs: [], verses: [] });
+      continue;
+    }
+    let current = raw[raw.length - 1];
+    if (!current) {
+      current = { heading: null, paragraphs: [], verses: [] };
+      raw.push(current);
+    }
+    current.paragraphs.push({
+      blockIdx: i,
+      poetry: block.poetry,
+      verses: block.verses,
+    });
+    for (const vr of block.verses) {
+      current.verses.push(vr);
+    }
+  }
+
+  return raw.map((sec, idx) => ({
+    id: `sec:${chapKey}:${idx}`,
+    heading: sec.heading,
+    paragraphs: sec.paragraphs,
+    verses: sec.verses,
+    canonicalRef:
+      sec.verses.length > 0
+        ? buildVerseRange(sec.verses[0], sec.verses[sec.verses.length - 1]).canonical
+        : chapKey,
+  }));
+}
+
+/**
+ * Formats a compact verse label for a note shown inside a multi-verse passage
+ * or USFM section view (e.g. `v. 8`, `vv. 1–4`, or full ref if cross-chapter).
+ */
+export function formatNoteVerseBadge(noteRef: string, viewV11n: Versification): string {
+  const parsed = parseRef(noteRef);
+  if (
+    parsed &&
+    parsed.chapter !== null &&
+    parsed.verseStart !== null &&
+    (parsed.endChapter === null || parsed.endChapter === parsed.chapter)
+  ) {
+    const startRef = `${parsed.book}.${parsed.chapter}.${parsed.verseStart}`;
+    const startV = VERSE_BY_REF.get(startRef);
+    const startLbl = startV
+      ? displayVerseNumber(startV, viewV11n).label
+      : String(parsed.verseStart);
+    if (parsed.verseEnd !== null && parsed.verseEnd !== parsed.verseStart) {
+      const endRef = `${parsed.book}.${parsed.chapter}.${parsed.verseEnd}`;
+      const endV = VERSE_BY_REF.get(endRef);
+      const endLbl = endV
+        ? displayVerseNumber(endV, viewV11n).label
+        : String(parsed.verseEnd);
+      return `vv. ${startLbl}–${endLbl}`;
+    }
+    return `v. ${startLbl}`;
+  }
+  return humanRefLabel(noteRef);
+}
 
 interface TextSpan {
   readonly start: number;

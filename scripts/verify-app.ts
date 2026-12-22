@@ -12,6 +12,7 @@ import {
   summarizeNoteSnippet,
   xrefLinkNotePrefill,
 } from "../src/app/passage-modal";
+import { formatNoteVerseBadge, groupChapterBlocksIntoSections } from "../src/app/reader-inline";
 import {
   computeEditorIntelliSense,
   computeScriptDrawerState,
@@ -4261,6 +4262,139 @@ date 2026-12-18
   assert(
     extCmds.includes("ExportLeafFile") && extCmds.includes("calvin-romans.leaf"),
     "ExportLayerLeaf emits ExportLeafFile for external/followed .leaf space",
+  );
+}
+
+// USFM section grouping for Prose-mode margin notes + verse-labeled multi-verse Passage Modal
+{
+  const romSections = groupChapterBlocksIntoSections("ROM.8", demoMod.layoutForChapter("ROM.8"));
+  assert(
+    romSections.length >= 4 &&
+      romSections[0]?.heading === "Walking by the Spirit" &&
+      romSections[0]?.canonicalRef === "ROM.8.1-11" &&
+      romSections[0]?.paragraphs.length === 3 &&
+      romSections[1]?.heading === "Heirs with Christ" &&
+      romSections[1]?.canonicalRef === "ROM.8.12-17",
+    `Romans 8 must partition cleanly into USFM sections (got ${romSections.map((s) => `${s.heading}:${s.canonicalRef}`).join(", ")})`,
+  );
+
+  // Leading paragraphs before any heading stay grouped in an implicit section
+  const leadingSections = groupChapterBlocksIntoSections("GEN.4", [
+    { kind: "para", poetry: false, verses: ["GEN.4.1", "GEN.4.2", "GEN.4.3"] },
+    { kind: "heading", text: "The Descendants of Adam" },
+    { kind: "para", poetry: false, verses: ["GEN.4.4", "GEN.4.5"] },
+  ]);
+  assert(
+    leadingSections.length === 2 &&
+      leadingSections[0]?.heading === null &&
+      leadingSections[0]?.canonicalRef === "GEN.4.1-3" &&
+      leadingSections[1]?.heading === "The Descendants of Adam" &&
+      leadingSections[1]?.canonicalRef === "GEN.4.4-5",
+    "Paragraphs before the first heading form an implicit leading section so no notes are orphaned",
+  );
+
+  assert(
+    formatNoteVerseBadge("ROM.8.8", "eng") === "v. 8" &&
+      formatNoteVerseBadge("ROM.8.1-4", "eng") === "vv. 1–4" &&
+      formatNoteVerseBadge("ISA.52.13-53.12", "eng") === "Isaiah 52:13–53:12" &&
+      formatNoteVerseBadge("PSA.51.1", "org") === "v. 3",
+    "formatNoteVerseBadge formats single verses, ranges, cross-chapter refs, and v11n shifts",
+  );
+
+  const multiNoteSecSrc = [
+    "by human:dylan",
+    "",
+    "@ROM.8.1",
+    '  note "First note in Walking by the Spirit"',
+    "",
+    "@ROM.8.4",
+    '  note "Second note in paragraph 1"',
+    "",
+    "@ROM.8.9",
+    '  note "Third note in paragraph 3"',
+    "",
+    "@ROM.8.10",
+    '  note "Fourth note on v. 10"',
+    '  note "Fifth note on v. 10"',
+    '  note "Sixth note on v. 10"',
+    "",
+    "@ROM.8.15",
+    '  note "Single note in Heirs with Christ"',
+    "",
+  ].join("\n");
+
+  const secMarkersModel = {
+    ...booted.model,
+    source: multiNoteSecSrc,
+    layers: [],
+    currentChapter: "ROM.8",
+    visibleChapters: ["ROM.8"],
+    viewMode: "reader" as const,
+    layout: "paragraph" as const,
+    marginNotes: "markers" as const,
+    openPanel: "none" as const,
+    selAnchor: null,
+    selFocus: null,
+  };
+  const secMarkersJson = JSON.stringify(App.view(secMarkersModel, {}));
+  assert(
+    secMarkersJson.includes("Open 6 notes in Walking by the Spirit") &&
+      secMarkersJson.includes("Open note in Heirs with Christ") &&
+      secMarkersJson.includes('"sn-count"') &&
+      !secMarkersJson.includes('"sn-num"') &&
+      (secMarkersJson.match(/wide-margin is-section-margin/g)?.length ?? 0) === 2,
+    "Prose Markers mode groups notes into 1 margin cue per USFM section with total count and zero verse numbers",
+  );
+
+  const secPreviewJson = JSON.stringify(
+    App.view({ ...secMarkersModel, marginNotes: "preview" as const }, {}),
+  );
+  assert(
+    secPreviewJson.includes("has-open-sidenote") &&
+      secPreviewJson.includes('"sn-num"') &&
+      secPreviewJson.includes("v. 1") &&
+      secPreviewJson.includes("v. 10") &&
+      secPreviewJson.includes("Sixth note on v. 10"),
+    "Prose Preview mode expands grouped section notes with per-verse labels and grid-safe non-overlapping layout",
+  );
+
+  // Clicking a section margin cue opens the Passage Modal for the full section range with verse badges
+  const openSecModal = step(secMarkersModel, { _tag: "OpenVerseDock", ref: "ROM.8.1-11" }).model;
+  assert(
+    openSecModal.selAnchor === "ROM.8.1" && openSecModal.selFocus === "ROM.8.11",
+    "OpenVerseDock expands a USFM section range ref to selAnchor..selFocus",
+  );
+  const secModalJson = JSON.stringify(App.view(openSecModal, {}));
+  assert(
+    secModalJson.includes("Romans 8:1–11") &&
+      secModalJson.includes("Notes · 6") &&
+      secModalJson.includes("has-verse-refs") &&
+      secModalJson.includes("dock-note-ref") &&
+      secModalJson.includes('"v. 1"') &&
+      secModalJson.includes('"v. 4"') &&
+      secModalJson.includes('"v. 9"') &&
+      secModalJson.includes('"v. 10"'),
+    "Opening a USFM section range in Passage Modal lists all section notes labeled by verse",
+  );
+
+  // Focusing a single verse omits redundant verse badges when all notes match that verse
+  const focusSingleModal = step(openSecModal, { _tag: "OpenVerseDock", ref: "ROM.8.10" }).model;
+  const singleModalJson = JSON.stringify(App.view(focusSingleModal, {}));
+  assert(
+    focusSingleModal.selAnchor === "ROM.8.10" &&
+      focusSingleModal.selFocus === "ROM.8.10" &&
+      !singleModalJson.includes("dock-note-ref"),
+    "Focusing a single verse omits redundant verse badges when every note matches that verse",
+  );
+
+  // VBV mode keeps per-verse margin cues without verse numbers
+  const vbvJson = JSON.stringify(
+    App.view({ ...secMarkersModel, layout: "vbv" as const }, {}),
+  );
+  assert(
+    (vbvJson.match(/wide-margin is-vbv-margin/g)?.length ?? 0) === 5 &&
+      !vbvJson.includes('"sn-num"'),
+    "VBV mode keeps per-verse margin cues without verse numbers",
   );
 }
 
