@@ -48,7 +48,8 @@ interleaf convert --write study.leaf  # apply in place
 
 ## Interleaf Capture (`capture.interleaf.bible`)
 
-- **Inputs:** Browser voice recording / audio upload, handwritten margin photos, Supernote `.note`/`.mark`, reMarkable `.rmdoc`/`.txt`, and unreferenced prose.
+- **Inputs:** Browser voice recording / audio upload, handwritten margin photos, Supernote `.note`/`.mark`, reMarkable `.rmdoc`/`.txt`, `.eml` files, PWA share target, and unreferenced prose.
+- **Email-to-`.leaf` auto-ingest:** Signed-in users can enable a private, rotatable capability address (`in1.<id>.<secret>[+tag]@...`) and forward notes, reMarkable PNG/Text exports, Supernote `.note` files, or voice memos straight into their vault as strictly `proposed` entries (enforced by Rust `leaf:propose` validation and deduplicated by `Message-ID`).
 - **0-byte-mutation proof:** Incoming lines are hashed (`SHA-256`) before routing; the router returns only span IDs + USFM coordinates/filter enums (zero prose fields permitted), and the compiler verifies byte identity and `0` `interleaf check` errors.
 - **Output:** Download/copy `.leaf` with **zero account**, or sign in with `route.bible` to append via `PATCH /v1/leaf`.
 

@@ -13,6 +13,7 @@ import {
   extractTokenFromRequest,
   isLegacyVaultHost,
   isRouteBibleAccountHost,
+  parseEmailIngestToken,
   parseLiveShareToken,
   withRequestCors,
 } from "./auth/clients";
@@ -826,6 +827,21 @@ async function handlePublicLiveShareRoute(
   return doRes;
 }
 
+async function handleEmailIngestRoute(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+  }
+  if (!env.USER_LEAFS) {
+    return noStoreJson({ ok: false, error: "Accounts are not configured on this server." }, 503);
+  }
+  const parsed = parseEmailIngestToken(request.headers.get("x-interleaf-ingest-token"));
+  if (!parsed) {
+    return noStoreJson({ ok: false, error: "Invalid or missing email ingest token." }, 401);
+  }
+  const stub = env.USER_LEAFS.get(env.USER_LEAFS.idFromName(parsed.userId));
+  return stub.fetch(request);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -1178,6 +1194,11 @@ export default {
     // forwarded to `route-bible` (`route-bible-social` D1) when `ROUTE_BIBLE` is bound; 410 on standalone Interleaf.
     if (isLegacyRouteBibleSocialPath(url.pathname)) {
       return withApiSecurityHeaders(request, await forwardRouteBibleSocial(request, url, env));
+    }
+
+    // Capability-token Email-to-.leaf ingest endpoints (`/v1/ingest/email/*`)
+    if (url.pathname.startsWith("/v1/ingest/email/")) {
+      return withApiSecurityHeaders(request, await handleEmailIngestRoute(request, env));
     }
 
     // Public minimal `.leaf` API (`/v1/leaf`) + first-party `/api/me/*` and `/v2/*` routes

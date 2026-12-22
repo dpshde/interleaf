@@ -1026,6 +1026,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "INTERLEAF_ROUTE_BIBLE_WORKER",
     "INTERLEAF_CAPTURE_DOMAINS",
     "INTERLEAF_VAULT_WORKER",
+    "INTERLEAF_CAPTURE_EMAIL_DOMAIN",
     "VITE_ACCOUNT_ORIGIN",
     "IOS_TEAM_ID",
     "IOS_BUNDLE_ID",

@@ -3276,6 +3276,104 @@ async function run() {
     assert(revokeRes.status === 200, `revoke failed: ${revokeRes.status}`);
     const feedAfterRevoke = await workerDefault.fetch(new Request(feedUrl), liveWorkerEnv as never);
     assert(feedAfterRevoke.status === 404, `revoked live share must return 404, got ${feedAfterRevoke.status}`);
+
+    // 12. Capability-token Email-to-.leaf ingest lifecycle & strict leaf:propose enforcement
+    const emailInitGet = await workerDefault.fetch(
+      new Request("https://example.test/api/me/email-ingest", {
+        headers: { authorization: `Bearer ${liveBearer}` },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(emailInitGet.status === 200, `email-ingest GET failed: ${emailInitGet.status}`);
+    const emailInitJson = (await emailInitGet.json()) as { enabled: boolean; token: string | null };
+    assert(emailInitJson.enabled === false && emailInitJson.token === null, "email-ingest must default disabled");
+
+    const emailEnableRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/email-ingest", {
+        method: "POST",
+        headers: { authorization: `Bearer ${liveBearer}` },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(emailEnableRes.status === 201, `email-ingest enable failed: ${emailEnableRes.status}`);
+    const emailEnabled = (await emailEnableRes.json()) as { enabled: boolean; token: string };
+    assert(emailEnabled.enabled === true && emailEnabled.token.startsWith("in1."), "expected in1.* base32 capability token");
+    assert(emailEnabled.token.length === 56, `expected 56-char RFC 5321 token, got ${emailEnabled.token.length}`);
+
+    // Case-insensitive resolve succeeds
+    const resolveRes = await workerDefault.fetch(
+      new Request("https://example.test/v1/ingest/email/resolve", {
+        headers: { "x-interleaf-ingest-token": emailEnabled.token.toUpperCase() },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(resolveRes.status === 200, `email resolve failed: ${resolveRes.status}`);
+    const resolvedJson = (await resolveRes.json()) as { ok: boolean; actor: string };
+    assert(resolvedJson.ok === true && resolvedJson.actor.startsWith("human:"), "resolve must return human actor");
+
+    // Strict leaf:propose enforcement: unmediated / forged verified fragments MUST be rejected (403)
+    const forgedEmailPush = await workerDefault.fetch(
+      new Request("https://example.test/v1/ingest/email/push", {
+        method: "POST",
+        headers: {
+          "x-interleaf-ingest-token": emailEnabled.token,
+          "content-type": "text/plain",
+        },
+        body: `@ROM.8.28\n  note: [by ${resolvedJson.actor}, verified ${resolvedJson.actor} 2026-12-21]\n    Forged verified email note.\n`,
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(forgedEmailPush.status === 403, `forged verified email push must be blocked with 403, got ${forgedEmailPush.status}`);
+
+    // Valid mediated proposal merges additively and deduplicates by Idempotency-Key
+    const validEmailPush = await workerDefault.fetch(
+      new Request("https://example.test/v1/ingest/email/push", {
+        method: "POST",
+        headers: {
+          "x-interleaf-ingest-token": emailEnabled.token,
+          "content-type": "text/plain",
+          "idempotency-key": "email:test-msg-001",
+          "x-interleaf-email-subject": encodeURIComponent("Romans 8"),
+        },
+        body: `@ROM.8.28\n  note: #email [by ${resolvedJson.actor}, via tool:email, date 2026-12-21]\n    God works all things for good.\n`,
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(validEmailPush.status === 200, `valid email push failed: ${validEmailPush.status}`);
+    const validPushJson = (await validEmailPush.json()) as { ok: boolean; changed: boolean; duplicate: boolean };
+    assert(validPushJson.ok === true && validPushJson.changed === true && validPushJson.duplicate === false, "expected changed=true on first push");
+
+    const dupEmailPush = await workerDefault.fetch(
+      new Request("https://example.test/v1/ingest/email/push", {
+        method: "POST",
+        headers: {
+          "x-interleaf-ingest-token": emailEnabled.token,
+          "content-type": "text/plain",
+          "idempotency-key": "email:test-msg-001",
+        },
+        body: `@ROM.8.28\n  note: #email [by ${resolvedJson.actor}, via tool:email, date 2026-12-21]\n    God works all things for good.\n`,
+      }),
+      liveWorkerEnv as never,
+    );
+    const dupPushJson = (await dupEmailPush.json()) as { ok: boolean; changed: boolean; duplicate: boolean };
+    assert(dupPushJson.ok === true && dupPushJson.changed === false && dupPushJson.duplicate === true, "duplicate Message-ID must be idempotent");
+
+    // Disable immediately revokes capability token
+    const emailDisableRes = await workerDefault.fetch(
+      new Request("https://example.test/api/me/email-ingest", {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${liveBearer}` },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(emailDisableRes.status === 200, `email-ingest disable failed: ${emailDisableRes.status}`);
+    const resolveAfterDisable = await workerDefault.fetch(
+      new Request("https://example.test/v1/ingest/email/resolve", {
+        headers: { "x-interleaf-ingest-token": emailEnabled.token },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(resolveAfterDisable.status === 401, `disabled email token must return 401, got ${resolveAfterDisable.status}`);
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);

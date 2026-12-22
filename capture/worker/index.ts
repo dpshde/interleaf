@@ -23,10 +23,19 @@ import {
   handleOAuthCallback,
   handleOAuthLogin,
   handleOAuthLogout,
+  proxyEmailIngestManagement,
   pushFragmentToVault,
   resolveVaultAuth,
   type CaptureEnv,
 } from "./auth.js";
+import {
+  handleCaptureEmail,
+  ingestRawEmail,
+  MAX_INBOUND_EMAIL_BYTES,
+  type InboundEmailMessageLike,
+} from "./email-ingest.js";
+
+export { handleCaptureEmail, ingestRawEmail };
 
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const MAX_TRANSCRIBE_REQUEST_BYTES = 14 * 1024 * 1024;
@@ -523,6 +532,167 @@ async function handlePush(
   });
 }
 
+function resolveEmailIngestDomain(request: Request, env: CaptureEnv): {
+  domain: string;
+  configured: boolean;
+} {
+  const explicit = env.EMAIL_INGEST_DOMAIN?.trim().toLowerCase();
+  if (explicit) return { domain: explicit, configured: true };
+  try {
+    const host = new URL(request.url).hostname.toLowerCase();
+    if (host.startsWith("capture.") && host.length > "capture.".length) {
+      return { domain: `in.${host.slice("capture.".length)}`, configured: false };
+    }
+    if (host && host !== "localhost" && !/^\d+(?:\.\d+){3}$/.test(host)) {
+      return { domain: `in.${host}`, configured: false };
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return { domain: "in.localhost", configured: false };
+}
+
+async function handleEmailSettings(
+  request: Request,
+  env: CaptureEnv,
+): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "POST" && method !== "DELETE") {
+    return noStoreJson({ ok: false, error: "Method not allowed." }, 405);
+  }
+  if (method !== "GET") {
+    const csrfErr = checkSameOriginPost(request);
+    if (csrfErr) return noStoreJson({ ok: false, error: csrfErr }, 403);
+  }
+
+  const auth = await resolveVaultAuth(request, env, { requireAuth: true });
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  if (!env.VAULT) {
+    return noStoreJson({ ok: false, error: "Vault service binding is not configured." }, 503);
+  }
+
+  const upstream = await proxyEmailIngestManagement(request, env, method);
+  const data = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!upstream.ok || !data) {
+    return noStoreJson(
+      { ok: false, error: (data?.error as string | undefined) ?? "Email ingest request failed." },
+      upstream.status,
+    );
+  }
+
+  const { domain, configured } = resolveEmailIngestDomain(request, env);
+  const token = typeof data.token === "string" && data.token ? data.token : null;
+  return noStoreJson(
+    {
+      ok: true,
+      ...data,
+      emailDomain: domain,
+      emailRoutingConfigured: configured,
+      address: token ? `${token}@${domain}` : null,
+    },
+    upstream.status,
+  );
+}
+
+async function handleEmailSimulate(
+  request: Request,
+  env: CaptureEnv,
+  engine: InterleafEngine,
+): Promise<Response> {
+  const csrfErr = checkSameOriginPost(request);
+  if (csrfErr) return noStoreJson({ ok: false, error: csrfErr }, 403);
+  const sizeErr = checkContentLength(request, MAX_INBOUND_EMAIL_BYTES);
+  if (sizeErr) return sizeErr;
+
+  const auth = await resolveVaultAuth(request, env, { requireAuth: true });
+  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
+  if (!env.VAULT) {
+    return noStoreJson({ ok: false, error: "Vault service binding is not configured." }, 503);
+  }
+
+  // Fetch the caller's own active ingest capability token so simulation can ONLY target their own vault.
+  const settingsRes = await proxyEmailIngestManagement(request, env, "GET");
+  const settings = (await settingsRes.json().catch(() => null)) as {
+    enabled?: boolean;
+    token?: string | null;
+    error?: string;
+  } | null;
+  if (!settingsRes.ok || !settings?.enabled || !settings.token) {
+    return noStoreJson(
+      { ok: false, error: "Enable your Email-to-.leaf address first before sending a test email." },
+      400,
+    );
+  }
+
+  const { domain } = resolveEmailIngestDomain(request, env);
+  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  let rawEml: string | Uint8Array = "";
+  let plusTag = "";
+
+  if (contentType.includes("application/json")) {
+    const body = (await request.json().catch(() => null)) as {
+      rawEml?: unknown;
+      subject?: unknown;
+      body?: unknown;
+      from?: unknown;
+      tag?: unknown;
+    } | null;
+    if (!body || typeof body !== "object") {
+      return noStoreJson({ ok: false, error: "Invalid JSON body." }, 400);
+    }
+    if (typeof body.tag === "string" && body.tag.trim()) {
+      const cleaned = body.tag.trim().toLowerCase().replace(/^#+/, "").replace(/[^a-z0-9_-]+/g, "");
+      if (cleaned) plusTag = `+${cleaned.slice(0, 32)}`;
+    }
+    if (typeof body.rawEml === "string" && body.rawEml.trim()) {
+      rawEml = body.rawEml;
+    } else {
+      const subject =
+        typeof body.subject === "string" && body.subject.trim()
+          ? body.subject.replace(/[\r\n]+/g, " ").trim().slice(0, 160)
+          : "Romans 8";
+      const from =
+        typeof body.from === "string" && body.from.trim()
+          ? body.from.replace(/[\r\n]+/g, " ").trim().slice(0, 120)
+          : "notes@example.com";
+      const textBody = typeof body.body === "string" ? body.body.trim() : "";
+      if (!textBody) {
+        return noStoreJson({ ok: false, error: "Provide either `rawEml` or non-empty `body`." }, 422);
+      }
+      const msgId = `<sim-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@${domain}>`;
+      rawEml = [
+        `From: ${from}`,
+        `To: ${settings.token}${plusTag}@${domain}`,
+        `Subject: ${subject}`,
+        `Date: ${new Date().toUTCString()}`,
+        `Message-ID: ${msgId}`,
+        `Content-Type: text/plain; charset="utf-8"`,
+        "",
+        textBody,
+        "",
+      ].join("\r\n");
+    }
+  } else {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength === 0) {
+      return noStoreJson({ ok: false, error: "Empty .eml payload." }, 422);
+    }
+    rawEml = bytes;
+  }
+
+  const recipient = `${settings.token}${plusTag}@${domain}`;
+  const result = await ingestRawEmail(rawEml, recipient, env, engine);
+  const status =
+    result.ok || result.status === "skipped" || result.status === "unsupported"
+      ? 200
+      : result.status === "rate_limited"
+        ? 429
+        : result.status === "rejected"
+          ? 401
+          : 500;
+  return noStoreJson(result, status);
+}
+
 export async function handleCaptureFetch(
   request: Request,
   env: CaptureEnv,
@@ -539,6 +709,7 @@ export async function handleCaptureFetch(
       books: engine.booksCatalog().length,
       aiBound: Boolean(env.AI),
       vaultBound: Boolean(env.VAULT),
+      emailIngestConfigured: Boolean(env.EMAIL_INGEST_DOMAIN?.trim()),
     });
   }
 
@@ -568,7 +739,19 @@ export async function handleCaptureFetch(
       actor: auth.actor,
       aiAvailable: Boolean(env.AI),
       vaultAvailable: Boolean(env.VAULT),
+      emailIngestConfigured: Boolean(env.EMAIL_INGEST_DOMAIN?.trim()),
     });
+  }
+
+  if (path === "/api/capture/email") {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+    return handleEmailSettings(request, env);
+  }
+
+  if (path === "/api/capture/email/simulate") {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+    if (request.method !== "POST") return noStoreJson({ ok: false, error: "Method not allowed." }, 405);
+    return handleEmailSimulate(request, env, getWorkerEngine(engineOverride));
   }
 
   if (path === "/api/capture/transcribe") {
@@ -606,5 +789,14 @@ export async function handleCaptureFetch(
 export default {
   fetch(request: Request, env: CaptureEnv): Promise<Response> {
     return handleCaptureFetch(request, env);
+  },
+  async email(
+    message: InboundEmailMessageLike,
+    env: CaptureEnv,
+    ctx: { waitUntil(p: Promise<unknown>): void },
+  ): Promise<void> {
+    const task = handleCaptureEmail(message, env, getWorkerEngine());
+    ctx.waitUntil(task);
+    await task;
   },
 };

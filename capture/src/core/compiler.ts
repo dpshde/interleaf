@@ -83,7 +83,13 @@ export function assertZeroProsePlan(plan: unknown): string[] {
 
 function sanitizeActor(raw: string | undefined, fallback: string): string {
   const cleaned = (raw ?? "").trim();
-  return /^(human|ai|source|group|tool):[A-Za-z0-9._-]+$/.test(cleaned) ? cleaned : fallback;
+  if (
+    /^(human|ai|source|group|tool):[A-Za-z0-9._-]+$/.test(cleaned) ||
+    /^(human|source|group):"(?:[^"\\]|\\.)+"$/.test(cleaned)
+  ) {
+    return cleaned;
+  }
+  return fallback;
 }
 
 function chapterOfCanonical(canonicalRef: string): string | null {

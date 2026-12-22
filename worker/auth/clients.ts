@@ -373,6 +373,25 @@ export function scopeAllowsKind(scopes: readonly string[], kind: string): boolea
 export const TOKEN_RE = /^sv2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 export const REFRESH_TOKEN_RE = /^svr2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 export const LIVE_SHARE_TOKEN_RE = /^lf1\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{32,48})$/;
+/** Case-insensitive RFC 4648 base32 capability token safe for RFC 5321 email local-parts (56 chars <= 64). */
+export const EMAIL_INGEST_TOKEN_RE = /^in1\.([a-z2-7]{27})\.([a-z2-7]{24})$/;
+const USER_ID_B64U_RE = /^u_([A-Za-z0-9_-]{22})$/;
+const B64U_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const B64U_LOOKUP: Readonly<Record<string, number>> = (() => {
+  const map: Record<string, number> = {};
+  for (let i = 0; i < B64U_ALPHABET.length; i++) map[B64U_ALPHABET[i]!] = i;
+  return map;
+})();
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const BASE32_LOOKUP: Readonly<Record<string, number>> = (() => {
+  const map: Record<string, number> = {};
+  for (let i = 0; i < BASE32_ALPHABET.length; i++) {
+    const ch = BASE32_ALPHABET[i]!;
+    map[ch] = i;
+    map[ch.toUpperCase()] = i;
+  }
+  return map;
+})();
 export const SESSION_COOKIE = "selah_session";
 /** Non-secret presence cookie set on `.route.bible` so static pages know synchronously whether to hydrate an account. */
 export const SIGNED_IN_HINT_COOKIE = "rb_signed_in";
@@ -493,6 +512,170 @@ export function parseLiveShareToken(raw: string | null | undefined): ParsedToken
   const m = LIVE_SHARE_TOKEN_RE.exec(trimmed);
   if (!m) return null;
   return { raw: m[0], userId: m[1], secret: m[2] };
+}
+
+export function base32Encode(bytes: Uint8Array): string {
+  let out = "";
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i]!;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31]!;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31]!;
+  }
+  return out;
+}
+
+export function base32Decode(str: string): Uint8Array | null {
+  if (!str) return null;
+  const out: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < str.length; i++) {
+    const v = BASE32_LOOKUP[str[i]!];
+    if (v === undefined) return null;
+    value = (value << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  if (bits > 0 && (value & ((1 << bits) - 1)) !== 0) {
+    return null;
+  }
+  return new Uint8Array(out);
+}
+
+/** Bijective 22-char base64url (132 bits) -> 27-char lowercase base32 (135 bits, 3 trailing 0 bits). */
+function b64u22ToBase32(b64u22: string): string | null {
+  if (b64u22.length !== 22) return null;
+  let out = "";
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < 22; i++) {
+    const v = B64U_LOOKUP[b64u22[i]!];
+    if (v === undefined) return null;
+    value = (value << 6) | v;
+    bits += 6;
+    while (bits >= 5) {
+      bits -= 5;
+      out += BASE32_ALPHABET[(value >>> bits) & 31]!;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31]!;
+  }
+  return out;
+}
+
+/** Inverse bijection: 27-char case-insensitive base32 -> exact 22-char base64url string. */
+function base32ToB64u22(b32: string): string | null {
+  if (b32.length !== 27) return null;
+  let out = "";
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < 27; i++) {
+    const v = BASE32_LOOKUP[b32[i]!];
+    if (v === undefined) return null;
+    value = (value << 5) | v;
+    bits += 5;
+    while (bits >= 6) {
+      bits -= 6;
+      out += B64U_ALPHABET[(value >>> bits) & 63]!;
+    }
+  }
+  if (bits > 0 && (value & ((1 << bits) - 1)) !== 0) return null;
+  return out.length === 22 ? out : null;
+}
+
+export interface ParsedEmailIngestAddress {
+  token: ParsedToken;
+  tag: string | null;
+  domain: string | null;
+}
+
+/**
+ * Parse a case-insensitive RFC 5321 email ingest address or bare capability token:
+ *   - `"Interleaf" <IN1.<27-b32>.<24-b32>+sermon@in.interleaf.bible>`
+ *   - `in1.<27-b32>.<24-b32>@in.interleaf.bible`
+ *   - `in1.<27-b32>.<24-b32>`
+ */
+export function parseEmailIngestAddress(
+  raw: string | null | undefined,
+): ParsedEmailIngestAddress | null {
+  if (!raw) return null;
+  let s = raw.trim();
+  const angle = /<([^<>]+)>/.exec(s);
+  if (angle) s = angle[1]!.trim();
+  const atIdx = s.lastIndexOf("@");
+  let local = atIdx >= 0 ? s.slice(0, atIdx) : s;
+  const domain = atIdx >= 0 ? s.slice(atIdx + 1).trim().toLowerCase() || null : null;
+
+  let tag: string | null = null;
+  const plusIdx = local.indexOf("+");
+  if (plusIdx >= 0) {
+    const rawTag = local
+      .slice(plusIdx + 1)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "");
+    tag = rawTag ? `#${rawTag.slice(0, 32)}` : null;
+    local = local.slice(0, plusIdx);
+  }
+
+  const normalized = local.trim().toLowerCase();
+  const m = EMAIL_INGEST_TOKEN_RE.exec(normalized);
+  if (!m) return null;
+
+  const uidB64u = base32ToB64u22(m[1]!);
+  if (!uidB64u) return null;
+  const userId = `u_${uidB64u}`;
+  if (!USER_ID_B64U_RE.test(userId)) return null;
+
+  return {
+    token: { raw: normalized, userId, secret: m[2]! },
+    tag,
+    domain,
+  };
+}
+
+export function parseEmailIngestToken(raw: string | null | undefined): ParsedToken | null {
+  return parseEmailIngestAddress(raw)?.token ?? null;
+}
+
+export function makeEmailIngestToken(
+  userId: string,
+  secretBytes = crypto.getRandomValues(new Uint8Array(15)),
+): ParsedToken {
+  const m = USER_ID_B64U_RE.exec(userId.trim());
+  if (!m) {
+    throw new Error(`Invalid userId for email ingest token: ${userId}`);
+  }
+  const uid32 = b64u22ToBase32(m[1]!);
+  if (!uid32 || uid32.length !== 27) {
+    throw new Error(`Failed to encode userId payload: ${userId}`);
+  }
+  if (secretBytes.length !== 15) {
+    throw new Error(`Expected 15-byte email ingest secret, got ${secretBytes.length}`);
+  }
+  const sec32 = base32Encode(secretBytes);
+  return { raw: `in1.${uid32}.${sec32}`, userId, secret: sec32 };
+}
+
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 export function readCookie(cookieHeader: string | null, name: string): string | null {

@@ -4,7 +4,7 @@
  * `.jpeg`, `.webp`, screenshots), and `.txt`/`.md` notes.
  */
 
-export type SupportedFileKind = "supernote" | "remarkable_rmdoc" | "image" | "text";
+export type SupportedFileKind = "supernote" | "remarkable_rmdoc" | "image" | "text" | "email";
 
 export interface FileLike {
   readonly name: string;
@@ -26,11 +26,12 @@ export interface DataTransferLike<F extends FileLike = File> {
 
 const SUPERNOTE_EXT_RE = /\.(?:note|mark)$/i;
 const RMDOC_EXT_RE = /\.rmdoc$/i;
+const EML_EXT_RE = /\.eml$/i;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
 const TEXT_EXT_RE = /\.(?:txt|md|markdown)$/i;
 const GENERIC_CLIPBOARD_NAME_RE = /^(?:image|blob|screenshot|pasted[-_\s]?image)(?:\s*\(\d+\))?$/i;
 
-export const SUPPORTED_FILE_HINT = ".note, .mark, .rmdoc, .png, .jpg, .webp, .txt, or .md";
+export const SUPPORTED_FILE_HINT = ".note, .mark, .rmdoc, .eml, .png, .jpg, .webp, .txt, or .md";
 
 /** Classify a file by extension and MIME type; returns `null` for unsupported binary formats. */
 export function classifySupportedFile(file: FileLike): SupportedFileKind | null {
@@ -39,6 +40,7 @@ export function classifySupportedFile(file: FileLike): SupportedFileKind | null 
 
   if (SUPERNOTE_EXT_RE.test(name)) return "supernote";
   if (RMDOC_EXT_RE.test(name)) return "remarkable_rmdoc";
+  if (EML_EXT_RE.test(name) || mime === "message/rfc822") return "email";
   if (IMAGE_EXT_RE.test(name)) return "image";
   if (mime.startsWith("image/") && mime !== "image/svg+xml") return "image";
   if (TEXT_EXT_RE.test(name)) return "text";
@@ -50,7 +52,7 @@ export function classifySupportedFile(file: FileLike): SupportedFileKind | null 
 export function deriveFileTitle(file: FileLike, fallback = "Pasted Note"): string {
   const stem = (file.name ?? "")
     .trim()
-    .replace(/\.(?:note|mark|rmdoc|png|jpe?g|webp|gif|bmp|txt|md|markdown)$/i, "")
+    .replace(/\.(?:note|mark|rmdoc|eml|png|jpe?g|webp|gif|bmp|txt|md|markdown)$/i, "")
     .trim();
   if (!stem || GENERIC_CLIPBOARD_NAME_RE.test(stem)) return fallback;
   return stem;
