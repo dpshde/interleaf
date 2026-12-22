@@ -104,8 +104,8 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 | **JS / TS / WASM** | `npm i interleaf` | Zero-dependency ESM + `.d.ts` over `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, and Cloudflare Workers (`interleaf/wasm`). |
 | **Web Component** | `npm i interleaf-embed` | `<interleaf-passage>` rendering `.leaf` over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](https://interleaf.bible/docs/automate/embed)). |
 | **Python** | `pip install interleaf-core` | Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy). |
-| **Swift / Apple** | `.package(url: "https://github.com/dpshde/interleaf", from: "0.7.4")` | Prebuilt 5-slice Apple XCFramework (`ios-arm64`, Simulator, macOS) — zero Cargo install required. |
-| **Android / Kotlin** | `implementation("bible.interleaf:interleaf-android:0.7.4")` | 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI on Maven Central & [GitHub Releases](https://github.com/dpshde/interleaf/releases). |
+| **Swift / Apple** | `.package(url: "https://github.com/dpshde/interleaf", from: "0.7.5")` | Prebuilt 5-slice Apple XCFramework (`ios-arm64`, Simulator, macOS) — zero Cargo install required. |
+| **Android / Kotlin** | `implementation("bible.interleaf:interleaf-android:0.7.5")` | 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI on Maven Central & [GitHub Releases](https://github.com/dpshde/interleaf/releases). |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` | Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`. |
 | **C ABI** | `crates/interleaf-ffi/include/interleaf_ffi.h` | Zero-dependency C header backing SwiftPM, Python, Android JNI, and custom FFI hosts. |
 
