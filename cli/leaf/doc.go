@@ -1578,3 +1578,8 @@ func LoadExtractPack(packJSON string) (bool, error) {
 func ExtractSpansJSON(text string) (string, error) {
 	return callWasm("wasm_extract_spans", text)
 }
+
+// PlanCaptureJSON runs the unified single-source Capture / Email span router.
+func PlanCaptureJSON(inputJSON string) (string, error) {
+	return callWasm("wasm_plan_capture", inputJSON)
+}

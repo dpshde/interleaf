@@ -2481,6 +2481,977 @@ pub fn convert_draft_blocks_with_options(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Unified Capture / Email Span Planner (`plan_capture`)
+//
+// Single-source Rust router shared by Browser Capture, Cloudflare Worker
+// `/api/capture/*`, and inbound Email-to-.leaf ingest. Reuses the exact same
+// `il-bert-q8-v1` + `v6-Det` + explicit-ref/xref/date helpers as `convert.rs`,
+// emitting strictly zero-prose routing decisions (`header | note | xref | filter`)
+// with zero `:::` fences so `UserLeafDO`'s `validateProposalWasm` accepts the
+// compiled `.leaf` fragment directly while keeping 0-byte SHA-256 identity.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct CapturePlanSpanInput {
+    pub id: usize,
+    pub text: String,
+    pub detected_refs: Vec<String>,
+    pub paragraph: Option<usize>,
+    pub is_date_meta: bool,
+    pub stripped_heading: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureBsbVerseInput {
+    pub ref_str: String,
+    pub text: String,
+    pub entities: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureSpanDecision {
+    pub kind: &'static str,
+    pub ref_str: String,
+    pub to_ref: String,
+    pub rel: &'static str,
+    pub confidence: &'static str,
+    pub filter_reason: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturePlanResult {
+    pub upgraded_count: usize,
+    pub xref_count: usize,
+    pub plan: Vec<(usize, CaptureSpanDecision)>,
+}
+
+impl CapturePlanResult {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.plan.len() * 128 + 64);
+        out.push_str("{\"ok\":true,\"upgradedCount\":");
+        push_json_usize(&mut out, self.upgraded_count);
+        out.push_str(",\"xrefCount\":");
+        push_json_usize(&mut out, self.xref_count);
+        out.push_str(",\"plan\":{");
+        for (idx, (id, dec)) in self.plan.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("\"s");
+            push_json_usize(&mut out, *id);
+            out.push_str("\":{\"kind\":");
+            push_json_escaped(&mut out, dec.kind);
+            out.push_str(",\"ref\":");
+            push_json_escaped(&mut out, &dec.ref_str);
+            out.push_str(",\"to_ref\":");
+            push_json_escaped(&mut out, &dec.to_ref);
+            out.push_str(",\"rel\":");
+            push_json_escaped(&mut out, dec.rel);
+            out.push_str(",\"confidence\":");
+            push_json_escaped(&mut out, dec.confidence);
+            out.push_str(",\"filter_reason\":");
+            push_json_escaped(&mut out, dec.filter_reason);
+            out.push('}');
+        }
+        out.push_str("}}");
+        out
+    }
+}
+
+const CAPTURE_BSB_STOPWORDS: &[&str] = &[
+    "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "bit", "both", "but", "by",
+    "can", "could", "did", "do", "does", "done", "even", "every", "for", "from", "get",
+    "got", "had", "has", "have", "he", "her", "here", "him", "himself", "his", "honestly",
+    "how", "i", "if", "im", "in", "into", "is", "it", "its", "just", "like", "literally",
+    "lol", "made", "make", "makes", "may", "me", "more", "most", "much", "my", "no", "not",
+    "now", "of", "on", "one", "only", "or", "other", "our", "out", "over", "own", "probably",
+    "quite", "rather", "really", "said", "says", "see", "seem", "seems", "she", "should",
+    "so", "some", "still", "such", "than", "that", "the", "their", "them", "then", "there",
+    "these", "they", "thing", "think", "this", "those", "through", "to", "too", "up", "us",
+    "very", "was", "we", "were", "what", "when", "where", "whether", "which", "while", "who",
+    "whom", "will", "with", "without", "would", "you", "your",
+];
+
+const CAPTURE_GENERIC_NOUNS: &[&str] = &[
+    "son", "sons", "father", "fathers", "mother", "daughter", "daughters", "brother",
+    "brothers", "sister", "sisters", "wife", "husband", "king", "kings", "lord", "god",
+    "man", "men", "woman", "women", "people", "person", "child", "children", "day",
+    "days", "time", "times", "place", "hand", "hands", "word", "words", "name", "house",
+    "land", "city", "israel", "israelites", "philistines", "troops", "army",
+];
+
+const CAPTURE_BSB_SYNONYMS: &[&[&str]] = &[
+    &["vow", "oath", "curse", "cursed", "swear", "swore", "sworn", "pledge"],
+    &["valiant", "brave", "mighty", "courageous", "strong", "strength", "warrior"],
+    &["attached", "enlist", "enlisted", "took", "recruited", "gathered"],
+    &["hinder", "restrain", "prevent", "stop", "keep"],
+    &["saving", "save", "saved", "deliver", "deliverance", "victory"],
+    &["armor", "armour", "bearer", "bear", "bearing", "carrying"],
+    &["unintentionally", "unknowingly", "unaware", "ignorantly", "heard"],
+    &["breaking", "broke", "broken", "tasted", "ate", "eat", "eaten", "honey", "honeycomb"],
+    &["prideful", "proud", "arrogant", "foolishly", "foolish", "presumptuous"],
+    &["consulting", "consult", "inquire", "inquired", "ask", "asked"],
+    &["loyalty", "loyal", "faithful", "heart", "soul"],
+    &["condemnation", "condemned", "guilty", "acquittal"],
+    &["shepherd", "flock", "pastures", "sheep"],
+    &["resentment", "angry", "anger", "bitter", "older", "elder"],
+];
+
+fn tokenize_capture_bsb_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch == '\'' || ch == '\u{2019}' {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch.to_ascii_lowercase());
+        } else if !cur.is_empty() {
+            if cur.len() >= 2 && !CAPTURE_BSB_STOPWORDS.contains(&cur.as_str()) {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if cur.len() >= 2 && !CAPTURE_BSB_STOPWORDS.contains(&cur.as_str()) {
+        out.push(cur);
+    }
+    out
+}
+
+fn extract_quoted_substrings_capture(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if matches!(chars[i], '"' | '\u{201c}') {
+            let start = i + 1;
+            let mut j = start;
+            while j < chars.len() && !matches!(chars[j], '"' | '\u{201d}') {
+                j += 1;
+            }
+            if j < chars.len() {
+                let s: String = chars[start..j].iter().collect();
+                let t = s.trim();
+                if t.len() >= 10 {
+                    out.push(t.to_string());
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_capture_xref_prefix(text: &str) -> bool {
+    let mut s = text.trim();
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = rest.trim_start();
+    }
+    let low = s.to_ascii_lowercase();
+    s.starts_with("->")
+        || s.starts_with("<->")
+        || s.starts_with("=>")
+        || s.starts_with('\u{2192}')
+        || s.starts_with('\u{2194}')
+        || [
+            "cf.", "cf ", "see also", "see ", "compare ", "ct.", "ct ", "xref",
+            "parallel", "parallels", "contrasts with", "contrast ", "alludes to",
+            "echoes ", "quotes ", "fulfills ",
+        ]
+        .iter()
+        .any(|p| low.starts_with(p))
+}
+
+fn infer_capture_xref_rel(text: &str) -> &'static str {
+    let low = text.to_ascii_lowercase();
+    if low.contains("quotes")
+        || low.contains("quoting")
+        || low.contains("quoted")
+        || low.contains("as it is written")
+    {
+        return "quotes";
+    }
+    if low.contains("fulfill") {
+        return "fulfills";
+    }
+    if low.starts_with("ct.")
+        || low.starts_with("ct ")
+        || low.contains(" ct.")
+        || low.contains("contrast")
+        || low.contains("unlike ")
+        || low.contains("opposite of")
+    {
+        return "contrasts";
+    }
+    if low.contains("parallel") || low.starts_with("<->") || low.starts_with('\u{2194}') {
+        return "parallel";
+    }
+    if low.contains("allud")
+        || low.contains("echo")
+        || low.contains("reminds me of")
+        || low.contains("remind me of")
+    {
+        return "alludes";
+    }
+    "see"
+}
+
+fn is_capture_intro_opener(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase();
+    [
+        "i just finished",
+        "i finished",
+        "i just read",
+        "i read",
+        "i was reading",
+        "i am reading",
+        "i studied",
+        "reading ",
+        "notes on",
+        "note on",
+        "notes from",
+        "note from",
+        "studying ",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
+}
+
+fn is_capture_follow_up_start(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase();
+    [
+        "seems like",
+        "seem like",
+        "this shows",
+        "this reminds",
+        "this makes",
+        "this means",
+        "this highlights",
+        "this echoes",
+        "this parallels",
+        "this contrasts",
+        "this also ",
+        "that shows",
+        "that means",
+        "that reminds",
+        "that also ",
+        "notice ",
+        "here ",
+        "it shows",
+        "it reminds",
+        "it feels",
+        "what a ",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
+}
+
+fn is_capture_dependent_line(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase();
+    let starts_dep = [
+        "and then ", "and ", "but ", "so ", "yet ", "because ", "however", "therefore",
+        "instead", "seems like", "seem like", "makes me ", "make me ",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p));
+    starts_dep
+        || low.contains("makes me think this")
+        || low.contains("makes me think that")
+        || low.contains("this even more")
+        || low.contains("that even more")
+}
+
+fn has_capture_external_allusion(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("reminds me of")
+        || low.contains("remind me of")
+        || low.contains("echoes ")
+        || low.contains("echoing ")
+        || low.contains("parallels with")
+        || low.contains("parallel with")
+        || low.contains("contrasts with")
+        || low.contains("contrast with")
+}
+
+fn parse_ordinal_verse_cue(
+    span_text: &str,
+    scope: &ParsedRef,
+    bsb_verses: &[CaptureBsbVerseInput],
+    corpus: Option<&CorpusIndex>,
+) -> Option<String> {
+    let low = span_text.to_ascii_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let scope_verses_in_ch = |ch: u16| -> Vec<String> {
+        let mut refs: Vec<String> = bsb_verses
+            .iter()
+            .filter_map(|v| {
+                let p = parse_ref(&v.ref_str)?;
+                if p.book == scope.book && p.chapter == Some(ch) && p.verse_start.is_some() {
+                    Some((p.verse_start.unwrap(), v.ref_str.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect();
+        if refs.is_empty() {
+            let expanded = crate::refs::expand_ref_to_verses(&format!("{}.{ch}", scope.book));
+            if !expanded.is_empty() {
+                if let Some(c) = corpus {
+                    refs = expanded
+                        .into_iter()
+                        .filter(|r| c.by_ref.contains_key(r))
+                        .collect();
+                } else {
+                    refs = expanded;
+                }
+            }
+        }
+        refs
+    };
+
+    for i in 0..words.len() {
+        if (words[i] == "last" || words[i] == "first") && words.get(i + 1) == Some(&"verse") {
+            let mut target_ch = scope.chapter;
+            if words.get(i + 2) == Some(&"of") {
+                let num_idx = if words.get(i + 3) == Some(&"chapter") {
+                    i + 4
+                } else {
+                    i + 3
+                };
+                if let Some(Ok(n)) = words.get(num_idx).map(|s| s.parse::<u16>()) {
+                    target_ch = Some(n);
+                }
+            }
+            if let Some(ch) = target_ch {
+                let in_ch = scope_verses_in_ch(ch);
+                if !in_ch.is_empty() {
+                    return if words[i] == "last" {
+                        in_ch.last().cloned()
+                    } else {
+                        in_ch.first().cloned()
+                    };
+                }
+            }
+        }
+    }
+
+    // Single-chapter explicit `verse 6` / `v. 6` / `vv. 6-7`
+    if scope.end_chapter.is_none() || scope.end_chapter == scope.chapter {
+        if let Some(ch) = scope.chapter {
+            for i in 0..words.len() {
+                if matches!(words[i], "verse" | "verses" | "v" | "vv") {
+                    if let Some(Ok(v1)) = words.get(i + 1).map(|s| s.parse::<u16>()) {
+                        let cand1 = format!("{}.{}.{}", scope.book, ch, v1);
+                        if parse_ref(&cand1).is_some() {
+                            return Some(cand1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn ground_capture_span_in_bsb(
+    span_text: &str,
+    scope: &ParsedRef,
+    bsb_verses: &[CaptureBsbVerseInput],
+    corpus: Option<&CorpusIndex>,
+    prev_ctx: Option<(&ParsedRef, bool)>,
+) -> Option<String> {
+    if is_verse_level(scope) {
+        return None;
+    }
+
+    // 1. Explicit ordinal verse cues (`last verse of 14`, `first verse`, `verse 6`)
+    if let Some(ord) = parse_ordinal_verse_cue(span_text, scope, bsb_verses, corpus) {
+        return Some(ord);
+    }
+
+    // Collect verses inside `scope` from explicit `bsb_verses` (fast path)
+    let in_scope: Vec<&CaptureBsbVerseInput> = bsb_verses
+        .iter()
+        .filter(|v| ref_in_scope(&v.ref_str, &scope.canonical))
+        .collect();
+    if in_scope.is_empty() {
+        return None;
+    }
+
+    // Build compact IDF + synonym + bigram index over `in_scope`
+    let mut entity_tokens: BTreeSet<String> = BTreeSet::new();
+    for v in &in_scope {
+        for ent in &v.entities {
+            for t in tokenize_capture_bsb_words(ent) {
+                entity_tokens.insert(t);
+            }
+        }
+    }
+    let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut entries: Vec<(&str, BTreeSet<String>, BTreeSet<(String, String)>)> =
+        Vec::with_capacity(in_scope.len());
+    for v in &in_scope {
+        let toks = tokenize_capture_bsb_words(&v.text);
+        let mut expanded: BTreeSet<String> = BTreeSet::new();
+        for t in &toks {
+            expanded.insert(t.clone());
+            for grp in CAPTURE_BSB_SYNONYMS {
+                if grp.contains(&t.as_str()) {
+                    for &s in *grp {
+                        expanded.insert(s.to_string());
+                    }
+                }
+            }
+        }
+        for u in &expanded {
+            *df.entry(u.clone()).or_insert(0) += 1;
+        }
+        let mut bigrams: BTreeSet<(String, String)> = BTreeSet::new();
+        for w in toks.windows(2) {
+            bigrams.insert((w[0].clone(), w[1].clone()));
+        }
+        entries.push((&v.ref_str, expanded, bigrams));
+    }
+
+    let n_docs = in_scope.len() as f64;
+    let max_idf = ((n_docs + 1.0) / 1.5).ln() + 0.5;
+    let idf = |tok: &str| -> f64 {
+        let freq = *df.get(tok).unwrap_or(&0);
+        if freq == 0 {
+            0.0
+        } else {
+            (((n_docs + 1.0) / (freq as f64 + 0.5)).ln() + 0.5) / max_idf
+        }
+    };
+
+    let score_query = |q_toks: &[String]| -> Vec<(&str, f64, usize, f64)> {
+        let unique_q: BTreeSet<&str> = q_toks.iter().map(|s| s.as_str()).collect();
+        let mut q_bigrams: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for w in q_toks.windows(2) {
+            q_bigrams.insert((w[0].as_str(), w[1].as_str()));
+        }
+        let mut scored: Vec<(&str, f64, usize, f64)> = entries
+            .iter()
+            .map(|(ref_s, exp, bgs)| {
+                let mut score = 0.0f64;
+                let mut matched = 0usize;
+                let mut max_ev = 0.0f64;
+                for &q in &unique_q {
+                    if exp.contains(q) {
+                        let w = idf(q);
+                        score += w;
+                        matched += 1;
+                        if !entity_tokens.contains(q)
+                            && !CAPTURE_GENERIC_NOUNS.contains(&q)
+                            && w > max_ev
+                        {
+                            max_ev = w;
+                        }
+                    }
+                }
+                for &(a, b) in &q_bigrams {
+                    if bgs.iter().any(|(x, y)| x == a && y == b) {
+                        score += 0.55;
+                    }
+                }
+                (*ref_s, score, matched, max_ev)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scored
+    };
+
+    // 2. Quoted Scripture matching (highest precision)
+    let quotes = extract_quoted_substrings_capture(span_text);
+    if !quotes.is_empty() {
+        let q_toks = tokenize_capture_bsb_words(&quotes.join(" "));
+        if q_toks.len() >= 2 {
+            let scored = score_query(&q_toks);
+            if let Some(&(top_ref, top_s, top_m, _)) = scored.first() {
+                let sec_s = scored.get(1).map(|x| x.1).unwrap_or(0.0);
+                if top_m >= 2 && top_s >= 1.25 && (sec_s == 0.0 || top_s >= sec_s * 1.25) {
+                    return Some(top_ref.to_string());
+                }
+            }
+        }
+    }
+
+    // 3. Follow-up / dependent continuation right after an exact verse quote/anchor
+    if let Some((prev_ref, same_para)) = prev_ctx {
+        if is_verse_level(prev_ref)
+            && ((same_para && is_capture_follow_up_start(span_text))
+                || has_capture_external_allusion(span_text)
+                || is_capture_dependent_line(span_text))
+        {
+            return Some(prev_ref.canonical.clone());
+        }
+    }
+
+    if has_capture_external_allusion(span_text) || is_capture_dependent_line(span_text) {
+        return None;
+    }
+
+    // 4. Concise distinctive-phrase grounding (`<= 2` sentence breaks)
+    let mut sentence_breaks = 0usize;
+    let bytes = span_text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'.' | b'!' | b'?')
+            && (idx + 1 == bytes.len() || bytes[idx + 1].is_ascii_whitespace())
+        {
+            sentence_breaks += 1;
+        }
+    }
+    let span_toks = tokenize_capture_bsb_words(span_text);
+    if sentence_breaks <= 2 && span_toks.len() >= 2 {
+        let scored = score_query(&span_toks);
+        if let Some(&(top_ref, top_s, top_m, top_ev)) = scored.first() {
+            let sec_s = scored.get(1).map(|x| x.1).unwrap_or(0.0);
+            let margin = if sec_s > 0.0 { top_s / sec_s } else { 99.0 };
+            if top_m >= 2 && top_ev >= 0.55 && top_s >= 1.25 && margin >= 1.22 {
+                return Some(top_ref.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Unified single-source Capture / Email routing engine (`il-bert-q8-v1` + `v6-Det` + BSB grounding).
+pub fn plan_capture(
+    spans: &[CapturePlanSpanInput],
+    chapter_hint: Option<&str>,
+    today_iso: &str,
+    active_tr: &str,
+    bsb_verses: &[CaptureBsbVerseInput],
+    corpus: Option<&CorpusIndex>,
+    mut search: Option<&mut SearchEngineCache>,
+) -> CapturePlanResult {
+    let tr = if active_tr.trim().is_empty() {
+        "BSB"
+    } else {
+        active_tr.trim()
+    };
+    let hint_parsed = chapter_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(parse_ref);
+    let mut active_ref: Option<ParsedRef> = hint_parsed.clone();
+    let mut last_grounded: Option<(ParsedRef, Option<usize>)> = None;
+    let mut plan: Vec<(usize, CaptureSpanDecision)> = Vec::with_capacity(spans.len());
+    let mut upgraded_count = 0usize;
+    let mut xref_count = 0usize;
+
+    for sp in spans {
+        let raw_text = sp.text.trim();
+        let is_xref_line = is_capture_xref_prefix(raw_text);
+
+        // Run `il-bert-q8-v1` once per span when loaded
+        let ml_doc = search
+            .as_deref()
+            .and_then(|s| s.extract_model())
+            .map(|m| m.extract(raw_text));
+
+        // 1. Standalone metadata date / title line
+        let ml_all_date = ml_doc.as_ref().is_some_and(|d| {
+            !d.spans.is_empty()
+                && d.spans
+                    .iter()
+                    .all(|s| s.role == ExtractRole::DateMeta && s.role_conf >= 0.72)
+        });
+        if sp.detected_refs.is_empty()
+            && !is_xref_line
+            && (sp.is_date_meta
+                || ml_all_date
+                || extract_date_from_meta_text(raw_text, today_iso).is_some())
+        {
+            plan.push((
+                sp.id,
+                CaptureSpanDecision {
+                    kind: "filter",
+                    ref_str: String::new(),
+                    to_ref: String::new(),
+                    rel: "see",
+                    confidence: "high",
+                    filter_reason: "metadata_date_title",
+                },
+            ));
+            continue;
+        }
+
+        // 2. Explicit standalone cross-reference callout (`cf. John 3:18`, `-> ISA.53.5`)
+        if let Some(ref act) = active_ref {
+            if is_xref_line && !sp.detected_refs.is_empty() {
+                let anchor = last_grounded
+                    .as_ref()
+                    .map(|(r, _)| r.canonical.clone())
+                    .unwrap_or_else(|| act.canonical.clone());
+                plan.push((
+                    sp.id,
+                    CaptureSpanDecision {
+                        kind: "xref",
+                        ref_str: anchor,
+                        to_ref: sp.detected_refs[0].clone(),
+                        rel: infer_capture_xref_rel(raw_text),
+                        confidence: "high",
+                        filter_reason: "none",
+                    },
+                ));
+                xref_count += 1;
+                continue;
+            }
+        }
+
+        // 3. Explicit passage heading or reading-context opener (`Romans 8:1`, `I just finished 1 Samuel 13 and 14.`)
+        let default_stripped = raw_text
+            .trim_start_matches('#')
+            .trim_start()
+            .trim_start_matches(|c| c == '-' || c == '*')
+            .trim();
+        let heading_cand = sp
+            .stripped_heading
+            .as_deref()
+            .unwrap_or(default_stripped)
+            .trim();
+        let h_wc = word_count(heading_cand);
+        let is_single_sentence = !heading_cand
+            .as_bytes()
+            .windows(2)
+            .any(|w| matches!(w[0], b'.' | b'!' | b'?') && w[1].is_ascii_whitespace());
+        let looks_like_heading = !is_xref_line
+            && sp.detected_refs.len() == 1
+            && is_single_sentence
+            && ((heading_cand.len() <= 42 && h_wc <= 6)
+                || (is_capture_intro_opener(heading_cand) && h_wc <= 12));
+
+        if looks_like_heading {
+            if let Some(p) = parse_ref(&sp.detected_refs[0]) {
+                active_ref = Some(p.clone());
+                last_grounded = None;
+                plan.push((
+                    sp.id,
+                    CaptureSpanDecision {
+                        kind: "header",
+                        ref_str: p.canonical,
+                        to_ref: String::new(),
+                        rel: "see",
+                        confidence: "high",
+                        filter_reason: "none",
+                    },
+                ));
+                continue;
+            }
+        }
+
+        // 4. Pure `il-bert-q8-v1` non-Scripture clutter filter (even under an active `@REF`,
+        //    protected by `line_echoes_active_scope` so casual passage reflections never drop!)
+        if sp.detected_refs.is_empty() {
+            if let Some(ref doc) = ml_doc {
+                let noise_thresh = if active_ref.is_some() { 0.68 } else { 0.72 };
+                let echoes = active_ref
+                    .as_ref()
+                    .zip(corpus)
+                    .map(|(sc, c)| line_echoes_active_scope(raw_text, sc, c, tr))
+                    .unwrap_or(false);
+                let all_noise = !echoes
+                    && !doc.spans.is_empty()
+                    && doc
+                        .spans
+                        .iter()
+                        .all(|s| s.role == ExtractRole::Noise && s.role_conf >= noise_thresh);
+                if all_noise {
+                    plan.push((
+                        sp.id,
+                        CaptureSpanDecision {
+                            kind: "filter",
+                            ref_str: String::new(),
+                            to_ref: String::new(),
+                            rel: "see",
+                            confidence: "high",
+                            filter_reason: "non_scripture_clutter",
+                        },
+                    ));
+                    continue;
+                }
+            }
+        }
+
+        // 5. Inline cross-reference allusion extraction (explicit cue OR `il-bert-q8-v1` Commentary+Paraphrase)
+        let mut main_query = raw_text.to_string();
+        let mut extracted_xref: Option<(String, &'static str)> = None;
+        if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+            if let Some((before, xclause, rel)) = split_inline_allusion(raw_text) {
+                if let Some(xref_ref) = search_ground_global(xclause, c, s, tr, true) {
+                    extracted_xref = Some((xref_ref, if rel == "see" { "alludes" } else { rel }));
+                    if word_count(before) >= 4 {
+                        main_query = before.to_string();
+                    }
+                }
+            } else if let Some(ref doc) = ml_doc {
+                let para_spans: Vec<_> = doc
+                    .spans
+                    .iter()
+                    .filter(|ps| {
+                        ps.role == ExtractRole::Paraphrase
+                            && ps.role_conf >= 0.55
+                            && word_count(&raw_text[ps.byte_start..ps.byte_end]) >= 3
+                    })
+                    .collect();
+                let comm_spans: Vec<_> = doc
+                    .spans
+                    .iter()
+                    .filter(|cs| {
+                        cs.role == ExtractRole::Commentary
+                            && cs.role_conf >= 0.50
+                            && word_count(&raw_text[cs.byte_start..cs.byte_end]) >= 2
+                    })
+                    .collect();
+                if !para_spans.is_empty() && !comm_spans.is_empty() {
+                    let psp = para_spans[0];
+                    let pslice = raw_text[psp.byte_start..psp.byte_end].trim();
+                    if let Some(pg) = search_ground_global_info(pslice, c, s, tr, true) {
+                        let rel = if psp.xref_rel == "see" {
+                            "alludes"
+                        } else {
+                            psp.xref_rel
+                        };
+                        extracted_xref = Some((pg.canonical_ref, rel));
+                        let comm_text = comm_spans
+                            .iter()
+                            .map(|cs| raw_text[cs.byte_start..cs.byte_end].trim())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if word_count(&comm_text) >= 3 {
+                            main_query = comm_text;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Prose span mentioning explicit canonical ref(s)
+        if !sp.detected_refs.is_empty() {
+            if active_ref.is_none() {
+                active_ref = parse_ref(&sp.detected_refs[0]);
+            }
+            let prev_ref = last_grounded.as_ref().map(|(r, _)| r.clone());
+            let grounded = active_ref
+                .as_ref()
+                .and_then(|act| ground_capture_span_in_bsb(raw_text, act, bsb_verses, corpus, None))
+                .and_then(|r| parse_ref(&r));
+            let target = grounded
+                .or(prev_ref)
+                .or_else(|| active_ref.clone())
+                .unwrap_or_else(|| parse_ref(&sp.detected_refs[0]).unwrap());
+            last_grounded = Some((target.clone(), sp.paragraph));
+            let cited = sp
+                .detected_refs
+                .iter()
+                .find(|r| r.as_str() != target.canonical.as_str())
+                .cloned()
+                .or_else(|| {
+                    extracted_xref
+                        .as_ref()
+                        .filter(|(xr, _)| xr != &target.canonical)
+                        .map(|(xr, _)| xr.clone())
+                })
+                .unwrap_or_default();
+            let rel = if !cited.is_empty() {
+                let r = infer_capture_xref_rel(raw_text);
+                if r != "see" {
+                    r
+                } else {
+                    extracted_xref.map(|(_, xr)| xr).unwrap_or("see")
+                }
+            } else {
+                "see"
+            };
+            if !cited.is_empty() {
+                xref_count += 1;
+            }
+            plan.push((
+                sp.id,
+                CaptureSpanDecision {
+                    kind: "note",
+                    ref_str: target.canonical,
+                    to_ref: cited,
+                    rel,
+                    confidence: "medium",
+                    filter_reason: "none",
+                },
+            ));
+            continue;
+        }
+
+        // 7. Unreferenced span under an active passage (`active_ref`)
+        if let Some(ref act) = active_ref {
+            // 7a. Paraphrase-as-xref rule: bare paraphrase/quote under active passage -> `xref -> TARGET`
+            if extracted_xref.is_none() {
+                if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+                    let is_ml_para = ml_doc.as_ref().is_some_and(|d| {
+                        !d.spans.is_empty()
+                            && d.spans
+                                .iter()
+                                .all(|ps| ps.role == ExtractRole::Paraphrase && ps.role_conf >= 0.55)
+                    });
+                    let wc = word_count(raw_text);
+                    if is_ml_para || (4..=12).contains(&wc) {
+                        if let Some(pg) = search_ground_global_info(raw_text, c, s, tr, true) {
+                            if pg.canonical_ref != act.canonical
+                                && !ref_in_scope(&pg.canonical_ref, &act.canonical)
+                                && (is_ml_para || pg.pure_paraphrase)
+                            {
+                                let rel = ml_doc
+                                    .as_ref()
+                                    .and_then(|d| d.spans.first())
+                                    .map(|ps| {
+                                        if ps.xref_rel == "see" {
+                                            "alludes"
+                                        } else {
+                                            ps.xref_rel
+                                        }
+                                    })
+                                    .unwrap_or("alludes");
+                                plan.push((
+                                    sp.id,
+                                    CaptureSpanDecision {
+                                        kind: "xref",
+                                        ref_str: act.canonical.clone(),
+                                        to_ref: pg.canonical_ref,
+                                        rel,
+                                        confidence: "medium",
+                                        filter_reason: "none",
+                                    },
+                                ));
+                                xref_count += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7b. Exact verse refinement inside `active_ref` (explicit BSB verses first, then v6-Det!)
+            let same_para = last_grounded
+                .as_ref()
+                .and_then(|(_, p)| p.zip(sp.paragraph))
+                .is_some_and(|(a, b)| a == b);
+            let prev_ctx = last_grounded.as_ref().map(|(r, _)| (r, same_para));
+
+            let mut refined = ground_capture_span_in_bsb(
+                &main_query,
+                act,
+                bsb_verses,
+                corpus,
+                prev_ctx,
+            );
+            let mut used_v6_refine = false;
+            if refined.is_none()
+                && !is_verse_level(act)
+                && !is_dependent_continuation(raw_text)
+                && word_count(&main_query) >= 4
+            {
+                if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+                    if let Some(v6_ref) = search_refine_in_scope(&main_query, act, c, s, tr) {
+                        refined = Some(v6_ref);
+                        used_v6_refine = true;
+                        upgraded_count += 1;
+                    }
+                }
+            }
+
+            let final_ref_str = refined.unwrap_or_else(|| act.canonical.clone());
+            if let Some(p) = parse_ref(&final_ref_str) {
+                last_grounded = Some((p, sp.paragraph));
+            }
+            let (to_ref, rel) = match extracted_xref {
+                Some((xr, xrel)) if xr != final_ref_str => {
+                    xref_count += 1;
+                    (xr, xrel)
+                }
+                _ => (String::new(), "see"),
+            };
+            let conf = if used_v6_refine || hint_parsed.is_some() {
+                "medium"
+            } else {
+                "high"
+            };
+            plan.push((
+                sp.id,
+                CaptureSpanDecision {
+                    kind: "note",
+                    ref_str: final_ref_str,
+                    to_ref,
+                    rel,
+                    confidence: conf,
+                    filter_reason: "none",
+                },
+            ));
+            continue;
+        }
+
+        // 8. Unanchored span (`active_ref` is None): try 31k-verse `v6-Det` global grounding
+        if word_count(&main_query) >= 4 {
+            if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+                if let Some(g) = search_ground_global_info(&main_query, c, s, tr, false) {
+                    let (to_ref, rel) = match extracted_xref {
+                        Some((xr, xrel)) if xr != g.canonical_ref => {
+                            xref_count += 1;
+                            (xr, xrel)
+                        }
+                        _ => (String::new(), "see"),
+                    };
+                    if let Some(p) = parse_ref(&g.canonical_ref) {
+                        last_grounded = Some((p, sp.paragraph));
+                    }
+                    upgraded_count += 1;
+                    plan.push((
+                        sp.id,
+                        CaptureSpanDecision {
+                            kind: "note",
+                            ref_str: g.canonical_ref,
+                            to_ref,
+                            rel,
+                            confidence: "medium",
+                            filter_reason: "none",
+                        },
+                    ));
+                    continue;
+                }
+            }
+        }
+
+        plan.push((
+            sp.id,
+            CaptureSpanDecision {
+                kind: "filter",
+                ref_str: String::new(),
+                to_ref: String::new(),
+                rel: "see",
+                confidence: "low",
+                filter_reason: "ambiguous_no_clear_ref",
+            },
+        ));
+    }
+
+    CapturePlanResult {
+        upgraded_count,
+        xref_count,
+        plan,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

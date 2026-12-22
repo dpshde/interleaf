@@ -366,3 +366,13 @@ pub extern "C" fn wasm_extract_spans(ptr: *const u8, len: usize) -> *mut u8 {
     let out = SEARCH.with(|s| s.borrow().extract_spans_json(raw));
     write_output(&out)
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_plan_capture(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let out = CORPUS.with(|c| {
+        let corpus_ref = c.borrow();
+        SEARCH.with(|s| s.borrow_mut().plan_capture_json(corpus_ref.as_ref(), raw))
+    });
+    write_output(&out)
+}

@@ -56,6 +56,7 @@ internal object InterleafNative {
     @JvmStatic external fun convertDraftBlocks(input: ByteArray): ByteArray
     @JvmStatic external fun loadExtractPack(input: ByteArray): ByteArray
     @JvmStatic external fun extractSpans(input: ByteArray): ByteArray
+    @JvmStatic external fun planCapture(input: ByteArray): ByteArray
 }
 
 data class LeafFile(val name: String, val source: String)
@@ -580,6 +581,9 @@ object InterleafCore {
 
     fun extractSpansJson(text: String): String =
         str(InterleafNative.extractSpans(utf8(text)))
+
+    fun planCaptureJson(inputJson: String): String =
+        str(InterleafNative.planCapture(utf8(inputJson)))
 
     // --- Overlays, Atlas, Importers & Exporters ---
 

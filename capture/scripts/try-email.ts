@@ -17,6 +17,7 @@
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { makeToken, newUserId, sha256Hex } from "../../worker/auth/clients.js";
 import type {
   DurableObjectNamespaceLike,
@@ -27,6 +28,7 @@ import workerDefault from "../../worker/index.js";
 import { UserLeafEngine } from "../../worker/user-leaf.js";
 import { setWorkerWasmInstanceForTest } from "../../worker/wasm.js";
 import { getSyncInterleaf } from "../src/core/interleaf-bridge.js";
+import { decodeIlpackToSearchTsv } from "../src/core/offline-search.js";
 import type { CaptureEnv } from "../worker/auth.js";
 import type { InboundEmailMessageLike } from "../worker/email-ingest.js";
 import { handleCaptureEmail, handleCaptureFetch } from "../worker/index.js";
@@ -42,6 +44,24 @@ const WASM_PATH = path.resolve(REPO_ROOT, "packages/interleaf/interleaf_wasm.was
 const wasmBytes = fs.readFileSync(WASM_PATH);
 const engine = getSyncInterleaf(wasmBytes);
 setWorkerWasmInstanceForTest(new WebAssembly.Module(wasmBytes));
+
+// Hydrate local 31k-verse v6-Det + il-bert-q8-v1 packs so offline Email-to-.leaf sandbox
+// exercises the exact same single-source Rust extractor + clutter filter as Reader & Capture!
+let localMlReady = false;
+{
+  const ilpackPath = path.resolve(REPO_ROOT, "public/data/corpus-web.ilpack.br");
+  const searchPackPath = path.resolve(REPO_ROOT, "src/data/search-pack.json.br");
+  const extractPackPath = path.resolve(REPO_ROOT, "src/data/extract-pack.json.br");
+  if (fs.existsSync(ilpackPath) && fs.existsSync(searchPackPath)) {
+    const tsv = decodeIlpackToSearchTsv(new Uint8Array(zlib.brotliDecompressSync(fs.readFileSync(ilpackPath))));
+    engine.loadCorpus(tsv);
+    engine.loadSearchPack(new Uint8Array(zlib.brotliDecompressSync(fs.readFileSync(searchPackPath))));
+    if (fs.existsSync(extractPackPath)) {
+      const extRes = engine.loadExtractPack(new Uint8Array(zlib.brotliDecompressSync(fs.readFileSync(extractPackPath))));
+      localMlReady = Boolean(extRes.ok);
+    }
+  }
+}
 
 function createSqlAdapter(): SqlStorageLike {
   const db = new Database(":memory:");
@@ -62,7 +82,12 @@ function createOptionalLiveCloudflareAi(): { ai: Ai | undefined; modeLabel: stri
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !apiToken) {
-    return { ai: undefined, modeLabel: "deterministic offline fallback (set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN for live Gemma 4 26B)" };
+    return {
+      ai: undefined,
+      modeLabel: localMlReady
+        ? "single-source Rust il-bert-q8-v1 + v6-Det (offline $0; set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN for live Gemma Vision OCR)"
+        : "deterministic offline fallback (set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN for live Gemma 4 26B)",
+    };
   }
   const ai = {
     async run(model: string, input: Record<string, unknown>): Promise<unknown> {

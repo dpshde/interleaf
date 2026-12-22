@@ -43,7 +43,8 @@ pub use commit_diff::{
 #[cfg(feature = "full")]
 pub use convert::{
     convert_draft_blocks, convert_draft_blocks_with_hint, convert_draft_blocks_with_options,
-    ConvertDraftResult,
+    plan_capture, CaptureBsbVerseInput, CapturePlanResult, CapturePlanSpanInput,
+    CaptureSpanDecision, ConvertDraftResult,
 };
 #[cfg(feature = "full")]
 pub use extract::{

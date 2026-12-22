@@ -368,6 +368,25 @@ pub extern "C" fn interleaf_extract_spans(text: *const c_char) -> *mut c_char {
     string_to_cptr(out)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_plan_capture(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let corpus_guard = match corpus_lock().read() {
+        Ok(g) => g,
+        Err(_) => {
+            return string_to_cptr(
+                r#"{"ok":false,"upgradedCount":0,"xrefCount":0,"plan":{}}"#.to_string(),
+            )
+        }
+    };
+    let Ok(mut search) = search_lock().lock() else {
+        return string_to_cptr(
+            r#"{"ok":false,"upgradedCount":0,"xrefCount":0,"plan":{}}"#.to_string(),
+        );
+    };
+    string_to_cptr(search.plan_capture_json(corpus_guard.as_ref(), raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

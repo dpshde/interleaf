@@ -28,6 +28,7 @@ import {
   initInterleafWasm,
   loadWasmExtractPackBytes,
   loadWasmSearchPack,
+  planCaptureWasm,
   searchScriptureWasm,
 } from "../src/core/wasm-bridge";
 
@@ -638,6 +639,29 @@ if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) 
     mlLatencies.push(performance.now() - t0);
     mc.check(res.preview, res.source);
   }
+  // Verify unified `wasm_plan_capture` zero-prose router matches `il-bert-q8-v1` + `v6-Det`
+  const capPlan = planCaptureWasm({
+    spans: [
+      { id: 0, text: "Romans 8:1", detectedRefs: ["ROM.8.1"] },
+      { id: 1, text: "Forensic acquittal: no condemnation in Christ Jesus.", detectedRefs: [] },
+      { id: 2, text: "cf. John 3:18", detectedRefs: ["JHN.3.18"] },
+      { id: 3, text: "Buy coffee filters after church", detectedRefs: [] },
+      { id: 4, text: "Sent from my reMarkable", detectedRefs: [] },
+    ],
+    today: "2026-12-22",
+    activeTranslation: "BSB",
+  }) as { ok: boolean; plan: Record<string, { kind: string; ref: string; to_ref: string; filter_reason: string }> };
+  assert(
+    capPlan.ok &&
+      capPlan.plan.s0?.kind === "header" &&
+      capPlan.plan.s1?.kind === "note" &&
+      capPlan.plan.s1?.ref === "ROM.8.1" &&
+      capPlan.plan.s2?.kind === "xref" &&
+      capPlan.plan.s2?.to_ref === "JHN.3.18" &&
+      capPlan.plan.s3?.kind === "filter" &&
+      capPlan.plan.s4?.kind === "filter",
+    `wasm_plan_capture check failed: ${JSON.stringify(capPlan)}`,
+  );
   mlLatencies.sort((a, b) => a - b);
   const mlP50 = mlLatencies[Math.floor(mlLatencies.length * 0.5)] ?? 0;
   console.log(

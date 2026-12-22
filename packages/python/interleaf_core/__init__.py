@@ -69,6 +69,7 @@ __all__ = [
     "convert_draft_blocks",
     "load_extract_pack",
     "extract_spans",
+    "plan_capture",
 ]
 
 
@@ -145,6 +146,7 @@ _FFI_STR1_FUNCS: tuple[str, ...] = (
     "interleaf_convert_draft_blocks",
     "interleaf_load_extract_pack",
     "interleaf_extract_spans",
+    "interleaf_plan_capture",
 )
 
 
@@ -495,6 +497,10 @@ class InterleafEngine:
         out = self._call1("interleaf_extract_spans", text)
         return json.loads(out) if out else {"ok": False, "wordCount": 0, "spans": []}
 
+    def plan_capture(self, request: dict[str, Any]) -> dict[str, Any]:
+        out = self._call1("interleaf_plan_capture", json.dumps(request))
+        return json.loads(out) if out else {"ok": False, "upgradedCount": 0, "xrefCount": 0, "plan": {}}
+
     def search_scripture(
         self,
         query_text: str,
@@ -797,6 +803,9 @@ def load_extract_pack(pack_json: Union[str, bytes]) -> dict[str, Any]:
 
 def extract_spans(text: str) -> dict[str, Any]:
     return load_interleaf().extract_spans(text)
+
+def plan_capture(request: dict[str, Any]) -> dict[str, Any]:
+    return load_interleaf().plan_capture(request)
 
 def search_scripture(
     query_text: str,

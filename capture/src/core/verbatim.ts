@@ -1,10 +1,8 @@
 import type { BookMeta, InterleafEngine, XrefRel } from "../../../packages/interleaf/index.js";
-import { groundSpanOfflineToBsbVerse } from "./bsb-grounding.js";
 import { isStandaloneMetadataDateLine, stripNoteDateText } from "./date.js";
 import type {
   BsbVerse,
   SourceModality,
-  SpanRouteDecision,
   VerbatimSpan,
   ZeroProseSpanPlan,
 } from "./types.js";
@@ -392,12 +390,48 @@ export async function createVerbatimSpans(
 }
 
 /**
- * Deterministic zero-AI fallback router (offline / anonymous mode):
- * - Explicit passage headings & reading-context openers set active `@REF`.
- * - Lines prefixed with `cf.` / `->` / `see` containing a canonical ref emit `xref` on the active `@REF`.
- * - When BSB verses are supplied for the active chapter(s), quotes, ordinals ("last verse of 14"),
- *   and distinctive verse phrases are deterministically grounded to their exact verse ref!
- * - Lines with no active `@REF` and no explicit `chapterHint` are cleanly filtered out (`ambiguous_no_clear_ref`).
+ * Prepare Capture spans for single-source Rust `engine.planCapture(...)`, attaching
+ * locale-aware date metadata classification from `date.ts` while keeping raw span bytes untouched.
+ */
+export function buildCapturePlanSpans(
+  spans: readonly VerbatimSpan[],
+  engine: InterleafEngine,
+  refDateIso: string,
+): Array<{
+  readonly id: number;
+  readonly text: string;
+  readonly detectedRefs: readonly string[];
+  readonly paragraph?: number;
+  readonly isDateMeta: boolean;
+  readonly strippedHeading: string;
+}> {
+  const maskRefs = (t: string) => maskCanonicalRefs(t, engine);
+  return spans.map((sp) => {
+    const isXrefLine = isXrefPrefixLine(sp.rawText);
+    const isDateMeta =
+      sp.detectedRefs.length === 0 &&
+      !isXrefLine &&
+      isStandaloneMetadataDateLine(sp.rawText, { referenceDateIso: refDateIso, maskRefs });
+    const strippedHeading = stripNoteDateText(
+      sp.rawText.replace(/^#{1,6}\s+/, "").replace(/^[-*]\s+/, "").trim(),
+      { referenceDateIso: refDateIso, maskRefs, allowYearlessSlash: true },
+    );
+    return {
+      id: sp.id,
+      text: sp.rawText,
+      detectedRefs: sp.detectedRefs,
+      ...(sp.paragraph !== undefined ? { paragraph: sp.paragraph } : {}),
+      isDateMeta,
+      strippedHeading,
+    };
+  });
+}
+
+/**
+ * Deterministic zero-AI router backed by single-source Rust `engine.planCapture(...)`:
+ * runs explicit ref/heading/xref routing, chapter-scoped BSB verse grounding, and — whenever
+ * corpus + `v6-Det` + `il-bert-q8-v1` packs are loaded into `engine` — full 31k-verse
+ * placement, clutter filtering, and paraphrase-as-xref detection in one unified pass.
  */
 export function buildDeterministicFallbackPlan(
   spans: readonly VerbatimSpan[],
@@ -405,138 +439,16 @@ export function buildDeterministicFallbackPlan(
   chapterHint?: string | null,
   bsbVerses: readonly BsbVerse[] = [],
 ): ZeroProseSpanPlan {
-  const hintParsed = chapterHint ? engine.parseRef(chapterHint.trim()) : null;
-  let activeRef: string | null = hintParsed?.canonical ?? null;
-  let lastGrounded: { ref: string; paragraph?: number } | null = null;
-
-  const plan: Record<string, SpanRouteDecision> = {};
-  const INTRO_RE = /^(?:i\s+(?:just\s+)?(?:finished|read|was\s+reading|am\s+reading|studied)|reading|notes?\s+(?:on|from)|studying)\b/i;
   const refDateIso = new Date().toISOString().slice(0, 10);
-  const maskRefs = (t: string) => maskCanonicalRefs(t, engine);
-
-  for (const sp of spans) {
-    const key = `s${sp.id}`;
-    const isXrefLine = isXrefPrefixLine(sp.rawText);
-
-    // Filter standalone date / dated-header metadata lines (e.g. "12/20/2026", "Oct 19, 2026 - Morning study")
-    // before active-passage attachment so corner dates never leak into `note:` bodies.
-    if (
-      sp.detectedRefs.length === 0 &&
-      !isXrefLine &&
-      isStandaloneMetadataDateLine(sp.rawText, { referenceDateIso: refDateIso, maskRefs })
-    ) {
-      plan[key] = {
-        kind: "filter",
-        ref: "",
-        to_ref: "",
-        rel: "see",
-        confidence: "high",
-        filter_reason: "metadata_date_title",
-      };
-      continue;
-    }
-
-    // Check explicit standalone cross-reference callouts BEFORE heading detection
-    // (never let `-> John 3:18` strip `-` and masquerade as a passage heading!).
-    if (activeRef && isXrefLine && sp.detectedRefs.length > 0) {
-      plan[key] = {
-        kind: "xref",
-        ref: lastGrounded?.ref ?? activeRef,
-        to_ref: sp.detectedRefs[0],
-        rel: inferXrefRel(sp.rawText),
-        confidence: "high",
-        filter_reason: "none",
-      };
-      continue;
-    }
-
-    const strippedHeading = stripNoteDateText(
-      sp.rawText.replace(/^#{1,6}\s+/, "").replace(/^[-*]\s+/, "").trim(),
-      { referenceDateIso: refDateIso, maskRefs, allowYearlessSlash: true },
-    );
-    const wordCount = strippedHeading.split(/\s+/).filter(Boolean).length;
-    const isSingleSentence = !/[.!?]\s+\S/.test(strippedHeading);
-    const looksLikeHeading =
-      !isXrefLine &&
-      sp.detectedRefs.length === 1 &&
-      isSingleSentence &&
-      ((strippedHeading.length <= 42 && wordCount <= 6) ||
-        (INTRO_RE.test(strippedHeading) && wordCount <= 12));
-
-    if (looksLikeHeading) {
-      activeRef = sp.detectedRefs[0];
-      lastGrounded = null;
-      plan[key] = {
-        kind: "header",
-        ref: activeRef,
-        to_ref: "",
-        rel: "see",
-        confidence: "high",
-        filter_reason: "none",
-      };
-      continue;
-    }
-
-    // Any prose span mentioning an explicit canonical ref establishes context or attaches a companion xref
-    if (sp.detectedRefs.length > 0) {
-      if (!activeRef) {
-        activeRef = sp.detectedRefs[0];
-      }
-      const prevGroundedRef: string | null = lastGrounded ? lastGrounded.ref : null;
-      const groundedRef: string | null =
-        bsbVerses.length > 0 && activeRef
-          ? groundSpanOfflineToBsbVerse(sp.rawText, activeRef, bsbVerses, null)
-          : null;
-      const targetRef: string = groundedRef ?? prevGroundedRef ?? activeRef;
-      lastGrounded = { ref: targetRef, paragraph: sp.paragraph };
-      const cited = sp.detectedRefs.find((r) => r !== targetRef) ?? "";
-      plan[key] = {
-        kind: "note",
-        ref: targetRef,
-        to_ref: cited,
-        rel: cited ? inferXrefRel(sp.rawText) : "see",
-        confidence: "medium",
-        filter_reason: "none",
-      };
-      continue;
-    }
-
-    if (activeRef) {
-      const prevGrounded = lastGrounded;
-      const sameParagraph =
-        prevGrounded !== null &&
-        sp.paragraph !== undefined &&
-        prevGrounded.paragraph !== undefined &&
-        sp.paragraph === prevGrounded.paragraph;
-      const groundedRef: string | null =
-        bsbVerses.length > 0
-          ? groundSpanOfflineToBsbVerse(
-              sp.rawText,
-              activeRef,
-              bsbVerses,
-              prevGrounded ? { ref: prevGrounded.ref, sameParagraph } : null,
-            )
-          : null;
-      const finalRef: string = groundedRef ?? activeRef;
-      lastGrounded = { ref: finalRef, paragraph: sp.paragraph };
-      plan[key] = {
-        kind: "note",
-        ref: finalRef,
-        to_ref: "",
-        rel: "see",
-        confidence: groundedRef ? "high" : hintParsed ? "medium" : "high",
-        filter_reason: "none",
-      };
-    } else {
-      plan[key] = {
-        kind: "filter",
-        ref: "",
-        to_ref: "",
-        rel: "see",
-        confidence: "low",
-        filter_reason: "ambiguous_no_clear_ref",
-      };
-    }
-  }
-  return plan;
+  const result = engine.planCapture({
+    spans: buildCapturePlanSpans(spans, engine, refDateIso),
+    chapterHint: chapterHint ?? null,
+    today: refDateIso,
+    bsbVerses: bsbVerses.map((v) => ({
+      ref: v.ref,
+      text: v.text,
+      ...(v.entities ? { entities: v.entities } : {}),
+    })),
+  });
+  return result.plan;
 }

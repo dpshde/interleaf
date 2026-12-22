@@ -71,6 +71,7 @@ interface InterleafWasmExports {
   wasm_convert_draft_blocks(ptr: number, len: number): number;
   wasm_load_extract_pack(ptr: number, len: number): number;
   wasm_extract_spans(ptr: number, len: number): number;
+  wasm_plan_capture(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -229,7 +230,8 @@ export type WasmFnName =
   | "wasm_validate_proposal"
   | "wasm_convert_draft_blocks"
   | "wasm_load_extract_pack"
-  | "wasm_extract_spans";
+  | "wasm_extract_spans"
+  | "wasm_plan_capture";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -686,4 +688,21 @@ export function extractSpansWasm(text: string): ExtractSpansResult {
   return raw
     ? (JSON.parse(raw) as ExtractSpansResult)
     : { ok: false, error: "Empty response", wordCount: 0, spans: [] };
+}
+
+export function planCaptureWasm(request: Record<string, unknown>): {
+  readonly ok: boolean;
+  readonly upgradedCount: number;
+  readonly xrefCount: number;
+  readonly plan: Record<string, unknown>;
+} {
+  const raw = callWasm("wasm_plan_capture", JSON.stringify(request));
+  return raw
+    ? (JSON.parse(raw) as {
+        ok: boolean;
+        upgradedCount: number;
+        xrefCount: number;
+        plan: Record<string, unknown>;
+      })
+    : { ok: false, upgradedCount: 0, xrefCount: 0, plan: {} };
 }

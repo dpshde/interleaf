@@ -2288,6 +2288,7 @@ export class UserLeafEngine {
       }
 
       if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const rawFragment = await request.text();
       const fullWrite = hasLeafWriteScope(token.scopes);
       return this.applyLeafFragmentPatch({
         userId,

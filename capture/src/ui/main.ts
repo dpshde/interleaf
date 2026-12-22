@@ -955,6 +955,8 @@ function needsFullBibleSearch(spans: readonly VerbatimSpan[], plan: ZeroProseSpa
     if (!d) continue;
     if (d.kind === "filter" && d.filter_reason === "ambiguous_no_clear_ref") return true;
     if (d.kind === "note") {
+      // Unreferenced note spans benefit from `il-bert-q8-v1` clutter filtering & paraphrase-as-xref detection.
+      if (sp.detectedRefs.length === 0) return true;
       if (/^(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d{1,3}(?:-\d{1,3})?$/.test(d.ref)) return true;
       if (!d.to_ref && /\b(?:reminds?\s+me\s+of|just\s+like|similar\s+to|echoes?|parallels?|alludes?\s+to|contrasts?\s+with)\b/i.test(sp.rawText)) {
         return true;
@@ -1000,7 +1002,7 @@ async function routeOffline(
     if (needsFullBibleSearch(spans, plan)) {
       const searchEngine = await getBrowserOfflineSearch();
       if (searchEngine) {
-        const upgraded = applyOfflineSearchToPlan(spans, plan, state.engine, searchEngine);
+        const upgraded = applyOfflineSearchToPlan(spans, plan, state.engine, searchEngine, chapterHint, bsbVerses);
         plan = upgraded.plan;
         state.searchGrounded = true;
       }

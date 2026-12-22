@@ -7,7 +7,9 @@ use crate::atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
 use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
-use crate::convert::convert_draft_blocks_with_options;
+use crate::convert::{
+    convert_draft_blocks_with_options, plan_capture, CaptureBsbVerseInput, CapturePlanSpanInput,
+};
 use crate::extract::ExtractModel;
 use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
@@ -232,6 +234,103 @@ impl SearchEngineCache {
         }
         convert_draft_blocks_with_options(source, corpus, Some(self), active_tr, today, hint, keep_prose)
             .to_json()
+    }
+
+    /// Unified single-source Capture / Email span router (`il-bert-q8-v1` + `v6-Det` + BSB grounding).
+    /// Accepts `{ spans, chapterHint?, today?, activeTranslation?, bsbVerses? }` and returns a
+    /// strictly zero-prose routing plan `{ ok, upgradedCount, xrefCount, plan }`.
+    pub fn plan_capture_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
+        let Ok(val) = parse_json(raw) else {
+            return r#"{"ok":false,"upgradedCount":0,"xrefCount":0,"plan":{}}"#.to_string();
+        };
+        let mut spans: Vec<CapturePlanSpanInput> = Vec::new();
+        if let Some(arr) = val.get("spans").and_then(JsonVal::as_arr) {
+            for (idx, item) in arr.iter().enumerate() {
+                let id = item
+                    .get("id")
+                    .and_then(JsonVal::as_i64)
+                    .map(|n| n.max(0) as usize)
+                    .unwrap_or(idx);
+                let text = item
+                    .get("text")
+                    .or_else(|| item.get("rawText"))
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let detected_refs: Vec<String> = item
+                    .get("detectedRefs")
+                    .and_then(JsonVal::as_arr)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let paragraph = item
+                    .get("paragraph")
+                    .and_then(JsonVal::as_i64)
+                    .map(|n| n.max(0) as usize);
+                let is_date_meta = item
+                    .get("isDateMeta")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
+                let stripped_heading = item
+                    .get("strippedHeading")
+                    .and_then(JsonVal::as_str)
+                    .map(str::to_string);
+                spans.push(CapturePlanSpanInput {
+                    id,
+                    text,
+                    detected_refs,
+                    paragraph,
+                    is_date_meta,
+                    stripped_heading,
+                });
+            }
+        }
+        let mut bsb_verses: Vec<CaptureBsbVerseInput> = Vec::new();
+        if let Some(arr) = val.get("bsbVerses").and_then(JsonVal::as_arr) {
+            for item in arr {
+                let Some(ref_str) = item.get("ref").and_then(JsonVal::as_str) else {
+                    continue;
+                };
+                let text = item
+                    .get("text")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let entities = item
+                    .get("entities")
+                    .and_then(JsonVal::as_arr)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                bsb_verses.push(CaptureBsbVerseInput {
+                    ref_str: ref_str.to_string(),
+                    text,
+                    entities,
+                });
+            }
+        }
+        let chapter_hint = val.get("chapterHint").and_then(JsonVal::as_str);
+        let today = val.get("today").and_then(JsonVal::as_str).unwrap_or("");
+        let active_tr = val
+            .get("activeTranslation")
+            .and_then(JsonVal::as_str)
+            .unwrap_or("BSB");
+        plan_capture(
+            &spans,
+            chapter_hint,
+            today,
+            active_tr,
+            &bsb_verses,
+            corpus,
+            Some(self),
+        )
+        .to_json()
     }
 }
 

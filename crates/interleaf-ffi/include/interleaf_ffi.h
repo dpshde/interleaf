@@ -56,6 +56,7 @@ char *interleaf_validate_proposal(const char *source);
 char *interleaf_convert_draft_blocks(const char *input_json);
 char *interleaf_load_extract_pack(const char *pack_json);
 char *interleaf_extract_spans(const char *text);
+char *interleaf_plan_capture(const char *input_json);
 
 #ifdef __cplusplus
 }

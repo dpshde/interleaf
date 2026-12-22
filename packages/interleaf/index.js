@@ -280,6 +280,10 @@ function buildEngine(instance) {
       const out = call("wasm_extract_spans", String(text ?? ""));
       return out ? JSON.parse(out) : { ok: false, error: "empty wasm response", wordCount: 0, spans: [] };
     },
+    planCapture(request) {
+      const out = call("wasm_plan_capture", JSON.stringify(request ?? {}));
+      return out ? JSON.parse(out) : { ok: false, upgradedCount: 0, xrefCount: 0, plan: {} };
+    },
     searchScripture(query, options = {}) {
       const out = call(
         "wasm_search_scripture",

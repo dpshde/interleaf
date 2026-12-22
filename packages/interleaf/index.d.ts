@@ -792,6 +792,46 @@ export interface InterleafEngine {
   loadSearchPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): SearchPackLoadResult;
   loadExtractPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): ExtractPackLoadResult;
   extractSpans(text: string): ExtractSpansResult;
+  planCapture(request: {
+    readonly spans: ReadonlyArray<{
+      readonly id: number;
+      readonly text?: string;
+      readonly rawText?: string;
+      readonly detectedRefs?: readonly string[];
+      readonly paragraph?: number;
+      readonly isDateMeta?: boolean;
+      readonly strippedHeading?: string;
+    }>;
+    readonly chapterHint?: string | null;
+    readonly today?: string;
+    readonly activeTranslation?: string;
+    readonly bsbVerses?: ReadonlyArray<{
+      readonly ref: string;
+      readonly text: string;
+      readonly entities?: readonly string[];
+    }>;
+  }): {
+    readonly ok: boolean;
+    readonly upgradedCount: number;
+    readonly xrefCount: number;
+    readonly plan: Record<
+      string,
+      {
+        readonly kind: "header" | "note" | "xref" | "filter";
+        readonly ref: string;
+        readonly to_ref: string;
+        readonly rel: XrefRel;
+        readonly confidence: "high" | "medium" | "low";
+        readonly filter_reason:
+          | "none"
+          | "metadata_date_title"
+          | "non_scripture_clutter"
+          | "too_broad_no_unique_ref"
+          | "ambiguous_no_clear_ref"
+          | "illegible_noise";
+      }
+    >;
+  };
   searchScripture(query: string, options?: ScriptureSearchOptions): ScriptureSearchResponse;
   convertDraftBlocks(source: string, options?: ConvertDraftOptions): ConvertDraftResult;
   normalizeTag(raw: string): string | null;

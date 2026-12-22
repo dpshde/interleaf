@@ -335,6 +335,10 @@ public enum InterleafCore {
         text.withCString { takeString(interleaf_extract_spans($0)) }
     }
 
+    public static func planCaptureJSON(_ inputJSON: String) -> String {
+        inputJSON.withCString { takeString(interleaf_plan_capture($0)) }
+    }
+
     public static func searchScripture(
         query: String,
         activeTranslation: String = "BSB",

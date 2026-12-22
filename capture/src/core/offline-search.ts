@@ -1,7 +1,7 @@
 import { createInterleafSync, type InterleafEngine } from "../../../packages/interleaf/index.js";
 import { getInterleafWasmUrl } from "./interleaf-bridge.js";
-import type { SpanRouteDecision, VerbatimSpan, ZeroProseSpanPlan } from "./types.js";
-import { inferXrefRel, isDependentContinuation } from "./verbatim.js";
+import type { BsbVerse, SpanRouteDecision, VerbatimSpan, ZeroProseSpanPlan } from "./types.js";
+import { buildCapturePlanSpans } from "./verbatim.js";
 
 const DEFAULT_CORPUS_PACK_URL = "https://interleaf.bible/pack/corpus-web.ilpack";
 const DEFAULT_SEARCH_PACK_URL = "https://interleaf.bible/pack/search-pack.json";
@@ -25,8 +25,10 @@ export interface OfflineSearchResponse {
 export interface OfflineSearchEngine {
   readonly verseCount: number;
   readonly extractPackLoaded?: boolean;
+  readonly wasmEngine: InterleafEngine;
   search(query: string, limit?: number, translation?: "BSB" | "KJV"): OfflineSearchResponse;
   extractSpans?(text: string): ReturnType<InterleafEngine["extractSpans"]>;
+  planCapture(request: Parameters<InterleafEngine["planCapture"]>[0]): ReturnType<InterleafEngine["planCapture"]>;
 }
 
 function sanitizeTsvCell(s: string): string {
@@ -117,19 +119,25 @@ export function decodeIlpackToSearchTsv(bytes: Uint8Array): string {
 }
 
 /**
- * Instantiate an offline `v6-Det` Scripture search engine through `packages/interleaf`
- * from WASM bytes, 3-column corpus TSV (`ref\tbsb\tkjv`), and SearchPackV3 JSON bytes.
+ * Instantiate an offline `v6-Det` + `il-bert-q8-v1` Scripture engine through `packages/interleaf`
+ * from a pre-compiled `WebAssembly.Module` (Cloudflare Workers compatible) or raw WASM bytes,
+ * 3-column corpus TSV (`ref\tbsb\tkjv`), SearchPackV3 JSON bytes, and optional ExtractPack bytes.
  */
 export async function createOfflineSearchEngine(
-  wasmBytes: Uint8Array | ArrayBuffer,
+  wasmModuleOrBytes: WebAssembly.Module | Uint8Array | ArrayBuffer,
   corpusTsv: string,
   searchPackBytes: Uint8Array,
   extractPackBytes?: Uint8Array | null,
 ): Promise<OfflineSearchEngine> {
-  const buf = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
-  const rawBuf = new ArrayBuffer(buf.byteLength);
-  new Uint8Array(rawBuf).set(buf);
-  const mod = await WebAssembly.compile(rawBuf);
+  let mod: WebAssembly.Module;
+  if (wasmModuleOrBytes instanceof WebAssembly.Module) {
+    mod = wasmModuleOrBytes;
+  } else {
+    const buf = wasmModuleOrBytes instanceof Uint8Array ? wasmModuleOrBytes : new Uint8Array(wasmModuleOrBytes);
+    const rawBuf = new ArrayBuffer(buf.byteLength);
+    new Uint8Array(rawBuf).set(buf);
+    mod = await WebAssembly.compile(rawBuf);
+  }
   const wasmEngine = createInterleafSync(mod);
 
   const verseCount = wasmEngine.loadCorpus(corpusTsv);
@@ -146,6 +154,7 @@ export async function createOfflineSearchEngine(
   const engine: OfflineSearchEngine = {
     verseCount: packMeta.n ?? verseCount,
     extractPackLoaded,
+    wasmEngine,
     search(query: string, limit = 10, translation: "BSB" | "KJV" = "BSB"): OfflineSearchResponse {
       const parsed = wasmEngine.searchScripture(query, {
         activeTranslation: translation,
@@ -160,6 +169,9 @@ export async function createOfflineSearchEngine(
     },
     extractSpans(text: string) {
       return wasmEngine.extractSpans(text);
+    },
+    planCapture(request) {
+      return wasmEngine.planCapture(request);
     },
   };
 
@@ -228,9 +240,6 @@ const OVERLAP_STOPWORDS = new Set([
   "were", "what", "when", "where", "which", "while", "will", "with", "without", "would", "your",
 ]);
 
-const XREF_ALLUSION_RE =
-  /\b(?:which\s+reminds\s+me\s+of|reminds\s+me\s+of|just\s+like|similar\s+to|echoes|parallels|alludes\s+to|contrasts\s+with)\s+(.+)$/i;
-
 function extractContentWords(text: string): Set<string> {
   const out = new Set<string>();
   const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/);
@@ -263,265 +272,40 @@ export function countVerseContentOverlap(query: string, verseText: string): numb
   return hits;
 }
 
-function isChapterLevelRef(ref: string): { book: string; startCh: number; endCh: number } | null {
-  const range = /^([1-4]?[A-Z]{2,3}|S3Y|PS2)\.(\d{1,3})-(\d{1,3})$/.exec(ref);
-  if (range) {
-    return {
-      book: range[1],
-      startCh: Number.parseInt(range[2], 10),
-      endCh: Number.parseInt(range[3], 10),
-    };
-  }
-  const single = /^([1-4]?[A-Z]{2,3}|S3Y|PS2)\.(\d{1,3})$/.exec(ref);
-  if (single) {
-    const ch = Number.parseInt(single[2], 10);
-    return { book: single[1], startCh: ch, endCh: ch };
-  }
-  return null;
-}
-
-function sameLocalPassage(a: OfflineSearchHit, b: OfflineSearchHit): boolean {
-  return a.book === b.book && Math.abs(a.chapter - b.chapter) <= 1 && Math.abs(a.verse - b.verse) <= 3;
-}
-
 /**
- * Upgrade a deterministic offline capture plan using Interleaf's 31k-verse `v6-Det` search engine:
- * 1. Places unreferenced Scripture quotes & scenes across all 66 books (`$0`, zero AI) while
- *    strictly rejecting errands & vague devotionals via score + margin + content-overlap guards.
- * 2. Refines chapter-level notes (e.g. `@1CO.10`) to exact verses inside that chapter when confident.
- * 3. Extracts unreferenced inline cross-reference allusions (`"which reminds me of David telling Goliath..."`).
+ * Upgrade a deterministic offline capture plan using Interleaf's single-source Rust
+ * `plan_capture` engine (`il-bert-q8-v1` + 31k-verse `v6-Det` + BSB grounding).
  */
 export function applyOfflineSearchToPlan(
   spans: readonly VerbatimSpan[],
   basePlan: ZeroProseSpanPlan,
   engine: InterleafEngine,
   searchEngine: OfflineSearchEngine,
+  chapterHint?: string | null,
+  bsbVerses: readonly BsbVerse[] = [],
 ): { plan: Record<string, SpanRouteDecision>; upgradedCount: number; xrefCount: number } {
-  const next: Record<string, SpanRouteDecision> = {};
-  for (const [k, v] of Object.entries(basePlan)) next[k] = { ...v };
-
-  const bookNameByCode = new Map<string, string>();
-  for (const b of engine.booksCatalog()) bookNameByCode.set(b.code, b.name);
-
-  let upgradedCount = 0;
-  let xrefCount = 0;
-
-  for (const sp of spans) {
-    const key = `s${sp.id}`;
-    const decision = next[key];
-    if (!decision) continue;
-    if (decision.kind === "header" || decision.kind === "xref") continue;
-
-    // Split off optional inline xref allusion clause so it doesn't distort main verse scoring
-    let mainQuery = sp.rawText;
-    let extractedXref: { ref: string; rel: SpanRouteDecision["rel"] } | null = null;
-    const mlDoc =
-      searchEngine.extractPackLoaded && searchEngine.extractSpans
-        ? searchEngine.extractSpans(sp.rawText)
-        : null;
-
-    if (
-      mlDoc?.ok &&
-      mlDoc.spans.length > 0 &&
-      sp.detectedRefs.length === 0 &&
-      mlDoc.spans.every((s) => s.role === "noise" && s.roleConf >= 0.78)
-    ) {
-      if (decision.kind !== "filter") {
-        next[key] = {
-          kind: "filter",
-          ref: "",
-          to_ref: "",
-          rel: "see",
-          confidence: "high",
-          filter_reason: "non_scripture_clutter",
-        };
-      }
-      continue;
-    }
-
-    const xm = XREF_ALLUSION_RE.exec(sp.rawText);
-    if (xm && xm[1] && xm[1].trim().split(/\s+/).length >= 4 && !decision.to_ref) {
-      const clause = xm[1].trim();
-      const xRes = searchEngine.search(clause, 6);
-      const x1 = xRes.results[0];
-      const x2 = xRes.results[1];
-      const xRatio = x1 && x2 && x2.score > 0 ? x1.score / x2.score : x1 ? 2.5 : 0;
-      const xOverlap = x1 ? countVerseContentOverlap(clause, x1.text) : 0;
-      const xStrongEntity = x1 && x1.score >= 90 && xRatio >= 1.5 && xOverlap >= 1;
-      const xStrongText =
-        x1 &&
-        x1.score >= 55 &&
-        (xRatio >= 1.4 || (x2 && sameLocalPassage(x1, x2)) || x1.score >= 95) &&
-        xOverlap >= 2;
-      if (x1 && (xStrongEntity || xStrongText)) {
-        extractedXref = {
-          ref: x1.ref,
-          rel: inferXrefRel(xm[0]) === "see" ? "alludes" : inferXrefRel(xm[0]),
-        };
-        const before = sp.rawText.slice(0, xm.index).trim();
-        if (before.split(/\s+/).length >= 4) mainQuery = before;
-      }
-    } else if (mlDoc?.ok && !decision.to_ref) {
-      const paraSpans = mlDoc.spans.filter(
-        (s) => s.role === "paraphrase" && s.roleConf >= 0.55 && s.text.trim().split(/\s+/).length >= 3,
-      );
-      const commSpans = mlDoc.spans.filter(
-        (s) => s.role === "commentary" && s.roleConf >= 0.5 && s.text.trim().split(/\s+/).length >= 2,
-      );
-      if (paraSpans.length > 0 && commSpans.length > 0) {
-        const pSpan = paraSpans[0];
-        const xRes = searchEngine.search(pSpan.text.trim(), 6);
-        const x1 = xRes.results[0];
-        const x2 = xRes.results[1];
-        const xRatio = x1 && x2 && x2.score > 0 ? x1.score / x2.score : x1 ? 2.5 : 0;
-        const xOverlap = x1 ? countVerseContentOverlap(pSpan.text, x1.text) : 0;
-        if (
-          x1 &&
-          ((x1.score >= 90 && xRatio >= 1.5 && xOverlap >= 1) ||
-            (x1.score >= 55 && (xRatio >= 1.4 || (x2 && sameLocalPassage(x1, x2)) || x1.score >= 95) && xOverlap >= 2))
-        ) {
-          extractedXref = {
-            ref: x1.ref,
-            rel: pSpan.xrefRel === "see" ? "alludes" : pSpan.xrefRel,
-          };
-          const commText = commSpans.map((c) => c.text.trim()).join(" ");
-          if (commText.split(/\s+/).length >= 3) mainQuery = commText;
-        }
-      }
-    }
-
-    // Case 1: Unreferenced span currently filtered (`ambiguous_no_clear_ref`) -> try 31k-verse search
-    if (decision.kind === "filter" && decision.filter_reason === "ambiguous_no_clear_ref") {
-      if (mainQuery.split(/\s+/).length < 4) continue;
-
-      const res = searchEngine.search(mainQuery, 8);
-      const top1 = res.results[0];
-      const top2 = res.results[1];
-      if (!top1) continue;
-      const ratio = top2 && top2.score > 0 ? top1.score / top2.score : 9.9;
-      const overlap = countVerseContentOverlap(mainQuery, top1.text);
-      const nearSame = top2 ? sameLocalPassage(top1, top2) : false;
-      const strongEntityHit = top1.score >= 100 && ratio >= 2.0 && overlap >= 1;
-      const strongTextHit =
-        overlap >= 2 &&
-        ((top1.score >= 52 && (ratio >= 1.5 || nearSame || top1.score >= 120)) ||
-          (top1.score >= 32 && ratio >= 1.4));
-
-      if (strongEntityHit || strongTextHit) {
-        next[key] = {
-          kind: "note",
-          ref: top1.ref,
-          to_ref: extractedXref && extractedXref.ref !== top1.ref ? extractedXref.ref : "",
-          rel: extractedXref && extractedXref.ref !== top1.ref ? extractedXref.rel : "see",
-          confidence: "medium",
-          filter_reason: "none",
-        };
-        upgradedCount++;
-        if (extractedXref && extractedXref.ref !== top1.ref) xrefCount++;
-      }
-      continue;
-    }
-
-    // Case 2: Kept note still sitting on a broad chapter -> try chapter-scoped v6-Det refinement
-    if (decision.kind === "note") {
-      // Paraphrase-as-xref rule: when a bare paraphrase bullet/line sits under an active passage
-      // and matches a verse *outside* that passage, emit a clean `xref -> TARGET` on the active passage.
-      const isMlParaphrase =
-        Boolean(mlDoc?.ok) &&
-        (mlDoc?.spans.length ?? 0) > 0 &&
-        mlDoc!.spans.every((s) => s.role === "paraphrase" && s.roleConf >= 0.55);
-      const rawWordCount = sp.rawText.trim().split(/\s+/).filter(Boolean).length;
-      if (
-        sp.detectedRefs.length === 0 &&
-        !decision.to_ref &&
-        (isMlParaphrase || (rawWordCount >= 4 && rawWordCount <= 14))
-      ) {
-        const pRes = searchEngine.search(sp.rawText, 6);
-        const p1 = pRes.results[0];
-        const p2 = pRes.results[1];
-        const pRatio = p1 && p2 && p2.score > 0 ? p1.score / p2.score : p1 ? 2.5 : 0;
-        const pOverlap = p1 ? countVerseContentOverlap(sp.rawText, p1.text) : 0;
-        const mlMatch =
-          isMlParaphrase &&
-          ((p1 && p1.score >= 90 && pRatio >= 1.5 && pOverlap >= 1) ||
-            (p1 &&
-              p1.score >= 55 &&
-              (pRatio >= 1.4 || (p2 && sameLocalPassage(p1, p2)) || p1.score >= 95) &&
-              pOverlap >= 2));
-        const verbatimQuoteMatch =
-          !isMlParaphrase &&
-          Boolean(p1) &&
-          rawWordCount <= 12 &&
-          p1!.score >= 65 &&
-          pRatio >= 1.5 &&
-          pOverlap >= 2;
-        if (
-          p1 &&
-          !engine.refInScope(p1.ref, decision.ref) &&
-          p1.ref !== decision.ref &&
-          (mlMatch || verbatimQuoteMatch)
-        ) {
-          const mlRel = isMlParaphrase ? mlDoc!.spans[0].xrefRel : "alludes";
-          const rel = mlRel === "see" ? "alludes" : mlRel;
-          next[key] = {
-            kind: "xref",
-            ref: decision.ref,
-            to_ref: p1.ref,
-            rel,
-            confidence: "medium",
-            filter_reason: "none",
-          };
-          xrefCount++;
-          continue;
-        }
-      }
-
-      let updatedRef = decision.ref;
-      let updatedConfidence = decision.confidence;
-      const chScope = isChapterLevelRef(decision.ref);
-      if (chScope && !isDependentContinuation(sp.rawText) && mainQuery.split(/\s+/).length >= 4) {
-        const bookName = bookNameByCode.get(chScope.book) ?? chScope.book;
-        const scopedQuery =
-          chScope.startCh === chScope.endCh
-            ? `${bookName} ${chScope.startCh} ${mainQuery}`
-            : `${bookName} ${mainQuery}`;
-        const sRes = searchEngine.search(scopedQuery, 15);
-        const inScope = sRes.results.filter(
-          (r) => r.book === chScope.book && r.chapter >= chScope.startCh && r.chapter <= chScope.endCh,
-        );
-        const s1 = inScope[0];
-        const s2 = inScope[1];
-        if (s1) {
-          const sRatio = s2 && s2.score > 0 ? s1.score / s2.score : 2.0;
-          const sOverlap = countVerseContentOverlap(mainQuery, s1.text);
-          if (sOverlap >= 1 && ((s1.score >= 22 && sRatio >= 1.22) || s1.score >= 55)) {
-            updatedRef = s1.ref;
-            updatedConfidence = "medium";
-            upgradedCount++;
-          }
-        }
-      }
-
-      // Attach extracted inline xref allusion on any kept note (even if already grounded to exact verse!)
-      let updatedToRef = decision.to_ref;
-      let updatedRel = decision.rel;
-      if (extractedXref && !decision.to_ref && extractedXref.ref !== updatedRef) {
-        updatedToRef = extractedXref.ref;
-        updatedRel = extractedXref.rel;
-        xrefCount++;
-      }
-
-      if (updatedRef !== decision.ref || updatedToRef !== decision.to_ref) {
-        next[key] = {
-          ...decision,
-          ref: updatedRef,
-          confidence: updatedConfidence,
-          to_ref: updatedToRef,
-          rel: updatedRel,
-        };
-      }
+  const refDateIso = new Date().toISOString().slice(0, 10);
+  let effectiveHint = chapterHint ?? null;
+  if (chapterHint === undefined && spans.length > 0) {
+    const first = spans[0];
+    const firstDec = basePlan[`s${first.id}`];
+    if (firstDec?.kind === "note" && first.detectedRefs.length === 0 && firstDec.ref) {
+      effectiveHint = firstDec.ref;
     }
   }
-
-  return { plan: next, upgradedCount, xrefCount };
+  const result = searchEngine.planCapture({
+    spans: buildCapturePlanSpans(spans, engine, refDateIso),
+    chapterHint: effectiveHint,
+    today: refDateIso,
+    bsbVerses: bsbVerses.map((v) => ({
+      ref: v.ref,
+      text: v.text,
+      ...(v.entities ? { entities: v.entities } : {}),
+    })),
+  });
+  return {
+    plan: { ...result.plan },
+    upgradedCount: result.upgradedCount,
+    xrefCount: result.xrefCount,
+  };
 }

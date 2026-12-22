@@ -712,6 +712,10 @@ enum InterleafFFI {
         text.withCString { takeString(interleaf_extract_spans($0)) }
     }
 
+    nonisolated static func planCaptureJSON(_ inputJSON: String) -> String {
+        inputJSON.withCString { takeString(interleaf_plan_capture($0)) }
+    }
+
     struct ScopedFormatResponse: Codable, Sendable, Hashable {
         let text: String
         let changed: Bool
