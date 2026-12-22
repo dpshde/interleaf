@@ -81,7 +81,7 @@ import {
   translitToTag,
 } from "../src/core/omnibox-clauses";
 import { extractOmniHighlightSpec } from "../src/core/omniHighlight";
-import { parseDocument, stampStatementLineDateInSource } from "../src/core/parser";
+import { parseDocument, stampStatementLineDateInSource, todayIsoDate } from "../src/core/parser";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import { demoStudyProvider, LOADED_CHAPTERS } from "../src/demo-provider";
 
@@ -4105,7 +4105,7 @@ date 2026-12-18
     `Applying scoped Convert in HAG.1 must leave GEN.1.1 draft untouched:\n${cm.source}`,
   );
   assert(
-    cm.source.includes("@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert, date 2026-12-21]\n    Sermon takeaway on stirred spirits"),
+    cm.source.includes(`@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert, date ${todayIsoDate()}]\n    Sermon takeaway on stirred spirits`),
     `Applying scoped Convert in HAG.1 must convert HAG.1.14 draft in place:\n${cm.source}`,
   );
 

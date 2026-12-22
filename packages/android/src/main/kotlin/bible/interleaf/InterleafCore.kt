@@ -54,6 +54,8 @@ internal object InterleafNative {
     @JvmStatic external fun findPhraseSpans(input: ByteArray): ByteArray
     @JvmStatic external fun validateProposal(input: ByteArray): ByteArray
     @JvmStatic external fun convertDraftBlocks(input: ByteArray): ByteArray
+    @JvmStatic external fun loadExtractPack(input: ByteArray): ByteArray
+    @JvmStatic external fun extractSpans(input: ByteArray): ByteArray
 }
 
 data class LeafFile(val name: String, val source: String)
@@ -572,6 +574,12 @@ object InterleafCore {
             hasElidedProse = o.optBoolean("hasElidedProse", false),
         )
     }
+
+    fun loadExtractPackJson(packJson: String): String =
+        str(InterleafNative.loadExtractPack(utf8(packJson)))
+
+    fun extractSpansJson(text: String): String =
+        str(InterleafNative.extractSpans(utf8(text)))
 
     // --- Overlays, Atlas, Importers & Exporters ---
 

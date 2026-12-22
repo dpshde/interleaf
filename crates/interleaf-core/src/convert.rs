@@ -18,7 +18,9 @@
 //!   marks it `proposed` for one-key human verification in Proposal Triage.
 
 use crate::bridge::SearchEngineCache;
+use crate::extract::{ExtractBorder, ExtractRole};
 use crate::json::{push_json_escaped, push_json_usize};
+use crate::mutations::resolve_natural_date;
 use crate::parser::{
     draft_fence_open, format_document, is_draft_fence_close_with, parse_document,
 };
@@ -536,20 +538,41 @@ fn search_ground_global_info(
     }
     let norm_q = expand_cardinal_digits(query);
     let res = search.search_response(corpus, &norm_q, active_tr, 8, false);
-    let top1 = res.results.first()?;
-    let top2 = res.results.get(1);
+    let mut best_idx = 0usize;
+    let mut top1_ng = res
+        .results
+        .first()
+        .map(|h| max_verbatim_ngram(&norm_q, &h.text))
+        .unwrap_or(0);
+    for (idx, h) in res.results.iter().enumerate().skip(1).take(4) {
+        if h.score >= 40.0 {
+            let ng = max_verbatim_ngram(&norm_q, &h.text);
+            if ng >= 5 && ng >= top1_ng + 3 {
+                best_idx = idx;
+                top1_ng = ng;
+            }
+        }
+    }
+    let top1 = res.results.get(best_idx)?;
+    let top2 = res
+        .results
+        .iter()
+        .enumerate()
+        .find(|(i, _)| *i != best_idx)
+        .map(|(_, h)| h);
     let ratio = match top2 {
         Some(t2) if t2.score > 0.0 => top1.score / t2.score,
         _ => 9.9,
     };
     let overlap = count_verse_content_overlap(&norm_q, &top1.text);
     let near_same = top2.is_some_and(|t2| same_local_passage(top1, t2));
-    let verbatim_ng = max_verbatim_ngram(&norm_q, &top1.text);
+    let verbatim_ng = top1_ng;
 
     let accepted = if res.pack_loaded {
         let strong_verbatim = top1.score >= 52.0
-            && (ratio >= 1.5 || near_same || top1.score >= 120.0)
-            && ((overlap >= 1 && verbatim_ng >= 4) || verbatim_ng >= 6);
+            && (verbatim_ng >= 6 && overlap >= 2
+                || ((ratio >= 1.5 || near_same || top1.score >= 120.0)
+                    && ((overlap >= 1 && verbatim_ng >= 4) || verbatim_ng >= 6)));
         if for_xref {
             let strong_entity = top1.score >= 90.0 && ratio >= 1.5 && overlap >= 1;
             let strong_text = top1.score >= 55.0
@@ -960,6 +983,8 @@ fn shares_content_stem(a: &str, b: &str) -> bool {
 struct DraftClause {
     text: String,
     from_pivot: bool,
+    ml_noise: bool,
+    ml_cont: bool,
 }
 
 fn split_paragraph_into_clauses(item_lines: &[String]) -> Vec<DraftClause> {
@@ -976,6 +1001,8 @@ fn split_paragraph_into_clauses(item_lines: &[String]) -> Vec<DraftClause> {
                 clauses.push(DraftClause {
                     text: part.to_string(),
                     from_pivot,
+                    ml_noise: false,
+                    ml_cont: false,
                 });
             }
         }
@@ -1344,8 +1371,10 @@ pub fn convert_draft_blocks_with_options(
 
             let mut active_ref: Option<ParsedRef> =
                 effective_scope.clone().or_else(|| preceding_ref.clone());
+            let mut explicit_active_ref: Option<ParsedRef> = None;
             let mut section_ref: Option<ParsedRef> = None;
             let mut section_tags: Vec<String> = Vec::new();
+            let mut block_date_override: Option<String> = None;
             let mut emitted: Vec<EmittedStmt> = Vec::new();
             let mut unmatched_chunks: Vec<Vec<String>> = Vec::new();
 
@@ -1363,6 +1392,7 @@ pub fn convert_draft_blocks_with_options(
                         parse_standalone_ref_header(first_trimmed, active_ref.as_ref())
                     {
                         section_ref = Some(parsed_ref.clone());
+                        explicit_active_ref = Some(parsed_ref.clone());
                         active_ref = Some(parsed_ref);
                         section_tags = extra_tags;
                         continue;
@@ -1401,6 +1431,7 @@ pub fn convert_draft_blocks_with_options(
                         note_lines.push(rest.trim().to_string());
                     }
                     let tags = merge_tag_slices(&effective_tags, &section_tags);
+                    explicit_active_ref = Some(parsed_ref.clone());
                     active_ref = Some(parsed_ref.clone());
                     emitted.push(EmittedStmt::Note {
                         ref_str: parsed_ref.canonical,
@@ -1410,42 +1441,279 @@ pub fn convert_draft_blocks_with_options(
                     continue;
                 }
 
-                // 4. Unified clause resolution & geometry-aware emission
+                // 3b. Tiny pure-Rust extraction model (`il-bert-q8-v1`) assist when loaded:
+                //     - Extracts standalone DateMeta dates without emitting note clutter
+                //     - Filters high-confidence non-Scripture Noise even inside scoped blocks
+                //     - Isolates unmarked inline Commentary + Paraphrase cross-references (0-byte mutation!)
                 let scope_ctx = section_ref.as_ref().or(effective_scope.as_ref());
-                let clauses: Vec<DraftClause> = if !is_bullet && corpus.is_some() && search.is_some()
-                {
-                    let split = split_paragraph_into_clauses(&item_lines);
-                    if split.len() >= 2 {
-                        split
-                    } else {
-                        vec![DraftClause {
-                            text: joined.trim().to_string(),
-                            from_pivot: false,
-                        }]
+                let tags = merge_tag_slices(&effective_tags, &section_tags);
+                let ml_doc = search
+                    .as_deref()
+                    .and_then(|s| s.extract_model())
+                    .map(|m| m.extract(&joined));
+
+                if let Some(ref doc) = ml_doc {
+                    if !doc.spans.is_empty() && extract_inline_refs(&joined).is_empty() {
+                        // Pure DateMeta line (e.g. `Oct 19, 2026`, `Page 4`, `Subject: ...`)
+                        let all_date_meta = doc
+                            .spans
+                            .iter()
+                            .all(|sp| sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.72);
+                        if all_date_meta {
+                            if let Some(iso) = resolve_natural_date(joined.trim(), today_iso) {
+                                block_date_override = Some(iso);
+                            }
+                            continue;
+                        }
+
+                        // Pure Noise line (`Buy coffee filters`, `Pray for Mark's surgery`, `Sent from my reMarkable`)
+                        let all_noise = doc
+                            .spans
+                            .iter()
+                            .all(|sp| sp.role == ExtractRole::Noise && sp.role_conf >= 0.75);
+                        if all_noise {
+                            unmatched_chunks.push(item_lines);
+                            continue;
+                        }
+
+                        // Mixed Commentary + unmarked Paraphrase inline cross-reference (0-byte mutation!)
+                        let has_noise_or_topic = doc.spans.iter().any(|sp| {
+                            (sp.role == ExtractRole::Noise && sp.role_conf >= 0.70)
+                                || sp.border_after == ExtractBorder::Topic
+                        });
+                        let para_spans: Vec<_> = doc
+                            .spans
+                            .iter()
+                            .filter(|sp| {
+                                sp.role == ExtractRole::Paraphrase
+                                    && sp.role_conf >= 0.55
+                                    && word_count(&joined[sp.byte_start..sp.byte_end]) >= 3
+                            })
+                            .collect();
+                        let comm_spans: Vec<_> = doc
+                            .spans
+                            .iter()
+                            .filter(|sp| {
+                                sp.role == ExtractRole::Commentary
+                                    && sp.role_conf >= 0.50
+                                    && word_count(&joined[sp.byte_start..sp.byte_end]) >= 2
+                            })
+                            .collect();
+                        if !has_noise_or_topic && !para_spans.is_empty() && !comm_spans.is_empty() {
+                            if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+                                let comm_text = comm_spans
+                                    .iter()
+                                    .map(|sp| joined[sp.byte_start..sp.byte_end].trim())
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                let mut owner_ref: Option<String> = None;
+                                if let Some(sc) = scope_ctx {
+                                    owner_ref = if !is_verse_level(sc) {
+                                        search_refine_in_scope(&comm_text, sc, c, s, tr)
+                                            .or_else(|| Some(sc.canonical.clone()))
+                                    } else {
+                                        Some(sc.canonical.clone())
+                                    };
+                                } else if let Some(ref er) = explicit_active_ref {
+                                    owner_ref = Some(er.canonical.clone());
+                                } else if let Some(g) =
+                                    search_ground_global_info(&comm_text, c, s, tr, false)
+                                {
+                                    owner_ref = Some(g.canonical_ref);
+                                } else if word_count(&comm_text) >= 3 {
+                                    // When ExtractModel already isolated a clean Commentary span paired
+                                    // with a verified Paraphrase xref, allow stem-matched entity/narrative
+                                    // grounding (e.g. "saul panics waiting for samuel" -> 1SA.13.8).
+                                    let res = s.search_response(c, &comm_text, tr, 5, false);
+                                    if let Some(t1) = res.results.first() {
+                                        let t2_score = res.results.get(1).map(|h| h.score).unwrap_or(0.0);
+                                        let ratio = if t2_score > 0.0 { t1.score / t2_score } else { 9.9 };
+                                        let qw = extract_content_words(&comm_text);
+                                        let vw = extract_content_words(&t1.text);
+                                        let stem_hits = qw
+                                            .iter()
+                                            .filter(|w| {
+                                                let rw = simple_word_root(w);
+                                                vw.contains(*w)
+                                                    || vw.iter().any(|v| rw.len() >= 4 && simple_word_root(v) == rw)
+                                            })
+                                            .count();
+                                        if t1.score >= 32.0 && ratio >= 1.32 && stem_hits >= 2 {
+                                            owner_ref = Some(t1.canonical_ref.clone());
+                                        }
+                                    }
+                                }
+
+                                if let Some(owner) = owner_ref {
+                                    let mut inline_xrefs: Vec<(String, &'static str)> = Vec::new();
+                                    for psp in &para_spans {
+                                        let pslice = joined[psp.byte_start..psp.byte_end].trim();
+                                        if let Some(pg) =
+                                            search_ground_global_info(pslice, c, s, tr, true)
+                                        {
+                                            if pg.canonical_ref != owner
+                                                && !ref_in_scope(&pg.canonical_ref, &owner)
+                                                && !inline_xrefs
+                                                    .iter()
+                                                    .any(|(r, _)| r == &pg.canonical_ref)
+                                            {
+                                                let rel = if psp.xref_rel == "see" {
+                                                    "alludes"
+                                                } else {
+                                                    psp.xref_rel
+                                                };
+                                                inline_xrefs.push((pg.canonical_ref, rel));
+                                            }
+                                        }
+                                    }
+                                    if !inline_xrefs.is_empty() {
+                                        if let Some(p) = parse_ref(&owner) {
+                                            active_ref = Some(p);
+                                        }
+                                        let note_lines: Vec<String> = if is_bullet {
+                                            vec![item_lines[0].trim().to_string()]
+                                        } else {
+                                            item_lines
+                                                .iter()
+                                                .map(|l| l.trim_end().to_string())
+                                                .collect()
+                                        };
+                                        emitted.push(EmittedStmt::Note {
+                                            ref_str: owner.clone(),
+                                            tags: tags.clone(),
+                                            lines: note_lines,
+                                        });
+                                        for (xt, xr) in inline_xrefs {
+                                            emitted.push(EmittedStmt::Xref {
+                                                from: owner.clone(),
+                                                bidirectional: false,
+                                                rel: xr,
+                                                targets: vec![xt],
+                                            });
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                     }
-                } else {
-                    let q_text = if is_bullet {
-                        joined
-                            .trim_start()
-                            .strip_prefix("- ")
-                            .or_else(|| joined.trim_start().strip_prefix("* "))
-                            .unwrap_or(&joined)
-                            .trim()
-                            .to_string()
+                }
+
+                // 4. Unified clause resolution & geometry-aware emission
+                let mut clauses: Vec<DraftClause> =
+                    if !is_bullet && corpus.is_some() && search.is_some() {
+                        let split = split_paragraph_into_clauses(&item_lines);
+                        if split.len() >= 2 {
+                            split
+                        } else {
+                            vec![DraftClause {
+                                text: joined.trim().to_string(),
+                                from_pivot: false,
+                                ml_noise: false,
+                                ml_cont: false,
+                            }]
+                        }
                     } else {
-                        joined.trim().to_string()
+                        let q_text = if is_bullet {
+                            joined
+                                .trim_start()
+                                .strip_prefix("- ")
+                                .or_else(|| joined.trim_start().strip_prefix("* "))
+                                .unwrap_or(&joined)
+                                .trim()
+                                .to_string()
+                        } else {
+                            joined.trim().to_string()
+                        };
+                        vec![DraftClause {
+                            text: q_text,
+                            from_pivot: false,
+                            ml_noise: false,
+                            ml_cont: false,
+                        }]
                     };
-                    vec![DraftClause {
-                        text: q_text,
-                        from_pivot: false,
-                    }]
-                };
+
+                // Upgrade single unpunctuated run-on blob OR paragraphs containing ML-detected
+                // Noise/DateMeta spans with ExtractModel's exact UTF-8 byte-offset spans!
+                if let Some(ref doc) = ml_doc {
+                    let has_ml_noise_span = doc.spans.iter().any(|sp| {
+                        matches!(sp.role, ExtractRole::Noise | ExtractRole::DateMeta)
+                            && sp.role_conf >= 0.72
+                    });
+                    if !is_bullet && doc.spans.len() >= 2 && (clauses.len() == 1 || has_ml_noise_span) {
+                        let mut ml_clauses = Vec::with_capacity(doc.spans.len());
+                        let mut prev_topic = false;
+                        for sp in &doc.spans {
+                            let slice = joined[sp.byte_start..sp.byte_end].trim();
+                            if !slice.is_empty() {
+                                ml_clauses.push(DraftClause {
+                                    text: slice.to_string(),
+                                    from_pivot: prev_topic,
+                                    ml_noise: (sp.role == ExtractRole::Noise
+                                        && sp.role_conf >= 0.72)
+                                        || (sp.role == ExtractRole::DateMeta
+                                            && sp.role_conf >= 0.72),
+                                    ml_cont: sp.continues_prev_prob >= 0.55,
+                                });
+                            }
+                            prev_topic = sp.border_after == ExtractBorder::Topic;
+                        }
+                        if ml_clauses.len() >= 2 {
+                            clauses = ml_clauses;
+                        }
+                    } else if clauses.len() >= 2 {
+                        // Tag individual clauses with word-aligned ML noise/date predictions so
+                        // errands & email signatures never leak into scoped `@REF` notes even
+                        // without a blank line separating them.
+                        let mut cursor = 0usize;
+                        for cl in &mut clauses {
+                            if let Some(rel_off) = joined[cursor..].find(&cl.text) {
+                                let start_b = cursor + rel_off;
+                                let end_b = start_b + cl.text.len();
+                                cursor = end_b;
+                                let mut w_total = 0usize;
+                                let mut w_noise = 0usize;
+                                let mut conf_sum = 0.0f32;
+                                for w in &doc.words {
+                                    if w.byte_start >= start_b && w.byte_end <= end_b {
+                                        w_total += 1;
+                                        if matches!(
+                                            w.role,
+                                            ExtractRole::Noise | ExtractRole::DateMeta
+                                        ) {
+                                            w_noise += 1;
+                                            conf_sum += w.role_prob;
+                                        }
+                                    }
+                                }
+                                if w_total > 0
+                                    && w_noise * 4 >= w_total * 3
+                                    && (conf_sum / w_noise as f32) >= 0.72
+                                {
+                                    cl.ml_noise = true;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 let mut clause_hits: Vec<ClauseResolution> = Vec::with_capacity(clauses.len());
                 for cl in &clauses {
-                    clause_hits.push(resolve_clause(&cl.text, scope_ctx, corpus, &mut search, tr));
+                    if cl.ml_noise && extract_inline_refs(&cl.text).is_empty() {
+                        clause_hits.push(ClauseResolution {
+                            anchor: ClauseAnchor::None,
+                            inline_xref: None,
+                        });
+                    } else {
+                        clause_hits.push(resolve_clause(
+                            &cl.text,
+                            scope_ctx,
+                            corpus,
+                            &mut search,
+                            tr,
+                        ));
+                    }
                 }
-                let tags = merge_tag_slices(&effective_tags, &section_tags);
 
                 // 4a. Active passage scope (indented `  :::` inside `@REF`, `::: Ref`, or Preview hint)
                 if let Some(sc) = scope_ctx {
@@ -1454,8 +1722,14 @@ pub fn convert_draft_blocks_with_options(
                     let mut same_notes: Vec<(String, String, Option<(String, &'static str)>)> =
                         Vec::new();
                     let mut commentary_clauses: Vec<String> = Vec::new();
+                    let mut stripped_ml_noise = false;
 
                     for (cl, res) in clauses.into_iter().zip(clause_hits) {
+                        if cl.ml_noise && extract_inline_refs(&cl.text).is_empty() {
+                            stripped_ml_noise = true;
+                            unmatched_chunks.push(vec![cl.text]);
+                            continue;
+                        }
                         match res.anchor {
                             ClauseAnchor::CrossPassageXref(target) => {
                                 if target != sc.canonical && !cross_targets.contains(&target) {
@@ -1542,7 +1816,7 @@ pub fn convert_draft_blocks_with_options(
                         active_ref = Some(sc.clone());
                         let note_lines = if is_bullet {
                             vec![item_lines[0].trim().to_string()]
-                        } else if cross_prose.is_empty() && same_notes.is_empty() {
+                        } else if cross_prose.is_empty() && same_notes.is_empty() && !stripped_ml_noise {
                             item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                         } else {
                             vec![commentary_clauses.join(" ")]
@@ -1613,6 +1887,24 @@ pub fn convert_draft_blocks_with_options(
                                             bidirectional: false,
                                             rel: xr,
                                             targets: vec![xt],
+                                        });
+                                    } else {
+                                        emitted.push(EmittedStmt::Mark {
+                                            ref_str: canon_ref,
+                                            style: "gold",
+                                            tags,
+                                        });
+                                    }
+                                } else if let Some(ref parent) = explicit_active_ref {
+                                    if parent.canonical != canon_ref
+                                        && !ref_in_scope(&canon_ref, &parent.canonical)
+                                    {
+                                        active_ref = Some(parent.clone());
+                                        emitted.push(EmittedStmt::Xref {
+                                            from: parent.canonical.clone(),
+                                            bidirectional: false,
+                                            rel: "alludes",
+                                            targets: vec![canon_ref],
                                         });
                                     } else {
                                         emitted.push(EmittedStmt::Mark {
@@ -1709,8 +2001,10 @@ pub fn convert_draft_blocks_with_options(
                         }
                     } else {
                         let can_attach = !cl.from_pivot
+                            && !cl.ml_noise
                             && matches!(groups.last(), Some(ClauseGroup::Anchored { .. }))
-                            && (is_dependent_continuation(&cl.text)
+                            && (cl.ml_cont
+                                || is_dependent_continuation(&cl.text)
                                 || shares_content_stem(&para_seen, &cl.text));
                         if can_attach {
                             if let Some(ClauseGroup::Anchored {
@@ -1896,11 +2190,12 @@ pub fn convert_draft_blocks_with_options(
                 converted_blocks += 1;
                 converted_artifacts += emitted.len();
                 any_changed = true;
+                let effective_today = block_date_override.as_deref().unwrap_or(today_iso);
                 let preview_rendered =
-                    render_emitted_statements(&emitted, today_iso, header_date, None);
+                    render_emitted_statements(&emitted, effective_today, header_date, None);
                 let out_initial = in_block_owner.as_ref().map(|r| r.canonical.as_str());
                 let out_rendered =
-                    render_emitted_statements(&emitted, today_iso, header_date, out_initial);
+                    render_emitted_statements(&emitted, effective_today, header_date, out_initial);
                 if !preview_lines.is_empty() {
                     preview_lines.push(String::new());
                 }

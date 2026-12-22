@@ -54,6 +54,8 @@ char *interleaf_build_leaf_atlas(const char *input);
 char *interleaf_find_phrase_spans(const char *input_json);
 char *interleaf_validate_proposal(const char *source);
 char *interleaf_convert_draft_blocks(const char *input_json);
+char *interleaf_load_extract_pack(const char *pack_json);
+char *interleaf_extract_spans(const char *text);
 
 #ifdef __cplusplus
 }

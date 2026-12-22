@@ -50,3 +50,5 @@ ExportOptions.plist
 
 .DS_Store
 *.log
+scripts/ml/.cache/
+scripts/ml/__pycache__/

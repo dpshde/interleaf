@@ -268,6 +268,18 @@ function buildEngine(instance) {
       const out = callBytes("wasm_load_search_pack", rawBytes);
       return out ? JSON.parse(out) : { ok: false, error: "empty wasm response" };
     },
+    loadExtractPack(jsonOrBytes) {
+      const rawBytes = typeof jsonOrBytes === "string" ? enc.encode(jsonOrBytes) : toBytes(jsonOrBytes);
+      if (!rawBytes) {
+        throw new TypeError("loadExtractPack expects a JSON string, ArrayBuffer, or ArrayBufferView");
+      }
+      const out = callBytes("wasm_load_extract_pack", rawBytes);
+      return out ? JSON.parse(out) : { ok: false, error: "empty wasm response" };
+    },
+    extractSpans(text) {
+      const out = call("wasm_extract_spans", String(text ?? ""));
+      return out ? JSON.parse(out) : { ok: false, error: "empty wasm response", wordCount: 0, spans: [] };
+    },
     searchScripture(query, options = {}) {
       const out = call(
         "wasm_search_scripture",

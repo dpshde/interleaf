@@ -324,6 +324,17 @@ public enum InterleafCore {
             ?? SearchPackLoadResult(ok: false, error: "Failed to decode search pack response")
     }
 
+    @discardableResult
+    public static func loadExtractPack(_ packJSON: String) -> SearchPackLoadResult {
+        let out = packJSON.withCString { takeString(interleaf_load_extract_pack($0)) }
+        return decode(SearchPackLoadResult.self, from: out)
+            ?? SearchPackLoadResult(ok: false, error: "Failed to decode extract pack response")
+    }
+
+    public static func extractSpansJSON(_ text: String) -> String {
+        text.withCString { takeString(interleaf_extract_spans($0)) }
+    }
+
     public static func searchScripture(
         query: String,
         activeTranslation: String = "BSB",

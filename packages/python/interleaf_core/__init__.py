@@ -67,6 +67,8 @@ __all__ = [
     "find_phrase_span",
     "validate_proposal",
     "convert_draft_blocks",
+    "load_extract_pack",
+    "extract_spans",
 ]
 
 
@@ -141,6 +143,8 @@ _FFI_STR1_FUNCS: tuple[str, ...] = (
     "interleaf_find_phrase_spans",
     "interleaf_validate_proposal",
     "interleaf_convert_draft_blocks",
+    "interleaf_load_extract_pack",
+    "interleaf_extract_spans",
 )
 
 
@@ -483,6 +487,14 @@ class InterleafEngine:
         out = self._call1("interleaf_load_search_pack", pack_json)
         return json.loads(out) if out else {"ok": False, "error": "empty ffi response"}
 
+    def load_extract_pack(self, pack_json: Union[str, bytes]) -> dict[str, Any]:
+        out = self._call1("interleaf_load_extract_pack", pack_json)
+        return json.loads(out) if out else {"ok": False, "error": "empty ffi response"}
+
+    def extract_spans(self, text: str) -> dict[str, Any]:
+        out = self._call1("interleaf_extract_spans", text)
+        return json.loads(out) if out else {"ok": False, "wordCount": 0, "spans": []}
+
     def search_scripture(
         self,
         query_text: str,
@@ -779,6 +791,12 @@ def complete_leaf(request: Mapping[str, Any]) -> dict[str, Any]:
 
 def load_search_pack(pack_json: Union[str, bytes]) -> dict[str, Any]:
     return load_interleaf().load_search_pack(pack_json)
+
+def load_extract_pack(pack_json: Union[str, bytes]) -> dict[str, Any]:
+    return load_interleaf().load_extract_pack(pack_json)
+
+def extract_spans(text: str) -> dict[str, Any]:
+    return load_interleaf().extract_spans(text)
 
 def search_scripture(
     query_text: str,

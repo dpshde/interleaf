@@ -352,3 +352,17 @@ pub extern "C" fn wasm_convert_draft_blocks(ptr: *const u8, len: usize) -> *mut 
     });
     write_output(&out)
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_load_extract_pack(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let out = SEARCH.with(|s| s.borrow_mut().load_extract_pack_json(raw));
+    write_output(&out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_extract_spans(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let out = SEARCH.with(|s| s.borrow().extract_spans_json(raw));
+    write_output(&out)
+}

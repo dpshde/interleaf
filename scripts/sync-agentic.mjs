@@ -703,6 +703,12 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
     path.join(DATA_DIR, "search-pack.json.br"),
   );
 }
+if (fs.existsSync(path.join(ROOT, "src/data/extract-pack.json.br"))) {
+  fs.copyFileSync(
+    path.join(ROOT, "src/data/extract-pack.json.br"),
+    path.join(DATA_DIR, "extract-pack.json.br"),
+  );
+}
 
 // 7b. Build lossless binary corpus packs (content-hashed via SHA-256 stamp so git checkout mtimes
 //     and CI caches never trigger needless 40s LZMA-9 + Brotli-11 rebuilds; on fresh CI/Cloudflare
@@ -900,6 +906,11 @@ fs.writeFileSync(
     "  Access-Control-Allow-Origin: *",
     "",
     "/data/search-pack.json.br",
+    "  Content-Type: application/octet-stream",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/data/extract-pack.json.br",
     "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",

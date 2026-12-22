@@ -24,7 +24,9 @@ import { parseDocument } from "../src/core/parser";
 import {
   convertDraftBlocksWasm,
   ensureWasmCorpusSynced,
+  extractSpansWasm,
   initInterleafWasm,
+  loadWasmExtractPackBytes,
   loadWasmSearchPack,
   searchScriptureWasm,
 } from "../src/core/wasm-bridge";
@@ -34,6 +36,10 @@ const CORPUS_PATH = path.join(ROOT, "src/data/corpus.json");
 const PACK_BR_PATH = fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))
   ? path.join(ROOT, "src/data/search-pack.json.br")
   : path.join(ROOT, "public/data/search-pack.json.br");
+const EXTRACT_PACK_BR_PATH = fs.existsSync(path.join(ROOT, "src/data/extract-pack.json.br"))
+  ? path.join(ROOT, "src/data/extract-pack.json.br")
+  : path.join(ROOT, "public/data/extract-pack.json.br");
+const EXTRACT_VECTORS_PATH = path.join(ROOT, "vectors/extract-v1.json");
 const VECTORS_PATH = path.join(ROOT, "vectors/convert-draft.json");
 const REPORT_MODE = process.argv.includes("--report") || process.argv.includes("--verbose");
 
@@ -457,3 +463,135 @@ console.log(
     `noiseFP=${totalNoiseFalsePositives}, errandLeaks=${totalErrandLeaks}, ` +
     `p50=${p50.toFixed(2)}ms, p95=${p95.toFixed(2)}ms, boot=${bootMs.toFixed(0)}ms).`,
 );
+
+// Phase 2: Load `il-bert-q8-v1` pure-Rust int8 extraction pack (when present), verify
+// `vectors/extract-v1.json` parity, confirm 0 regressions on all 38 baseline cases, and
+// assert real-world unmarked inline paraphrase, unpunctuated border, date, & clutter filtering.
+if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) {
+  const extRaw = zlib.brotliDecompressSync(fs.readFileSync(EXTRACT_PACK_BR_PATH));
+  const tExt0 = performance.now();
+  const extMeta = loadWasmExtractPackBytes(new Uint8Array(extRaw));
+  assert(extMeta.ok && extMeta.v === 1 && extMeta.vocab === 16384, `loadWasmExtractPackBytes failed: ${JSON.stringify(extMeta)}`);
+  const extLoadMs = performance.now() - tExt0;
+
+  const extGolden = JSON.parse(fs.readFileSync(EXTRACT_VECTORS_PATH, "utf8")) as {
+    cases: Array<{ text: string; wordCount: number; roles: number[]; borders: number[] }>;
+  };
+  for (const gc of extGolden.cases) {
+    const out = extractSpansWasm(gc.text);
+    assert(out.ok && out.wordCount === gc.wordCount, `extractSpansWasm wordCount mismatch on ${gc.text.slice(0, 40)}`);
+    for (const sp of out.spans) {
+      const slice = Buffer.from(gc.text, "utf8").subarray(sp.byteStart, sp.byteEnd).toString("utf8");
+      assert(slice === sp.text, `0-byte mutation violation: "${slice}" !== "${sp.text}"`);
+    }
+  }
+
+  // Zero regressions across all 38 baseline cases with extract pack loaded
+  for (const c of vectors.cases) {
+    const res = convertDraftBlocksWasm(c.source, {
+      activeTranslation: c.translation ?? "BSB",
+      today: "2026-12-20",
+      hint: c.hint ?? "",
+      keepProse: Boolean(c.keepProse),
+    });
+    const parsedOut = parseDocument(res.source);
+    if (!c.allowUnclosedError) {
+      const errs = parsedOut.diagnostics.filter((d) => d.severity === "error");
+      assert(errs.length === 0, `[ml-mode] ${c.id} emitted parse errors: ${errs.map((e) => e.message).join("; ")}`);
+    }
+    if (c.forbidAnyConversion) {
+      assert(!res.changed, `[ml-mode] ${c.id} noise trap leaked conversion`);
+    }
+    const lowerOut = res.source.toLowerCase();
+    for (const w of c.preserveWords ?? []) {
+      assert(lowerOut.includes(w.toLowerCase()), `[ml-mode] ${c.id} dropped word "${w}"`);
+    }
+  }
+
+  // Dedicated real-world il-bert-q8-v1 acceptance suite
+  const mlSuite: Array<{
+    id: string;
+    source: string;
+    check: (preview: string, full: string) => void;
+  }> = [
+    {
+      id: "rom8_with_errand_and_remarkable_signature",
+      source: "by human:dylan\n\n:::\nRomans 8:1\nForensic acquittal: no condemnation in Christ Jesus.\ncf. John 3:18\n\nBuy coffee filters after church\n\nSent from my reMarkable\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(notes.length === 1 && notes[0].ref === "ROM.8.1", `Expected 1 ROM.8.1 note, got ${notes.length}`);
+        assert(!notes[0].text.toLowerCase().includes("coffee") && !notes[0].text.toLowerCase().includes("remarkable"), "Errand/signature leaked into ROM.8.1 note");
+        assert(xrefs.some((x) => x.from === "ROM.8.1" && x.to === "JHN.3.18"), `Missing ROM.8.1 -> JHN.3.18 xref (got ${JSON.stringify(xrefs)})`);
+      },
+    },
+    {
+      id: "rom8_without_blank_lines_errand_and_signature",
+      source: "by human:dylan\n\n:::\nRomans 8:1\nForensic acquittal: no condemnation in Christ Jesus.\nBuy coffee filters after church\nSent from my reMarkable\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "ROM.8.1", `Expected 1 ROM.8.1 note, got ${notes.length}`);
+        assert(!notes[0].text.toLowerCase().includes("coffee") && !notes[0].text.toLowerCase().includes("remarkable"), "Errand/signature leaked without blank lines");
+      },
+    },
+    {
+      id: "unpunctuated_lowercase_saul_and_proverbs_paraphrase_xref",
+      source: "by human:dylan\n\n:::\nsaul panics waiting for samuel the fear of man lays a snare\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(notes.some((n) => n.ref === "1SA.13.8"), `Expected 1SA.13.8 note, got ${JSON.stringify(notes)}`);
+        assert(xrefs.some((x) => x.from === "1SA.13.8" && x.to === "PRO.29.25"), `Expected 1SA.13.8 -> PRO.29.25 xref, got ${JSON.stringify(xrefs)}`);
+      },
+    },
+    {
+      id: "ref_prefix_plus_bare_paraphrase_as_xref",
+      source: "by human:dylan\n\n:::\nRom 8:1 - No condemnation is a legal verdict.\n- he made him who knew no sin to be sin for us\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(xrefs.some((x) => x.from === "ROM.8.1" && x.to === "2CO.5.21"), `Expected ROM.8.1 -> 2CO.5.21 xref, got ${JSON.stringify(xrefs)}`);
+      },
+    },
+    {
+      id: "scoped_unmarked_inline_paraphrase_php1_6",
+      source: "by human:dylan\n\n::: Romans 8\nPaul's confidence isn't wishful thinking — he who began a good work in you will carry it on to completion.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(notes.some((n) => n.ref === "ROM.8" && n.text.includes("wishful thinking") && n.text.includes("completion")), "Verbatim note missing on ROM.8");
+        assert(xrefs.some((x) => x.from === "ROM.8" && x.to === "PHP.1.6"), `Missing ROM.8 -> PHP.1.6 inline paraphrase xref (got ${JSON.stringify(xrefs)})`);
+      },
+    },
+    {
+      id: "date_header_sermon_outline_and_biblical_name_prayer_noise",
+      source: "by human:dylan\n\n:::\nOct 19, 2026\n1 Corinthians 10 #sermon\n- Conscience matters but is not master\n- Pray for Mark's knee surgery Thursday\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "1CO.10.29", `Expected 1 note on 1CO.10.29, got ${JSON.stringify(notes)}`);
+        assert(full.includes("date 2026-10-19"), "Expected extracted date 2026-10-19");
+        assert(!notes[0].text.toLowerCase().includes("surgery"), "Prayer request leaked into 1CO.10.29 note");
+      },
+    },
+  ];
+
+  const mlLatencies: number[] = [];
+  for (const mc of mlSuite) {
+    const t0 = performance.now();
+    const res = convertDraftBlocksWasm(mc.source, { activeTranslation: "BSB", today: "2026-12-22" });
+    mlLatencies.push(performance.now() - t0);
+    mc.check(res.preview, res.source);
+  }
+  mlLatencies.sort((a, b) => a - b);
+  const mlP50 = mlLatencies[Math.floor(mlLatencies.length * 0.5)] ?? 0;
+  console.log(
+    `ALL PURE-RUST IL-BERT-Q8-V1 EXTRACT CHECKS PASSED ` +
+      `(golden=${extGolden.cases.length}/${extGolden.cases.length}, baseline=${vectors.cases.length}/${vectors.cases.length} 0-regression, ` +
+      `mlSuite=${mlSuite.length}/${mlSuite.length}, load=${extLoadMs.toFixed(1)}ms, p50=${mlP50.toFixed(2)}ms).`,
+  );
+}

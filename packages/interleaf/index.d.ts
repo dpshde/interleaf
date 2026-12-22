@@ -712,6 +712,31 @@ export type WasmInput =
   | WebAssembly.Module
   | WebAssembly.Instance;
 
+export interface ExtractPackLoadResult {
+  readonly ok: boolean;
+  readonly v?: number;
+  readonly vocab?: number;
+  readonly error?: string;
+}
+
+export interface ExtractSpanItem {
+  readonly byteStart: number;
+  readonly byteEnd: number;
+  readonly text: string;
+  readonly role: "commentary" | "paraphrase" | "ref_cue" | "date_meta" | "noise";
+  readonly roleConf: number;
+  readonly borderAfter: "none" | "clause" | "thought" | "topic";
+  readonly continuesPrev: number;
+  readonly xrefRel: XrefRel;
+}
+
+export interface ExtractSpansResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly wordCount: number;
+  readonly spans: readonly ExtractSpanItem[];
+}
+
 export interface ProposalValidation {
   readonly ok: boolean;
   readonly kind: "ok" | "validation_error" | "strict_meta" | "forbidden_actor";
@@ -765,6 +790,8 @@ export interface InterleafEngine {
   ): QueryGuideResult;
   loadCorpus(tsvOrVerses: string | readonly CorpusVerseInput[]): number;
   loadSearchPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): SearchPackLoadResult;
+  loadExtractPack(jsonOrBytes: string | ArrayBuffer | ArrayBufferView): ExtractPackLoadResult;
+  extractSpans(text: string): ExtractSpansResult;
   searchScripture(query: string, options?: ScriptureSearchOptions): ScriptureSearchResponse;
   convertDraftBlocks(source: string, options?: ConvertDraftOptions): ConvertDraftResult;
   normalizeTag(raw: string): string | null;

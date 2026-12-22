@@ -701,6 +701,17 @@ enum InterleafFFI {
         }
         return res
     }
+
+    @discardableResult
+    nonisolated static func loadExtractPack(_ packJSON: String) -> Bool {
+        let out = packJSON.withCString { takeString(interleaf_load_extract_pack($0)) }
+        return out.contains("\"ok\":true")
+    }
+
+    nonisolated static func extractSpansJSON(_ text: String) -> String {
+        text.withCString { takeString(interleaf_extract_spans($0)) }
+    }
+
     struct ScopedFormatResponse: Codable, Sendable, Hashable {
         let text: String
         let changed: Bool

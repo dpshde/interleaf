@@ -21,6 +21,7 @@ import {
   ensureWasmCorpusSynced,
   initInterleafWasm,
   isWasmSearchPackLoaded,
+  loadWasmExtractPackBytes,
   loadWasmSearchPackBytes,
 } from "./core/wasm-bridge";
 import {
@@ -522,8 +523,9 @@ export function ensureMainThreadSearchReady(): Promise<boolean> {
   const packUrl = `/pack/search-pack.json?v=${SEARCH_PACK_HASH}`;
   mainThreadSearchReadyPromise = (async () => {
     try {
-      const [resp] = await Promise.all([
+      const [resp, extractResp] = await Promise.all([
         fetch(packUrl),
+        fetch("/pack/extract-pack.json").catch(() => null),
         initInterleafWasm(),
         loadFullCorpusPack(),
       ]);
@@ -537,6 +539,10 @@ export function ensureMainThreadSearchReady(): Promise<boolean> {
       if (!res.ok) {
         mainThreadSearchReadyPromise = null;
         return false;
+      }
+      if (extractResp && extractResp.ok) {
+        const extractBytes = new Uint8Array(await extractResp.arrayBuffer());
+        loadWasmExtractPackBytes(extractBytes);
       }
       return true;
     } catch {

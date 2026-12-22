@@ -69,6 +69,8 @@ interface InterleafWasmExports {
   wasm_find_phrase_spans(ptr: number, len: number): number;
   wasm_validate_proposal(ptr: number, len: number): number;
   wasm_convert_draft_blocks(ptr: number, len: number): number;
+  wasm_load_extract_pack(ptr: number, len: number): number;
+  wasm_extract_spans(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -225,7 +227,9 @@ export type WasmFnName =
   | "wasm_build_leaf_atlas"
   | "wasm_find_phrase_spans"
   | "wasm_validate_proposal"
-  | "wasm_convert_draft_blocks";
+  | "wasm_convert_draft_blocks"
+  | "wasm_load_extract_pack"
+  | "wasm_extract_spans";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -648,4 +652,47 @@ export function convertDraftBlocksWasm(
     };
   }
   return JSON.parse(raw) as ConvertDraftResult;
+}
+
+export interface ExtractSpanItem {
+  readonly byteStart: number;
+  readonly byteEnd: number;
+  readonly text: string;
+  readonly role: "commentary" | "paraphrase" | "ref_cue" | "date_meta" | "noise";
+  readonly roleConf: number;
+  readonly borderAfter: "none" | "clause" | "thought" | "topic";
+  readonly continuesPrev: number;
+  readonly xrefRel: "see" | "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts";
+}
+
+export interface ExtractSpansResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly wordCount: number;
+  readonly spans: readonly ExtractSpanItem[];
+}
+
+export function loadWasmExtractPack(
+  packJson: string,
+): { ok: boolean; v?: number; vocab?: number; error?: string } {
+  const raw = callWasm("wasm_load_extract_pack", packJson);
+  return raw
+    ? (JSON.parse(raw) as { ok: boolean; v?: number; vocab?: number; error?: string })
+    : { ok: false, error: "Empty response" };
+}
+
+export function loadWasmExtractPackBytes(
+  packBytes: Uint8Array,
+): { ok: boolean; v?: number; vocab?: number; error?: string } {
+  const raw = callWasmBytes("wasm_load_extract_pack", packBytes);
+  return raw
+    ? (JSON.parse(raw) as { ok: boolean; v?: number; vocab?: number; error?: string })
+    : { ok: false, error: "Empty response" };
+}
+
+export function extractSpansWasm(text: string): ExtractSpansResult {
+  const raw = callWasm("wasm_extract_spans", text);
+  return raw
+    ? (JSON.parse(raw) as ExtractSpansResult)
+    : { ok: false, error: "Empty response", wordCount: 0, spans: [] };
 }

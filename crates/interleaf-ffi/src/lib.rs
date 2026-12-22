@@ -347,6 +347,27 @@ pub extern "C" fn interleaf_convert_draft_blocks(input_json: *const c_char) -> *
     string_to_cptr(search.convert_draft_blocks_json(corpus_guard.as_ref(), raw))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_load_extract_pack(pack_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(pack_json);
+    let out = match search_lock().lock() {
+        Ok(mut search) => search.load_extract_pack_json(raw),
+        Err(_) => r#"{"ok":false,"error":"Search lock poisoned"}"#.to_string(),
+    };
+    string_to_cptr(out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_extract_spans(text: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(text);
+    let out = match search_lock().lock() {
+        Ok(search) => search.extract_spans_json(raw),
+        Err(_) => r#"{"ok":false,"error":"Search lock poisoned","wordCount":0,"spans":[]}"#
+            .to_string(),
+    };
+    string_to_cptr(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
