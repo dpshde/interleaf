@@ -371,7 +371,7 @@ struct DocsSheetView: View {
             id: "cli-commands",
             title: "interleaf CLI (macOS / Linux)",
             code: """
-            mise use -g packslip:dpshde/interleaf@latest
+            mise use -g github:dpshde/interleaf@latest
             interleaf study.leaf                  # interactive TUI
             interleaf check study.leaf            # validate syntax & blame
             interleaf fmt -w study.leaf           # canonical format

@@ -461,7 +461,7 @@ function buildReleaseNotes(explicitBaseTag, versionOrTag) {
       `| **Python** | \`pip install interleaf-core==${ver}\` | [PyPI](https://pypi.org/project/interleaf-core/${ver}/) · zero-dep universal \`ctypes\` wheels attached below |`,
       `| **Swift / Apple** | \`.package(url: "https://github.com/dpshde/interleaf", from: "${ver}")\` | SwiftPM · universal \`InterleafCore.xcframework.zip\` attached below |`,
       `| **Android / Kotlin** | \`implementation("bible.interleaf:interleaf-android:${ver}")\` | [Maven Central](https://central.sonatype.com/artifact/bible.interleaf/interleaf-android/${ver}) · 16 KB-aligned AAR attached below |`,
-      `| **CLI / TUI (\`interleaf\`)** | \`mise use -g packslip:dpshde/interleaf@${ver}\` | Sigstore-signed \`packslip.sigstore.json\`, static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below; Nix/jdix via \`nix run github:dpshde/interleaf\` |`,
+      `| **CLI / TUI (\`interleaf\`)** | \`mise use -g github:dpshde/interleaf@${ver}\` | Static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below, or \`curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh \\| sh\` |`,
       `| **Go Library** | \`go get github.com/dpshde/interleaf/cli/leaf@${tag}\` | Pure Go (\`CGO_ENABLED=0\`) via \`wazero\` |`,
     ].join("\n"),
   );
@@ -741,7 +741,6 @@ if (builtSwiftZip && hasGh) {
 console.log(`[release] 6/6 Pushed main + ${tag} + ${cliTag}. GitHub Actions (.github/workflows/release.yml) will build CLI, Python wheels, Android AAR, SwiftPM verification, and publish npm/PyPI via OIDC.`);
 
 if (!watch) {
-  console.log(`[release] Once release.yml uploads checksums.txt, run 'mise run sync:flake -- ${nextVersion}' to update flake.nix.`);
   process.exit(0);
 }
 
@@ -787,29 +786,7 @@ if (!runId) {
 console.log(`[release] Watching https://github.com/dpshde/interleaf/actions/runs/${runId} ...`);
 run("gh", ["run", "watch", runId, "-R", "dpshde/interleaf", "--exit-status"]);
 
-// Sync flake.nix prebuilt Nix SRI hashes from the newly published release checksums.txt
-if (fs.existsSync(path.join(ROOT, "flake.nix"))) {
-  console.log(`\n[release] Syncing flake.nix Nix SRI hashes from ${tag} checksums.txt...`);
-  try {
-    run("node", ["scripts/sync-packages.mjs", "--flake-checksums", nextVersion]);
-    const flakeDirty = capture("git", ["status", "--porcelain", "--", "flake.nix"]);
-    if (flakeDirty.length > 0) {
-      run("git", ["add", "--", "flake.nix"]);
-      run("git", ["commit", "-m", `chore(nix): update flake.nix to ${tag}`], {
-        env: { ...process.env, SKIP_INTERLEAF_HOOKS: "1" },
-      });
-      run("git", ["push", "origin", "HEAD:main"], {
-        env: { ...process.env, SKIP_INTERLEAF_HOOKS: "1" },
-      });
-    }
-  } catch (err) {
-    console.log(
-      `[release] Could not auto-sync flake.nix (${err instanceof Error ? err.message : String(err)}); run 'mise run sync:flake -- ${nextVersion}' manually.`,
-    );
-  }
-}
-
-console.log("\n[release] Verifying live registry parity across GitHub Releases, Packslip, Nix/jdix, SwiftPM, npm, PyPI, crates.io, and Maven Central...");
+console.log("\n[release] Verifying live registry parity across GitHub Releases, SwiftPM, npm, PyPI, crates.io, and Maven Central...");
 try {
   run("bun", ["run", "scripts/verify-registries.ts", "--version", nextVersion]);
 } catch {

@@ -255,22 +255,22 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 
 ## CLI, TUI & MCP Access
 
-Prebuilt binary via **mise** (Sigstore OIDC-signed):
+Prebuilt binary via **mise** (SHA-256 verified):
 
 \`\`\`bash
-mise use -g packslip:dpshde/interleaf@latest
-\`\`\`
-
-Via **Nix** or **jdix** (flake):
-
-\`\`\`bash
-nix run github:dpshde/interleaf -- study.leaf
+mise use -g github:dpshde/interleaf@latest
 \`\`\`
 
 Via **shell installer** (SHA-256 verified):
 
 \`\`\`bash
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
+\`\`\`
+
+Or build from source with Go (\`CGO_ENABLED=0\`):
+
+\`\`\`bash
+CGO_ENABLED=0 go install github.com/dpshde/interleaf/cli/cmd/interleaf@latest
 \`\`\`
 
 \`\`\`bash

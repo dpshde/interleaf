@@ -29,10 +29,6 @@ description = "Sync WASM binary, MIT LICENSE, CLI search-pack.json.gz, and locks
 depends = ["wasm"]
 run = "node scripts/sync-packages.mjs"
 
-[tasks."sync:flake"]
-description = "Sync flake.nix releaseVersion and Nix SRI hashes from a published GitHub Release checksums.txt (supports `-- [version|path/to/checksums.txt]`)"
-run = "node scripts/sync-packages.mjs --flake-checksums"
-
 [tasks."sync:agentic"]
 description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS/TS wrapper"
 depends = ["wasm"]
@@ -267,28 +263,6 @@ run = "./scripts/build-android-aar.sh --check-c && ./scripts/build-android-aar.s
 [tasks."android:aar"]
 description = "Cross-compile 16 KB-aligned Android AAR (arm64-v8a, armeabi-v7a, x86_64) + POM into packages/android/dist/ (requires Android NDK + kotlinc)"
 run = "./scripts/build-android-aar.sh"
-
-[tasks."publish:crates"]
-description = "Emergency/bootstrap manual publish of interleaf-core & interleaf-import to crates.io (routine releases run automatically via `mise run release -- auto` + OIDC)"
-depends = ["check:deploy", "check:all", "check:crates"]
-run = "cargo publish --manifest-path crates/Cargo.toml --workspace"
-
-[tasks."publish:npm"]
-description = "Emergency manual publish of interleaf to npm (routine releases run automatically via `mise run release -- auto` + OIDC)"
-depends = ["check:deploy", "check:all"]
-dir = "packages/interleaf"
-run = "npm publish --access public"
-
-[tasks."publish:embed"]
-description = "Emergency manual publish of interleaf-embed to npm (routine releases run automatically via `mise run release -- auto` + OIDC)"
-depends = ["check:deploy", "check:all"]
-dir = "packages/interleaf-embed"
-run = "npm publish --access public"
-
-[tasks."publish:packages"]
-description = "Emergency manual publish of Rust crates and npm packages in lockstep (prefer `mise run release -- auto`)"
-depends = ["publish:crates", "publish:npm", "publish:embed"]
-run = 'echo "Published interleaf-core, interleaf-import (crates.io), interleaf, and interleaf-embed (npm)."'
 
 [tasks."check:web"]
 description = "Verify TypeScript, WASM conformance, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, production build, and agentic checks"

@@ -900,7 +900,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     }
   }
 
-  // 5f-3. Go CLI submodule tagging (`cli/vX.Y.Z`), packslip OIDC signing, Nix/jdix flake invariants, and fail-closed installer checksums.
+  // 5f-3. Go CLI submodule tagging (`cli/vX.Y.Z`) and fail-closed installer checksums.
   assert(
     releaseMjs.includes("cli/v${nextVersion}") &&
       releaseMjs.includes("buildReleaseNotes") &&
@@ -908,45 +908,10 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       releaseMjs.includes("tMaj > cMaj && !allowMajor"),
     "scripts/release.mjs must emit Go submodule cli/vX.Y.Z tags, commit-based release notes, and refuse major X.0.0 upgrades without --allow-major",
   );
-  assert(
-    releaseYml.includes("jdx/packslip@") &&
-      releaseYml.includes("attestations: write") &&
-      releaseYml.includes("skill/interleaf=repo:skills/interleaf"),
-    ".github/workflows/release.yml must publish an OIDC-signed jdx/packslip manifest with build provenance and the interleaf skill",
-  );
-  const flakeNix = readRepoFile("flake.nix");
-  const flakeLock = readRepoFile("flake.lock");
-  assert(
-    /^\s*releaseVersion\s*=\s*"\d+\.\d+\.\d+";/m.test(flakeNix) &&
-      flakeNix.includes('mainProgram = "interleaf";') &&
-      !flakeNix.includes("fakeHash") &&
-      !flakeNix.includes("AAAA"),
-    "flake.nix must pin a valid releaseVersion, set mainProgram = \"interleaf\", and avoid placeholder hashes",
-  );
-  for (const flakeAsset of [
-    "interleaf_darwin_arm64.tar.gz",
-    "interleaf_darwin_amd64.tar.gz",
-    "interleaf_linux_arm64.tar.gz",
-    "interleaf_linux_amd64.tar.gz",
-  ]) {
-    assert(
-      new RegExp(`asset\\s*=\\s*"${flakeAsset.replace(/\./g, "\\.")}";[\\s\\S]*?hash\\s*=\\s*"sha256-[A-Za-z0-9+/=]{43,44}";`).test(
-        flakeNix,
-      ),
-      `flake.nix missing valid Nix SRI sha256 hash for ${flakeAsset}`,
-    );
-  }
-  const parsedFlakeLock = JSON.parse(flakeLock) as { version?: number; nodes?: { nixpkgs?: { locked?: { rev?: string } } } };
-  assert(
-    parsedFlakeLock.version === 7 && Boolean(parsedFlakeLock.nodes?.nixpkgs?.locked?.rev),
-    "flake.lock must be a valid v7 lock pinning nixpkgs",
-  );
   const verifyRegistriesTs = readRepoFile("scripts/verify-registries.ts");
   assert(
-    verifyRegistriesTs.includes("tags/cli/v") &&
-      verifyRegistriesTs.includes("packslip.sigstore.json") &&
-      verifyRegistriesTs.includes("flake.nix"),
-    "scripts/verify-registries.ts must verify live Go module cli/vX.Y.Z, packslip.sigstore.json, and flake.nix parity",
+    verifyRegistriesTs.includes("tags/cli/v"),
+    "scripts/verify-registries.ts must verify live Go module cli/vX.Y.Z parity",
   );
   const installSh = readRepoFile("scripts/install.sh");
   const verifyFnMatch = /verify_checksum\(\)\s*\{([\s\S]*?)^\}/m.exec(installSh);

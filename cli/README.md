@@ -6,20 +6,10 @@ Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`
 
 ## Install & Build
 
-Prebuilt binary via **mise** (macOS / Linux, Sigstore OIDC-signed):
+Prebuilt binary via **mise** (macOS / Linux, SHA-256 verified):
 
 ```bash
-mise use -g packslip:dpshde/interleaf@latest
-```
-
-Via **Nix** or **jdix** (flake):
-
-```bash
-nix run github:dpshde/interleaf -- study.leaf
-```
-
-```bash
-jdix run github:dpshde/interleaf -- study.leaf
+mise use -g github:dpshde/interleaf@latest
 ```
 
 Via **shell installer** (SHA-256 verified):

@@ -46,20 +46,10 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 `interleaf` works **100% offline** with any local `.leaf` file (zero account required) and optionally syncs with a remote `/v1/leaf` server.
 
-Prebuilt binary via **[mise](https://mise.jdx.dev)** (macOS / Linux, Sigstore OIDC-signed via `packslip`, zero Go required):
+Prebuilt binary via **[mise](https://mise.jdx.dev)** (macOS / Linux, SHA-256 verified, zero Go required):
 
 ```bash
-mise use -g packslip:dpshde/interleaf@latest
-```
-
-Via **[Nix](https://nixos.org)** or **[jdix](https://github.com/jdx/jdix)** (rootless Nix flake):
-
-```bash
-nix run github:dpshde/interleaf -- study.leaf
-```
-
-```bash
-jdix run github:dpshde/interleaf -- study.leaf
+mise use -g github:dpshde/interleaf@latest
 ```
 
 Via **shell installer** (macOS / Linux, SHA-256 verified):
@@ -223,7 +213,7 @@ pbpaste | ./cli/bin/interleaf import - --tag #youversion --into study.leaf
 
 ## Contributing & Security
 
-- **Format & language rules:** All `.leaf` parsing, `v11n: eng` canon bounds, queries, mutators, and importers live exclusively in `crates/interleaf-core` and `crates/interleaf-import` (enforced by `bun run test:v11n`).
+- **Format & language rules:** All `.leaf` parsing, `v11n: eng` canon bounds, queries, mutators, and importers live exclusively in `crates/interleaf-core` and `crates/interleaf-import` (enforced by `mise run check:v11n`).
 - **Before opening a PR:** Run `bun run check` (or `cargo test --manifest-path crates/Cargo.toml --all-features` for core-only patches). Tracked git hooks are strictly opt-in (`mise run hooks:install`).
 - **Security reports:** Report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/dpshde/interleaf/security/advisories/new) instead of public issues.
 

@@ -11,26 +11,22 @@ Write `.leaf` in any text editor, open it in the [Web Reader](/), or use **`inte
 
 ## 1. Install `interleaf`
 
-Prebuilt binary via **mise** (macOS / Linux, Sigstore OIDC-signed):
+Prebuilt binary via **mise** (macOS / Linux, SHA-256 verified):
 
 ```bash
-mise use -g packslip:dpshde/interleaf@latest
-```
-
-Via **Nix** or **jdix** (flake):
-
-```bash
-nix run github:dpshde/interleaf -- --version
-```
-
-```bash
-jdix run github:dpshde/interleaf -- --version
+mise use -g github:dpshde/interleaf@latest
 ```
 
 Via **shell installer** (SHA-256 verified):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh | sh
+```
+
+Or build from source with Go (`CGO_ENABLED=0`):
+
+```bash
+CGO_ENABLED=0 go install github.com/dpshde/interleaf/cli/cmd/interleaf@latest
 ```
 
 ## 2. Create `study.leaf`

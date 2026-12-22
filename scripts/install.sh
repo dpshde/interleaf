@@ -109,7 +109,7 @@ if [ "${INTERLEAF_FROM_SOURCE:-0}" != "1" ]; then
     echo "Installed interleaf from source to ${BIN_DIR}/interleaf"
   else
     echo "Could not download prebuilt release (${DOWNLOAD_URL}) and Go is not installed." >&2
-    echo "Install mise (mise use -g packslip:${REPO}@latest), Nix/jdix (nix run github:${REPO}), or Go 1.21+ and retry." >&2
+    echo "Install mise (mise use -g github:${REPO}@latest) or Go 1.21+ and retry." >&2
     exit 1
   fi
 elif install_from_go; then
