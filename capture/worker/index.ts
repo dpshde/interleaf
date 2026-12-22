@@ -1,19 +1,12 @@
 // @ts-expect-error — Cloudflare Workers bundles `.wasm` as WebAssembly.Module
 import rawInterleafWasm from "../../packages/interleaf/interleaf_wasm.wasm";
 import type { InterleafEngine } from "../../packages/interleaf/index.js";
-import {
-  extractBsbChapterTargets,
-  formatBsbPassageContext,
-  loadBsbVersesForTargets,
-} from "../src/core/bsb-grounding.js";
-import { compileAndVerifyCapture } from "../src/core/compiler.js";
 import { getSyncInterleaf } from "../src/core/interleaf-bridge.js";
-import type { BsbVerse, CapturePrecision, SourceModality, VerbatimSpan } from "../src/core/types.js";
-import { createVerbatimSpans, splitRawSegmentsWithParagraphs } from "../src/core/verbatim.js";
+import type { CapturePrecision, SourceModality } from "../src/core/types.js";
+import { splitRawSegmentsWithParagraphs } from "../src/core/verbatim.js";
 import {
   runVisionHandwritingOcr,
   runWhisperTranscribe,
-  runZeroProseRouter,
   ZERO_PROSE_ROUTER_MODEL,
 } from "./ai-router.js";
 import {
@@ -31,9 +24,13 @@ import {
 import {
   handleCaptureEmail,
   ingestRawEmail,
-  MAX_INBOUND_EMAIL_BYTES,
   type InboundEmailMessageLike,
 } from "./email-ingest.js";
+import {
+  MAX_SPANS_PER_REQUEST,
+  MAX_TOTAL_CHARS,
+  routeAndCompileCapture,
+} from "./pipeline.js";
 
 export { handleCaptureEmail, ingestRawEmail };
 
@@ -45,8 +42,6 @@ const MAX_OCR_TOTAL_CHARS = 10 * 1024 * 1024;
 const MAX_OCR_REQUEST_BYTES = 11 * 1024 * 1024;
 const MAX_ROUTE_REQUEST_BYTES = 256 * 1024;
 const MAX_PUSH_REQUEST_BYTES = 512 * 1024;
-const MAX_SPANS_PER_REQUEST = 80;
-const MAX_TOTAL_CHARS = 36_000;
 const VALID_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
 const PAGE_CSP = [
@@ -111,22 +106,6 @@ function normalizePrecision(raw: unknown): CapturePrecision {
 function getWorkerEngine(override?: InterleafEngine): InterleafEngine {
   if (override) return override;
   return getSyncInterleaf(rawInterleafWasm as WebAssembly.Module);
-}
-
-/**
- * Load CC0 BSB verses for the chapter(s) referenced in `spans` / `chapterHint`
- * directly via the zero-hop `env.VAULT` Service Binding to `interleaf`.
- */
-async function loadWorkerBsbVerses(
-  spans: readonly VerbatimSpan[],
-  engine: InterleafEngine,
-  chapterHint: string | null,
-  env: CaptureEnv,
-): Promise<BsbVerse[]> {
-  if (!env.VAULT) return [];
-  const targets = extractBsbChapterTargets(spans, engine, chapterHint);
-  if (targets.length === 0) return [];
-  return loadBsbVersesForTargets(targets, (url) => env.VAULT!.fetch(new Request(url)));
 }
 
 async function handleTranscribe(
@@ -210,64 +189,47 @@ async function handleTranscribe(
   }
 
   const rawSegments = splitRawSegmentsWithParagraphs(transcript, "voice").slice(0, MAX_SPANS_PER_REQUEST);
-  const spans = await createVerbatimSpans(
-    rawSegments.map((s) => s.text),
-    "voice",
+  const out = await routeAndCompileCapture(
+    {
+      lines: rawSegments.map((s) => s.text),
+      extras: rawSegments.map((s) => ({ paragraph: s.paragraph })),
+      sourceKind: "voice",
+      chapterHint,
+      precision,
+      humanActor: auth.actor,
+      tag: "#voice",
+      title: chapterHint ? `Voice Reflection — ${chapterHint}` : "Voice Reflection",
+      compileAllModes: true,
+    },
+    env,
     engine,
-    rawSegments.map((s) => ({ paragraph: s.paragraph })),
   );
-  const bsbVerses = await loadWorkerBsbVerses(spans, engine, chapterHint, env);
-  const passageContext = formatBsbPassageContext(bsbVerses);
-  const routed = env.AI
-    ? await runZeroProseRouter(env.AI, spans, engine, {
-        chapterHint,
-        precision,
-        sourceLabel: "voice",
-        passageContext,
-      })
-    : { plan: null };
-  const plan = routed.plan;
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const baseOpts = {
-    dateIso: todayIso,
-    precision,
-    chapterHint,
-    humanActor: auth.actor,
-    aiActor: "ai:cf-gemma-4-26b",
-    tag: "#voice",
-    title: chapterHint ? `Voice Reflection — ${chapterHint}` : "Voice Reflection",
-    bsbVerses,
-  };
-
-  const pending = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "pending" });
-  const verified = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "verified" });
-  const human = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "human" });
+  const { pending, verified, human } = out;
 
   return noStoreJson({
     ok: true,
-    routerModel: routed.model ?? ZERO_PROSE_ROUTER_MODEL,
+    routerModel: out.routerModel,
     transcript,
     chapter: pending.chapter,
     precision: pending.precision,
-    spans,
-    plan,
+    spans: out.spans,
+    plan: out.plan,
     blocks: pending.blocks,
     verseBlocks: pending.verseBlocks,
     filtered: pending.filtered,
     leafPending: pending.leafFragment,
-    leafVerified: verified.leafFragment,
-    leafHuman: human.leafFragment,
+    leafVerified: verified!.leafFragment,
+    leafHuman: human!.leafFragment,
     leafDocumentPending: pending.leafDocument,
-    leafDocumentHuman: human.leafDocument,
+    leafDocumentHuman: human!.leafDocument,
     shareText: pending.shareText,
     proof: pending.proof,
     actor: auth.actor,
     dateIso: pending.dateIso,
     detectedNoteDate: pending.detectedNoteDate,
     fallbackUsed: pending.fallbackUsed,
-    bsbGrounded: bsbVerses.length > 0,
-    ...(routed.error ? { aiError: routed.error } : {}),
+    bsbGrounded: out.bsbGrounded,
+    ...(out.aiError ? { aiError: out.aiError } : {}),
   });
 }
 
@@ -426,58 +388,46 @@ async function handleRoute(
     ...(typeof paragraphsArr[idx] === "number" ? { paragraph: paragraphsArr[idx] as number } : {}),
   }));
 
-  const spans = await createVerbatimSpans(rawLines, sourceKind, engine, extras);
-  const bsbVerses = await loadWorkerBsbVerses(spans, engine, chapterHint, env);
-  const passageContext = formatBsbPassageContext(bsbVerses);
-  const routed = env.AI
-    ? await runZeroProseRouter(env.AI, spans, engine, {
-        chapterHint,
-        precision,
-        sourceLabel: sourceKind,
-        passageContext,
-      })
-    : { plan: null };
-  const plan = routed.plan;
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const baseOpts = {
-    dateIso: todayIso,
-    precision,
-    chapterHint,
-    humanActor: auth.actor,
-    aiActor: "ai:cf-gemma-4-26b",
-    tag,
-    title,
-    bsbVerses,
-  };
-
-  const pending = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "pending" });
-  const verified = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "verified" });
-  const human = await compileAndVerifyCapture(spans, plan, engine, { ...baseOpts, mode: "human" });
+  const out = await routeAndCompileCapture(
+    {
+      lines: rawLines,
+      extras,
+      sourceKind,
+      chapterHint,
+      precision,
+      humanActor: auth.actor,
+      tag,
+      title,
+      compileAllModes: true,
+    },
+    env,
+    engine,
+  );
+  const { pending, verified, human } = out;
 
   return noStoreJson({
     ok: true,
-    routerModel: routed.model ?? ZERO_PROSE_ROUTER_MODEL,
+    routerModel: out.routerModel,
     chapter: pending.chapter,
     precision: pending.precision,
-    spans,
-    plan,
+    spans: out.spans,
+    plan: out.plan,
     blocks: pending.blocks,
     verseBlocks: pending.verseBlocks,
     filtered: pending.filtered,
     leafPending: pending.leafFragment,
-    leafVerified: verified.leafFragment,
-    leafHuman: human.leafFragment,
+    leafVerified: verified!.leafFragment,
+    leafHuman: human!.leafFragment,
     leafDocumentPending: pending.leafDocument,
-    leafDocumentHuman: human.leafDocument,
+    leafDocumentHuman: human!.leafDocument,
     shareText: pending.shareText,
     proof: pending.proof,
     actor: auth.actor,
     dateIso: pending.dateIso,
     detectedNoteDate: pending.detectedNoteDate,
     fallbackUsed: pending.fallbackUsed,
-    bsbGrounded: bsbVerses.length > 0,
-    ...(routed.error ? { aiError: routed.error } : {}),
+    bsbGrounded: out.bsbGrounded,
+    ...(out.aiError ? { aiError: out.aiError } : {}),
   });
 }
 
@@ -594,105 +544,6 @@ async function handleEmailSettings(
   );
 }
 
-async function handleEmailSimulate(
-  request: Request,
-  env: CaptureEnv,
-  engine: InterleafEngine,
-): Promise<Response> {
-  const csrfErr = checkSameOriginPost(request);
-  if (csrfErr) return noStoreJson({ ok: false, error: csrfErr }, 403);
-  const sizeErr = checkContentLength(request, MAX_INBOUND_EMAIL_BYTES);
-  if (sizeErr) return sizeErr;
-
-  const auth = await resolveVaultAuth(request, env, { requireAuth: true });
-  if (!auth.ok) return noStoreJson({ ok: false, error: auth.error }, auth.status);
-  if (!env.VAULT) {
-    return noStoreJson({ ok: false, error: "Vault service binding is not configured." }, 503);
-  }
-
-  // Fetch the caller's own active ingest capability token so simulation can ONLY target their own vault.
-  const settingsRes = await proxyEmailIngestManagement(request, env, "GET");
-  const settings = (await settingsRes.json().catch(() => null)) as {
-    enabled?: boolean;
-    token?: string | null;
-    error?: string;
-  } | null;
-  if (!settingsRes.ok || !settings?.enabled || !settings.token) {
-    return noStoreJson(
-      { ok: false, error: "Enable your Email-to-.leaf address first before sending a test email." },
-      400,
-    );
-  }
-
-  const { domain } = resolveEmailIngestDomain(request, env);
-  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
-  let rawEml: string | Uint8Array = "";
-  let plusTag = "";
-
-  if (contentType.includes("application/json")) {
-    const body = (await request.json().catch(() => null)) as {
-      rawEml?: unknown;
-      subject?: unknown;
-      body?: unknown;
-      from?: unknown;
-      tag?: unknown;
-    } | null;
-    if (!body || typeof body !== "object") {
-      return noStoreJson({ ok: false, error: "Invalid JSON body." }, 400);
-    }
-    if (typeof body.tag === "string" && body.tag.trim()) {
-      const cleaned = body.tag.trim().toLowerCase().replace(/^#+/, "").replace(/[^a-z0-9_-]+/g, "");
-      if (cleaned) plusTag = `+${cleaned.slice(0, 32)}`;
-    }
-    if (typeof body.rawEml === "string" && body.rawEml.trim()) {
-      rawEml = body.rawEml;
-    } else {
-      const subject =
-        typeof body.subject === "string" && body.subject.trim()
-          ? body.subject.replace(/[\r\n]+/g, " ").trim().slice(0, 160)
-          : "Romans 8";
-      const from =
-        typeof body.from === "string" && body.from.trim()
-          ? body.from.replace(/[\r\n]+/g, " ").trim().slice(0, 120)
-          : "notes@example.com";
-      const textBody = typeof body.body === "string" ? body.body.trim() : "";
-      if (!textBody) {
-        return noStoreJson({ ok: false, error: "Provide either `rawEml` or non-empty `body`." }, 422);
-      }
-      const msgId = `<sim-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@${domain}>`;
-      rawEml = [
-        `From: ${from}`,
-        `To: ${settings.token}${plusTag}@${domain}`,
-        `Subject: ${subject}`,
-        `Date: ${new Date().toUTCString()}`,
-        `Message-ID: ${msgId}`,
-        `Content-Type: text/plain; charset="utf-8"`,
-        "",
-        textBody,
-        "",
-      ].join("\r\n");
-    }
-  } else {
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength === 0) {
-      return noStoreJson({ ok: false, error: "Empty .eml payload." }, 422);
-    }
-    rawEml = bytes;
-  }
-
-  const recipient = `${settings.token}${plusTag}@${domain}`;
-  const result = await ingestRawEmail(rawEml, recipient, env, engine);
-  const status =
-    result.ok || result.status === "skipped" || result.status === "unsupported"
-      ? 200
-      : result.status === "rate_limited"
-        ? 429
-        : result.status === "rejected"
-          ? 401
-          : 500;
-  return noStoreJson(result, status);
-}
-
 export async function handleCaptureFetch(
   request: Request,
   env: CaptureEnv,
@@ -746,12 +597,6 @@ export async function handleCaptureFetch(
   if (path === "/api/capture/email") {
     if (request.method === "OPTIONS") return new Response(null, { status: 204 });
     return handleEmailSettings(request, env);
-  }
-
-  if (path === "/api/capture/email/simulate") {
-    if (request.method === "OPTIONS") return new Response(null, { status: 204 });
-    if (request.method !== "POST") return noStoreJson({ ok: false, error: "Method not allowed." }, 405);
-    return handleEmailSimulate(request, env, getWorkerEngine(engineOverride));
   }
 
   if (path === "/api/capture/transcribe") {

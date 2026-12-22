@@ -20,7 +20,8 @@
     "@faith-tools/bible-sdk": "^0.14.1",
     "effect": "^4.2.1",
     "grab-bcv": "^0.1.11",
-    "pele": "^1.13.0"
+    "pele": "^1.13.0",
+    "postal-mime": "^4.2.2"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",

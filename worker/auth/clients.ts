@@ -532,27 +532,6 @@ export function base32Encode(bytes: Uint8Array): string {
   return out;
 }
 
-export function base32Decode(str: string): Uint8Array | null {
-  if (!str) return null;
-  const out: number[] = [];
-  let bits = 0;
-  let value = 0;
-  for (let i = 0; i < str.length; i++) {
-    const v = BASE32_LOOKUP[str[i]!];
-    if (v === undefined) return null;
-    value = (value << 5) | v;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push((value >>> bits) & 0xff);
-    }
-  }
-  if (bits > 0 && (value & ((1 << bits) - 1)) !== 0) {
-    return null;
-  }
-  return new Uint8Array(out);
-}
-
 /** Bijective 22-char base64url (132 bits) -> 27-char lowercase base32 (135 bits, 3 trailing 0 bits). */
 function b64u22ToBase32(b64u22: string): string | null {
   if (b64u22.length !== 22) return null;

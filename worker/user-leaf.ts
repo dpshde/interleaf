@@ -92,40 +92,11 @@ const PRE_SHRINK_BACKUP_META_KEY = "pre_shrink_backup_meta";
 const EMAIL_INGEST_HASH_KEY = "email_ingest_token_hash";
 const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
 const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
-const EMAIL_INGEST_COUNT_KEY = "email_ingest_count";
-const EMAIL_INGEST_LAST_AT_KEY = "email_ingest_last_at";
-const EMAIL_INGEST_RECENT_KEY = "email_ingest_recent";
-const MAX_EMAIL_INGEST_RECENT = 10;
-
-export interface EmailIngestLogEntry {
-  id: string;
-  at: number;
-  subject: string;
-  from: string;
-  status: "ingested" | "duplicate" | "skipped" | "unsupported" | "error";
-  added: number;
-  sourceKind: string;
-  detail: string;
-}
 
 export interface EmailIngestStatus {
   enabled: boolean;
   token: string | null;
   createdAt: number | null;
-  count: number;
-  lastAt: number | null;
-  recent: EmailIngestLogEntry[];
-}
-
-function decodeHeaderSafe(raw: string | null, maxLen: number): string {
-  if (!raw) return "";
-  let s = raw;
-  try {
-    s = decodeURIComponent(raw);
-  } catch {
-    // keep raw string if not percent-encoded
-  }
-  return s.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
@@ -440,43 +411,15 @@ export class UserLeafEngine {
     this.sql.exec("DELETE FROM leaf_meta WHERE key = ?1", key);
   }
 
-  private getEmailIngestRecent(): EmailIngestLogEntry[] {
-    const raw = this.getMeta(EMAIL_INGEST_RECENT_KEY);
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? (parsed as EmailIngestLogEntry[]).slice(0, MAX_EMAIL_INGEST_RECENT) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  private recordEmailIngestEvent(entry: Omit<EmailIngestLogEntry, "id" | "at">): EmailIngestLogEntry {
-    const full: EmailIngestLogEntry = {
-      id: `em_${b64uEncode(crypto.getRandomValues(new Uint8Array(6)))}`,
-      at: Math.floor(this.now() / 1000),
-      ...entry,
-    };
-    const next = [full, ...this.getEmailIngestRecent()].slice(0, MAX_EMAIL_INGEST_RECENT);
-    this.setMeta(EMAIL_INGEST_RECENT_KEY, JSON.stringify(next));
-    this.setMeta(EMAIL_INGEST_LAST_AT_KEY, String(full.at));
-    return full;
-  }
-
   private getEmailIngestStatus(): EmailIngestStatus {
     const token = this.getMeta(EMAIL_INGEST_TOKEN_KEY);
     const hash = this.getMeta(EMAIL_INGEST_HASH_KEY);
     const enabled = Boolean(token && hash);
     const createdAtRaw = Number(this.getMeta(EMAIL_INGEST_CREATED_KEY) ?? "0") || 0;
-    const count = Number(this.getMeta(EMAIL_INGEST_COUNT_KEY) ?? "0") || 0;
-    const lastAtRaw = Number(this.getMeta(EMAIL_INGEST_LAST_AT_KEY) ?? "0") || 0;
     return {
       enabled,
       token: enabled ? token : null,
       createdAt: enabled && createdAtRaw > 0 ? createdAtRaw : null,
-      count,
-      lastAt: lastAtRaw > 0 ? lastAtRaw : null,
-      recent: this.getEmailIngestRecent(),
     };
   }
 
@@ -1872,95 +1815,61 @@ export class UserLeafEngine {
     });
   }
 
-  private async handleEmailIngest(request: Request, url: URL): Promise<Response> {
-    const method = request.method.toUpperCase();
-    const parsed = parseEmailIngestToken(request.headers.get("x-interleaf-ingest-token"));
-    if (!parsed) {
-      return jsonResp({ ok: false, error: "Invalid or missing email ingest token." }, 401);
-    }
-    const storedHash = this.getMeta(EMAIL_INGEST_HASH_KEY);
-    if (!storedHash) {
-      return jsonResp({ ok: false, error: "Email ingest is not enabled for this account." }, 401);
-    }
-    const secretHash = await sha256Hex(parsed.secret);
-    if (!timingSafeEqualStr(secretHash, storedHash)) {
-      return jsonResp({ ok: false, error: "Invalid or revoked email ingest address." }, 401);
-    }
-
-    const userId = parsed.userId;
-    const subPath = url.pathname.slice("/v1/ingest/email/".length).replace(/\/+$/, "");
-
-    if (subPath === "resolve" && method === "GET") {
-      this.ensureCurrentRevCached(userId);
-      const rawActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-      const actor = formatActorWasm(rawActor) || "human:reader";
-      return jsonResp({ ok: true, userId, actor });
-    }
-
-    if (subPath === "log" && method === "POST") {
-      const body = (await request.json().catch(() => null)) as {
-        status?: unknown;
-        subject?: unknown;
-        from?: unknown;
-        sourceKind?: unknown;
-        detail?: unknown;
-      } | null;
-      const rawStatus = typeof body?.status === "string" ? body.status.trim() : "skipped";
-      const status: EmailIngestLogEntry["status"] =
-        rawStatus === "unsupported" || rawStatus === "error" || rawStatus === "duplicate"
-          ? rawStatus
-          : "skipped";
-      const entry = this.recordEmailIngestEvent({
-        subject: typeof body?.subject === "string" ? body.subject.replace(/[\r\n\t]+/g, " ").trim().slice(0, 140) : "",
-        from: typeof body?.from === "string" ? body.from.replace(/[\r\n\t]+/g, " ").trim().slice(0, 120) : "",
-        status,
-        added: 0,
-        sourceKind: typeof body?.sourceKind === "string" ? body.sourceKind.trim().slice(0, 40) : "email",
-        detail: typeof body?.detail === "string" ? body.detail.replace(/[\r\n\t]+/g, " ").trim().slice(0, 220) : "",
-      });
-      return jsonResp({ ok: true, entry });
-    }
-
-    if (subPath === "push" && method === "POST") {
-      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null;
-      const subject = decodeHeaderSafe(request.headers.get("x-interleaf-email-subject"), 140);
-      const from = decodeHeaderSafe(request.headers.get("x-interleaf-email-from"), 120);
-      const sourceKind = decodeHeaderSafe(request.headers.get("x-interleaf-email-source"), 40) || "email";
-      const detail = decodeHeaderSafe(request.headers.get("x-interleaf-email-detail"), 220);
-
-      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
-      if (idempotencyKey) {
-        const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
-        if (dup.length > 0) {
-          return jsonResp(
-            { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
-            200,
-            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
-          );
+  /**
+   * Shared additive `.leaf` fragment merge used by both `PATCH /v1/leaf` and `POST /v1/ingest/email/push`.
+   * Enforces idempotency, Rust WASM proposal validation (`leaf:propose`), semantic diffing, and WS broadcast.
+   */
+  private applyLeafFragmentPatch(opts: {
+    userId: string;
+    rawFragment: string;
+    fullWrite: boolean;
+    allowImplicitByHeader: boolean;
+    idempotencyKey: string | null;
+    opKind: string;
+    originClientId: string | null;
+    wantPlain: boolean;
+  }): Response {
+    const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(opts.userId);
+    if (opts.idempotencyKey) {
+      const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", opts.idempotencyKey).toArray();
+      if (dup.length > 0) {
+        if (opts.wantPlain) {
+          return new Response(currentSource, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(currentLeafRev),
+              "x-leaf-strategy": "duplicate",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
         }
+        return jsonResp(
+          { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
+          200,
+          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
+        );
       }
+    }
 
-      const rawFragment = await request.text();
-      if (!rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
-      if (new TextEncoder().encode(rawFragment).length > MAX_LEAF_BYTES) {
-        return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
-      }
+    if (!opts.rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
+    if (new TextEncoder().encode(opts.rawFragment).length > MAX_LEAF_BYTES) {
+      return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
+    }
 
-      const rawOwnerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-      const ownerActor = formatActorWasm(rawOwnerActor) || "human:reader";
-      const fragment = hasTopLevelByHeader(rawFragment) ? rawFragment : `by ${ownerActor}\n\n${rawFragment}`;
+    const rawOwnerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), opts.userId);
+    const ownerActor = formatActorWasm(rawOwnerActor) || "human:reader";
+    const fragment =
+      opts.allowImplicitByHeader && !hasTopLevelByHeader(opts.rawFragment)
+        ? `by ${ownerActor}\n\n${opts.rawFragment}`
+        : opts.rawFragment;
 
-      // Structurally enforce `leaf:propose`: inbound email can NEVER forge `verified`, overwrite, or delete.
+    let parsedFragment: WorkerParsedDoc | null = null;
+    if (!opts.fullWrite) {
       const check = validateProposalWasm(fragment);
       if (!check.ok) {
-        this.recordEmailIngestEvent({
-          subject,
-          from,
-          status: "error",
-          added: 0,
-          sourceKind,
-          detail: check.error ?? "Proposal validation failed.",
-        });
         if (check.kind === "forbidden_actor") {
           return jsonResp({ ok: false, error: "insufficient_scope", detail: check.error }, 403);
         }
@@ -1973,89 +1882,142 @@ export class UserLeafEngine {
           422,
         );
       }
-
-      const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
-      const nextSource = formatDocumentWasm(merged.merged);
-      const prevDoc = this.getParsedDoc(currentSource);
-      const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
-      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
-        if (idempotencyKey) {
-          this.sql.exec(
-            "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            idempotencyKey,
-            ownerActor,
-            "email-ingest-dup",
-            JSON.stringify({ strategy: "unchanged", added: 0 }),
-            this.now(),
-          );
-        }
-        this.recordEmailIngestEvent({
-          subject,
-          from,
-          status: "duplicate",
-          added: 0,
-          sourceKind,
-          detail: detail || "Already in study.leaf",
-        });
+    } else {
+      parsedFragment = parseDocumentWasm(fragment);
+      const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
+      if (errors.length > 0) {
         return jsonResp(
-          { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "unchanged" },
-          200,
-          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
+          {
+            ok: false,
+            error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
+            diagnostics: parsedFragment.diagnostics,
+          },
+          422,
         );
       }
+    }
 
-      const nextRev = this.bumpRev();
-      const nextLeafRev = this.bumpLeafRev();
-      const entryCount = countParsedEntries(parsedNext);
-      const opId = idempotencyKey || `email-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      this.setMeta("source", nextSource);
-      this.cacheParsedDoc(nextSource, parsedNext);
-      this.recordLeafRev(nextLeafRev, nextSource);
-      this.setMeta("last_direct_leaf_rev", String(nextRev));
-      this.markColdBackupDirty();
-      this.sql.exec(
-        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        opId,
-        ownerActor,
-        "email-ingest",
-        JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount, subject }),
-        this.now(),
-      );
-
-      const prevCount = Number(this.getMeta(EMAIL_INGEST_COUNT_KEY) ?? "0") || 0;
-      this.setMeta(EMAIL_INGEST_COUNT_KEY, String(prevCount + 1));
-      this.recordEmailIngestEvent({
-        subject,
-        from,
-        status: "ingested",
-        added: merged.stats.keptRemote,
-        sourceKind,
-        detail: detail || `${merged.stats.keptRemote} proposed`,
-      });
-
-      const snapshot = this.buildSnapshot(userId, parsedNext);
-      this.broadcastFn({
-        rev: nextRev,
-        leafRev: nextLeafRev,
-        leafChanged: true,
-        actor: ownerActor,
-        snapshot,
-        originClientId: "email-ingest",
-      });
-
+    // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
+    const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
+    const nextSource = formatDocumentWasm(merged.merged);
+    const prevDoc = this.getParsedDoc(currentSource);
+    const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
+    if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
+      if (opts.idempotencyKey) {
+        this.sql.exec(
+          "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          opts.idempotencyKey,
+          ownerActor,
+          opts.opKind,
+          JSON.stringify({ strategy: "unchanged", added: 0 }),
+          this.now(),
+        );
+      }
+      if (opts.wantPlain) {
+        return new Response(currentSource, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "text/plain; charset=utf-8",
+            etag: formatLeafEtag(currentLeafRev),
+            "x-leaf-strategy": "unchanged",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
       return jsonResp(
-        {
-          ok: true,
-          rev: nextLeafRev,
-          changed: true,
-          duplicate: false,
-          added: merged.stats.keptRemote,
-          strategy: merged.strategy,
-        },
+        { ok: true, rev: currentLeafRev, changed: false, duplicate: false, added: 0, strategy: "unchanged" },
         200,
-        { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
+        { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
       );
+    }
+
+    const nextRev = this.bumpRev();
+    const nextLeafRev = this.bumpLeafRev();
+    const entryCount = countParsedEntries(parsedNext);
+    const actor = (parsedFragment ?? parseDocumentWasm(fragment)).header.by?.trim() || ownerActor;
+    const opId = opts.idempotencyKey || `${opts.opKind}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    this.setMeta("source", nextSource);
+    this.cacheParsedDoc(nextSource, parsedNext);
+    this.recordLeafRev(nextLeafRev, nextSource);
+    this.setMeta("last_direct_leaf_rev", String(nextRev));
+    this.markColdBackupDirty();
+    this.sql.exec(
+      "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      opId,
+      actor,
+      opts.opKind,
+      JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount }),
+      this.now(),
+    );
+
+    const snapshot = this.buildSnapshot(opts.userId, parsedNext);
+    this.broadcastFn({
+      rev: nextRev,
+      leafRev: nextLeafRev,
+      leafChanged: true,
+      actor,
+      snapshot,
+      originClientId: opts.originClientId,
+    });
+    if (opts.wantPlain) {
+      return new Response(nextSource, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "content-type": "text/plain; charset=utf-8",
+          etag: formatLeafEtag(nextLeafRev),
+          "x-leaf-strategy": merged.strategy,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
+    return jsonResp(
+      {
+        ok: true,
+        rev: nextLeafRev,
+        changed: true,
+        duplicate: false,
+        added: merged.stats.keptRemote,
+        strategy: merged.strategy,
+      },
+      200,
+      { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
+    );
+  }
+
+  private async handleEmailIngest(request: Request, url: URL): Promise<Response> {
+    const method = request.method.toUpperCase();
+    const parsed = parseEmailIngestToken(request.headers.get("x-interleaf-ingest-token"));
+    if (!parsed) {
+      return jsonResp({ ok: false, error: "Invalid or missing email ingest token." }, 401);
+    }
+    const storedHash = this.getMeta(EMAIL_INGEST_HASH_KEY);
+    if (!storedHash || !timingSafeEqualStr(await sha256Hex(parsed.secret), storedHash)) {
+      return jsonResp({ ok: false, error: "Invalid or revoked email ingest address." }, 401);
+    }
+
+    const subPath = url.pathname.slice("/v1/ingest/email/".length).replace(/\/+$/, "");
+    if (subPath === "resolve" && method === "GET") {
+      this.ensureCurrentRevCached(parsed.userId);
+      const rawActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), parsed.userId);
+      return jsonResp({ ok: true, userId: parsed.userId, actor: formatActorWasm(rawActor) || "human:reader" });
+    }
+
+    if (subPath === "push" && method === "POST") {
+      return this.applyLeafFragmentPatch({
+        userId: parsed.userId,
+        rawFragment: await request.text(),
+        fullWrite: false,
+        allowImplicitByHeader: true,
+        idempotencyKey: request.headers.get("idempotency-key")?.trim() || null,
+        opKind: "email-ingest",
+        originClientId: "email-ingest",
+        wantPlain: false,
+      });
     }
 
     return jsonResp({ ok: false, error: "not found" }, 404);
@@ -2327,153 +2289,17 @@ export class UserLeafEngine {
       }
 
       if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
-      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
-      if (idempotencyKey) {
-        const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
-        if (dup.length > 0) {
-          if (wantPlain) {
-            return new Response(currentSource, {
-              status: 200,
-              headers: {
-                ...CORS_HEADERS,
-                "content-type": "text/plain; charset=utf-8",
-                etag: formatLeafEtag(currentLeafRev),
-                "x-leaf-strategy": "duplicate",
-                "cache-control": "no-store",
-                "referrer-policy": "no-referrer",
-              },
-            });
-          }
-          return jsonResp(
-            { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
-            200,
-            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
-          );
-        }
-      }
-
-      const rawFragment = await request.text();
-      if (!rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
-      if (new TextEncoder().encode(rawFragment).length > MAX_LEAF_BYTES) {
-        return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
-      }
-
       const fullWrite = hasLeafWriteScope(token.scopes);
-      const ownerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-      // Trusted `leaf:write` clients may omit top-level `by` in short PATCH fragments without a prior GET.
-      const fragment =
-        fullWrite && !hasTopLevelByHeader(rawFragment) ? `by ${ownerActor}\n\n${rawFragment}` : rawFragment;
-
-      let parsedFragment: WorkerParsedDoc | null = null;
-      if (!fullWrite) {
-        const check = validateProposalWasm(fragment);
-        if (!check.ok) {
-          if (check.kind === "forbidden_actor") {
-            return jsonResp({ ok: false, error: "insufficient_scope", detail: check.error }, 403);
-          }
-          return jsonResp(
-            {
-              ok: false,
-              error: check.error ?? "Proposal validation failed.",
-              diagnostics: check.diagnostics,
-            },
-            422,
-          );
-        }
-      } else {
-        parsedFragment = parseDocumentWasm(fragment);
-        const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
-        if (errors.length > 0) {
-          return jsonResp(
-            {
-              ok: false,
-              error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
-              diagnostics: parsedFragment.diagnostics,
-            },
-            422,
-          );
-        }
-      }
-
-      // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
-      const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
-      const nextSource = formatDocumentWasm(merged.merged);
-      const prevDoc = this.getParsedDoc(currentSource);
-      const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
-      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
-        if (wantPlain) {
-          return new Response(currentSource, {
-            status: 200,
-            headers: {
-              ...CORS_HEADERS,
-              "content-type": "text/plain; charset=utf-8",
-              etag: formatLeafEtag(currentLeafRev),
-              "x-leaf-strategy": "unchanged",
-              "cache-control": "no-store",
-              "referrer-policy": "no-referrer",
-            },
-          });
-        }
-        return jsonResp(
-          { ok: true, rev: currentLeafRev, changed: false, added: 0, strategy: "unchanged" },
-          200,
-          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
-        );
-      }
-
-      const nextRev = this.bumpRev();
-      const nextLeafRev = this.bumpLeafRev();
-      const entryCount = countParsedEntries(parsedNext);
-      const actor = (parsedFragment ?? parseDocumentWasm(fragment)).header.by?.trim() || ownerActor;
-      const opId = idempotencyKey || `v1-patch-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      this.setMeta("source", nextSource);
-      this.cacheParsedDoc(nextSource, parsedNext);
-      this.recordLeafRev(nextLeafRev, nextSource);
-      this.setMeta("last_direct_leaf_rev", String(nextRev));
-      this.markColdBackupDirty();
-      this.sql.exec(
-        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        opId,
-        actor,
-        fullWrite ? "v1-patch" : "v1-propose",
-        JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount }),
-        this.now(),
-      );
-
-      const snapshot = this.buildSnapshot(userId, parsedNext);
-      this.broadcastFn({
-        rev: nextRev,
-        leafRev: nextLeafRev,
-        leafChanged: true,
-        actor,
-        snapshot,
+      return this.applyLeafFragmentPatch({
+        userId,
+        rawFragment: await request.text(),
+        fullWrite,
+        allowImplicitByHeader: fullWrite,
+        idempotencyKey,
+        opKind: fullWrite ? "v1-patch" : "v1-propose",
         originClientId: token.clientId,
+        wantPlain,
       });
-      if (wantPlain) {
-        return new Response(nextSource, {
-          status: 200,
-          headers: {
-            ...CORS_HEADERS,
-            "content-type": "text/plain; charset=utf-8",
-            etag: formatLeafEtag(nextLeafRev),
-            "x-leaf-strategy": merged.strategy,
-            "cache-control": "no-store",
-            "referrer-policy": "no-referrer",
-          },
-        });
-      }
-      return jsonResp(
-        {
-          ok: true,
-          rev: nextLeafRev,
-          changed: true,
-          added: merged.stats.keptRemote,
-          strategy: merged.strategy,
-        },
-        200,
-        { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
-      );
     }
 
     if (method === "PUT") {

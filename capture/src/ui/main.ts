@@ -8,7 +8,6 @@ import type {
 import { extractBsbChapterTargets, loadBsbVersesForTargets } from "../core/bsb-grounding.js";
 import { compileAndVerifyCapture } from "../core/compiler.js";
 import { localTodayIso } from "../core/date.js";
-import { extractEmbeddedPdfJpegs, parseMimeEmail } from "../core/email-mime.js";
 import {
   deriveFileTitle,
   extractTransferFiles,
@@ -1389,83 +1388,6 @@ async function handleFiles(
       return;
     }
 
-    if (fileKind === "email") {
-      const parsedEmail = parseMimeEmail(new Uint8Array(await file.arrayBuffer()));
-      const emailTitle = parsedEmail.cleanedSubject || deriveFileTitle(file, "Emailed Notes");
-      const subjectRef =
-        (parsedEmail.cleanedSubject && state.engine.parseRef(parsedEmail.cleanedSubject)?.canonical) ||
-        scanCanonicalRefs(parsedEmail.cleanedSubject, state.engine)[0] ||
-        "";
-      if (subjectRef) {
-        const hintEl = el<HTMLInputElement>("chapter-hint");
-        if (!hintEl.value.trim()) hintEl.value = subjectRef;
-      }
-      const tag = parsedEmail.subjectTags[0] ?? "#email";
-
-      const snAtt = parsedEmail.attachments.find((a) => a.kind === "supernote");
-      if (snAtt) {
-        const snFile = new File([new Uint8Array(snAtt.bytes)], snAtt.filename || "notes.note");
-        await handleFiles([snFile]);
-        return;
-      }
-      const rmAtt = parsedEmail.attachments.find((a) => a.kind === "remarkable_rmdoc");
-      if (rmAtt) {
-        const rmFile = new File([new Uint8Array(rmAtt.bytes)], rmAtt.filename || "notes.rmdoc");
-        await handleFiles([rmFile]);
-        return;
-      }
-      const attachedImgs = parsedEmail.attachments
-        .filter((a) => a.kind === "image" && (!a.inline || (!parsedEmail.cleanedBody && a.bytes.byteLength >= 4096)))
-        .slice(0, 8);
-      if (attachedImgs.length > 0) {
-        const imgFiles = attachedImgs.map(
-          (a, idx) => new File([new Uint8Array(a.bytes)], a.filename || `page-${idx + 1}.png`, { type: a.contentType }),
-        );
-        await handleFiles(imgFiles);
-        return;
-      }
-      const pdfJpegs: File[] = [];
-      for (const pdfAtt of parsedEmail.attachments.filter((a) => a.kind === "pdf")) {
-        for (const jpg of extractEmbeddedPdfJpegs(pdfAtt.bytes, 8 - pdfJpegs.length)) {
-          pdfJpegs.push(new File([new Uint8Array(jpg)], `pdf-page-${pdfJpegs.length + 1}.jpg`, { type: "image/jpeg" }));
-        }
-      }
-      if (pdfJpegs.length > 0 && !parsedEmail.cleanedBody) {
-        await handleFiles(pdfJpegs);
-        return;
-      }
-
-      const txtAtt = parsedEmail.attachments.find((a) => a.kind === "text");
-      const emailText =
-        parsedEmail.cleanedBody ||
-        (txtAtt ? new TextDecoder("utf-8", { fatal: false }).decode(txtAtt.bytes) : "");
-      if (!emailText.trim()) {
-        const hasPdf = parsedEmail.attachments.some((a) => a.kind === "pdf");
-        setError(
-          hasPdf
-            ? `${displayName}: vector PDF attachments aren't parsed in browser yet — resend as PNG or Text.`
-            : `${displayName}: no readable note text found in email.`,
-        );
-        return;
-      }
-      el<HTMLTextAreaElement>("notes-input").value = emailText;
-      el<HTMLButtonElement>("load-sample-btn").hidden = true;
-      const segments = splitRawSegmentsWithParagraphs(emailText, "lines");
-      const spans = await createVerbatimSpans(
-        segments.map((s) => s.text),
-        "text",
-        state.engine,
-        segments.map((s) => ({ paragraph: s.paragraph })),
-      );
-      setNotice(`${displayName} · ${spans.length} lines`);
-      await routeOffline(spans, {
-        sourceKind: "text",
-        title: emailTitle,
-        tag,
-      });
-      return;
-    }
-
     const rm = parseRemarkableText(
       await file.text(),
       deriveFileTitle(file, options.fromPaste ? "Pasted Notes" : "Study Notes"),
@@ -1484,35 +1406,11 @@ async function handleFiles(
   }
 }
 
-interface EmailIngestRecentItem {
-  id: string;
-  at: number;
-  subject: string;
-  from: string;
-  status: "ingested" | "duplicate" | "skipped" | "unsupported" | "error";
-  added: number;
-  sourceKind: string;
-  detail: string;
-}
-
 interface EmailIngestPayload {
   ok?: boolean;
   enabled?: boolean;
-  token?: string | null;
   address?: string | null;
-  emailDomain?: string;
-  emailRoutingConfigured?: boolean;
-  count?: number;
-  recent?: EmailIngestRecentItem[];
   error?: string;
-}
-
-function formatShortEpoch(sec: number): string {
-  try {
-    return new Date(sec * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  } catch {
-    return "";
-  }
 }
 
 function setupEmailIngestPanel(): void {
@@ -1520,7 +1418,6 @@ function setupEmailIngestPanel(): void {
   const panel = el<HTMLElement>("email-panel");
   const closeBtn = el<HTMLButtonElement>("email-close-btn");
   const statusPill = el<HTMLSpanElement>("email-status-pill");
-  const routingPill = el<HTMLSpanElement>("email-routing-pill");
   const disabledView = el<HTMLDivElement>("email-disabled-view");
   const enabledView = el<HTMLDivElement>("email-enabled-view");
   const addrEl = el<HTMLElement>("email-address");
@@ -1528,19 +1425,12 @@ function setupEmailIngestPanel(): void {
   const copyBtn = el<HTMLButtonElement>("email-copy-btn");
   const rotateBtn = el<HTMLButtonElement>("email-rotate-btn");
   const disableBtn = el<HTMLButtonElement>("email-disable-btn");
-  const testToggleBtn = el<HTMLButtonElement>("email-test-toggle-btn");
-  const testPanel = el<HTMLDivElement>("email-test-panel");
-  const testSubject = el<HTMLInputElement>("email-test-subject");
-  const testBody = el<HTMLTextAreaElement>("email-test-body");
-  const testSendBtn = el<HTMLButtonElement>("email-test-send-btn");
   const feedbackEl = el<HTMLDivElement>("email-feedback");
-  const recentWrap = el<HTMLDivElement>("email-recent-wrap");
-  const recentList = el<HTMLDivElement>("email-recent-list");
 
   let activeAddress: string | null = null;
   let loadedOnce = false;
 
-  const setFeedback = (msg: string | null, tone: "ok" | "err" | "info" = "info") => {
+  const setFeedback = (msg: string | null, tone: "ok" | "err" = "ok") => {
     feedbackEl.hidden = !msg;
     feedbackEl.textContent = msg ?? "";
     feedbackEl.dataset.tone = tone;
@@ -1551,188 +1441,50 @@ function setupEmailIngestPanel(): void {
     activeAddress = enabled ? (data.address ?? null) : null;
     statusPill.textContent = enabled ? "Active" : "Off";
     statusPill.dataset.state = enabled ? "on" : "off";
-    routingPill.hidden = !enabled || Boolean(data.emailRoutingConfigured);
     disabledView.hidden = enabled;
     enabledView.hidden = !enabled;
     addrEl.textContent = activeAddress ?? "";
-
-    const recent = Array.isArray(data.recent) ? data.recent : [];
-    recentWrap.hidden = recent.length === 0;
-    recentList.replaceChildren();
-    for (const item of recent.slice(0, 6)) {
-      const row = document.createElement("div");
-      row.className = "ic-email-recent-row";
-      row.title = item.detail || item.status;
-
-      const subj = document.createElement("span");
-      subj.className = "ic-email-recent-subject";
-      subj.textContent = item.subject || "(no subject)";
-
-      const meta = document.createElement("span");
-      meta.className = "ic-email-recent-meta";
-
-      const dateSpan = document.createElement("span");
-      dateSpan.textContent = formatShortEpoch(item.at);
-
-      const badge = document.createElement("span");
-      badge.className = "ic-email-badge";
-      badge.dataset.status = item.status;
-      badge.textContent =
-        item.status === "ingested"
-          ? `+${Math.max(1, item.added)}`
-          : item.status === "duplicate"
-            ? "dup"
-            : item.status === "unsupported"
-              ? "PDF"
-              : item.status;
-
-      meta.appendChild(dateSpan);
-      meta.appendChild(badge);
-      row.appendChild(subj);
-      row.appendChild(meta);
-      recentList.appendChild(row);
-    }
   };
 
-  const loadEmailState = async () => {
+  const callEmailApi = async (method: "GET" | "POST" | "DELETE", btn?: HTMLButtonElement, okMsg?: string) => {
+    if (btn) btn.disabled = true;
+    setFeedback(null);
     try {
-      const res = await fetch("/api/capture/email");
+      const res = await fetch("/api/capture/email", { method });
       const data = (await res.json().catch(() => null)) as EmailIngestPayload | null;
-      if (!res.ok || !data) {
-        setFeedback(data?.error ?? "Could not load email ingest status.", "err");
-        return;
+      if (!res.ok || !data?.ok) {
+        setFeedback(data?.error ?? "Email ingest request failed.", "err");
+      } else {
+        renderEmailState(data);
+        if (okMsg) setFeedback(okMsg, "ok");
       }
-      renderEmailState(data);
     } catch {
       setFeedback("Could not reach server.", "err");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   };
 
-  if (state.signedIn && state.vaultAvailable) {
-    toggleBtn.hidden = false;
-  }
+  if (state.signedIn && state.vaultAvailable) toggleBtn.hidden = false;
 
   const setOpen = (open: boolean) => {
     panel.hidden = !open;
     toggleBtn.setAttribute("aria-expanded", String(open));
     if (open && !loadedOnce) {
       loadedOnce = true;
-      void loadEmailState();
+      void callEmailApi("GET");
     }
   };
 
   toggleBtn.addEventListener("click", () => setOpen(Boolean(panel.hidden)));
   closeBtn.addEventListener("click", () => setOpen(false));
-
-  enableBtn.addEventListener("click", async () => {
-    enableBtn.disabled = true;
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/capture/email", { method: "POST" });
-      const data = (await res.json().catch(() => null)) as EmailIngestPayload | null;
-      if (!res.ok || !data?.ok) {
-        setFeedback(data?.error ?? "Could not enable email ingest.", "err");
-      } else {
-        renderEmailState(data);
-      }
-    } catch {
-      setFeedback("Could not reach server.", "err");
-    } finally {
-      enableBtn.disabled = false;
-    }
-  });
-
+  enableBtn.addEventListener("click", () => void callEmailApi("POST", enableBtn));
+  rotateBtn.addEventListener("click", () => void callEmailApi("POST", rotateBtn, "Address rotated — old address revoked."));
+  disableBtn.addEventListener("click", () => void callEmailApi("DELETE", disableBtn));
   copyBtn.addEventListener("click", async () => {
     if (!activeAddress) return;
     await navigator.clipboard.writeText(activeAddress);
     flashIconOk(copyBtn);
-  });
-
-  rotateBtn.addEventListener("click", async () => {
-    rotateBtn.disabled = true;
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/capture/email", { method: "POST" });
-      const data = (await res.json().catch(() => null)) as EmailIngestPayload | null;
-      if (!res.ok || !data?.ok) {
-        setFeedback(data?.error ?? "Could not rotate address.", "err");
-      } else {
-        renderEmailState(data);
-        setFeedback("Address rotated — old address revoked.", "ok");
-      }
-    } catch {
-      setFeedback("Could not reach server.", "err");
-    } finally {
-      rotateBtn.disabled = false;
-    }
-  });
-
-  disableBtn.addEventListener("click", async () => {
-    disableBtn.disabled = true;
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/capture/email", { method: "DELETE" });
-      const data = (await res.json().catch(() => null)) as EmailIngestPayload | null;
-      if (!res.ok || !data?.ok) {
-        setFeedback(data?.error ?? "Could not disable email ingest.", "err");
-      } else {
-        testPanel.hidden = true;
-        testToggleBtn.setAttribute("aria-expanded", "false");
-        renderEmailState(data);
-      }
-    } catch {
-      setFeedback("Could not reach server.", "err");
-    } finally {
-      disableBtn.disabled = false;
-    }
-  });
-
-  testToggleBtn.addEventListener("click", () => {
-    const nextOpen = testPanel.hidden;
-    testPanel.hidden = !nextOpen;
-    testToggleBtn.setAttribute("aria-expanded", String(nextOpen));
-    if (nextOpen) testBody.focus();
-  });
-
-  testSendBtn.addEventListener("click", async () => {
-    const bodyText = testBody.value.trim();
-    if (!bodyText) {
-      setFeedback("Enter note text first.", "err");
-      return;
-    }
-    testSendBtn.disabled = true;
-    testSendBtn.textContent = "…";
-    setFeedback(null);
-    try {
-      const res = await fetch("/api/capture/email/simulate", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          subject: testSubject.value.trim() || "Study Notes",
-          body: bodyText,
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        status?: string;
-        detail?: string;
-        error?: string;
-        added?: number;
-      } | null;
-      if (!res.ok || !data) {
-        setFeedback(data?.error ?? data?.detail ?? "Test ingest failed.", "err");
-      } else if (data.ok) {
-        setFeedback(data.detail ?? "Proposed to your .leaf.", "ok");
-      } else {
-        setFeedback(data.detail ?? "Email skipped.", "err");
-      }
-      await loadEmailState();
-    } catch {
-      setFeedback("Could not reach server.", "err");
-    } finally {
-      testSendBtn.disabled = false;
-      testSendBtn.textContent = "Send";
-    }
   });
 }
 
