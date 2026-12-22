@@ -36,7 +36,7 @@ export function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
-export function renderBrandMarkSvg(idSuffix = "hero", className = "il-brand-mark"): string {
+function renderBrandMarkSvg(idSuffix = "hero", className = "il-brand-mark"): string {
   const clipId = `il-brand-nib-${idSuffix}`;
   return `<svg class="${className}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
     <rect width="100" height="100" rx="22" fill="#F8F6E7" />
@@ -62,7 +62,7 @@ export function renderBrandMarkSvg(idSuffix = "hero", className = "il-brand-mark
   </svg>`;
 }
 
-export function renderCreaseBackgroundSvg(): string {
+function renderCreaseBackgroundSvg(): string {
   return `<svg class="il-crease-svg" viewBox="0 0 720 900" preserveAspectRatio="none" aria-hidden="true">
     <line x1="360" y1="0" x2="360" y2="900" stroke="rgba(248,246,231,0.1)" stroke-width="1" />
     <line x1="0" y1="68" x2="720" y2="68" stroke="rgba(248,246,231,0.16)" stroke-width="1" />
@@ -79,7 +79,7 @@ export function renderInlineArrowSvg(bidirectional = false): string {
     : `<svg class="il-res-arrow" viewBox="0 0 14 10" fill="none" aria-hidden="true"><path d="M8.5 2L12 5l-3.5 3M1.5 5h10" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-export function renderUploadIconSvg(): string {
+function renderUploadIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 9.5V2.5M4 5.25L7 2.25l3 3M2.25 11.25h9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
@@ -95,7 +95,7 @@ export function renderCheckIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.75 7.25 5.5 10l5.75-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-export function renderCodeIconSvg(): string {
+function renderCodeIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4.5 4.25 1.75 7 4.5 9.75M9.5 4.25 12.25 7 9.5 9.75M7.75 2.75 6.25 11.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
@@ -115,15 +115,15 @@ export function renderArrowUpIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11V3M3.75 6.25 7 3l3.25 3.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-export function renderYouVersionConnectIconSvg(): string {
+function renderYouVersionConnectIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 2.5h5.75A1.75 1.75 0 0 1 10.5 4.25v7.25H4.25A1.25 1.25 0 0 1 3 10.25V2.5Zm0 7.75h7.5M5.25 5.25h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-export function renderCaptureMicIconSvg(): string {
+function renderCaptureMicIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.75" y="1.75" width="4.5" height="6.5" rx="2.25" stroke="currentColor" stroke-width="1.35"/><path d="M2.75 6.75a4.25 4.25 0 0 0 8.5 0M7 11v1.5M5 12.5h4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`;
 }
 
-export function renderImportSourceLogoSvg(sampleId: string): string {
+function renderImportSourceLogoSvg(sampleId: string): string {
   switch (sampleId) {
     case "capture":
       return `<svg class="il-port-source-logo" viewBox="16 8 68 82" fill="none" aria-hidden="true"><g transform="rotate(14 50 50)" fill="currentColor"><path d="M36 15a3 3 0 0 1 3-3h22a3 3 0 0 1 3 3v3.7a1.8 1.8 0 0 1-1.8 1.8H37.8a1.8 1.8 0 0 1-1.8-1.8Z"/><path d="M48.4 85.4 48.2 56.8c-4.2-1.2-6-4.8-5.4-9.4.6-4.2 4-8.8 8-12.4 4 4.2 6.6 8.8 6.4 13.2-.2 4.2-2.2 7.4-5.4 8.6l-.2 28.6 20.99-34.87a3.6 3.6 0 0 0 .25-3.18L64.05 25.38A2.2 2.2 0 0 0 62.01 24H37.99a2.2 2.2 0 0 0-2.04 1.38L27.16 47.35a3.6 3.6 0 0 0 .25 3.18Z"/></g></svg>`;
@@ -144,7 +144,7 @@ export function renderChevronSvg(): string {
   return `<svg class="il-res-chevron" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1.5 1.25L5 4.75l3.5-3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-export function renderFoldDiagramSvg(stepIndex: number): string {
+function renderFoldDiagramSvg(stepIndex: number): string {
   const lines: string[] = [
     '<rect x="1.5" y="1.5" width="25" height="25" stroke="currentColor" stroke-width="1.2" opacity="0.6" />',
   ];

@@ -64,7 +64,7 @@ export type EngraverMsgTag =
   | "EngraveNoticed"
   | "ClearEngraveNotice";
 
-export function currentEngraveOptions(model: Model): EngraveOptions {
+function currentEngraveOptions(model: Model): EngraveOptions {
   return {
     theme: model.engraveTheme,
     shape: model.engraveShape,

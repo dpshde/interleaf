@@ -4064,10 +4064,11 @@ date 2026-12-18
   const hdState = computeScriptDrawerState(hagDraftModel, hdWs, "2026-12-21", null);
   assert(hdState.hasConvertDrafts, "HAG.1 with indented ::: draft must light up Convert");
 
+  const convertToday = new Date().toISOString().slice(0, 10);
   const { convertDraftBlocksWasm } = await import("../src/core/wasm-bridge");
   const convRes = convertDraftBlocksWasm(hdState.activeEditorText, {
     activeTranslation: "BSB",
-    today: "2026-12-21",
+    today: convertToday,
     hint: "",
     keepProse: false,
     headerSource: hagDraftModel.source,
@@ -4105,7 +4106,7 @@ date 2026-12-18
     `Applying scoped Convert in HAG.1 must leave GEN.1.1 draft untouched:\n${cm.source}`,
   );
   assert(
-    cm.source.includes("@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert, date 2026-12-21]\n    Sermon takeaway on stirred spirits"),
+    cm.source.includes(`@HAG.1.14\n  mark gold\n  note: #sermon [via tool:convert, date ${convertToday}]\n    Sermon takeaway on stirred spirits`),
     `Applying scoped Convert in HAG.1 must convert HAG.1.14 draft in place:\n${cm.source}`,
   );
 

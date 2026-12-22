@@ -2119,7 +2119,7 @@ function renderOmniPreviewPane(
   );
 }
 
-export function confirmOmniAction(
+function confirmOmniAction(
   $: AppUpdate,
   action: Msg,
   dispatch: AppDispatcher,

@@ -12,8 +12,6 @@ import {
   formatActorWasm,
   parseDocumentWasm,
   sanitizeAuthorSlugWasm,
-  serializeDocumentWasm,
-  type WorkerArtifact,
   type WorkerParsedDoc,
 } from "./wasm";
 
@@ -159,16 +157,6 @@ export interface UserLeafSnapshot {
   coldBackup?: ColdBackupStatus;
 }
 
-const VALID_LEAF_STYLES = new Set([
-  "gold",
-  "blue",
-  "green",
-  "pink",
-  "purple",
-  "orange",
-  "underline",
-]);
-
 const BUILTIN_COLOR_NAMES: Record<string, string> = {
   yellow: "Yellow",
   green: "Green",
@@ -180,17 +168,7 @@ const BUILTIN_COLOR_NAMES: Record<string, string> = {
 
 const COLOR_TAG_PREFIX = "#color-";
 
-export function routeColorToLeafStyle(rawColor: string): { style: string; customTag: string | null } {
-  const c = rawColor.trim().toLowerCase();
-  if (c === "yellow" || c === "gold") return { style: "gold", customTag: null };
-  if (VALID_LEAF_STYLES.has(c)) return { style: c, customTag: null };
-  if (/^c-[a-z0-9_-]{1,40}$/i.test(c)) {
-    return { style: "gold", customTag: `${COLOR_TAG_PREFIX}${c}` };
-  }
-  return { style: "gold", customTag: null };
-}
-
-export function leafStyleToRouteColor(style: string, tags: readonly string[]): string {
+function leafStyleToRouteColor(style: string, tags: readonly string[]): string {
   const customTag = tags.find((t) => t.toLowerCase().startsWith(COLOR_TAG_PREFIX));
   if (customTag) return customTag.slice(COLOR_TAG_PREFIX.length);
   if (style === "gold" || style === "underline") return "yellow";
@@ -257,23 +235,6 @@ function fnv1aHex(input: string): string {
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, "0");
-}
-
-/**
- * Serializes a parsed/modified document back into canonical `.leaf` text via the
- * single Rust WASM renderer (`serializeDocumentWasm`) to guarantee spec conformance,
- * canonical tag ordering, and idempotence across Worker and browser.
- */
-export function serializeParsedDocToLeaf(doc: {
-  title: string | null;
-  v11n: string;
-  by: string;
-  date: string | null;
-  artifacts: WorkerArtifact[];
-  chains: WorkerParsedDoc["chains"];
-  rules: WorkerParsedDoc["rules"];
-}): string {
-  return serializeDocumentWasm(doc);
 }
 
 function parseNoteTextToOutlineBlocks(
@@ -347,7 +308,7 @@ function cmpTsId(aTs: number, aId: string, bTs: number, bId: string): number {
  * to build the Proofs SRS, Schedule plan configs/prefs, custom colors, and
  * unanchored inbox notes state.
  */
-export function projectSidecarEvents(events: readonly SidecarEvent[]): ProjectedSidecar {
+function projectSidecarEvents(events: readonly SidecarEvent[]): ProjectedSidecar {
   const ordered = [...events].sort((a, b) => cmpTsId(a.ts, a.id, b.ts, b.id));
 
   const colors = new Map<string, { id: string; name: string; hex: string | null; deleted: boolean }>();

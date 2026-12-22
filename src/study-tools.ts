@@ -22,7 +22,6 @@ export {
   guideInlineInput,
   guideQuery,
   normalizeQueryClauses,
-  normalizeQueryRefClauses,
   type GuidedDiagnostic,
   type GuidedQuery,
   type GuideFix,

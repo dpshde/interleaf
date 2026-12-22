@@ -433,7 +433,7 @@ function hydrateFromIlpack(pack: DecodedIlpack): void {
  * Loads the complete 66-book corpus (BSB + KJV + Strong's lexicon + 263,853 word alignments
  * + chapter layouts + headings) in one native Brotli-11 `ILPK` binary request (~3.12 MiB wire).
  */
-export function loadFullCorpusPack(): Promise<boolean> {
+function loadFullCorpusPack(): Promise<boolean> {
   if (fullPackLoaded || !isBrowserRuntime) return Promise.resolve(false);
   if (fullPackPromise) return fullPackPromise;
   fullPackPromise = fetch(`/pack/corpus-web.ilpack?v=${CORPUS_VERSION}`)

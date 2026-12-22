@@ -178,7 +178,7 @@ export function renderInlineVerseText(
 
 const NOTE_BULLET_RE = /^(\s*)(-{1,3}|[*•])\s+(.*)$/;
 
-export function hasRichNoteBulletsOrLines(text: string): boolean {
+function hasRichNoteBulletsOrLines(text: string): boolean {
   const normalized = text.replace(/\r\n/g, "\n");
   if (normalized.includes("\n")) return true;
   return NOTE_BULLET_RE.test(normalized);

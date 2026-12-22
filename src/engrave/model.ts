@@ -27,7 +27,7 @@ import { compareCanonicalRef } from "../core/query";
 import { slugifyFilename } from "../core/share";
 import { engMaxVerse, findPhraseSpan, serializeDocumentWasm } from "../core/wasm-bridge";
 
-export const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
+const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
 
 export const ENGRAVE_THEMES = ["vermilion", "paper", "ink"] as const;
@@ -36,7 +36,7 @@ export type EngraveTheme = (typeof ENGRAVE_THEMES)[number];
 export const ENGRAVE_SHAPES = ["fit", "portrait", "square", "story", "slide"] as const;
 export type EngraveShape = (typeof ENGRAVE_SHAPES)[number];
 
-export const ENGRAVE_FONTS = ["newsreader", "literata", "sans"] as const;
+const ENGRAVE_FONTS = ["newsreader", "literata", "sans"] as const;
 export type EngraveFont = (typeof ENGRAVE_FONTS)[number];
 
 export const ENGRAVE_SCALE = 2;
@@ -307,7 +307,7 @@ const MAX_QUOTE_VERSES = 4;
 const MAX_PASSAGE_VERSES = 8;
 
 /** Computes non-overlapping inline phrase highlight spans inside one verse string. */
-export function computeVerseHighlightSpans(
+function computeVerseHighlightSpans(
   verseText: string,
   marks: readonly MarkArtifact[],
 ): { readonly wholeStyle: MarkStyle | null; readonly spans: readonly ScriptureHighlightSpan[] } {

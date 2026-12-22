@@ -75,7 +75,7 @@ import {
 
 export const rawEditorHistory = new EditorHistory();
 
-export function historyScopeKey(m: Model): string {
+function historyScopeKey(m: Model): string {
   const targetId = resolveRawEditTarget(m)?.id ?? "__primary__";
   if (m.scriptScope === "all") return `${targetId}:all`;
   const viewQuery = m.scriptScope === "view" ? (activeSavedView(m)?.query ?? null) : null;

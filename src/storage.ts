@@ -247,7 +247,7 @@ async function readImportableFiles(fileList: FileList | readonly File[]): Promis
  * a Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, engraved Interleaf PNG, or `.leaf` file
  * anywhere on the page and start reading locally in seconds.
  */
-export function ensureFileDropBridge(): void {
+function ensureFileDropBridge(): void {
   if (fileDropBridgeInstalled || typeof window === "undefined" || typeof document === "undefined") return;
   fileDropBridgeInstalled = true;
   let dragDepth = 0;
@@ -1776,7 +1776,7 @@ export function seedCachedBackupDiff(sha: string, diff: CompactDiffSummary): voi
   memoryBackupDiffs.set(sha, diff);
 }
 
-export function clearCachedBackupDiffs(): void {
+function clearCachedBackupDiffs(): void {
   memoryBackupDiffs.clear();
   inFlightBackupDiffs.clear();
 }

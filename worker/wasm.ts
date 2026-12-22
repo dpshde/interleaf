@@ -255,18 +255,6 @@ export function describeLeafCommitWasm(
   ) as WorkerLeafCommitDescription;
 }
 
-export function serializeDocumentWasm(doc: {
-  title: string | null;
-  v11n: string;
-  by: string;
-  date: string | null;
-  artifacts: readonly WorkerArtifact[];
-  chains: WorkerParsedDoc["chains"];
-  rules: WorkerParsedDoc["rules"];
-}): string {
-  return callWorkerWasm("wasm_serialize_document", JSON.stringify(doc));
-}
-
 export function mergeLeafForSyncWasm(
   localSource: string,
   remoteSource: string,
@@ -341,11 +329,6 @@ export function expandRefWasm(ref: string): string[] {
   } catch {
     return [];
   }
-}
-
-export function normalizeTagWasm(raw: string): string | null {
-  const out = callWorkerWasm("wasm_normalize_tag", raw);
-  return out || null;
 }
 
 export function sanitizeAuthorSlugWasm(raw: string): string {

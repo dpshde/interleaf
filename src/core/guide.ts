@@ -10,6 +10,7 @@ import {
   applyGuiReadToSource,
   formatActor,
   insertIntoRefBlock,
+  MARK_STYLES,
   parseDocument,
   sanitizeAuthorSlug,
   stampStatementLineDateInSource,
@@ -21,15 +22,7 @@ import { emptyStudyProvider, type StudyProvider } from "./provider";
 import { callGuideQueryWasm, type WasmNormalizedQuery } from "./query";
 import { engMaxVerse } from "./wasm-bridge";
 
-const STYLES: readonly MarkStyle[] = [
-  "gold",
-  "blue",
-  "green",
-  "pink",
-  "purple",
-  "orange",
-  "underline",
-];
+const STYLES = MARK_STYLES;
 
 const STYLE_ALIASES: Readonly<Record<string, MarkStyle>> = {
   gold: "gold",
@@ -140,7 +133,7 @@ function closestMatch(input: string, candidates: readonly string[], maxDist = 2)
   return bestDist <= maxDist ? best : null;
 }
 
-export function resolveStyleAlias(raw: string): MarkStyle | null {
+function resolveStyleAlias(raw: string): MarkStyle | null {
   const low = raw.trim().toLowerCase();
   if (!low) return null;
   if (STYLE_ALIASES[low]) return STYLE_ALIASES[low];
@@ -171,7 +164,7 @@ function isValidYmd(y: number, m: number, d: number): boolean {
   return y >= 1900 && y <= 2199 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
 }
 
-export function resolveNaturalDate(raw: string, todayIso = defaultTodayIso()): string | null {
+function resolveNaturalDate(raw: string, todayIso = defaultTodayIso()): string | null {
   const s = raw.trim();
   if (!s) return null;
   const low = s.toLowerCase();
@@ -248,7 +241,7 @@ export interface RefDiagnosis {
  * Explains why a Bible reference didn't parse and proposes a gentle, accurate repair
  * (clamping out-of-bounds chapters/verses, swapping reversed ranges, or fixing book typos).
  */
-export function diagnoseInvalidRef(rawRef: string, prefix = "@"): RefDiagnosis {
+function diagnoseInvalidRef(rawRef: string, prefix = "@"): RefDiagnosis {
   const s = rawRef.trim();
   if (!s || /^[1-3]?\s*[A-Za-z]*[.:-]$/.test(s) || /^([1-3]?[A-Za-z]+)[.\s]+\d+[.:-]$/.test(s)) {
     return {
@@ -810,8 +803,6 @@ export function normalizeQueryClauses(
   if (!trimmed) return null;
   return callGuideQueryWasm(trimmed, { activeActor, provider }).normalized;
 }
-
-export const normalizeQueryRefClauses = normalizeQueryClauses;
 
 function guideWhereClauseError(
   whereExpr: string,

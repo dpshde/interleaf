@@ -84,7 +84,7 @@ import { resetPillScrollState } from "./gestures";
 
 let pendingReaderChapterScroll: string | null = null;
 
-export const clearSelectionPatch = {
+const clearSelectionPatch = {
   selAnchor: null,
   selFocus: null,
   isDragging: false,
@@ -101,7 +101,7 @@ export const clearSelectionPatch = {
   inlineCompleteOpen: false,
 };
 
-export function enterReaderFromRaw($: AppUpdate) {
+function enterReaderFromRaw($: AppUpdate) {
   resetRawEscape();
   resetPillScrollState(true);
   const pendingChap = pendingReaderChapterScroll;
