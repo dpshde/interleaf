@@ -5,6 +5,7 @@ import { inferXrefRel, isDependentContinuation } from "./verbatim.js";
 
 const DEFAULT_CORPUS_PACK_URL = "https://interleaf.bible/pack/corpus-web.ilpack";
 const DEFAULT_SEARCH_PACK_URL = "https://interleaf.bible/pack/search-pack.json";
+const DEFAULT_EXTRACT_PACK_URL = "https://interleaf.bible/pack/extract-pack.json";
 
 export interface OfflineSearchHit {
   readonly ref: string;
@@ -23,7 +24,9 @@ export interface OfflineSearchResponse {
 
 export interface OfflineSearchEngine {
   readonly verseCount: number;
+  readonly extractPackLoaded?: boolean;
   search(query: string, limit?: number, translation?: "BSB" | "KJV"): OfflineSearchResponse;
+  extractSpans?(text: string): ReturnType<InterleafEngine["extractSpans"]>;
 }
 
 function sanitizeTsvCell(s: string): string {
@@ -121,6 +124,7 @@ export async function createOfflineSearchEngine(
   wasmBytes: Uint8Array | ArrayBuffer,
   corpusTsv: string,
   searchPackBytes: Uint8Array,
+  extractPackBytes?: Uint8Array | null,
 ): Promise<OfflineSearchEngine> {
   const buf = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
   const rawBuf = new ArrayBuffer(buf.byteLength);
@@ -133,9 +137,15 @@ export async function createOfflineSearchEngine(
   if (!packMeta?.ok) {
     throw new Error(`Failed to load v6-Det search pack: ${JSON.stringify(packMeta)}`);
   }
+  let extractPackLoaded = false;
+  if (extractPackBytes && extractPackBytes.byteLength > 0) {
+    const extMeta = wasmEngine.loadExtractPack(extractPackBytes);
+    extractPackLoaded = Boolean(extMeta?.ok);
+  }
 
   const engine: OfflineSearchEngine = {
     verseCount: packMeta.n ?? verseCount,
+    extractPackLoaded,
     search(query: string, limit = 10, translation: "BSB" | "KJV" = "BSB"): OfflineSearchResponse {
       const parsed = wasmEngine.searchScripture(query, {
         activeTranslation: translation,
@@ -147,6 +157,9 @@ export async function createOfflineSearchEngine(
         packLoaded: Boolean(parsed.packLoaded),
         results: Array.isArray(parsed.results) ? parsed.results : [],
       };
+    },
+    extractSpans(text: string) {
+      return wasmEngine.extractSpans(text);
     },
   };
 
@@ -166,23 +179,31 @@ export function getBrowserOfflineSearch(
   wasmUrl = getInterleafWasmUrl(),
   corpusUrl = DEFAULT_CORPUS_PACK_URL,
   packUrl = DEFAULT_SEARCH_PACK_URL,
+  extractUrl = DEFAULT_EXTRACT_PACK_URL,
 ): Promise<OfflineSearchEngine | null> {
   if (browserSearchPromise) return browserSearchPromise;
   browserSearchPromise = (async () => {
     try {
-      const [wasmRes, corpusRes, packRes] = await Promise.all([
+      const [wasmRes, corpusRes, packRes, extractRes] = await Promise.all([
         fetch(wasmUrl),
         fetch(corpusUrl),
         fetch(packUrl),
+        fetch(extractUrl).catch(() => null),
       ]);
       if (!wasmRes.ok || !corpusRes.ok || !packRes.ok) return null;
-      const [wasmBuf, corpusBuf, packBuf] = await Promise.all([
+      const [wasmBuf, corpusBuf, packBuf, extractBuf] = await Promise.all([
         wasmRes.arrayBuffer(),
         corpusRes.arrayBuffer(),
         packRes.arrayBuffer(),
+        extractRes && extractRes.ok ? extractRes.arrayBuffer() : Promise.resolve(null),
       ]);
       const corpusTsv = decodeIlpackToSearchTsv(new Uint8Array(corpusBuf));
-      return await createOfflineSearchEngine(wasmBuf, corpusTsv, new Uint8Array(packBuf));
+      return await createOfflineSearchEngine(
+        wasmBuf,
+        corpusTsv,
+        new Uint8Array(packBuf),
+        extractBuf ? new Uint8Array(extractBuf) : null,
+      );
     } catch {
       browserSearchPromise = null;
       return null;
@@ -294,6 +315,30 @@ export function applyOfflineSearchToPlan(
     // Split off optional inline xref allusion clause so it doesn't distort main verse scoring
     let mainQuery = sp.rawText;
     let extractedXref: { ref: string; rel: SpanRouteDecision["rel"] } | null = null;
+    const mlDoc =
+      searchEngine.extractPackLoaded && searchEngine.extractSpans
+        ? searchEngine.extractSpans(sp.rawText)
+        : null;
+
+    if (
+      mlDoc?.ok &&
+      mlDoc.spans.length > 0 &&
+      sp.detectedRefs.length === 0 &&
+      mlDoc.spans.every((s) => s.role === "noise" && s.roleConf >= 0.78)
+    ) {
+      if (decision.kind !== "filter") {
+        next[key] = {
+          kind: "filter",
+          ref: "",
+          to_ref: "",
+          rel: "see",
+          confidence: "high",
+          filter_reason: "non_scripture_clutter",
+        };
+      }
+      continue;
+    }
+
     const xm = XREF_ALLUSION_RE.exec(sp.rawText);
     if (xm && xm[1] && xm[1].trim().split(/\s+/).length >= 4 && !decision.to_ref) {
       const clause = xm[1].trim();
@@ -315,6 +360,33 @@ export function applyOfflineSearchToPlan(
         };
         const before = sp.rawText.slice(0, xm.index).trim();
         if (before.split(/\s+/).length >= 4) mainQuery = before;
+      }
+    } else if (mlDoc?.ok && !decision.to_ref) {
+      const paraSpans = mlDoc.spans.filter(
+        (s) => s.role === "paraphrase" && s.roleConf >= 0.55 && s.text.trim().split(/\s+/).length >= 3,
+      );
+      const commSpans = mlDoc.spans.filter(
+        (s) => s.role === "commentary" && s.roleConf >= 0.5 && s.text.trim().split(/\s+/).length >= 2,
+      );
+      if (paraSpans.length > 0 && commSpans.length > 0) {
+        const pSpan = paraSpans[0];
+        const xRes = searchEngine.search(pSpan.text.trim(), 6);
+        const x1 = xRes.results[0];
+        const x2 = xRes.results[1];
+        const xRatio = x1 && x2 && x2.score > 0 ? x1.score / x2.score : x1 ? 2.5 : 0;
+        const xOverlap = x1 ? countVerseContentOverlap(pSpan.text, x1.text) : 0;
+        if (
+          x1 &&
+          ((x1.score >= 90 && xRatio >= 1.5 && xOverlap >= 1) ||
+            (x1.score >= 55 && (xRatio >= 1.4 || (x2 && sameLocalPassage(x1, x2)) || x1.score >= 95) && xOverlap >= 2))
+        ) {
+          extractedXref = {
+            ref: x1.ref,
+            rel: pSpan.xrefRel === "see" ? "alludes" : pSpan.xrefRel,
+          };
+          const commText = commSpans.map((c) => c.text.trim()).join(" ");
+          if (commText.split(/\s+/).length >= 3) mainQuery = commText;
+        }
       }
     }
 
@@ -352,6 +424,58 @@ export function applyOfflineSearchToPlan(
 
     // Case 2: Kept note still sitting on a broad chapter -> try chapter-scoped v6-Det refinement
     if (decision.kind === "note") {
+      // Paraphrase-as-xref rule: when a bare paraphrase bullet/line sits under an active passage
+      // and matches a verse *outside* that passage, emit a clean `xref -> TARGET` on the active passage.
+      const isMlParaphrase =
+        Boolean(mlDoc?.ok) &&
+        (mlDoc?.spans.length ?? 0) > 0 &&
+        mlDoc!.spans.every((s) => s.role === "paraphrase" && s.roleConf >= 0.55);
+      const rawWordCount = sp.rawText.trim().split(/\s+/).filter(Boolean).length;
+      if (
+        sp.detectedRefs.length === 0 &&
+        !decision.to_ref &&
+        (isMlParaphrase || (rawWordCount >= 4 && rawWordCount <= 14))
+      ) {
+        const pRes = searchEngine.search(sp.rawText, 6);
+        const p1 = pRes.results[0];
+        const p2 = pRes.results[1];
+        const pRatio = p1 && p2 && p2.score > 0 ? p1.score / p2.score : p1 ? 2.5 : 0;
+        const pOverlap = p1 ? countVerseContentOverlap(sp.rawText, p1.text) : 0;
+        const mlMatch =
+          isMlParaphrase &&
+          ((p1 && p1.score >= 90 && pRatio >= 1.5 && pOverlap >= 1) ||
+            (p1 &&
+              p1.score >= 55 &&
+              (pRatio >= 1.4 || (p2 && sameLocalPassage(p1, p2)) || p1.score >= 95) &&
+              pOverlap >= 2));
+        const verbatimQuoteMatch =
+          !isMlParaphrase &&
+          Boolean(p1) &&
+          rawWordCount <= 12 &&
+          p1!.score >= 65 &&
+          pRatio >= 1.5 &&
+          pOverlap >= 2;
+        if (
+          p1 &&
+          !engine.refInScope(p1.ref, decision.ref) &&
+          p1.ref !== decision.ref &&
+          (mlMatch || verbatimQuoteMatch)
+        ) {
+          const mlRel = isMlParaphrase ? mlDoc!.spans[0].xrefRel : "alludes";
+          const rel = mlRel === "see" ? "alludes" : mlRel;
+          next[key] = {
+            kind: "xref",
+            ref: decision.ref,
+            to_ref: p1.ref,
+            rel,
+            confidence: "medium",
+            filter_reason: "none",
+          };
+          xrefCount++;
+          continue;
+        }
+      }
+
       let updatedRef = decision.ref;
       let updatedConfidence = decision.confidence;
       const chScope = isChapterLevelRef(decision.ref);

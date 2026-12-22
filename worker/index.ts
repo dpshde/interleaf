@@ -948,6 +948,30 @@ export default {
       return new Response("Search pack unavailable", { status: 404 });
     }
 
+    // Pre-compressed Brotli-11 tiny pure-Rust int8 extraction pack (`/pack/extract-pack.json`)
+    if (url.pathname === "/pack/extract-pack.json" && isRead) {
+      const assetRes = await env.ASSETS.fetch(new Request(new URL("/data/extract-pack.json.br", url.origin)));
+      if (assetRes.ok) {
+        const headers = new Headers();
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Content-Encoding", "br");
+        headers.set("Cache-Control", "public, max-age=86400");
+        headers.set("Vary", "Accept-Encoding");
+        headers.set("Access-Control-Allow-Origin", "*");
+        const cl = assetRes.headers.get("content-length");
+        if (cl) headers.set("Content-Length", cl);
+        const etag = assetRes.headers.get("etag");
+        if (etag) headers.set("ETag", etag);
+        const init = {
+          status: 200,
+          headers,
+          encodeBody: "manual",
+        } as ResponseInit;
+        return new Response(request.method === "HEAD" ? null : assetRes.body, init);
+      }
+      return new Response("Extract pack unavailable", { status: 404 });
+    }
+
     // Public capability-token Live Spaces (`/live/lf1.<userId>.<secret>` and `.leaf`)
     if (url.pathname.startsWith("/live/")) {
       return withApiSecurityHeaders(request, await handlePublicLiveShareRoute(request, url, env));

@@ -24,7 +24,9 @@ import { parseDocument } from "../src/core/parser";
 import {
   convertDraftBlocksWasm,
   ensureWasmCorpusSynced,
+  extractSpansWasm,
   initInterleafWasm,
+  loadWasmExtractPackBytes,
   loadWasmSearchPack,
   searchScriptureWasm,
 } from "../src/core/wasm-bridge";
@@ -34,6 +36,10 @@ const CORPUS_PATH = path.join(ROOT, "src/data/corpus.json");
 const PACK_BR_PATH = fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))
   ? path.join(ROOT, "src/data/search-pack.json.br")
   : path.join(ROOT, "public/data/search-pack.json.br");
+const EXTRACT_PACK_BR_PATH = fs.existsSync(path.join(ROOT, "src/data/extract-pack.json.br"))
+  ? path.join(ROOT, "src/data/extract-pack.json.br")
+  : path.join(ROOT, "public/data/extract-pack.json.br");
+const EXTRACT_VECTORS_PATH = path.join(ROOT, "vectors/extract-v1.json");
 const VECTORS_PATH = path.join(ROOT, "vectors/convert-draft.json");
 const REPORT_MODE = process.argv.includes("--report") || process.argv.includes("--verbose");
 
@@ -457,3 +463,186 @@ console.log(
     `noiseFP=${totalNoiseFalsePositives}, errandLeaks=${totalErrandLeaks}, ` +
     `p50=${p50.toFixed(2)}ms, p95=${p95.toFixed(2)}ms, boot=${bootMs.toFixed(0)}ms).`,
 );
+
+// Phase 2: Load `il-bert-q8-v1` pure-Rust int8 extraction pack (when present), verify
+// `vectors/extract-v1.json` parity, confirm 0 regressions on all 38 baseline cases, and
+// assert real-world unmarked inline paraphrase, unpunctuated border, date, & clutter filtering.
+if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) {
+  const extRaw = zlib.brotliDecompressSync(fs.readFileSync(EXTRACT_PACK_BR_PATH));
+  const tExt0 = performance.now();
+  const extMeta = loadWasmExtractPackBytes(new Uint8Array(extRaw));
+  assert(extMeta.ok && extMeta.v === 1 && extMeta.vocab === 16384, `loadWasmExtractPackBytes failed: ${JSON.stringify(extMeta)}`);
+  const extLoadMs = performance.now() - tExt0;
+
+  const extGolden = JSON.parse(fs.readFileSync(EXTRACT_VECTORS_PATH, "utf8")) as {
+    cases: Array<{ text: string; wordCount: number; roles: number[]; borders: number[] }>;
+  };
+  for (const gc of extGolden.cases) {
+    const out = extractSpansWasm(gc.text);
+    assert(out.ok && out.wordCount === gc.wordCount, `extractSpansWasm wordCount mismatch on ${gc.text.slice(0, 40)}`);
+    for (const sp of out.spans) {
+      const slice = Buffer.from(gc.text, "utf8").subarray(sp.byteStart, sp.byteEnd).toString("utf8");
+      assert(slice === sp.text, `0-byte mutation violation: "${slice}" !== "${sp.text}"`);
+    }
+  }
+
+  // Zero regressions across all 38 baseline cases with extract pack loaded
+  for (const c of vectors.cases) {
+    const res = convertDraftBlocksWasm(c.source, {
+      activeTranslation: c.translation ?? "BSB",
+      today: "2026-12-20",
+      hint: c.hint ?? "",
+      keepProse: Boolean(c.keepProse),
+    });
+    const parsedOut = parseDocument(res.source);
+    if (!c.allowUnclosedError) {
+      const errs = parsedOut.diagnostics.filter((d) => d.severity === "error");
+      assert(errs.length === 0, `[ml-mode] ${c.id} emitted parse errors: ${errs.map((e) => e.message).join("; ")}`);
+    }
+    if (c.forbidAnyConversion) {
+      assert(!res.changed, `[ml-mode] ${c.id} noise trap leaked conversion`);
+    }
+    const lowerOut = res.source.toLowerCase();
+    for (const w of c.preserveWords ?? []) {
+      assert(lowerOut.includes(w.toLowerCase()), `[ml-mode] ${c.id} dropped word "${w}"`);
+    }
+  }
+
+  // Dedicated real-world il-bert-q8-v1 acceptance suite
+  const mlSuite: Array<{
+    id: string;
+    source: string;
+    check: (preview: string, full: string) => void;
+  }> = [
+    {
+      id: "rom8_with_errand_and_remarkable_signature",
+      source: "by human:dylan\n\n:::\nRomans 8:1\nForensic acquittal: no condemnation in Christ Jesus.\ncf. John 3:18\n\nBuy coffee filters after church\n\nSent from my reMarkable\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(notes.length === 1 && notes[0].ref === "ROM.8.1", `Expected 1 ROM.8.1 note, got ${notes.length}`);
+        assert(!notes[0].text.toLowerCase().includes("coffee") && !notes[0].text.toLowerCase().includes("remarkable"), "Errand/signature leaked into ROM.8.1 note");
+        assert(xrefs.some((x) => x.from === "ROM.8.1" && x.to === "JHN.3.18"), `Missing ROM.8.1 -> JHN.3.18 xref (got ${JSON.stringify(xrefs)})`);
+      },
+    },
+    {
+      id: "rom8_without_blank_lines_errand_and_signature",
+      source: "by human:dylan\n\n:::\nRomans 8:1\nForensic acquittal: no condemnation in Christ Jesus.\nBuy coffee filters after church\nSent from my reMarkable\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "ROM.8.1", `Expected 1 ROM.8.1 note, got ${notes.length}`);
+        assert(!notes[0].text.toLowerCase().includes("coffee") && !notes[0].text.toLowerCase().includes("remarkable"), "Errand/signature leaked without blank lines");
+      },
+    },
+    {
+      id: "unpunctuated_rom12_inline_allusion_1jn2",
+      source: "by human:dylan\n\n:::\nRomans 12:2\nRenewal of the mind resists cultural pressure do not love the world or anything in the world\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(
+          notes.some((n) => n.ref === "ROM.12.2" && n.text.includes("Renewal of the mind resists cultural pressure")),
+          `Expected verbatim ROM.12.2 note, got ${JSON.stringify(notes)}`,
+        );
+        assert(
+          xrefs.some((x) => x.from === "ROM.12.2" && x.to === "1JN.2.15"),
+          `Expected ROM.12.2 -> 1JN.2.15 xref, got ${JSON.stringify(xrefs)}`,
+        );
+      },
+    },
+    {
+      id: "hard_wrap_ocr_note_and_clutter",
+      source: "by human:dylan\n\n:::\nMicah 6:8\nJustice, mercy, and humble walking\nreplace hollow ritual sacrifices.\nScan from Apple Notes\nPick up dry cleaning at 4pm\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        assert(doc.diagnostics.every((d) => d.severity !== "error"), `Hard-wrapped note emitted parse errors: ${JSON.stringify(doc.diagnostics)}`);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "MIC.6.8", `Expected 1 MIC.6.8 note, got ${JSON.stringify(notes)}`);
+        assert(notes[0].text.includes("replace hollow ritual sacrifices."), "Hard-wrapped second line lost");
+        assert(!notes[0].text.toLowerCase().includes("apple notes") && !notes[0].text.toLowerCase().includes("dry cleaning"), "OCR scan/errand clutter leaked");
+      },
+    },
+    {
+      id: "casual_first_person_reflections_never_dropped",
+      source: "by human:dylan\n\n:::\n1 Kings 19:5-7\nHonestly love that God's first prescription for burned-out Elijah isn't a lecture — it's bread, water, and a nap.\n\nGalatians 6:9\nSometimes doing the right thing feels completely invisible for months — easy to get cynical and tap out early.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.some((n) => n.ref === "1KI.19.5-7" && n.text.includes("bread, water, and a nap")), `Dropped casual 1KI.19.5-7 note: ${JSON.stringify(notes)}`);
+        assert(notes.some((n) => n.ref === "GAL.6.9" && n.text.includes("tap out early")), `Dropped casual GAL.6.9 note: ${JSON.stringify(notes)}`);
+      },
+    },
+    {
+      id: "forwarded_email_rfc_date_and_clutter",
+      source: "by human:dylan\n\n:::\nFrom: Rachel <rachel@example.com>\nDate: Sun, 06 Sep 2026 11:20:00 -0400\nSubject: Morning sermon thoughts\n\nColossians 3:1-3\nEthics flows from hidden union with the risen Christ, never from willpower alone.\n\nText Ben about borrowing his pressure washer\nSent from Proton Mail\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "COL.3.1-3", `Expected 1 COL.3.1-3 note, got ${JSON.stringify(notes)}`);
+        assert(full.includes("date 2026-09-06"), `Expected RFC-2822 extracted date 2026-09-06 in:\n${full}`);
+        assert(!notes[0].text.toLowerCase().includes("pressure washer") && !notes[0].text.toLowerCase().includes("proton mail"), "Email errand/signature leaked");
+      },
+    },
+    {
+      id: "zero_mutation_markdown_commentary",
+      source: "by human:dylan\n\n:::\nRomans 3:24\n**Justification** != _sanctification_: declared righteous freely by grace through redemption in Christ.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(
+          notes.some((n) => n.ref === "ROM.3.24" && n.text.includes("**Justification** != _sanctification_: declared righteous freely by grace through redemption in Christ.")),
+          `Markdown commentary mutated or elided: ${JSON.stringify(notes)}`,
+        );
+      },
+    },
+    {
+      id: "ref_prefix_plus_bare_paraphrase_as_xref",
+      source: "by human:dylan\n\n:::\nRom 8:1 - No condemnation is a legal verdict.\n- he made him who knew no sin to be sin for us\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(xrefs.some((x) => x.from === "ROM.8.1" && x.to === "2CO.5.21"), `Expected ROM.8.1 -> 2CO.5.21 xref, got ${JSON.stringify(xrefs)}`);
+      },
+    },
+    {
+      id: "scoped_unmarked_inline_paraphrase_php1_6",
+      source: "by human:dylan\n\n::: Romans 8\nPaul's confidence isn't wishful thinking — he who began a good work in you will carry it on to completion.\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+        assert(notes.some((n) => n.ref === "ROM.8" && n.text.includes("wishful thinking") && n.text.includes("completion")), "Verbatim note missing on ROM.8");
+        assert(xrefs.some((x) => x.from === "ROM.8" && x.to === "PHP.1.6"), `Missing ROM.8 -> PHP.1.6 inline paraphrase xref (got ${JSON.stringify(xrefs)})`);
+      },
+    },
+    {
+      id: "date_header_sermon_outline_and_biblical_name_prayer_noise",
+      source: "by human:dylan\n\n:::\nOct 19, 2026\n1 Corinthians 10 #sermon\n- Conscience matters but is not master\n- Pray for Mark's knee surgery Thursday\n:::\n",
+      check: (_preview, full) => {
+        const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
+        assert(notes.length === 1 && notes[0].ref === "1CO.10.29", `Expected 1 note on 1CO.10.29, got ${JSON.stringify(notes)}`);
+        assert(full.includes("date 2026-10-19"), "Expected extracted date 2026-10-19");
+        assert(!notes[0].text.toLowerCase().includes("surgery"), "Prayer request leaked into 1CO.10.29 note");
+      },
+    },
+  ];
+
+  const mlLatencies: number[] = [];
+  for (const mc of mlSuite) {
+    const t0 = performance.now();
+    const res = convertDraftBlocksWasm(mc.source, { activeTranslation: "BSB", today: "2026-12-22" });
+    mlLatencies.push(performance.now() - t0);
+    mc.check(res.preview, res.source);
+  }
+  mlLatencies.sort((a, b) => a - b);
+  const mlP50 = mlLatencies[Math.floor(mlLatencies.length * 0.5)] ?? 0;
+  console.log(
+    `ALL PURE-RUST IL-BERT-Q8-V1 EXTRACT CHECKS PASSED ` +
+      `(golden=${extGolden.cases.length}/${extGolden.cases.length}, baseline=${vectors.cases.length}/${vectors.cases.length} 0-regression, ` +
+      `mlSuite=${mlSuite.length}/${mlSuite.length}, load=${extLoadMs.toFixed(1)}ms, p50=${mlP50.toFixed(2)}ms).`,
+  );
+}

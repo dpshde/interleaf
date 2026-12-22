@@ -233,5 +233,72 @@ Jonathan literally says nothing can hinder the Lord from saving by many or by fe
       // Abstract takeaway safely stays on chapter 1CO.10 rather than guessing wrong
       expect(sRefs).toContain("1CO.10");
     });
+
+    test("with il-bert-q8-v1 extract pack loaded, filters non-Scripture clutter under active refs and routes paraphrases as xrefs", async () => {
+      const extractPackPath = path.resolve(import.meta.dir, "../../src/data/extract-pack.json.br");
+      if (!fs.existsSync(extractPackPath)) return;
+      const extractRaw = zlib.brotliDecompressSync(fs.readFileSync(extractPackPath));
+      const tsv = decodeIlpackToSearchTsv(new Uint8Array(corpusRaw));
+      const mlEngine = await createOfflineSearchEngine(
+        wasmBytes,
+        tsv,
+        new Uint8Array(packRaw),
+        new Uint8Array(extractRaw),
+      );
+      expect(mlEngine.extractPackLoaded).toBe(true);
+
+      // User's exact Romans 8:1 + coffee filters + Sent from my reMarkable capture
+      const rawLines = [
+        "Romans 8:1",
+        "Forensic acquittal: no condemnation in Christ Jesus.",
+        "cf. John 3:18",
+        "Buy coffee filters after church",
+        "Sent from my reMarkable",
+      ];
+      const spans = await createVerbatimSpans(rawLines, "remarkable_text", engine);
+      const base = buildDeterministicFallbackPlan(spans, engine);
+      const upgraded = applyOfflineSearchToPlan(spans, base, engine, mlEngine);
+      const compiled = await compileAndVerifyCapture(spans, upgraded.plan, engine, {
+        mode: "pending",
+        precision: "verse",
+        humanActor: "human:dylan",
+        aiActor: "tool:capture",
+      });
+      expect(compiled.proof.passed).toBe(true);
+      expect(compiled.proof.byteIdentityVerified).toBe(true);
+      expect(compiled.blocks.length).toBe(1);
+      expect(compiled.blocks[0].ref).toBe("ROM.8.1");
+      expect(compiled.blocks[0].noteSpans.map((s) => s.rawText)).toEqual([
+        "Forensic acquittal: no condemnation in Christ Jesus.",
+      ]);
+      expect(compiled.blocks[0].xrefs.some((x) => x.toRef === "JHN.3.18")).toBe(true);
+      const filteredText = compiled.filtered.map((f) => f.span.rawText).join(" | ");
+      expect(filteredText).toContain("Buy coffee filters after church");
+      expect(filteredText).toContain("Sent from my reMarkable");
+
+      // Unmarked inline paraphrase + bare paraphrase-as-xref under Romans 8
+      const paraLines = [
+        "Romans 8",
+        "Paul's confidence isn't wishful thinking — he who began a good work in you will carry it on to completion.",
+        "The fear of man lays a snare",
+      ];
+      const pSpans = await createVerbatimSpans(paraLines, "text", engine);
+      const pBase = buildDeterministicFallbackPlan(pSpans, engine);
+      const pUpgraded = applyOfflineSearchToPlan(pSpans, pBase, engine, mlEngine);
+      const pCompiled = await compileAndVerifyCapture(pSpans, pUpgraded.plan, engine, {
+        mode: "pending",
+        precision: "verse",
+        humanActor: "human:dylan",
+        aiActor: "tool:capture",
+      });
+      expect(pCompiled.proof.passed).toBe(true);
+      expect(pCompiled.proof.byteIdentityVerified).toBe(true);
+      const romBlk = pCompiled.blocks.find((b) => b.ref === "ROM.8");
+      expect(romBlk).toBeDefined();
+      expect(romBlk?.xrefs.some((x) => x.toRef === "PHP.1.6")).toBe(true);
+      expect(romBlk?.xrefs.some((x) => x.toRef === "PRO.29.25")).toBe(true);
+      // Zero scattered parroted note created on PRO.29.25!
+      expect(pCompiled.blocks.some((b) => b.ref === "PRO.29.25")).toBe(false);
+    });
   });
 }

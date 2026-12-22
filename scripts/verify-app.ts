@@ -81,7 +81,7 @@ import {
   translitToTag,
 } from "../src/core/omnibox-clauses";
 import { extractOmniHighlightSpec } from "../src/core/omniHighlight";
-import { parseDocument, stampStatementLineDateInSource } from "../src/core/parser";
+import { parseDocument, stampStatementLineDateInSource, todayIsoDate } from "../src/core/parser";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import { demoStudyProvider, LOADED_CHAPTERS } from "../src/demo-provider";
 

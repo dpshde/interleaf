@@ -143,6 +143,8 @@ final class BibleCorpus {
     private var generatedLayoutCache: [String: [ChapterBlock]] = [:]
     private var fullLoadInFlight = false
     private var searchPackLoadInFlight = false
+    private var extractPackLoadInFlight = false
+    private var isExtractPackLoaded = false
 
     private static let poetryBooks: Set<String> = ["PSA", "PRO", "SNG", "LAM"]
     nonisolated private static let remotePackURLs: [URL] = [
@@ -155,6 +157,9 @@ final class BibleCorpus {
         URL(string: "https://account.route.bible/pack/search-pack.json")!,
         URL(string: "https://interleaf.dpshade.workers.dev/pack/search-pack.json")!,
     ]
+    nonisolated private static let remoteExtractPackURLs: [URL] = remoteSearchPackURLs.compactMap {
+        URL(string: $0.absoluteString.replacingOccurrences(of: "search-pack.json", with: "extract-pack.json"))
+    }
 
     init() {
         loadBundledSeedSynchronously()
@@ -720,6 +725,7 @@ final class BibleCorpus {
     /// When served from local cache, performs a quiet background `If-None-Match` check so updates
     /// synced via `mise run sync:search` propagate seamlessly without an app release.
     func loadSearchPackIfNeeded() {
+        loadExtractPackIfNeeded()
         if isSearchPackLoaded || InterleafFFI.isSearchPackLoaded {
             isSearchPackLoaded = true
             return
@@ -827,6 +833,92 @@ final class BibleCorpus {
         return base
             .appendingPathComponent("Interleaf", isDirectory: true)
             .appendingPathComponent("search-pack-v3.etag")
+    }
+
+    /// Lazy-loads the tiny pure-Rust `il-bert-q8-v1` extraction pack (`extract-pack.json`, ~1.3 MB Brotli,
+    /// cached offline in Application Support) for enhanced offline draft conversion.
+    func loadExtractPackIfNeeded() {
+        if isExtractPackLoaded || extractPackLoadInFlight { return }
+        extractPackLoadInFlight = true
+        let cacheURL = Self.cachedExtractPackURL()
+        let etagURL = Self.cachedExtractPackETagURL()
+        let bundledURL = Self.resourceURL(name: "extract-pack", ext: "json")
+
+        Task.detached(priority: .utility) {
+            var loadedLocally = false
+            for localURL in [cacheURL, bundledURL].compactMap({ $0 }) {
+                if let data = try? Data(contentsOf: localURL),
+                   let str = String(data: data, encoding: .utf8),
+                   InterleafFFI.loadExtractPack(str) {
+                    loadedLocally = true
+                    await MainActor.run { self.isExtractPackLoaded = true }
+                    break
+                }
+            }
+
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 15
+            cfg.timeoutIntervalForResource = 45
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+
+            let savedETag = etagURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            for url in Self.remoteExtractPackURLs {
+                var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                if loadedLocally, let savedETag, !savedETag.isEmpty {
+                    req.setValue(savedETag, forHTTPHeaderField: "If-None-Match")
+                }
+                guard let (data, resp) = try? await session.data(for: req),
+                      let http = resp as? HTTPURLResponse
+                else { continue }
+                if http.statusCode == 304 { break }
+                guard (200..<300).contains(http.statusCode),
+                      data.count > 100_000,
+                      let str = String(data: data, encoding: .utf8),
+                      InterleafFFI.loadExtractPack(str)
+                else { continue }
+                if let cacheURL {
+                    let dir = cacheURL.deletingLastPathComponent()
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? data.write(to: cacheURL, options: .atomic)
+                    var mutableURL = cacheURL
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? mutableURL.setResourceValues(values)
+                }
+                if let etagURL, let newETag = http.value(forHTTPHeaderField: "ETag"), !newETag.isEmpty {
+                    try? newETag.write(to: etagURL, atomically: true, encoding: .utf8)
+                }
+                await MainActor.run {
+                    self.isExtractPackLoaded = true
+                    self.extractPackLoadInFlight = false
+                }
+                return
+            }
+
+            await MainActor.run { self.extractPackLoadInFlight = false }
+        }
+    }
+
+    nonisolated private static func cachedExtractPackURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base
+            .appendingPathComponent("Interleaf", isDirectory: true)
+            .appendingPathComponent("extract-pack-v1.json")
+    }
+
+    nonisolated private static func cachedExtractPackETagURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base
+            .appendingPathComponent("Interleaf", isDirectory: true)
+            .appendingPathComponent("extract-pack-v1.etag")
     }
 
     nonisolated private static func resourceURL(name: String, ext: String) -> URL? {

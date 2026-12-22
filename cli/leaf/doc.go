@@ -1564,3 +1564,17 @@ func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) Conv
 	}
 	return res
 }
+
+// LoadExtractPack loads a serialized `il-bert-q8-v1` JSON extract pack into the WASM engine.
+func LoadExtractPack(packJSON string) (bool, error) {
+	out, err := callWasm("wasm_load_extract_pack", packJSON)
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(out, `"ok":true`), nil
+}
+
+// ExtractSpansJSON runs the loaded `il-bert-q8-v1` span & border extractor on raw text.
+func ExtractSpansJSON(text string) (string, error) {
+	return callWasm("wasm_extract_spans", text)
+}

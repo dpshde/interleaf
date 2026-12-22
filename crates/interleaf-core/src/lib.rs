@@ -10,6 +10,8 @@ pub mod commit_diff;
 #[cfg(feature = "full")]
 pub mod convert;
 #[cfg(feature = "full")]
+pub mod extract;
+#[cfg(feature = "full")]
 pub mod intellisense;
 #[cfg(test)]
 mod invariants;
@@ -42,6 +44,11 @@ pub use commit_diff::{
 pub use convert::{
     convert_draft_blocks, convert_draft_blocks_with_hint, convert_draft_blocks_with_options,
     ConvertDraftResult,
+};
+#[cfg(feature = "full")]
+pub use extract::{
+    ExtractBorder, ExtractModel, ExtractRole, ExtractedDocument, ExtractedSpan, RawWord,
+    WordPrediction,
 };
 #[cfg(feature = "full")]
 pub use intellisense::{

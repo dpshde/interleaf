@@ -8,6 +8,7 @@ use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
 use crate::convert::convert_draft_blocks_with_options;
+use crate::extract::ExtractModel;
 use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
 };
@@ -46,6 +47,7 @@ struct CachedSearchState {
 pub struct SearchEngineCache {
     pack: Option<SearchPack>,
     state: Option<CachedSearchState>,
+    extract: Option<ExtractModel>,
 }
 
 impl SearchEngineCache {
@@ -53,12 +55,56 @@ impl SearchEngineCache {
         Self {
             pack: None,
             state: None,
+            extract: None,
         }
     }
 
     /// Invalidates the compiled search index (call whenever the loaded corpus changes).
     pub fn invalidate(&mut self) {
         self.state = None;
+    }
+
+    /// Returns the loaded tiny extraction model (`il-bert-q8-v1`), if any.
+    pub fn extract_model(&self) -> Option<&ExtractModel> {
+        self.extract.as_ref()
+    }
+
+    /// Loads (or clears, when empty) a serialized `il-bert-q8-v1` JSON extract model pack.
+    pub fn load_extract_pack_json(&mut self, raw: &str) -> String {
+        if raw.trim().is_empty() {
+            self.extract = None;
+            return r#"{"ok":true,"v":0,"vocab":0}"#.to_string();
+        }
+        match ExtractModel::from_json_str(raw) {
+            Ok(model) => {
+                let v = model.version;
+                let vocab = model.vocab_size;
+                self.extract = Some(model);
+                let mut out = String::with_capacity(64);
+                out.push_str("{\"ok\":true,\"v\":");
+                push_json_usize(&mut out, v);
+                out.push_str(",\"vocab\":");
+                push_json_usize(&mut out, vocab);
+                out.push('}');
+                out
+            }
+            Err(err) => {
+                let mut out = String::with_capacity(err.len() + 32);
+                out.push_str("{\"ok\":false,\"error\":");
+                push_json_escaped(&mut out, &err);
+                out.push('}');
+                out
+            }
+        }
+    }
+
+    /// Runs the loaded `il-bert-q8-v1` span & virtual-border extractor on raw text.
+    pub fn extract_spans_json(&self, text: &str) -> String {
+        let Some(model) = self.extract.as_ref() else {
+            return r#"{"ok":false,"error":"Extract model pack not loaded","wordCount":0,"spans":[]}"#
+                .to_string();
+        };
+        model.extract(text).to_json(text)
     }
 
     /// Loads (or clears, when empty) a serialized `SearchPackV3` JSON payload.
