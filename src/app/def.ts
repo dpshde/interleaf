@@ -333,6 +333,10 @@ export const Model = Schema.Struct({
   spacesExpandedGroups: Schema.Array(Schema.String),
   newSpaceOpen: Schema.Boolean,
   newSpaceDraft: Schema.String,
+  renamingSpaceId: Schema.NullOr(Schema.String),
+  renameSpaceTitleDraft: Schema.String,
+  renameSpaceFileDraft: Schema.String,
+  renameSpaceFileTouched: Schema.Boolean,
   followSpaceOpen: Schema.Boolean,
   followSpaceDraft: Schema.String,
   followSpaceBusy: Schema.Boolean,
@@ -1045,6 +1049,15 @@ export const Msg = UiSchema.TaggedEnum({
   RequestRemoveLayer: { id: Schema.String },
   CancelDeleteSpace: {},
   RemoveLayer: { id: Schema.String },
+  StartRenameSpace: { id: Schema.String },
+  RenameSpaceTitleInput: { value: Schema.String },
+  RenameSpaceFileInput: { value: Schema.String },
+  CancelRenameSpace: {},
+  CommitRenameSpace: {
+    id: Schema.optional(Schema.String),
+    title: Schema.optional(Schema.String),
+    filename: Schema.optional(Schema.String),
+  },
   FoldLayerIntoPrimary: { id: Schema.String },
   ExportLayerLeaf: { id: Schema.String },
   OpenMergeLeafPanel: {
@@ -1177,6 +1190,7 @@ export const AppDef = Html.component({
 
 export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
 export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
+export const RenameSpaceInputRef = Html.ref("RenameSpaceInput", "input");
 export const FollowSpaceInputRef = Html.ref("FollowSpaceInput", "input");
 export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");

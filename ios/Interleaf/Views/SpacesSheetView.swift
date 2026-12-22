@@ -31,6 +31,10 @@ struct SpacesSheetView: View {
     @State private var isSubmittingFollow = false
     @State private var followErrorMessage: String?
     @State private var pendingDeleteSpace: ReaderStore.SpaceDeletionSummary?
+    @State private var renamingSpaceId: String?
+    @State private var renameSpaceTitle = ""
+    @State private var renameSpaceFilename = ""
+    @State private var renameFilenameTouched = false
     @FocusState private var newSpaceFocused: Bool
     @FocusState private var followURLFocused: Bool
 
@@ -245,6 +249,53 @@ struct SpacesSheetView: View {
             }
         } message: { summary in
             Text(summary.message)
+        }
+        .alert(
+            "Rename Space",
+            isPresented: Binding(
+                get: { renamingSpaceId != nil },
+                set: { if !$0 { cancelRenameSpace() } }
+            )
+        ) {
+            TextField(
+                "Space name",
+                text: Binding(
+                    get: { renameSpaceTitle },
+                    set: { next in
+                        renameSpaceTitle = next
+                        if !renameFilenameTouched, let targetId = renamingSpaceId {
+                            let clean = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let otherNames = store.layers.filter { $0.id != targetId }.map(\.name)
+                            if !clean.isEmpty {
+                                renameSpaceFilename = SpaceGrouping.uniqueSpaceFilename(
+                                    rawName: clean,
+                                    existingNames: otherNames
+                                )
+                            }
+                        }
+                    }
+                )
+            )
+            TextField(
+                "filename.leaf",
+                text: Binding(
+                    get: { renameSpaceFilename },
+                    set: { next in
+                        renameSpaceFilename = next
+                        renameFilenameTouched = true
+                    }
+                )
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            Button("Save") {
+                commitRenameSpace()
+            }
+            Button("Cancel", role: .cancel) {
+                cancelRenameSpace()
+            }
+        } message: {
+            Text("Updates the space title and its .leaf filename.")
         }
     }
 
@@ -583,6 +634,7 @@ struct SpacesSheetView: View {
 
     @ViewBuilder
     private func singleSpaceRow(work: LoadedSpaceWork, entry: LoadedSpaceEntry, palette p: ThemePalette) -> some View {
+        let canRename = entry.editable || (work.category == .local && entry.feedUrl == nil)
         HStack(spacing: 10) {
             Button {
                 store.toggleLayer(entry.id)
@@ -600,7 +652,7 @@ struct SpacesSheetView: View {
                             .font(InterleafFonts.mono(11))
                             .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.85) : p.inkFaint)
                             .lineLimit(1)
-                    } else if entry.editable {
+                    } else if canRename {
                         Text(entry.name)
                             .font(InterleafFonts.mono(11))
                             .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.8) : p.inkFaint)
@@ -647,7 +699,13 @@ struct SpacesSheetView: View {
                     Label("Duplicate to My Spaces", systemImage: "doc.on.doc")
                 }
             }
-            if entry.editable {
+            if canRename {
+                Button {
+                    InterleafHaptics.tap()
+                    beginRenameSpace(id: entry.id, title: work.title, filename: entry.name)
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
                 Button {
                     InterleafHaptics.tap()
                     exportLocalSpace(id: entry.id)
@@ -667,6 +725,17 @@ struct SpacesSheetView: View {
                     entry.editable ? "Delete \(work.title)" : (entry.feedUrl != nil ? "Unfollow \(work.title)" : "Remove \(work.title)"),
                     systemImage: "trash"
                 )
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if canRename {
+                Button {
+                    InterleafHaptics.tap()
+                    beginRenameSpace(id: entry.id, title: work.title, filename: entry.name)
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .tint(p.accent)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: !entry.editable) {
@@ -689,7 +758,7 @@ struct SpacesSheetView: View {
                 }
                 .tint(p.accent)
             }
-            if entry.editable {
+            if canRename {
                 Button {
                     InterleafHaptics.tap()
                     exportLocalSpace(id: entry.id)
@@ -798,6 +867,32 @@ struct SpacesSheetView: View {
         newSpaceName = ""
         newSpaceFocused = false
         store.openPanel = .none
+    }
+
+    private func beginRenameSpace(id: String, title: String, filename: String) {
+        isCreatingSpace = false
+        isFollowingURL = false
+        renamingSpaceId = id
+        renameSpaceTitle = title
+        renameSpaceFilename = filename
+        renameFilenameTouched = false
+    }
+
+    private func cancelRenameSpace() {
+        renamingSpaceId = nil
+        renameSpaceTitle = ""
+        renameSpaceFilename = ""
+        renameFilenameTouched = false
+    }
+
+    private func commitRenameSpace() {
+        guard let id = renamingSpaceId else { return }
+        _ = store.renameSpace(
+            id: id,
+            title: renameSpaceTitle,
+            filename: renameFilenameTouched ? renameSpaceFilename : nil
+        )
+        cancelRenameSpace()
     }
 
     private func exportLocalSpace(id: String) {

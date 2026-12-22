@@ -267,6 +267,76 @@ fn stamp_line_explicit_by(line: &str, actor: &str) -> String {
     }
 }
 
+/// Updates (or inserts / clears) the top-level `title "..."` header directive without
+/// touching any annotations, comments, or provenance metadata.
+pub fn update_document_title(source: &str, title: &str) -> String {
+    let clean = title.replace(['\r', '\n'], " ").trim().to_string();
+    let mut lines = split_lines_owned(source);
+
+    let mut insert_at = 0usize;
+    let mut seen_header_directive = false;
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('@')
+            || crate::parser::draft_fence_open_col0(line).is_some()
+            || trimmed.starts_with("chain ")
+            || trimmed.starts_with("rule ")
+        {
+            break;
+        }
+        if trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"title"))
+            && trimmed
+                .as_bytes()
+                .get(5)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            if clean.is_empty() {
+                lines.remove(idx);
+                return lines.join("\n");
+            }
+            let escaped = escape_leaf_quoted(&clean);
+            let (_, comment) = split_inline_comment(line);
+            *line = if comment.is_empty() {
+                format!("title \"{escaped}\"")
+            } else {
+                format!("title \"{escaped}\" {comment}")
+            };
+            return lines.join("\n");
+        }
+        if !seen_header_directive {
+            if trimmed.starts_with('#') {
+                insert_at = idx + 1;
+            } else if !trimmed.is_empty() {
+                seen_header_directive = true;
+            }
+        }
+    }
+
+    if clean.is_empty() {
+        return source.to_string();
+    }
+    let escaped = escape_leaf_quoted(&clean);
+    let title_line = format!("title \"{escaped}\"");
+    if lines.len() == 1 && lines[0].is_empty() {
+        return format!("{title_line}\n");
+    }
+    let next_is_body = lines.get(insert_at).is_some_and(|l| {
+        let t = l.trim();
+        t.starts_with('@')
+            || crate::parser::draft_fence_open_col0(l).is_some()
+            || t.starts_with("chain ")
+            || t.starts_with("rule ")
+    });
+    lines.insert(insert_at, title_line);
+    if next_is_body {
+        lines.insert(insert_at + 1, String::new());
+    }
+    lines.join("\n")
+}
+
 /// Updates the top-level `by <actor>` header while protecting heirloom provenance:
 /// whenever an existing non-placeholder author (`by human:dad`) owns unmarked statements,
 /// chains, or rules, those lines are stamped with `[by <prior_actor>]` BEFORE changing the
@@ -6111,6 +6181,10 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
             apply_diagnostic_fix_dated(source, code, line_num, default_actor, date)
         }
         "updateHumanHeaderActor" => update_human_header_actor(source, actor),
+        "updateDocumentTitle" => {
+            let title = val.get("title").and_then(JsonVal::as_str).unwrap_or("");
+            update_document_title(source, title)
+        }
         "sanitizeAuthorSlug" => {
             let raw_slug = val.get("raw").and_then(JsonVal::as_str).unwrap_or("");
             sanitize_author_slug(raw_slug)

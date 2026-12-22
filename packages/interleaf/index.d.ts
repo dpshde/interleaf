@@ -495,6 +495,7 @@ export type MutationPayload =
       readonly date?: string | null;
     }
   | { readonly op: "updateHumanHeaderActor"; readonly source: string; readonly actor: string }
+  | { readonly op: "updateDocumentTitle"; readonly source: string; readonly title: string }
   | { readonly op: "sanitizeAuthorSlug"; readonly raw: string }
   | { readonly op: "formatActor"; readonly actor: string }
   | {

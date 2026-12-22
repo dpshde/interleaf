@@ -40,6 +40,7 @@ import {
   sliceSelectedArtifacts,
   summarizeSpaceDeletion,
   todayIsoDate,
+  updateDocumentTitle,
 } from "../core/parser";
 import { combineDocumentsToSource, normalizeTag, tagFromFilename } from "../core/workspace";
 import {
@@ -77,6 +78,7 @@ import {
   NewSpaceInputRef,
   persistCmd,
   PRIMARY_FILE_NAME,
+  RenameSpaceInputRef,
   renderTextWithAtRefs,
   spaceDisplayName,
 } from "./def";
@@ -158,6 +160,11 @@ export type ScriptImportExportMsgTag =
   | "RequestRemoveLayer"
   | "CancelDeleteSpace"
   | "RemoveLayer"
+  | "StartRenameSpace"
+  | "RenameSpaceTitleInput"
+  | "RenameSpaceFileInput"
+  | "CancelRenameSpace"
+  | "CommitRenameSpace"
   | "FoldLayerIntoPrimary"
   | "ExportLayerLeaf"
   | "OpenMergeLeafPanel"
@@ -331,6 +338,10 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       spacesExpandedGroups: [],
       newSpaceOpen: true,
       newSpaceDraft: "",
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
       followSpaceOpen: false,
       followSpaceError: null,
       pendingDeleteSpaceId: null,
@@ -356,7 +367,10 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const existingNames = $.model.layers.map((l) => l.name);
     const filename = uniqueSpaceFilename(raw || "Space", existingNames);
     const fallbackNum = filename.match(/-(\d+)\.leaf$/)?.[1];
-    const displayTitle = raw || (fallbackNum ? `Space ${fallbackNum}` : "Space 1");
+    const displayTitle =
+      raw && /\.leaf$/i.test(raw)
+        ? spaceDisplayName(filename)
+        : raw || (fallbackNum ? `Space ${fallbackNum}` : "Space 1");
     const actor = activeHumanActor($.model);
     const leafSource = makeCustomSpaceLeafSource(displayTitle, actor, todayIsoDate());
     const layerId = `layer:${filename}`;
@@ -370,6 +384,10 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       activeWriteSpaceId: layerId,
       newSpaceOpen: false,
       newSpaceDraft: "",
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
       pendingDeleteSpaceId: null,
       chapterEditorDraft: null,
       rawWindowStart: 0,
@@ -383,6 +401,10 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       openPanel: "spaces-sheet",
       spacesTab: "spaces",
       newSpaceOpen: false,
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
       followSpaceOpen: true,
       followSpaceError: null,
       pendingDeleteSpaceId: null,
@@ -952,7 +974,14 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const target = $.model.layers.find((l) => l.id === id);
     if (!target) return $.model;
     if (target.editable) {
-      return $.evolve({ pendingDeleteSpaceId: id, newSpaceOpen: false });
+      return $.evolve({
+        pendingDeleteSpaceId: id,
+        newSpaceOpen: false,
+        renamingSpaceId: null,
+        renameSpaceTitleDraft: "",
+        renameSpaceFileDraft: "",
+        renameSpaceFileTouched: false,
+      });
     }
     const nextLayers = $.model.layers.filter((l) => l.id !== id);
     const nextPrimaryEnabled = $.model.primaryEnabled || !nextLayers.some((l) => l.enabled);
@@ -968,6 +997,14 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       primaryEnabled: nextPrimaryEnabled,
       ...($.model.activeWriteSpaceId === id ? { activeWriteSpaceId: null } : {}),
       pendingDeleteSpaceId: $.model.pendingDeleteSpaceId === id ? null : $.model.pendingDeleteSpaceId,
+      ...($.model.renamingSpaceId === id
+        ? {
+            renamingSpaceId: null,
+            renameSpaceTitleDraft: "",
+            renameSpaceFileDraft: "",
+            renameSpaceFileTouched: false,
+          }
+        : {}),
       chapterEditorDraft: null,
       rawWindowStart: 0,
       mergeConfig: nextMerge,
@@ -990,11 +1027,109 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       primaryEnabled: nextPrimaryEnabled,
       ...($.model.activeWriteSpaceId === id ? { activeWriteSpaceId: null } : {}),
       pendingDeleteSpaceId: $.model.pendingDeleteSpaceId === id ? null : $.model.pendingDeleteSpaceId,
+      ...($.model.renamingSpaceId === id
+        ? {
+            renamingSpaceId: null,
+            renameSpaceTitleDraft: "",
+            renameSpaceFileDraft: "",
+            renameSpaceFileTouched: false,
+          }
+        : {}),
       chapterEditorDraft: null,
       rawWindowStart: 0,
       mergeConfig: nextMerge,
       ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
     });
+  },
+  StartRenameSpace: ($, { id }) => {
+    const target = $.model.layers.find((l) => l.id === id);
+    if (!target || target.feedUrl) return $.model;
+    const currentTitle = extractSpaceTitleFromSource(target.source) ?? spaceDisplayName(target.name);
+    return $.evolve({
+      renamingSpaceId: id,
+      renameSpaceTitleDraft: currentTitle,
+      renameSpaceFileDraft: target.name,
+      renameSpaceFileTouched: false,
+      newSpaceOpen: false,
+      followSpaceOpen: false,
+      pendingDeleteSpaceId: null,
+    }).run(HtmlCommand.focus(RenameSpaceInputRef, () => Msg.Noop()));
+  },
+  RenameSpaceTitleInput: ($, { value }) => {
+    const targetId = $.model.renamingSpaceId;
+    if (!targetId) return $.evolve({ renameSpaceTitleDraft: value });
+    if ($.model.renameSpaceFileTouched) {
+      return $.evolve({ renameSpaceTitleDraft: value });
+    }
+    const target = $.model.layers.find((l) => l.id === targetId);
+    const otherNames = $.model.layers.filter((l) => l.id !== targetId).map((l) => l.name);
+    const clean = value.replace(/[\r\n]+/g, " ").trim();
+    const nextFile = clean ? uniqueSpaceFilename(clean, otherNames) : (target?.name ?? "space.leaf");
+    return $.evolve({
+      renameSpaceTitleDraft: value,
+      renameSpaceFileDraft: nextFile,
+    });
+  },
+  RenameSpaceFileInput: ($, { value }) =>
+    $.evolve({
+      renameSpaceFileDraft: value,
+      renameSpaceFileTouched: true,
+    }),
+  CancelRenameSpace: ($) =>
+    $.evolve({
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
+    }),
+  CommitRenameSpace: ($, { id, title, filename }) => {
+    const targetId = id ?? $.model.renamingSpaceId;
+    if (!targetId) return $.model;
+    const target = $.model.layers.find((l) => l.id === targetId);
+    if (!target || target.feedUrl) {
+      return $.evolve({
+        renamingSpaceId: null,
+        renameSpaceTitleDraft: "",
+        renameSpaceFileDraft: "",
+        renameSpaceFileTouched: false,
+      });
+    }
+    const otherNames = $.model.layers.filter((l) => l.id !== targetId).map((l) => l.name);
+    const rawTitle = (title ?? $.model.renameSpaceTitleDraft).replace(/[\r\n]+/g, " ").trim();
+    const rawFile = (filename ?? ($.model.renameSpaceFileTouched ? $.model.renameSpaceFileDraft : "")).trim();
+    const nextFilename = uniqueSpaceFilename(rawFile || rawTitle || target.name, otherNames);
+    const nextTitle =
+      rawTitle && !(/\.leaf$/i.test(rawTitle) && !rawFile)
+        ? rawTitle
+        : spaceDisplayName(nextFilename);
+    const nextSource = updateDocumentTitle(target.source, nextTitle);
+    const nextId = `layer:${nextFilename}`;
+    const nextLayers = $.model.layers.map((l) =>
+      l.id === targetId ? { ...l, id: nextId, name: nextFilename, source: nextSource } : l,
+    );
+    const nextMerge = $.model.mergeConfig
+      ? {
+          ...$.model.mergeConfig,
+          sourceId: $.model.mergeConfig.sourceId === targetId ? nextId : $.model.mergeConfig.sourceId,
+          targetId: $.model.mergeConfig.targetId === targetId ? nextId : $.model.mergeConfig.targetId,
+        }
+      : null;
+    const patch = {
+      layers: nextLayers,
+      ...($.model.activeWriteSpaceId === targetId ? { activeWriteSpaceId: nextId } : {}),
+      ...($.model.importTargetSpaceId === targetId ? { importTargetSpaceId: nextId } : {}),
+      ...($.model.editingNoteFile === target.name ? { editingNoteFile: nextFilename } : {}),
+      mergeConfig: nextMerge,
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
+      pendingDeleteSpaceId: null,
+      chapterEditorDraft: null,
+      rawWindowStart: 0,
+      dataRev: $.model.dataRev + 1,
+    };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
   FoldLayerIntoPrimary: ($, { id }) => {
     const target = $.model.layers.find((l) => l.id === id);
@@ -1884,30 +2019,38 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
 
                 // Inline New .leaf Space creator (zero nested modals)
                 model.newSpaceOpen
-                  ? h.form
-                      .class("spaces-new-form")
-                      .on("submit", Msg.CreateSpace({}))
-                      .children(
-                        h.input
-                          .ref(NewSpaceInputRef)
-                          .class("spaces-new-input")
-                          .attr("type", "text")
-                          .attr("aria-label", "New .leaf space name")
-                          .attr("placeholder", "Space name (e.g. Sermon Prep)…")
-                          .value(model.newSpaceDraft)
-                          .on("input", ({ value }) => Msg.NewSpaceInput({ value }))
-                          .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseNewSpace() : undefined)),
-                        h.button
-                          .class("spaces-form-submit")
-                          .attr("type", "submit")
-                          .children("Create"),
-                        h.button
-                          .class("space-row-remove")
-                          .attr("type", "button")
-                          .attr("aria-label", "Cancel new space")
-                          .on("click", Msg.CloseNewSpace())
-                          .children(icon(h, I.close, 13)),
-                      )
+                  ? (() => {
+                      const previewFile = model.newSpaceDraft.trim()
+                        ? uniqueSpaceFilename(model.newSpaceDraft, model.layers.map((l) => l.name))
+                        : null;
+                      return h.form
+                        .class("spaces-new-form")
+                        .on("submit", Msg.CreateSpace({}))
+                        .children(
+                          h.input
+                            .ref(NewSpaceInputRef)
+                            .class("spaces-new-input")
+                            .attr("type", "text")
+                            .attr("aria-label", "New .leaf space name")
+                            .attr("placeholder", "Space name (e.g. Sermon Prep)…")
+                            .value(model.newSpaceDraft)
+                            .on("input", ({ value }) => Msg.NewSpaceInput({ value }))
+                            .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseNewSpace() : undefined)),
+                          previewFile
+                            ? h.span.class("spaces-new-slug").attr("title", "Derived .leaf filename").children(previewFile)
+                            : null,
+                          h.button
+                            .class("spaces-form-submit")
+                            .attr("type", "submit")
+                            .children("Create"),
+                          h.button
+                            .class("space-row-remove")
+                            .attr("type", "button")
+                            .attr("aria-label", "Cancel new space")
+                            .on("click", Msg.CloseNewSpace())
+                            .children(icon(h, I.close, 13)),
+                        );
+                    })()
                   : null,
 
                 // Pinned personal core (always fixed at top; toggleable ON/OFF alongside other spaces)
@@ -1947,6 +2090,8 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                       ...group.works.flatMap((work) => {
                         if (work.entries.length === 1) {
                           const entry = work.entries[0];
+                          const canRename = Boolean(entry.editable || (group.id === "local" && !entry.feedUrl));
+                          const isRenaming = canRename && model.renamingSpaceId === entry.id;
                           const isConfirmingDelete = Boolean(
                             entry.editable && model.pendingDeleteSpaceId === entry.id,
                           );
@@ -1956,72 +2101,121 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                           const deleteSummary =
                             deleteSource !== null ? summarizeSpaceDeletion(deleteSource) : null;
                           return [
-                            h.div
-                              .key(entry.id)
-                              .class("space-row", entry.enabled && "is-active")
-                              .children(
-                                h.button
-                                  .class("space-row-main")
-                                  .attr("type", "button")
-                                  .attr("aria-pressed", entry.enabled ? "true" : "false")
-                                  .attr(
-                                    "title",
-                                    entry.enabled
-                                      ? `Toggle ${work.title} off (${entry.name})`
-                                      : `Toggle ${work.title} on (${entry.name})`,
-                                  )
-                                  .on("click", Msg.ToggleLayer({ id: entry.id }))
+                            isRenaming
+                              ? h.form
+                                  .key(`ren:${entry.id}`)
+                                  .class("space-row space-rename-form")
+                                  .on("submit", Msg.CommitRenameSpace({}))
                                   .children(
-                                    h.span.class("space-row-label").children(work.title),
-                                    entry.scopeLabel
-                                      ? h.span.class("space-row-scope").children(entry.scopeLabel)
-                                      : entry.editable
-                                        ? h.span.class("space-row-scope").children(entry.name)
+                                    h.input
+                                      .ref(RenameSpaceInputRef)
+                                      .class("space-rename-title")
+                                      .attr("type", "text")
+                                      .attr("aria-label", "Space display name")
+                                      .attr("placeholder", "Space name")
+                                      .value(model.renameSpaceTitleDraft)
+                                      .on("input", ({ value }) => Msg.RenameSpaceTitleInput({ value }))
+                                      .on("keydown", ({ key }) => (key === "Escape" ? Msg.CancelRenameSpace() : undefined)),
+                                    h.input
+                                      .class("space-rename-file")
+                                      .attr("type", "text")
+                                      .attr("spellcheck", "false")
+                                      .attr("aria-label", ".leaf filename")
+                                      .attr("placeholder", "space.leaf")
+                                      .value(model.renameSpaceFileDraft)
+                                      .on("input", ({ value }) => Msg.RenameSpaceFileInput({ value }))
+                                      .on("keydown", ({ key }) => (key === "Escape" ? Msg.CancelRenameSpace() : undefined)),
+                                    h.div.class("space-row-tools").children(
+                                      h.button
+                                        .class("space-rename-save")
+                                        .attr("type", "submit")
+                                        .attr("aria-label", "Save space name")
+                                        .attr("title", "Save (Enter)")
+                                        .children(icon(h, I.check, 14)),
+                                      h.button
+                                        .class("space-row-remove")
+                                        .attr("type", "button")
+                                        .attr("aria-label", "Cancel rename")
+                                        .attr("title", "Cancel (Esc)")
+                                        .on("click", Msg.CancelRenameSpace())
+                                        .children(icon(h, I.close, 13)),
+                                    ),
+                                  )
+                              : h.div
+                                  .key(entry.id)
+                                  .class("space-row", entry.enabled && "is-active")
+                                  .children(
+                                    h.button
+                                      .class("space-row-main")
+                                      .attr("type", "button")
+                                      .attr("aria-pressed", entry.enabled ? "true" : "false")
+                                      .attr(
+                                        "title",
+                                        entry.enabled
+                                          ? `Toggle ${work.title} off (${entry.name})`
+                                          : `Toggle ${work.title} on (${entry.name})`,
+                                      )
+                                      .on("click", Msg.ToggleLayer({ id: entry.id }))
+                                      .children(
+                                        h.span.class("space-row-label").children(work.title),
+                                        entry.scopeLabel
+                                          ? h.span.class("space-row-scope").children(entry.scopeLabel)
+                                          : canRename
+                                            ? h.span.class("space-row-scope").children(entry.name)
+                                            : null,
+                                      ),
+                                    h.div.class("space-row-tools").children(
+                                      entry.feedUrl
+                                        ? h.button
+                                            .class("space-row-export", model.refreshingLayerId === entry.id && "is-spinning")
+                                            .attr("type", "button")
+                                            .attr("aria-label", `Refresh ${work.title}`)
+                                            .attr("title", `Refresh ${work.title}`)
+                                            .on("click", Msg.RefreshLiveSpace({ id: entry.id }))
+                                            .children(icon(h, I.refresh, 13))
                                         : null,
+                                      entry.feedUrl
+                                        ? h.button
+                                            .class("space-row-export")
+                                            .attr("type", "button")
+                                            .attr("aria-label", `Duplicate ${work.title} to My Spaces`)
+                                            .attr("title", "Duplicate editable copy to My Spaces")
+                                            .on("click", Msg.DuplicateLiveSpace({ id: entry.id }))
+                                            .children(icon(h, I.copy, 13))
+                                        : null,
+                                      canRename
+                                        ? h.button
+                                            .class("space-row-export")
+                                            .attr("type", "button")
+                                            .attr("aria-label", `Rename ${work.title}`)
+                                            .attr("title", `Rename ${work.title} (${entry.name})`)
+                                            .on("click", Msg.StartRenameSpace({ id: entry.id }))
+                                            .children(icon(h, I.pencil, 13))
+                                        : null,
+                                      canRename
+                                        ? h.button
+                                            .class("space-row-export")
+                                            .attr("type", "button")
+                                            .attr("aria-label", `Download ${entry.name}`)
+                                            .attr("title", `Download ${entry.name}`)
+                                            .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
+                                            .children(icon(h, I.download, 13))
+                                        : null,
+                                      h.button
+                                        .class("space-row-remove")
+                                        .attr("type", "button")
+                                        .attr("aria-label", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
+                                        .attr("title", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
+                                        .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
+                                        .children(icon(h, I.close, 13)),
+                                    ),
+                                    renderSpaceSwitch(h, {
+                                      on: entry.enabled,
+                                      label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
+                                      title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
+                                      onToggle: Msg.ToggleLayer({ id: entry.id }),
+                                    }),
                                   ),
-                                h.div.class("space-row-tools").children(
-                                  entry.feedUrl
-                                    ? h.button
-                                        .class("space-row-export", model.refreshingLayerId === entry.id && "is-spinning")
-                                        .attr("type", "button")
-                                        .attr("aria-label", `Refresh ${work.title}`)
-                                        .attr("title", `Refresh ${work.title}`)
-                                        .on("click", Msg.RefreshLiveSpace({ id: entry.id }))
-                                        .children(icon(h, I.refresh, 13))
-                                    : null,
-                                  entry.feedUrl
-                                    ? h.button
-                                        .class("space-row-export")
-                                        .attr("type", "button")
-                                        .attr("aria-label", `Duplicate ${work.title} to My Spaces`)
-                                        .attr("title", "Duplicate editable copy to My Spaces")
-                                        .on("click", Msg.DuplicateLiveSpace({ id: entry.id }))
-                                        .children(icon(h, I.copy, 13))
-                                    : null,
-                                  entry.editable
-                                    ? h.button
-                                        .class("space-row-export")
-                                        .attr("type", "button")
-                                        .attr("aria-label", `Download ${entry.name}`)
-                                        .attr("title", `Download ${entry.name}`)
-                                        .on("click", Msg.ExportLayerLeaf({ id: entry.id }))
-                                        .children(icon(h, I.download, 13))
-                                    : null,
-                                  h.button
-                                    .class("space-row-remove")
-                                    .attr("type", "button")
-                                    .attr("aria-label", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
-                                    .attr("title", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
-                                    .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
-                                    .children(icon(h, I.close, 13)),
-                                ),
-                                renderSpaceSwitch(h, {
-                                  on: entry.enabled,
-                                  label: entry.enabled ? `Hide ${work.title}` : `Show ${work.title}`,
-                                  title: entry.enabled ? `Toggle ${work.title} off` : `Toggle ${work.title} on`,
-                                  onToggle: Msg.ToggleLayer({ id: entry.id }),
-                                }),
-                              ),
                             deleteSummary
                               ? h.div
                                   .key(`del:${entry.id}`)

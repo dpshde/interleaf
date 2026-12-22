@@ -2670,15 +2670,16 @@ by human:dylan
             totals: LeafLibraryTotals(packs: 1, files: 3, notes: 100, xrefs: 0, chains: 0, rawBytes: 30000, brBytes: 10000, gzBytes: 12000),
             packs: [geneva]
         )
+        let localStubSource = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n"
         let groupedInput: [OverlayLayer] = [
             OverlayLayer(id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: leafText, enabled: false),
             OverlayLayer(id: "layer:geneva-gen.leaf", name: "geneva-gen.leaf", source: leafText, enabled: false),
             OverlayLayer(id: "layer:geneva.leaf", name: "geneva.leaf", source: leafText, enabled: false),
-            OverlayLayer(id: "layer:alpha.leaf", name: "alpha.leaf", source: personalSource, enabled: false),
-            OverlayLayer(id: "layer:beta.leaf", name: "beta.leaf", source: personalSource, enabled: false),
-            OverlayLayer(id: "layer:gamma.leaf", name: "gamma.leaf", source: personalSource, enabled: false),
-            OverlayLayer(id: "layer:delta.leaf", name: "delta.leaf", source: personalSource, enabled: false),
-            OverlayLayer(id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalSource, enabled: true),
+            OverlayLayer(id: "layer:alpha.leaf", name: "alpha.leaf", source: localStubSource, enabled: false),
+            OverlayLayer(id: "layer:beta.leaf", name: "beta.leaf", source: localStubSource, enabled: false),
+            OverlayLayer(id: "layer:gamma.leaf", name: "gamma.leaf", source: localStubSource, enabled: false),
+            OverlayLayer(id: "layer:delta.leaf", name: "delta.leaf", source: localStubSource, enabled: false),
+            OverlayLayer(id: "layer:epsilon.leaf", name: "epsilon.leaf", source: localStubSource, enabled: true),
         ]
         let grouped = SpaceGrouping.group(layers: groupedInput, catalog: sampleCatalog)
         let studyGroup = try XCTUnwrap(grouped.first(where: { $0.id == .studyNotes }))
@@ -2941,6 +2942,23 @@ by human:dylan
         XCTAssertEqual(emptyDeleteSummary.total, 0)
         XCTAssertEqual(emptyDeleteSummary.breakdown, "0 annotations")
         XCTAssertEqual(emptyDeleteSummary.message, "This space has 0 annotations and cannot be undone.")
+
+        // Space Rename CRUD: update title + .leaf filename via Rust core, preserve annotations & activeWriteSpaceId
+        store.viewLeafSolo(id: sermon.id)
+        XCTAssertEqual(store.activeWriteSpaceId, sermon.id)
+        let renamed = try XCTUnwrap(store.renameSpace(id: sermon.id, title: "Fall Romans Series"))
+        XCTAssertEqual(renamed.name, "fall-romans-series.leaf")
+        XCTAssertEqual(renamed.id, "layer:fall-romans-series.leaf")
+        XCTAssertEqual(store.activeWriteSpaceId, renamed.id)
+        let renamedDoc = InterleafFFI.parseDocument(renamed.source)
+        XCTAssertEqual(renamedDoc.header.title, "Fall Romans Series")
+        XCTAssertTrue(renamedDoc.diagnostics.isEmpty)
+        XCTAssertEqual(renamedDoc.artifacts.count, 3, "Renaming must preserve all annotations")
+
+        let customNamed = try XCTUnwrap(store.renameSpace(id: renamed.id, title: "Fall Romans Series", filename: "romans_ch8"))
+        XCTAssertEqual(customNamed.name, "romans_ch8.leaf")
+        XCTAssertEqual(InterleafFFI.parseDocument(customNamed.source).header.title, "Fall Romans Series")
+        XCTAssertEqual(store.activeWriteSpaceId, customNamed.id)
 
         // Deferred Omnibox handoff to New Space opens Spaces sheet with pendingCreateSpace = true
         store.pendingSheetAction = .openNewSpace

@@ -582,7 +582,7 @@ enum SpaceGrouping {
             } else {
                 category = .local
                 workKey = "layer:\(layer.id)"
-                workTitle = formatTitle(layer.name)
+                workTitle = extractSpaceTitle(from: layer.source) ?? formatTitle(layer.name)
                 packId = nil
                 bookCode = nil
                 isFull = true

@@ -62,7 +62,8 @@ pub use mutations::{
     insert_into_ref_block, passage_touch_history, resolve_natural_date, sanitize_author_slug,
     set_gui_xref_direction, slice_leaf_for_share, slice_selected_artifacts, splice_scoped_script,
     splice_scoped_script_with_corpus, split_trailing_bracket, stamp_statement_line_date,
-    touch_history_to_json, update_human_header_actor, update_note_lines, verify_line, ChainHop,
+    touch_history_to_json, update_document_title, update_human_header_actor, update_note_lines,
+    verify_line, ChainHop,
     LayerIndexStore, LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
     SendArtifactResult, ShareSliceResult, StructuredOpsResult, TouchEvent,
 };
@@ -2756,6 +2757,27 @@ rule "Highlight verses with study questions" [by human:dylan]
         assert!(inherited.contains("[by human:\"Grandpa Joe\"]"), "heirloom stamp missing quotes:\n{inherited}");
         let p_inh = parse_document(&inherited);
         assert!(p_inh.diagnostics.is_empty(), "inherited spaced study had errors: {:?}", p_inh.diagnostics);
+
+        let renamed = update_document_title(
+            "title \"Old\" # series\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n",
+            "Paul's \"Grace\" \\ Peace",
+        );
+        let renamed_doc = parse_document(&renamed);
+        assert!(renamed_doc.diagnostics.is_empty(), "update_document_title errors: {:?}", renamed_doc.diagnostics);
+        assert_eq!(renamed_doc.header.title.as_deref(), Some("Paul's \"Grace\" \\ Peace"));
+        assert!(renamed.contains("# series"));
+
+        let inserted = update_document_title("@ROM.8.1\n  mark gold\n", "Romans Study");
+        assert!(inserted.starts_with("title \"Romans Study\"\n\n@ROM.8.1"));
+        assert_eq!(parse_document(&inserted).header.title.as_deref(), Some("Romans Study"));
+
+        let cleared = update_document_title(&inserted, "   ");
+        assert_eq!(parse_document(&cleared).header.title, None);
+
+        let via_json = apply_mutation_json(
+            r#"{"op":"updateDocumentTitle","source":"v11n eng\nby human:dylan\n","title":"Sermon Prep"}"#,
+        );
+        assert_eq!(parse_document(&via_json).header.title.as_deref(), Some("Sermon Prep"));
 
         let ai_doc = "by human:\"Dylan Shade\"\n\n@ROM.8.1\n  xref -> ISA.53.5 [by ai:claude-sonnet-4]\n";
         let verified = verify_line(ai_doc, 4, "human:Dylan Shade", "2026-12-20");

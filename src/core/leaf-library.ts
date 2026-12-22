@@ -608,7 +608,7 @@ export function groupLoadedSpaces(
       };
     }
 
-    const workTitle = formatSpaceTitle(layer.name);
+    const workTitle = extractSpaceTitleFromSource(layer.source) ?? formatSpaceTitle(layer.name);
     return {
       layer,
       category: "local",

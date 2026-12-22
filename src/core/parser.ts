@@ -378,6 +378,10 @@ export function updateHumanHeaderActor(source: string, actor: string): string {
   return callMutation({ op: "updateHumanHeaderActor", source, actor });
 }
 
+export function updateDocumentTitle(source: string, title: string): string {
+  return callMutation({ op: "updateDocumentTitle", source, title });
+}
+
 export function deleteLinesFromSource(source: string, startLine: number, endLine = startLine): string {
   return callMutation({ op: "deleteLines", source, startLine, endLine });
 }

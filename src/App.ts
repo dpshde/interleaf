@@ -247,6 +247,10 @@ export const App = AppDef.make({
       spacesExpandedGroups: [],
       newSpaceOpen: false,
       newSpaceDraft: "",
+      renamingSpaceId: null,
+      renameSpaceTitleDraft: "",
+      renameSpaceFileDraft: "",
+      renameSpaceFileTouched: false,
       followSpaceOpen: false,
       followSpaceDraft: "",
       followSpaceBusy: false,
@@ -635,8 +639,10 @@ export const App = AppDef.make({
                                   ? Msg.CloseTriage()
                                   : model.pendingDeleteSpaceId !== null
                                     ? Msg.CancelDeleteSpace()
-                                    : model.openPanel === "spaces-sheet" && model.newSpaceOpen
-                                      ? Msg.CloseNewSpace()
+                                    : model.renamingSpaceId !== null
+                                      ? Msg.CancelRenameSpace()
+                                      : model.openPanel === "spaces-sheet" && model.newSpaceOpen
+                                        ? Msg.CloseNewSpace()
                                       : model.openPanel === "spaces-sheet" && model.followSpaceOpen
                                         ? Msg.CloseFollowSpace()
                                         : model.importConfirmArmed

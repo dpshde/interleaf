@@ -3225,7 +3225,12 @@ final class ReaderStore {
             existingNames: layers.map(\.name)
         )
         let fallbackTitle: String = {
-            if !trimmed.isEmpty { return trimmed }
+            if !trimmed.isEmpty {
+                if trimmed.lowercased().hasSuffix(".leaf") {
+                    return Self.spaceDisplayName(filename)
+                }
+                return trimmed
+            }
             if let range = filename.range(of: #"-(\d+)\.leaf$"#, options: .regularExpression) {
                 let digits = filename[range].filter(\.isNumber)
                 if !digits.isEmpty { return "Space \(digits)" }
@@ -3259,6 +3264,55 @@ final class ReaderStore {
         InterleafHaptics.success()
         showToast("Created \(fallbackTitle)")
         return newLayer
+    }
+
+    /// Renames a user-created or local `.leaf` space, updating its `title "..."` header via
+    /// the single-source Rust core and deriving a collision-free `.leaf` filename + stable pointers.
+    @discardableResult
+    func renameSpace(id: String, title rawTitle: String, filename rawFilename: String? = nil) -> OverlayLayer? {
+        guard let idx = layers.firstIndex(where: { $0.id == id }) else { return nil }
+        let target = layers[idx]
+        guard !target.isFollowing else { return nil }
+
+        let cleanTitle = rawTitle
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFile = (rawFilename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let otherNames = layers.filter { $0.id != id }.map(\.name)
+        let nextFilename = SpaceGrouping.uniqueSpaceFilename(
+            rawName: !cleanFile.isEmpty ? cleanFile : (!cleanTitle.isEmpty ? cleanTitle : target.name),
+            existingNames: otherNames
+        )
+        let nextTitle: String = {
+            if !cleanTitle.isEmpty && !(cleanTitle.lowercased().hasSuffix(".leaf") && cleanFile.isEmpty) {
+                return cleanTitle
+            }
+            return Self.spaceDisplayName(nextFilename)
+        }()
+        let nextSource = LeafMutations.updateDocumentTitle(in: target.source, title: nextTitle)
+        let nextId = "layer:\(nextFilename)"
+        let updated = OverlayLayer(
+            id: nextId,
+            name: nextFilename,
+            source: nextSource,
+            enabled: target.enabled,
+            editable: target.editable,
+            feedUrl: target.feedUrl,
+            feedEtag: target.feedEtag,
+            feedSyncedAt: target.feedSyncedAt
+        )
+        isBatchingLayerUpdate = true
+        layers[idx] = updated
+        if activeWriteSpaceId == id {
+            activeWriteSpaceId = nextId
+        }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
+        persistState()
+        InterleafHaptics.success()
+        showToast("Renamed to \(nextTitle)")
+        return updated
     }
 
     /// Switches the Reader to view a single `.leaf` solo (`primaryLeafID` for personal `study.leaf`,

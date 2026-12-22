@@ -26,6 +26,10 @@ enum LeafMutations {
         InterleafFFI.applyMutation(["op": "updateHumanHeaderActor", "source": source, "actor": actor])
     }
 
+    static func updateDocumentTitle(in source: String, title: String) -> String {
+        InterleafFFI.applyMutation(["op": "updateDocumentTitle", "source": source, "title": title])
+    }
+
     static func insertIntoRefBlock(source: String, ref: String, stmt: String) -> String {
         InterleafFFI.applyMutation(["op": "insertIntoRefBlock", "source": source, "ref": ref, "stmt": stmt])
     }

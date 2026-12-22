@@ -2886,7 +2886,8 @@ assert(
       spacesSheetJson.includes("spaces-search-input") &&
       spacesSheetJson.includes("My notes") &&
       spacesSheetJson.includes("Personal") &&
-      spacesSheetJson.includes("Geneva Rom") &&
+      spacesSheetJson.includes("Geneva 1599 — Romans") &&
+      spacesSheetJson.includes("geneva-rom.leaf") &&
       spacesSheetJson.includes("Library") &&
       spacesSheetJson.includes("Local & Imported") &&
       !spacesSheetJson.includes("spaces-quick-picker") &&
@@ -2915,15 +2916,16 @@ assert(
     totals: { packs: 1, files: 3, notes: 540, xrefs: 0, chains: 0, rawBytes: 120000, brBytes: 31000, gzBytes: 37000 },
     packs: [sampleShardedPack],
   };
+  const localStubSrc = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n";
   const manyLayers = [
     { id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: genevaRomSrc, enabled: false },
     { id: "layer:geneva-gen.leaf", name: "geneva-gen.leaf", source: genevaRomSrc, enabled: false },
     { id: "layer:geneva.leaf", name: "geneva.leaf", source: genevaRomSrc, enabled: false },
-    { id: "layer:alpha.leaf", name: "alpha.leaf", source: personalStudySrc, enabled: false },
-    { id: "layer:beta.leaf", name: "beta.leaf", source: personalStudySrc, enabled: false },
-    { id: "layer:gamma.leaf", name: "gamma.leaf", source: personalStudySrc, enabled: false },
-    { id: "layer:delta.leaf", name: "delta.leaf", source: personalStudySrc, enabled: false },
-    { id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalStudySrc, enabled: true },
+    { id: "layer:alpha.leaf", name: "alpha.leaf", source: localStubSrc, enabled: false },
+    { id: "layer:beta.leaf", name: "beta.leaf", source: localStubSrc, enabled: false },
+    { id: "layer:gamma.leaf", name: "gamma.leaf", source: localStubSrc, enabled: false },
+    { id: "layer:delta.leaf", name: "delta.leaf", source: localStubSrc, enabled: false },
+    { id: "layer:epsilon.leaf", name: "epsilon.leaf", source: localStubSrc, enabled: true },
   ];
   const groupedPreview = groupLoadedSpaces(manyLayers, sampleCatalog, "", new Set());
   const localGrp = groupedPreview.find((g) => g.id === "local");
@@ -3234,6 +3236,53 @@ assert(
         parseDocument(sermonLayerAfterWrite.source).diagnostics.length === 0,
       "Highlights and notes written while in a custom space solo write directly into that space's .leaf without mutating study.leaf",
     );
+
+    // Space Rename CRUD: update title + auto-derived .leaf filename, then custom .leaf filename, preserving annotations & activeWriteSpaceId
+    let ren = step(toggled, { _tag: "StartRenameSpace", id: sermonId }).model;
+    assert(
+      ren.renamingSpaceId === sermonId &&
+        ren.renameSpaceTitleDraft === "Sermon Prep" &&
+        ren.renameSpaceFileDraft === "sermon-prep.leaf",
+      "StartRenameSpace pre-fills title and current .leaf filename",
+    );
+    ren = step(ren, { _tag: "RenameSpaceTitleInput", value: "Fall Romans Series" }).model;
+    assert(
+      ren.renameSpaceFileDraft === "fall-romans-series.leaf",
+      "Editing space title auto-derives collision-free .leaf filename until filename is manually edited",
+    );
+    ren = step(ren, { _tag: "CommitRenameSpace" }).model;
+    const renamedId = "layer:fall-romans-series.leaf";
+    const renamedLayer = ren.layers.find((l) => l.id === renamedId);
+    assert(
+      Boolean(
+        renamedLayer &&
+          renamedLayer.name === "fall-romans-series.leaf" &&
+          ren.renamingSpaceId === null &&
+          ren.activeWriteSpaceId === renamedId &&
+          parseDocument(renamedLayer.source).header.title === "Fall Romans Series" &&
+          renamedLayer.source.includes("Sermon intro point") &&
+          parseDocument(renamedLayer.source).diagnostics.length === 0,
+      ),
+      "CommitRenameSpace updates title header via Rust core, filename, id, and activeWriteSpaceId while preserving annotations",
+    );
+    // Custom explicit .leaf filename rename + reserved filename guard ("study.leaf" -> "study-2.leaf")
+    ren = step(ren, { _tag: "StartRenameSpace", id: renamedId }).model;
+    ren = step(ren, { _tag: "RenameSpaceFileInput", value: "romans_ch8" }).model;
+    ren = step(ren, { _tag: "CommitRenameSpace" }).model;
+    const customFileLayer = ren.layers.find((l) => l.id === "layer:romans_ch8.leaf");
+    assert(
+      Boolean(
+        customFileLayer &&
+          customFileLayer.name === "romans_ch8.leaf" &&
+          parseDocument(customFileLayer.source).header.title === "Fall Romans Series",
+      ),
+      "CommitRenameSpace supports independent custom .leaf filename while keeping display title",
+    );
+    // CancelRenameSpace leaves layer untouched
+    const beforeCancel = ren.layers;
+    ren = step(ren, { _tag: "StartRenameSpace", id: "layer:romans_ch8.leaf" }).model;
+    ren = step(ren, { _tag: "CancelRenameSpace" }).model;
+    assert(ren.renamingSpaceId === null && ren.layers === beforeCancel, "CancelRenameSpace aborts rename cleanly");
 
     // Edit and delete note inside custom space via Passage Dock
     const sermonWs = getDerivedWorkspace(toggled.source, toggled.layers, toggled.translation, toggled.primaryEnabled);
