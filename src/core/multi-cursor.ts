@@ -123,7 +123,7 @@ function isWordChar(ch: string): boolean {
  * Finds the token span around `offset` for Cmd/Ctrl+D when nothing is selected.
  * Recognizes `#tag-name`, `@REF.1.2`, `human:actor`, and standard words.
  */
-export function tokenRangeAt(text: string, offset: number): CursorRange {
+function tokenRangeAt(text: string, offset: number): CursorRange {
   const pos = clampOffset(text.length, offset);
   let s = pos;
   let e = pos;

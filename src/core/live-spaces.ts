@@ -10,7 +10,7 @@ import { formatActorDisplay } from "./actor-display";
 import { firstChapterInSource, parseDocument } from "./parser";
 import { parseRef } from "./bible";
 
-export const MAX_LIVE_SPACE_BYTES = 2 * 1024 * 1024;
+const MAX_LIVE_SPACE_BYTES = 2 * 1024 * 1024;
 const LIVE_TOKEN_PATH_RE =
   /^\/live\/(lf1\.u_[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32,48})(?:\.leaf)?\/?$/i;
 const GITHUB_BLOB_RE = /^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/;

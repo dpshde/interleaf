@@ -158,7 +158,7 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
   },
 ];
 
-export const SHORTCUT_BY_ID: ReadonlyMap<ShortcutId, ShortcutCommandDef> = new Map(
+const SHORTCUT_BY_ID: ReadonlyMap<ShortcutId, ShortcutCommandDef> = new Map(
   SHORTCUT_COMMANDS.map((c) => [c.id, c]),
 );
 

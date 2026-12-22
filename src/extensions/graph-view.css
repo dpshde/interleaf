@@ -913,48 +913,6 @@
 .gp-dot-ai { background: var(--ai); }
 .gp-dot-source { background: var(--ink-faint); }
 
-.gp-testament-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  line-height: 1;
-  flex-shrink: 0;
-  border: 1px solid var(--border);
-  background: var(--subtle);
-  color: var(--ink-soft);
-}
-
-.gp-testament-badge.is-ot {
-  background: color-mix(in srgb, var(--guide, #8c5c19) 11%, transparent);
-  border-color: color-mix(in srgb, var(--guide, #8c5c19) 28%, transparent);
-  color: var(--guide, #8c5c19);
-}
-
-.gp-testament-badge.is-nt {
-  background: color-mix(in srgb, #4b647d 12%, transparent);
-  border-color: color-mix(in srgb, #4b647d 28%, transparent);
-  color: #3d546b;
-}
-
-.gp-shell.theme-ink .gp-testament-badge.is-nt {
-  background: color-mix(in srgb, #84a4c4 16%, transparent);
-  border-color: color-mix(in srgb, #84a4c4 32%, transparent);
-  color: #9bb8d6;
-}
-
-.gp-testament-badge.is-dc {
-  background: var(--ai-soft);
-  border-color: color-mix(in srgb, var(--ai) 28%, transparent);
-  color: var(--ai);
-}
-
 .gp-t-tick {
   display: inline-block;
   width: 3px;
@@ -1639,12 +1597,6 @@
   color: var(--ink);
 }
 
-.gp-sidenote-meta {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--ink-faint);
-}
-
 .gp-ai-pill {
   display: inline-flex;
   align-items: center;
@@ -1848,31 +1800,6 @@
   gap: 8px;
   padding: 10px 0;
   border-top: 1px solid var(--border);
-}
-
-.gp-metric-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.gp-metric-val {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--ink);
-}
-
-.gp-metric-lbl {
-  font-family: var(--font-ui);
-  font-size: 10.5px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ink-faint);
 }
 
 .gp-metric-item {

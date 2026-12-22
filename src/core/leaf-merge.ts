@@ -349,7 +349,7 @@ export function defaultLeafMergeConfig(
   };
 }
 
-export function parseCustomMergeTags(
+function parseCustomMergeTags(
   raw: string,
   normFn: (value: string) => string | null = normalizeTag,
 ): string[] {
@@ -361,7 +361,7 @@ export function parseCustomMergeTags(
   return out;
 }
 
-export function resolveMergeTags(
+function resolveMergeTags(
   sourceName: string,
   tagMode: LeafMergeTagMode,
   customTag: string,

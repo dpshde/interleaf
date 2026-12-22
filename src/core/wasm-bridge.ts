@@ -338,7 +338,7 @@ function sanitizeTsvCell(s: string): string {
   return s.replace(/[\t\r\n]+/g, " ");
 }
 
-export function buildCorpusTsv(verses: readonly CorpusSyncVerseLike[]): string {
+function buildCorpusTsv(verses: readonly CorpusSyncVerseLike[]): string {
   const lines = new Array<string>(verses.length);
   for (let i = 0; i < verses.length; i++) {
     const v = verses[i];

@@ -33,7 +33,7 @@ export interface ReplaceAllResult {
   readonly error: string | null;
 }
 
-export function escapeRegexLiteral(input: string): string {
+function escapeRegexLiteral(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
@@ -48,7 +48,7 @@ function wrapWholeWord(pattern: string, rawQuery: string, useRegex: boolean): st
   return `\\b(?:${pattern})\\b`;
 }
 
-export function compileFindRegex(
+function compileFindRegex(
   opts: FindReplaceOptions,
 ): { readonly regex: RegExp | null; readonly error: string | null } {
   if (!opts.query) return { regex: null, error: null };

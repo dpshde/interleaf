@@ -281,10 +281,6 @@ export async function fetchLibraryLeafSource(relPath: string): Promise<string> {
 
 const cachedAtlases = new Map<string, LeafAtlas>();
 
-export function getCachedLibraryAtlas(graphPath: string): LeafAtlas | null {
-  return cachedAtlases.get(graphPath) ?? null;
-}
-
 export async function fetchLibraryAtlas(graphPath: string): Promise<LeafAtlas> {
   const existing = cachedAtlases.get(graphPath);
   if (existing) return existing;
@@ -318,7 +314,7 @@ export async function fetchLibraryAtlas(graphPath: string): Promise<LeafAtlas> {
 
 export type SpaceCategoryId = "custom" | "following" | "local" | LibraryCategory;
 
-export const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
+const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
   { id: "custom", label: "My Spaces" },
   { id: "following", label: "Following" },
   { id: "local", label: "Local & Imported" },

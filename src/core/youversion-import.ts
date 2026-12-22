@@ -123,7 +123,7 @@ export function parseGrantedPermissions(params: URLSearchParams): string[] {
   return out;
 }
 
-export function normalizeRedirectUri(raw: string): string {
+function normalizeRedirectUri(raw: string): string {
   return raw.endsWith("/") ? raw.slice(0, -1) : raw;
 }
 
@@ -157,7 +157,7 @@ export function buildYouVersionAuthorizeUrl(params: {
   return url.toString();
 }
 
-export function buildYouVersionServerCallbackUrl(apiHost: string, search: string): string {
+function buildYouVersionServerCallbackUrl(apiHost: string, search: string): string {
   const incoming = new URLSearchParams(search);
   const url = new URL(`https://${apiHost}/auth/callback`);
   incoming.forEach((value, key) => {
@@ -198,7 +198,7 @@ export async function fetchYouVersionConfig(
   }
 }
 
-export function readPendingYouVersionPkce(
+function readPendingYouVersionPkce(
   storage: StorageLike | null = getBrowserPkceStorage(),
   nowMs = Date.now(),
 ): PendingYouVersionPkce | null {

@@ -133,7 +133,7 @@ function linkifyLine(line: string): string {
  * using `grab-bcv` (matching route.bible's linkifier), while leaving frontmatter, ToC blocks,
  * code spans/fences, existing Markdown links, and Obsidian `[[wikilinks]]` untouched.
  */
-export function linkifyMarkdownRefs(markdown: string): string {
+function linkifyMarkdownRefs(markdown: string): string {
   const lines = markdown.split("\n");
   const out: string[] = new Array(lines.length);
   let i = 0;

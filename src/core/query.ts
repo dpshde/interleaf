@@ -26,7 +26,7 @@ import {
   querySearchWorker,
 } from "./search-client";
 
-export const QUERY_TARGET_LIST = [
+const QUERY_TARGET_LIST = [
   "verses",
   "chapters",
   "marks",
@@ -38,38 +38,6 @@ export const QUERY_TARGET_LIST = [
 ] as const;
 
 export type QueryTarget = (typeof QUERY_TARGET_LIST)[number];
-
-export const VALID_GROUP_BY_FIELDS = new Set([
-  "book",
-  "chapter",
-  "testament",
-  "section",
-  "by",
-  "actor",
-  "via",
-  "verified",
-  "trusted",
-  "style",
-  "rel",
-  "plan",
-  "tr",
-  "date",
-  "tag",
-  "kind",
-  "file",
-]);
-
-export const VALID_ORDER_BY_FIELDS = new Set([
-  "ref",
-  "date",
-  "by",
-  "via",
-  "book",
-  "kind",
-  "line",
-  "title",
-  "file",
-]);
 
 export interface QueryResultItem {
   readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain";
@@ -962,7 +930,7 @@ export interface WasmQueryGuideResult {
   readonly lifted: { readonly label: string; readonly query: string } | null;
 }
 
-export function extractStrongsHintsForQuery(
+function extractStrongsHintsForQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
 ): readonly { readonly code: string; readonly translit: string; readonly gloss: string }[] {

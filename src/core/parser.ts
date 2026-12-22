@@ -252,17 +252,6 @@ export function applyGuiMarkToSource(
 
 export type XrefDirection = "in" | "out" | "bidir";
 
-export function applyGuiXrefToSource(
-  source: string,
-  anchorRef: string,
-  targetRef: string,
-  actor = "human:reader",
-  bidirectional = false,
-  date: string | null = todayIsoDate(),
-): string {
-  return callMutation({ op: "applyGuiXref", source, anchorRef, targetRef, actor, bidirectional, date });
-}
-
 export function setGuiXrefDirectionInSource(
   source: string,
   anchorRef: string,

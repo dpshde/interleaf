@@ -234,11 +234,6 @@ export function findRawLinkAtPoint(x: number, y: number): RawPointHit | null {
   return null;
 }
 
-export function findRawRefAtPoint(x: number, y: number): string | null {
-  const hit = findRawLinkAtPoint(x, y);
-  return hit?.kind === "ref" ? hit.ref : null;
-}
-
 /**
  * Resolves a safe `http://` or `https://` URL touching `offset` (for `F12` in RAW).
  */

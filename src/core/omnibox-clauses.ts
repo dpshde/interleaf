@@ -24,7 +24,7 @@ export const QUERY_TARGETS = [
 ] as const;
 
 export const GROUP_BY_FIELDS = ["book", "chapter", "by", "via", "rel", "tag", "style", "plan", "date", "file"] as const;
-export const QUERY_HAS_VALUES = [
+const QUERY_HAS_VALUES = [
   "note",
   "question",
   "mark",
@@ -41,7 +41,7 @@ export const QUERY_HAS_VALUES = [
   "tr",
   "any",
 ] as const;
-export const QUERY_SCOPE_VALUES = [
+const QUERY_SCOPE_VALUES = [
   "OT",
   "NT",
   "DC",
@@ -333,7 +333,7 @@ export interface StrongsRootLink {
   readonly gloss: string;
 }
 
-export function extractStrongsRootLinks(
+function extractStrongsRootLinks(
   code: string,
   derivation: string | undefined,
   provider: Pick<StudyProvider, "lookupStrongs">,

@@ -187,7 +187,7 @@ export function loadSavedAccountGrant(): AccountGrant | null {
   }
 }
 
-export function saveAccountGrant(grant: AccountGrant | null): void {
+function saveAccountGrant(grant: AccountGrant | null): void {
   if (typeof window === "undefined") return;
   try {
     if (!grant) {
@@ -308,7 +308,7 @@ export async function exchangeAccountOAuthCode(
   }
 }
 
-export async function refreshAccountGrant(grant: AccountGrant): Promise<AccountGrant | null> {
+async function refreshAccountGrant(grant: AccountGrant): Promise<AccountGrant | null> {
   if (!grant.refreshToken) return null;
   try {
     const res = await fetch(`${grant.origin}/oauth/token`, {
@@ -389,7 +389,7 @@ function extractStats(snap: ServerSnapshot | undefined): AccountLeafStats | unde
 const EDIT_COALESCE_MS = 350;
 const IN_FLIGHT_STALE_MS = 5_000;
 
-export class LiveAccountClient {
+class LiveAccountClient {
   private ws: WebSocket | null = null;
   private grant: AccountGrant | null = null;
   private clientId = `il-${Math.random().toString(36).slice(2, 10)}`;
