@@ -587,6 +587,14 @@ export function buildXrefGraph(
   const annotatedRefs = new Set<string>();
   const edgeKindPresence = new Set<XrefEdgeKind>();
 
+  const explicitXrefPairs = new Set<string>();
+  for (const art of doc.artifacts) {
+    if (art.kind === "xref" && !art.id.startsWith("chain:")) {
+      explicitXrefPairs.add(`${art.from}->${art.to}`);
+      if (art.bidirectional) explicitXrefPairs.add(`${art.to}->${art.from}`);
+    }
+  }
+
   for (const art of doc.artifacts) {
     if (art.kind === "mark") {
       pushMap(marksByRef, art.ref, art);
@@ -598,6 +606,9 @@ export function buildXrefGraph(
       annotatedRefs.add(art.ref);
       art.inlineRefs.forEach((target, i) => {
         if (!target || target === art.ref) return;
+        // Skip duplicate inline edge when an explicit `xref` already covers the same pair
+        // (keeps Graph View clean when converted notes pair inline `[[REF]]` with `xref -> REF`).
+        if (explicitXrefPairs.has(`${art.ref}->${target}`)) return;
         edgeKindPresence.add("inline");
         allEdges.push({
           id: `inline:${art.line}:${i}:${art.ref}->${target}`,

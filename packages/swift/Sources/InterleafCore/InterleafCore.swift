@@ -418,7 +418,8 @@ public enum InterleafCore {
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
                 changed: false,
-                hasElidedProse: false
+                hasElidedProse: false,
+                paraphraseLinks: []
             )
         }
         let out = json.withCString { takeString(interleaf_convert_draft_blocks($0)) }
@@ -430,7 +431,8 @@ public enum InterleafCore {
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
                 changed: false,
-                hasElidedProse: false
+                hasElidedProse: false,
+                paraphraseLinks: []
             )
     }
 
@@ -575,6 +577,20 @@ public struct ScopedFormatResult: Codable, Sendable, Hashable {
     public let hasConvertDrafts: Bool
 }
 
+public struct ConvertParaphraseLink: Codable, Sendable, Hashable {
+    public let fromRef: String
+    public let toRef: String
+    public let rel: String
+    public let paraphrase: String
+
+    public init(fromRef: String, toRef: String, rel: String, paraphrase: String) {
+        self.fromRef = fromRef
+        self.toRef = toRef
+        self.rel = rel
+        self.paraphrase = paraphrase
+    }
+}
+
 public struct ConvertDraftResult: Codable, Sendable, Hashable {
     public let source: String
     public let preview: String
@@ -583,6 +599,39 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
     public let remainingBlocks: Int
     public let changed: Bool
     public let hasElidedProse: Bool
+    public let paraphraseLinks: [ConvertParaphraseLink]
+
+    public init(
+        source: String,
+        preview: String,
+        convertedBlocks: Int,
+        convertedArtifacts: Int,
+        remainingBlocks: Int,
+        changed: Bool,
+        hasElidedProse: Bool,
+        paraphraseLinks: [ConvertParaphraseLink] = []
+    ) {
+        self.source = source
+        self.preview = preview
+        self.convertedBlocks = convertedBlocks
+        self.convertedArtifacts = convertedArtifacts
+        self.remainingBlocks = remainingBlocks
+        self.changed = changed
+        self.hasElidedProse = hasElidedProse
+        self.paraphraseLinks = paraphraseLinks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(String.self, forKey: .source)
+        preview = try c.decode(String.self, forKey: .preview)
+        convertedBlocks = try c.decode(Int.self, forKey: .convertedBlocks)
+        convertedArtifacts = try c.decode(Int.self, forKey: .convertedArtifacts)
+        remainingBlocks = try c.decode(Int.self, forKey: .remainingBlocks)
+        changed = try c.decode(Bool.self, forKey: .changed)
+        hasElidedProse = try c.decode(Bool.self, forKey: .hasElidedProse)
+        paraphraseLinks = try c.decodeIfPresent([ConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
+    }
 }
 
 public struct PhraseSpan: Codable, Sendable, Hashable {

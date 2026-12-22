@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Sequence, TypedDict, Union
 
 __all__ = [
     "InterleafEngine",
+    "ConvertParaphraseLink",
     "ConvertDraftResult",
     "ScopedFormatResult",
     "PhraseSpan",
@@ -73,6 +74,13 @@ __all__ = [
 ]
 
 
+class ConvertParaphraseLink(TypedDict):
+    fromRef: str
+    toRef: str
+    rel: str
+    paraphrase: str
+
+
 class ConvertDraftResult(TypedDict):
     source: str
     preview: str
@@ -81,6 +89,7 @@ class ConvertDraftResult(TypedDict):
     remainingBlocks: int
     changed: bool
     hasElidedProse: bool
+    paraphraseLinks: list[ConvertParaphraseLink]
 
 
 class ScopedFormatResult(TypedDict):
@@ -583,6 +592,7 @@ class InterleafEngine:
                 "remainingBlocks": 0,
                 "changed": False,
                 "hasElidedProse": False,
+                "paraphraseLinks": [],
             }
         return json.loads(out)
 

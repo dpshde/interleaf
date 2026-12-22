@@ -333,14 +333,14 @@ pub extern "C" fn interleaf_convert_draft_blocks(input_json: *const c_char) -> *
         Ok(g) => g,
         Err(_) => {
             return string_to_cptr(
-                r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#
+                r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[]}"#
                     .to_string(),
             )
         }
     };
     let Ok(mut search) = search_lock().lock() else {
         return string_to_cptr(
-            r#"{"source":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false}"#
+            r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[]}"#
                 .to_string(),
         );
     };

@@ -644,6 +644,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var remainingBlocks: Int
     var changed: Bool
     var hasElidedProse: Bool
+    var paraphraseLinks: [CoreConvertParaphraseLink] = []
     var scopedTarget: PendingConvertScope? = nil
     var noteDateISO: String? = nil
 }

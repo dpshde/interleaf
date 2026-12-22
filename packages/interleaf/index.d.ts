@@ -286,6 +286,13 @@ export interface ConvertDraftOptions {
   readonly headerSource?: string;
 }
 
+export interface ConvertParaphraseLink {
+  readonly fromRef: string;
+  readonly toRef: string;
+  readonly rel: XrefRel;
+  readonly paraphrase: string;
+}
+
 export interface ConvertDraftResult {
   readonly source: string;
   readonly preview: string;
@@ -294,6 +301,7 @@ export interface ConvertDraftResult {
   readonly remainingBlocks: number;
   readonly changed: boolean;
   readonly hasElidedProse: boolean;
+  readonly paraphraseLinks: readonly ConvertParaphraseLink[];
 }
 
 export interface ScopedFormatResult {

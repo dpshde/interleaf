@@ -163,6 +163,13 @@ export const StudyCommit = Schema.Struct({
 });
 export type StudyCommit = typeof StudyCommit.Type;
 
+export const ConvertParaphraseLinkSchema = Schema.Struct({
+  fromRef: Schema.String,
+  toRef: Schema.String,
+  rel: Schema.String,
+  paraphrase: Schema.String,
+});
+
 export const PendingImport = Schema.Struct({
   ok: Schema.Boolean,
   filename: Schema.String,
@@ -181,6 +188,7 @@ export const PendingImport = Schema.Struct({
   remainingBlocks: Schema.optional(Schema.Number),
   changed: Schema.optional(Schema.Boolean),
   hasElidedProse: Schema.optional(Schema.Boolean),
+  paraphraseLinks: Schema.optional(Schema.Array(ConvertParaphraseLinkSchema)),
   error: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
 });
@@ -208,6 +216,7 @@ export const PendingConvert = Schema.Struct({
   remainingBlocks: Schema.Number,
   changed: Schema.Boolean,
   hasElidedProse: Schema.Boolean,
+  paraphraseLinks: Schema.Array(ConvertParaphraseLinkSchema),
   scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
 });
 export type PendingConvert = typeof PendingConvert.Type;
@@ -1176,6 +1185,7 @@ export const Msg = UiSchema.TaggedEnum({
     remainingBlocks: Schema.Number,
     changed: Schema.Boolean,
     hasElidedProse: Schema.Boolean,
+    paraphraseLinks: Schema.Array(ConvertParaphraseLinkSchema),
     scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
   },
   SetConvertHint: { value: Schema.String },

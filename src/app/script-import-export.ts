@@ -784,6 +784,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
           remainingBlocks: pending.remainingBlocks ?? 0,
           changed: Boolean(pending.changed),
           hasElidedProse: Boolean(pending.hasElidedProse),
+          paraphraseLinks: pending.paraphraseLinks ? [...pending.paraphraseLinks] : [],
         },
       });
     }

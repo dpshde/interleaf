@@ -10895,6 +10895,72 @@ body.is-dock-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
+.convert-paraphrase-ties {
+  display: flex;
+  flex-direction: column;
+  max-height: min(22vh, 148px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--subtle);
+}
+
+.convert-paraphrase-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.convert-paraphrase-row:first-child {
+  border-top: none;
+}
+
+.convert-paraphrase-quote {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.convert-paraphrase-tie {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--ink-soft);
+}
+
+.convert-paraphrase-ref {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ai);
+}
+
+.convert-paraphrase-rel,
+.convert-paraphrase-from {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+@media (max-width: 560px) {
+  .convert-paraphrase-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
 .convert-preview-code {
   margin: 0;
   padding: 12px 14px;

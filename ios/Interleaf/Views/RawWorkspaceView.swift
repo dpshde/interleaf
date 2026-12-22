@@ -4306,6 +4306,10 @@ private struct ConvertPreviewSheet: View {
         if cur.convertedArtifacts > 0 {
             parts.append("\(cur.convertedArtifacts) proposed")
         }
+        if !cur.paraphraseLinks.isEmpty {
+            let n = cur.paraphraseLinks.count
+            parts.append("\(n) paraphrase \(n == 1 ? "xref" : "xrefs")")
+        }
         if cur.remainingBlocks > 0 {
             parts.append("\(cur.remainingBlocks) unmatched in :::")
         }
@@ -4375,6 +4379,57 @@ private struct ConvertPreviewSheet: View {
                         onApplied()
                     }
                 }
+
+            if !cur.paraphraseLinks.isEmpty {
+                let multiAnchors = Set(cur.paraphraseLinks.map(\.fromRef)).count > 1
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(cur.paraphraseLinks.enumerated()), id: \.element.id) { idx, link in
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(p.border)
+                                    .frame(height: 1)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("“\(link.paraphrase)”")
+                                    .font(InterleafFonts.serif(13.5).italic())
+                                    .foregroundStyle(p.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(p.inkSoft)
+                                    Text(BibleCanon.humanRefLabel(link.toRef))
+                                        .font(InterleafFonts.mono(11.5, weight: .semibold))
+                                        .foregroundStyle(p.ai)
+                                        .monospacedDigit()
+                                    if link.rel != "see" {
+                                        Text(link.rel)
+                                            .font(InterleafFonts.ui(11))
+                                            .foregroundStyle(p.inkFaint)
+                                    }
+                                    if multiAnchors {
+                                        Text("on \(BibleCanon.humanRefLabel(link.fromRef))")
+                                            .font(InterleafFonts.ui(11))
+                                            .foregroundStyle(p.inkFaint)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: 140)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(p.border, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Recognized paraphrases tied to cross-references")
+            }
 
             ScrollView {
                 if previewText.isEmpty {

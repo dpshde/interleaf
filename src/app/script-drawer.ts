@@ -1503,6 +1503,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         remainingBlocks: payload.remainingBlocks,
         changed: payload.changed,
         hasElidedProse: payload.hasElidedProse,
+        paraphraseLinks: [...payload.paraphraseLinks],
         scopedTarget: payload.scopedTarget ?? null,
       },
     }),
@@ -1531,6 +1532,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           remainingBlocks: res.remainingBlocks,
           changed: res.changed,
           hasElidedProse: res.hasElidedProse,
+          paraphraseLinks: [...res.paraphraseLinks],
         },
       });
     } catch {
@@ -1584,6 +1586,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           remainingBlocks: res.remainingBlocks,
           changed: res.changed,
           hasElidedProse: res.hasElidedProse,
+          paraphraseLinks: [...res.paraphraseLinks],
         },
       });
     } catch {
@@ -2790,6 +2793,11 @@ export function renderConvertPreviewModal(
   if (p.convertedArtifacts > 0) {
     summaryParts.push(`${p.convertedArtifacts} proposed`);
   }
+  if (p.paraphraseLinks.length > 0) {
+    summaryParts.push(
+      `${p.paraphraseLinks.length} paraphrase ${p.paraphraseLinks.length === 1 ? "xref" : "xrefs"}`,
+    );
+  }
   if (p.remainingBlocks > 0) {
     summaryParts.push(`${p.remainingBlocks} unmatched in :::`);
   }
@@ -2804,6 +2812,8 @@ export function renderConvertPreviewModal(
   const previewTokens = previewText
     ? (tools ? tools.tokenizeScript(previewText) : tokenizeScript(previewText))
     : [];
+  const multiAnchorTies =
+    new Set(p.paraphraseLinks.map((l) => l.fromRef)).size > 1;
 
   return h.div
     .class("share-backdrop convert-backdrop")
@@ -2845,6 +2855,31 @@ export function renderConvertPreviewModal(
                 return undefined;
               }),
           ),
+          p.paraphraseLinks.length > 0
+            ? h.div
+                .class("convert-paraphrase-ties")
+                .attr("role", "list")
+                .attr("aria-label", "Recognized paraphrases tied to cross-references")
+                .children(
+                  ...p.paraphraseLinks.map((link) =>
+                    h.div.class("convert-paraphrase-row").attr("role", "listitem").children(
+                      h.span.class("convert-paraphrase-quote").children(`“${link.paraphrase}”`),
+                      h.span.class("convert-paraphrase-tie").children(
+                        icon(h, I.arrow, 11),
+                        h.span.class("convert-paraphrase-ref").children(humanRefLabel(link.toRef)),
+                        link.rel !== "see"
+                          ? h.span.class("convert-paraphrase-rel").children(link.rel)
+                          : null,
+                        multiAnchorTies
+                          ? h.span
+                              .class("convert-paraphrase-from")
+                              .children(`on ${humanRefLabel(link.fromRef)}`)
+                          : null,
+                      ),
+                    ),
+                  ),
+                )
+            : null,
           h.div.class("convert-preview-code").children(
             previewText
               ? renderCodeHighlightLayer(h, previewTokens, "", null, null)

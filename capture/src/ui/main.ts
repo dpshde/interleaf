@@ -758,37 +758,45 @@ function renderResult(compiled: CompiledCaptureResult): void {
       }),
     );
 
-    for (const xr of blk.xrefs) {
-      card.appendChild(
-        buildXrefRow(xr.toRef, xr.rel, async () => {
-          const key = `s${xr.spanId}`;
-          const cur = state.plan[key];
-          if (cur?.kind === "xref") {
-            state.plan[key] = {
-              kind: "filter",
-              ref: "",
-              to_ref: "",
-              rel: "see",
-              confidence: "high",
-              filter_reason: "non_scripture_clutter",
-            };
-          } else {
-            if (cur && cur.to_ref === xr.toRef) {
-              state.plan[key] = { ...cur, to_ref: "", rel: "see" };
-            }
-            const idx = state.spans.findIndex((s) => s.id === xr.spanId);
-            if (idx >= 0) {
-              const sp = state.spans[idx];
-              state.spans[idx] = {
-                ...sp,
-                detectedRefs: sp.detectedRefs.filter((r) => r !== xr.toRef),
-              };
-            }
+    const makeXrefEl = (xr: (typeof blk.xrefs)[number]) =>
+      buildXrefRow(xr.toRef, xr.rel, async () => {
+        const key = `s${xr.spanId}`;
+        const cur = state.plan[key];
+        if (cur?.kind === "xref") {
+          state.plan[key] = {
+            kind: "filter",
+            ref: "",
+            to_ref: "",
+            rel: "see",
+            confidence: "high",
+            filter_reason: "non_scripture_clutter",
+          };
+        } else {
+          if (cur && cur.to_ref === xr.toRef) {
+            state.plan[key] = { ...cur, to_ref: "", rel: "see" };
           }
-          state.userEditedSpans = true;
-          await recompileAndRender();
-        }),
-      );
+          const idx = state.spans.findIndex((s) => s.id === xr.spanId);
+          if (idx >= 0) {
+            const sp = state.spans[idx];
+            state.spans[idx] = {
+              ...sp,
+              detectedRefs: sp.detectedRefs.filter((r) => r !== xr.toRef),
+            };
+          }
+        }
+        state.userEditedSpans = true;
+        await recompileAndRender();
+      });
+
+    const renderedXrefSpanIds = new Set<number>();
+    const xrefsBySpanId = new Map<number, Array<(typeof blk.xrefs)[number]>>();
+    for (const xr of blk.xrefs) {
+      let arr = xrefsBySpanId.get(xr.spanId);
+      if (!arr) {
+        arr = [];
+        xrefsBySpanId.set(xr.spanId, arr);
+      }
+      arr.push(xr);
     }
 
     for (const sp of blk.noteSpans) {
@@ -867,7 +875,20 @@ function renderResult(compiled: CompiledCaptureResult): void {
         }),
       );
       card.appendChild(row);
+      const tiedXrefs = xrefsBySpanId.get(sp.id);
+      if (tiedXrefs) {
+        renderedXrefSpanIds.add(sp.id);
+        for (const xr of tiedXrefs) {
+          card.appendChild(makeXrefEl(xr));
+        }
+      }
       requestAnimationFrame(() => autoSizeTextarea(ta));
+    }
+
+    for (const xr of blk.xrefs) {
+      if (!renderedXrefSpanIds.has(xr.spanId)) {
+        card.appendChild(makeXrefEl(xr));
+      }
     }
 
     blocksEl.appendChild(card);

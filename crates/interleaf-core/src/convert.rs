@@ -30,6 +30,14 @@ use crate::search::ScriptureSearchHit;
 use crate::workspace::normalize_tag;
 use std::collections::{BTreeSet, HashSet};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvertParaphraseLink {
+    pub from_ref: String,
+    pub to_ref: String,
+    pub rel: &'static str,
+    pub paraphrase: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConvertDraftResult {
     pub source: String,
@@ -39,11 +47,146 @@ pub struct ConvertDraftResult {
     pub remaining_blocks: usize,
     pub changed: bool,
     pub has_elided_prose: bool,
+    pub paraphrase_links: Vec<ConvertParaphraseLink>,
+}
+
+fn push_paraphrase_link(
+    links: &mut Vec<ConvertParaphraseLink>,
+    from_ref: &str,
+    to_ref: &str,
+    rel: &'static str,
+    paraphrase: &str,
+) {
+    let trimmed = paraphrase
+        .trim()
+        .trim_start_matches("- ")
+        .trim_start_matches("* ")
+        .trim();
+    if trimmed.is_empty() || from_ref.is_empty() || to_ref.is_empty() || from_ref == to_ref {
+        return;
+    }
+    if links.iter().any(|l| {
+        l.from_ref == from_ref && l.to_ref == to_ref && l.paraphrase == trimmed
+    }) {
+        return;
+    }
+    links.push(ConvertParaphraseLink {
+        from_ref: from_ref.to_string(),
+        to_ref: to_ref.to_string(),
+        rel,
+        paraphrase: trimmed.to_string(),
+    });
+}
+
+/// Finds `needle` inside `haystack` treating any contiguous whitespace run (including `\n`
+/// line wraps) in either string as equivalent, returning the exact UTF-8 `(start, end)` byte
+/// range in `haystack`.
+fn find_ws_flexible_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    let first = words[0];
+    let mut search_from = 0usize;
+    while let Some(rel) = haystack[search_from..].find(first) {
+        let start = search_from + rel;
+        let mut cursor = start + first.len();
+        let mut matched = true;
+        for w in &words[1..] {
+            let ws_len: usize = haystack[cursor..]
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .map(char::len_utf8)
+                .sum();
+            if ws_len == 0 {
+                matched = false;
+                break;
+            }
+            cursor += ws_len;
+            if !haystack[cursor..].starts_with(*w) {
+                matched = false;
+                break;
+            }
+            cursor += w.len();
+        }
+        if matched {
+            return Some((start, cursor));
+        }
+        search_from = start + first.len().max(1);
+    }
+    None
+}
+
+/// Appends inline ` [[TARGET]]` right after each recognized paraphrase clause in `lines`
+/// (placing it before trailing sentence punctuation `.`, `!`, `?`, `;`, `:` so wrapped prose
+/// stays natural, and skipping if `[[TARGET]]` is already present).
+fn annotate_note_lines_with_wikilinks(
+    lines: Vec<String>,
+    ties: &[(&str, &str)],
+) -> Vec<String> {
+    if lines.is_empty() || ties.is_empty() {
+        return lines;
+    }
+    let mut buf = lines.join("\n");
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+    for &(phrase_raw, target_ref) in ties {
+        let phrase = phrase_raw
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim();
+        if phrase.is_empty() || target_ref.is_empty() {
+            continue;
+        }
+        let marker = format!("[[{target_ref}]]");
+        if buf.contains(&marker) {
+            continue;
+        }
+        let Some((_start, end)) = find_ws_flexible_span(&buf, phrase) else {
+            continue;
+        };
+        let mut insert_pos = end;
+        if let Some(last_ch) = buf[..end].chars().next_back() {
+            if matches!(last_ch, '.' | '!' | '?' | ';' | ':') {
+                let before_punct = end - last_ch.len_utf8();
+                let prev_is_quote = buf[..before_punct]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| matches!(c, '"' | '\u{201d}' | '\''));
+                if !prev_is_quote {
+                    insert_pos = before_punct;
+                }
+            }
+        }
+        if !insertions.iter().any(|(_, m)| m == &marker) {
+            insertions.push((insert_pos, marker));
+        }
+    }
+    if insertions.is_empty() {
+        return lines;
+    }
+    insertions.sort_by(|a, b| b.0.cmp(&a.0));
+    for (pos, marker) in insertions {
+        let needs_space = pos > 0
+            && buf[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace());
+        let tag = if needs_space {
+            format!(" {marker}")
+        } else {
+            marker
+        };
+        buf.insert_str(pos, &tag);
+    }
+    buf.split('\n').map(str::to_string).collect()
 }
 
 impl ConvertDraftResult {
     pub fn to_json(&self) -> String {
-        let mut out = String::with_capacity(self.source.len() + self.preview.len() + 224);
+        let mut out = String::with_capacity(
+            self.source.len() + self.preview.len() + self.paraphrase_links.len() * 96 + 256,
+        );
         out.push_str("{\"source\":");
         push_json_escaped(&mut out, &self.source);
         out.push_str(",\"preview\":");
@@ -58,7 +201,22 @@ impl ConvertDraftResult {
         out.push_str(if self.changed { "true" } else { "false" });
         out.push_str(",\"hasElidedProse\":");
         out.push_str(if self.has_elided_prose { "true" } else { "false" });
-        out.push('}');
+        out.push_str(",\"paraphraseLinks\":[");
+        for (idx, link) in self.paraphrase_links.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"fromRef\":");
+            push_json_escaped(&mut out, &link.from_ref);
+            out.push_str(",\"toRef\":");
+            push_json_escaped(&mut out, &link.to_ref);
+            out.push_str(",\"rel\":");
+            push_json_escaped(&mut out, link.rel);
+            out.push_str(",\"paraphrase\":");
+            push_json_escaped(&mut out, &link.paraphrase);
+            out.push('}');
+        }
+        out.push_str("]}");
         out
     }
 }
@@ -1135,7 +1293,7 @@ enum ClauseAnchor {
 #[derive(Debug, Clone)]
 struct ClauseResolution {
     anchor: ClauseAnchor,
-    inline_xref: Option<(String, &'static str)>,
+    inline_xref: Option<(String, &'static str, String)>,
 }
 
 /// Resolves a single prose clause using pure passage geometry:
@@ -1152,11 +1310,11 @@ fn resolve_clause(
     tr: &str,
 ) -> ClauseResolution {
     let mut main_query = query_raw;
-    let mut inline_xref: Option<(String, &'static str)> = None;
+    let mut inline_xref: Option<(String, &'static str, String)> = None;
     if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
         if let Some((before, xclause, rel)) = split_inline_allusion(query_raw) {
             if let Some(xref_ref) = search_ground_global(xclause, c, s, tr, true) {
-                inline_xref = Some((xref_ref, rel));
+                inline_xref = Some((xref_ref, rel, xclause.trim().to_string()));
                 main_query = before;
             }
         }
@@ -1211,7 +1369,7 @@ enum ClauseGroup {
     Anchored {
         ref_str: String,
         texts: Vec<String>,
-        xrefs: Vec<(String, &'static str)>,
+        xrefs: Vec<(String, &'static str, String)>,
         pure_paraphrase: bool,
         from_pivot: bool,
     },
@@ -1402,6 +1560,7 @@ pub fn convert_draft_blocks_with_options(
     let mut remaining_blocks = 0usize;
     let mut any_changed = false;
     let mut has_elided_prose = false;
+    let mut paraphrase_links: Vec<ConvertParaphraseLink> = Vec::new();
 
     let mut in_note = false;
     let mut note_indent = 0usize;
@@ -1679,7 +1838,8 @@ pub fn convert_draft_blocks_with_options(
                                 }
 
                                 if let Some(owner) = owner_ref {
-                                    let mut inline_xrefs: Vec<(String, &'static str)> = Vec::new();
+                                    let mut inline_xrefs: Vec<(String, &'static str, String)> =
+                                        Vec::new();
                                     for psp in &para_spans {
                                         let pslice = joined[psp.byte_start..psp.byte_end].trim();
                                         if let Some(pg) =
@@ -1689,14 +1849,18 @@ pub fn convert_draft_blocks_with_options(
                                                 && !ref_in_scope(&pg.canonical_ref, &owner)
                                                 && !inline_xrefs
                                                     .iter()
-                                                    .any(|(r, _)| r == &pg.canonical_ref)
+                                                    .any(|(r, _, _)| r == &pg.canonical_ref)
                                             {
                                                 let rel = if psp.xref_rel == "see" {
                                                     "alludes"
                                                 } else {
                                                     psp.xref_rel
                                                 };
-                                                inline_xrefs.push((pg.canonical_ref, rel));
+                                                inline_xrefs.push((
+                                                    pg.canonical_ref,
+                                                    rel,
+                                                    pslice.to_string(),
+                                                ));
                                             }
                                         }
                                     }
@@ -1704,7 +1868,7 @@ pub fn convert_draft_blocks_with_options(
                                         if let Some(p) = parse_ref(&owner) {
                                             active_ref = Some(p);
                                         }
-                                        let note_lines: Vec<String> = if is_bullet {
+                                        let raw_note_lines: Vec<String> = if is_bullet {
                                             vec![item_lines[0].trim().to_string()]
                                         } else {
                                             item_lines
@@ -1712,12 +1876,25 @@ pub fn convert_draft_blocks_with_options(
                                                 .map(|l| l.trim_end().to_string())
                                                 .collect()
                                         };
+                                        let ties: Vec<(&str, &str)> = inline_xrefs
+                                            .iter()
+                                            .map(|(xt, _, xphrase)| (xphrase.as_str(), xt.as_str()))
+                                            .collect();
+                                        let note_lines =
+                                            annotate_note_lines_with_wikilinks(raw_note_lines, &ties);
                                         emitted.push(EmittedStmt::Note {
                                             ref_str: owner.clone(),
                                             tags: tags.clone(),
                                             lines: note_lines,
                                         });
-                                        for (xt, xr) in inline_xrefs {
+                                        for (xt, xr, xphrase) in inline_xrefs {
+                                            push_paraphrase_link(
+                                                &mut paraphrase_links,
+                                                &owner,
+                                                &xt,
+                                                xr,
+                                                &xphrase,
+                                            );
                                             emitted.push(EmittedStmt::Xref {
                                                 from: owner.clone(),
                                                 bidirectional: false,
@@ -1868,8 +2045,9 @@ pub fn convert_draft_blocks_with_options(
                 // 4a. Active passage scope (indented `  :::` inside `@REF`, `::: Ref`, or Preview hint)
                 if let Some(sc) = scope_ctx {
                     let mut cross_targets: Vec<String> = Vec::new();
+                    let mut cross_ties: Vec<(String, String)> = Vec::new();
                     let mut cross_prose: Vec<String> = Vec::new();
-                    let mut same_notes: Vec<(String, String, Option<(String, &'static str)>)> =
+                    let mut same_notes: Vec<(String, String, Option<(String, &'static str, String)>)> =
                         Vec::new();
                     let mut commentary_clauses: Vec<String> = Vec::new();
                     let mut stripped_ml_noise = false;
@@ -1885,39 +2063,65 @@ pub fn convert_draft_blocks_with_options(
                                 target,
                                 pure_paraphrase,
                             } => {
-                                // Never silently elide a span classified as user Commentary or a
-                                // long non-verbatim reflection into a bare xref — preserve the
-                                // user's verbatim prose, while still linking pure verse quotes!
+                                // Always preserve the original paraphrase text and record its xref tie!
                                 if cl.ml_commentary {
                                     if pure_paraphrase
                                         && target != sc.canonical
                                         && !cross_targets.contains(&target)
                                     {
+                                        push_paraphrase_link(
+                                            &mut paraphrase_links,
+                                            &sc.canonical,
+                                            &target,
+                                            "alludes",
+                                            &cl.text,
+                                        );
+                                        cross_ties.push((cl.text.clone(), target.clone()));
                                         cross_targets.push(target);
                                     }
                                     commentary_clauses.push(cl.text);
                                 } else {
                                     if target != sc.canonical && !cross_targets.contains(&target) {
+                                        push_paraphrase_link(
+                                            &mut paraphrase_links,
+                                            &sc.canonical,
+                                            &target,
+                                            "alludes",
+                                            &cl.text,
+                                        );
+                                        cross_ties.push((cl.text.clone(), target.clone()));
                                         cross_targets.push(target);
                                     }
-                                    if let Some((xt, _)) = res.inline_xref {
+                                    if let Some((xt, xr, xphrase)) = res.inline_xref {
                                         if xt != sc.canonical && !cross_targets.contains(&xt) {
+                                            push_paraphrase_link(
+                                                &mut paraphrase_links,
+                                                &sc.canonical,
+                                                &xt,
+                                                xr,
+                                                &xphrase,
+                                            );
+                                            cross_ties.push((xphrase, xt.clone()));
                                             cross_targets.push(xt);
                                         }
                                     }
-                                    if !pure_paraphrase && word_count(&cl.text) >= 22 {
-                                        commentary_clauses.push(cl.text);
-                                    } else {
-                                        cross_prose.push(cl.text);
-                                    }
+                                    cross_prose.push(cl.text);
                                 }
                             }
                             ClauseAnchor::SameScope(ref_str) => {
                                 same_notes.push((ref_str, cl.text, res.inline_xref));
                             }
                             ClauseAnchor::None | ClauseAnchor::Standalone { .. } => {
-                                if let Some((xt, _)) = res.inline_xref {
+                                if let Some((xt, xr, xphrase)) = res.inline_xref {
                                     if xt != sc.canonical && !cross_targets.contains(&xt) {
+                                        push_paraphrase_link(
+                                            &mut paraphrase_links,
+                                            &sc.canonical,
+                                            &xt,
+                                            xr,
+                                            &xphrase,
+                                        );
+                                        cross_ties.push((xphrase, xt.clone()));
                                         cross_targets.push(xt);
                                     }
                                 }
@@ -1926,36 +2130,50 @@ pub fn convert_draft_blocks_with_options(
                         }
                     }
 
+                    let mut emitted_combined_scope_note = false;
                     if !cross_targets.is_empty() {
-                        has_elided_prose = true;
                         active_ref = Some(sc.clone());
-                        emitted.push(EmittedStmt::Xref {
-                            from: sc.canonical.clone(),
-                            bidirectional: false,
-                            rel: "see",
-                            targets: cross_targets,
-                        });
-                        if keep_prose {
-                            let note_lines: Vec<String> = if is_bullet {
-                                vec![item_lines[0].trim().to_string()]
-                            } else if commentary_clauses.is_empty() && same_notes.is_empty() {
-                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
-                            } else {
-                                vec![cross_prose.join(" ")]
-                            };
+                        // Pair preserved original paraphrase text (tagged with inline `[[REF]]`) directly above `xref`.
+                        let raw_note_lines: Vec<String> = if is_bullet {
+                            emitted_combined_scope_note = true;
+                            vec![item_lines[0].trim().to_string()]
+                        } else if same_notes.is_empty() && !stripped_ml_noise {
+                            emitted_combined_scope_note = true;
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        } else if !cross_prose.is_empty() {
+                            vec![cross_prose.join(" ")]
+                        } else if !commentary_clauses.is_empty() {
+                            emitted_combined_scope_note = true;
+                            vec![commentary_clauses.join(" ")]
+                        } else {
+                            Vec::new()
+                        };
+                        if !raw_note_lines.is_empty() {
+                            let tie_refs: Vec<(&str, &str)> = cross_ties
+                                .iter()
+                                .map(|(p, r)| (p.as_str(), r.as_str()))
+                                .collect();
+                            let note_lines =
+                                annotate_note_lines_with_wikilinks(raw_note_lines, &tie_refs);
                             emitted.push(EmittedStmt::Note {
                                 ref_str: sc.canonical.clone(),
                                 tags: tags.clone(),
                                 lines: note_lines,
                             });
                         }
+                        emitted.push(EmittedStmt::Xref {
+                            from: sc.canonical.clone(),
+                            bidirectional: false,
+                            rel: "alludes",
+                            targets: cross_targets,
+                        });
                     }
 
                     for (ref_str, text, inline_xref) in &same_notes {
                         if let Some(p) = parse_ref(ref_str) {
                             active_ref = Some(p);
                         }
-                        let note_lines = if is_bullet && same_notes.len() == 1 {
+                        let raw_note_lines = if is_bullet && same_notes.len() == 1 {
                             vec![item_lines[0].trim().to_string()]
                         } else if same_notes.len() == 1
                             && commentary_clauses.is_empty()
@@ -1965,13 +2183,32 @@ pub fn convert_draft_blocks_with_options(
                         } else {
                             vec![text.clone()]
                         };
+                        let note_lines = if let Some((xt, _, xphrase)) = inline_xref {
+                            if xt != ref_str {
+                                annotate_note_lines_with_wikilinks(
+                                    raw_note_lines,
+                                    &[(xphrase.as_str(), xt.as_str())],
+                                )
+                            } else {
+                                raw_note_lines
+                            }
+                        } else {
+                            raw_note_lines
+                        };
                         emitted.push(EmittedStmt::Note {
                             ref_str: ref_str.clone(),
                             tags: tags.clone(),
                             lines: note_lines,
                         });
-                        if let Some((xt, xr)) = inline_xref {
+                        if let Some((xt, xr, xphrase)) = inline_xref {
                             if xt != ref_str {
+                                push_paraphrase_link(
+                                    &mut paraphrase_links,
+                                    ref_str,
+                                    xt,
+                                    xr,
+                                    xphrase,
+                                );
                                 emitted.push(EmittedStmt::Xref {
                                     from: ref_str.clone(),
                                     bidirectional: false,
@@ -1982,7 +2219,7 @@ pub fn convert_draft_blocks_with_options(
                         }
                     }
 
-                    if !commentary_clauses.is_empty() {
+                    if !commentary_clauses.is_empty() && !emitted_combined_scope_note {
                         active_ref = Some(sc.clone());
                         let note_lines = if is_bullet {
                             vec![item_lines[0].trim().to_string()]
@@ -2012,24 +2249,44 @@ pub fn convert_draft_blocks_with_options(
                 }
 
                 if clauses.len() == 1 {
+                    let single_clause_text = clauses[0].text.clone();
                     let res = clause_hits.into_iter().next().unwrap();
                     match res.anchor {
                         ClauseAnchor::SameScope(canon_ref) => {
                             if let Some(p) = parse_ref(&canon_ref) {
                                 active_ref = Some(p);
                             }
-                            let note_lines: Vec<String> = if is_bullet {
+                            let raw_note_lines: Vec<String> = if is_bullet {
                                 vec![item_lines[0].trim().to_string()]
                             } else {
                                 item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                            };
+                            let note_lines = if let Some((ref xt, _, ref xphrase)) = res.inline_xref {
+                                if xt != &canon_ref {
+                                    annotate_note_lines_with_wikilinks(
+                                        raw_note_lines,
+                                        &[(xphrase.as_str(), xt.as_str())],
+                                    )
+                                } else {
+                                    raw_note_lines
+                                }
+                            } else {
+                                raw_note_lines
                             };
                             emitted.push(EmittedStmt::Note {
                                 ref_str: canon_ref.clone(),
                                 tags,
                                 lines: note_lines,
                             });
-                            if let Some((xt, xr)) = res.inline_xref {
+                            if let Some((xt, xr, xphrase)) = res.inline_xref {
                                 if xt != canon_ref {
+                                    push_paraphrase_link(
+                                        &mut paraphrase_links,
+                                        &canon_ref,
+                                        &xt,
+                                        xr,
+                                        &xphrase,
+                                    );
                                     emitted.push(EmittedStmt::Xref {
                                         from: canon_ref,
                                         bidirectional: false,
@@ -2043,74 +2300,96 @@ pub fn convert_draft_blocks_with_options(
                             ref_str: canon_ref,
                             pure_paraphrase,
                         } => {
+                            let raw_note_lines: Vec<String> = if is_bullet {
+                                vec![item_lines[0].trim().to_string()]
+                            } else {
+                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                            };
+                            // Cross-passage paraphrase under an explicit active ref (e.g. `Romans 8:1`
+                            // followed by `The fear of man lays a snare`) preserves the original text
+                            // tagged with inline `[[REF]]` right above `xref -> TARGET`.
+                            if let Some(ref parent) = explicit_active_ref {
+                                if pure_paraphrase
+                                    && res.inline_xref.is_none()
+                                    && parent.canonical != canon_ref
+                                    && !ref_in_scope(&canon_ref, &parent.canonical)
+                                {
+                                    active_ref = Some(parent.clone());
+                                    push_paraphrase_link(
+                                        &mut paraphrase_links,
+                                        &parent.canonical,
+                                        &canon_ref,
+                                        "alludes",
+                                        &single_clause_text,
+                                    );
+                                    let note_lines = annotate_note_lines_with_wikilinks(
+                                        raw_note_lines,
+                                        &[(single_clause_text.as_str(), canon_ref.as_str())],
+                                    );
+                                    emitted.push(EmittedStmt::Note {
+                                        ref_str: parent.canonical.clone(),
+                                        tags,
+                                        lines: note_lines,
+                                    });
+                                    emitted.push(EmittedStmt::Xref {
+                                        from: parent.canonical.clone(),
+                                        bidirectional: false,
+                                        rel: "alludes",
+                                        targets: vec![canon_ref],
+                                    });
+                                    continue;
+                                }
+                            }
+
                             if let Some(p) = parse_ref(&canon_ref) {
                                 active_ref = Some(p);
                             }
+
+                            // Inline paraphrase allusion (`... which reminds me of ...`) always
+                            // preserves the original prose tagged with `[[REF]]` right above its `xref`.
+                            if let Some((xt, xr, xphrase)) = res.inline_xref {
+                                if xt != canon_ref {
+                                    push_paraphrase_link(
+                                        &mut paraphrase_links,
+                                        &canon_ref,
+                                        &xt,
+                                        xr,
+                                        &xphrase,
+                                    );
+                                    let note_lines = annotate_note_lines_with_wikilinks(
+                                        raw_note_lines,
+                                        &[(xphrase.as_str(), xt.as_str())],
+                                    );
+                                    emitted.push(EmittedStmt::Note {
+                                        ref_str: canon_ref.clone(),
+                                        tags,
+                                        lines: note_lines,
+                                    });
+                                    emitted.push(EmittedStmt::Xref {
+                                        from: canon_ref,
+                                        bidirectional: false,
+                                        rel: xr,
+                                        targets: vec![xt],
+                                    });
+                                    continue;
+                                }
+                            }
+
                             if pure_paraphrase {
                                 has_elided_prose = true;
                             }
                             if pure_paraphrase && !keep_prose {
-                                if let Some((xt, xr)) = res.inline_xref {
-                                    if xt != canon_ref {
-                                        emitted.push(EmittedStmt::Xref {
-                                            from: canon_ref,
-                                            bidirectional: false,
-                                            rel: xr,
-                                            targets: vec![xt],
-                                        });
-                                    } else {
-                                        emitted.push(EmittedStmt::Mark {
-                                            ref_str: canon_ref,
-                                            style: "gold",
-                                            tags,
-                                        });
-                                    }
-                                } else if let Some(ref parent) = explicit_active_ref {
-                                    if parent.canonical != canon_ref
-                                        && !ref_in_scope(&canon_ref, &parent.canonical)
-                                    {
-                                        active_ref = Some(parent.clone());
-                                        emitted.push(EmittedStmt::Xref {
-                                            from: parent.canonical.clone(),
-                                            bidirectional: false,
-                                            rel: "alludes",
-                                            targets: vec![canon_ref],
-                                        });
-                                    } else {
-                                        emitted.push(EmittedStmt::Mark {
-                                            ref_str: canon_ref,
-                                            style: "gold",
-                                            tags,
-                                        });
-                                    }
-                                } else {
-                                    emitted.push(EmittedStmt::Mark {
-                                        ref_str: canon_ref,
-                                        style: "gold",
-                                        tags,
-                                    });
-                                }
-                            } else {
-                                let note_lines: Vec<String> = if is_bullet {
-                                    vec![item_lines[0].trim().to_string()]
-                                } else {
-                                    item_lines.iter().map(|l| l.trim_end().to_string()).collect()
-                                };
-                                emitted.push(EmittedStmt::Note {
-                                    ref_str: canon_ref.clone(),
+                                emitted.push(EmittedStmt::Mark {
+                                    ref_str: canon_ref,
+                                    style: "gold",
                                     tags,
-                                    lines: note_lines,
                                 });
-                                if let Some((xt, xr)) = res.inline_xref {
-                                    if xt != canon_ref {
-                                        emitted.push(EmittedStmt::Xref {
-                                            from: canon_ref,
-                                            bidirectional: false,
-                                            rel: xr,
-                                            targets: vec![xt],
-                                        });
-                                    }
-                                }
+                            } else {
+                                emitted.push(EmittedStmt::Note {
+                                    ref_str: canon_ref,
+                                    tags,
+                                    lines: raw_note_lines,
+                                });
                             }
                         }
                         ClauseAnchor::CrossPassageXref { .. } | ClauseAnchor::None => {
@@ -2222,42 +2501,89 @@ pub fn convert_draft_blocks_with_options(
                     )
                 });
 
-                // Connected non-pivot chain of 2+ pure paraphrases -> link as `@FIRST -> REST`
+                // Connected non-pivot chain of 2+ pure paraphrases -> preserve original prose
+                // right above `@FIRST -> REST` and record every paraphrase -> xref tie.
                 if !any_pivot && anchored_indices.len() >= 2 && all_anchored_pure {
-                    has_elided_prose = true;
                     let mut ordered_refs: Vec<String> = Vec::new();
-                    let mut extra_xrefs: Vec<(String, &'static str)> = Vec::new();
+                    let mut ordered_phrases: Vec<(String, String)> = Vec::new();
+                    let mut extra_xrefs: Vec<(String, &'static str, String)> = Vec::new();
                     for &idx in &anchored_indices {
                         if let ClauseGroup::Anchored {
                             ref ref_str,
+                            ref texts,
                             ref xrefs,
                             ..
                         } = groups[idx]
                         {
                             if !ordered_refs.contains(ref_str) {
                                 ordered_refs.push(ref_str.clone());
+                                ordered_phrases.push((ref_str.clone(), texts.join(" ")));
                             }
                             for xr in xrefs {
-                                if !extra_xrefs.contains(xr) {
+                                if !extra_xrefs.iter().any(|e| e.0 == xr.0 && e.1 == xr.1) {
                                     extra_xrefs.push(xr.clone());
                                 }
                             }
                         }
                     }
-                    if !keep_prose && ordered_refs.len() >= 2 {
+                    if ordered_refs.len() >= 2 {
                         let first = ordered_refs[0].clone();
                         let targets = ordered_refs[1..].to_vec();
                         if let Some(p) = parse_ref(&first) {
                             active_ref = Some(p);
                         }
+                        let has_unmatched_group =
+                            groups.iter().any(|g| matches!(g, ClauseGroup::Unmatched(_)));
+                        let raw_note_lines: Vec<String> = if !has_unmatched_group {
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
+                        } else {
+                            vec![ordered_phrases
+                                .iter()
+                                .map(|(_, t)| t.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")]
+                        };
+                        let mut chain_ties: Vec<(&str, &str)> = ordered_phrases
+                            .iter()
+                            .skip(1)
+                            .map(|(tref, tphrase)| (tphrase.as_str(), tref.as_str()))
+                            .collect();
+                        for (xt, _, xphrase) in &extra_xrefs {
+                            if xt != &first {
+                                chain_ties.push((xphrase.as_str(), xt.as_str()));
+                            }
+                        }
+                        let note_lines =
+                            annotate_note_lines_with_wikilinks(raw_note_lines, &chain_ties);
+                        emitted.push(EmittedStmt::Note {
+                            ref_str: first.clone(),
+                            tags: tags.clone(),
+                            lines: note_lines,
+                        });
+                        for (tref, tphrase) in ordered_phrases.iter().skip(1) {
+                            push_paraphrase_link(
+                                &mut paraphrase_links,
+                                &first,
+                                tref,
+                                "alludes",
+                                tphrase,
+                            );
+                        }
                         emitted.push(EmittedStmt::Xref {
                             from: first.clone(),
                             bidirectional: false,
-                            rel: "see",
+                            rel: "alludes",
                             targets,
                         });
-                        for (xt, xr) in extra_xrefs {
+                        for (xt, xr, xphrase) in extra_xrefs {
                             if xt != first {
+                                push_paraphrase_link(
+                                    &mut paraphrase_links,
+                                    &first,
+                                    &xt,
+                                    xr,
+                                    &xphrase,
+                                );
                                 emitted.push(EmittedStmt::Xref {
                                     from: first.clone(),
                                     bidirectional: false,
@@ -2316,11 +2642,18 @@ pub fn convert_draft_blocks_with_options(
                                     tags: tags.clone(),
                                 });
                             } else {
-                                let note_lines = if single_intact {
+                                let raw_note_lines = if single_intact {
                                     item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                                 } else {
                                     vec![texts.join(" ")]
                                 };
+                                let inline_ties: Vec<(&str, &str)> = xrefs
+                                    .iter()
+                                    .filter(|(xt, _, _)| xt != &ref_str)
+                                    .map(|(xt, _, xphrase)| (xphrase.as_str(), xt.as_str()))
+                                    .collect();
+                                let note_lines =
+                                    annotate_note_lines_with_wikilinks(raw_note_lines, &inline_ties);
                                 emitted.push(EmittedStmt::Note {
                                     ref_str: ref_str.clone(),
                                     tags: tags.clone(),
@@ -2343,8 +2676,15 @@ pub fn convert_draft_blocks_with_options(
                                     linked_peers = true;
                                 }
                             }
-                            for (xt, xr) in xrefs {
+                            for (xt, xr, xphrase) in xrefs {
                                 if xt != ref_str {
+                                    push_paraphrase_link(
+                                        &mut paraphrase_links,
+                                        &ref_str,
+                                        &xt,
+                                        xr,
+                                        &xphrase,
+                                    );
                                     emitted.push(EmittedStmt::Xref {
                                         from: ref_str.clone(),
                                         bidirectional: false,
@@ -2465,6 +2805,7 @@ pub fn convert_draft_blocks_with_options(
             remaining_blocks,
             changed: false,
             has_elided_prose,
+            paraphrase_links,
         };
     }
 
@@ -2478,6 +2819,7 @@ pub fn convert_draft_blocks_with_options(
         remaining_blocks,
         changed,
         has_elided_prose,
+        paraphrase_links,
     }
 }
 
@@ -3326,7 +3668,7 @@ pub fn plan_capture(
                                 plan.push((
                                     sp.id,
                                     CaptureSpanDecision {
-                                        kind: "xref",
+                                        kind: "note",
                                         ref_str: act.canonical.clone(),
                                         to_ref: pg.canonical_ref,
                                         rel,
@@ -3740,8 +4082,9 @@ by human:dylan
         let islice = crate::mutations::extract_scoped_script(indented_ios, "chapter", "HAG.1");
         assert!(islice.text.contains("  :::\n  testin\n  :::"), "chapter slice missing owned draft:\n{}", islice.text);
 
-        // Indented `  :::` under `@HAG.1.14` matching verses outside HAG.1 emits `xref ->` on `@HAG.1.14`
-        // (no duplicate `@HAG.1.14`, no parroted notes on ROM.8.1/PSA.23.1), with `keep_prose` opt-in
+        // Indented `  :::` under `@HAG.1.14` matching verses outside HAG.1 preserves the original
+        // paraphrase text in `note:` directly above `xref ->` on `@HAG.1.14` (no duplicate `@HAG.1.14`,
+        // no parroted notes on ROM.8.1/PSA.23.1) and exposes each paraphrase -> xref tie.
         let corpus = mini_corpus();
         let mut search = SearchEngineCache::new();
         let indented_xref_src = "\
@@ -3755,14 +4098,16 @@ by human:dylan
   :::
 ";
         let ix = convert_draft_blocks(indented_xref_src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20");
-        assert!(ix.changed && ix.has_elided_prose);
-        assert!(ix.preview.contains("@HAG.1.14\n  xref -> ROM.8.1, PSA.23.1 [via tool:convert, date 2026-12-20]"), "preview:\n{}", ix.preview);
-        assert!(!ix.preview.contains("note:"), "default xref-only should omit parroted note:\n{}", ix.preview);
+        assert!(ix.changed);
+        let note_pos = ix.preview.find("  note: [via tool:convert, date 2026-12-20]").expect("preserved paraphrase note");
+        let xref_pos = ix.preview.find("  xref -> ROM.8.1, PSA.23.1 [rel alludes, via tool:convert, date 2026-12-20]").expect("paired xref");
+        assert!(note_pos < xref_pos, "paraphrase note must be paired right above xref:\n{}", ix.preview);
+        assert!(ix.preview.contains("[[ROM.8.1]].") && ix.preview.contains("[[PSA.23.1]]."), "inline wikilinks must tie each paraphrase:\n{}", ix.preview);
+        assert_eq!(ix.paraphrase_links.len(), 2, "links: {:?}", ix.paraphrase_links);
+        assert_eq!(ix.paraphrase_links[0].from_ref, "HAG.1.14");
+        assert_eq!(ix.paraphrase_links[0].to_ref, "ROM.8.1");
+        assert_eq!(ix.paraphrase_links[1].to_ref, "PSA.23.1");
         assert_eq!(ix.source.matches("@HAG.1.14").count(), 1, "src:\n{}", ix.source);
-
-        let ix_keep = convert_draft_blocks_with_options(indented_xref_src, Some(&corpus), Some(&mut search), "BSB", "2026-12-20", "", true);
-        assert!(ix_keep.preview.contains("xref -> ROM.8.1, PSA.23.1"));
-        assert!(ix_keep.preview.contains("  note: [via tool:convert, date 2026-12-20]"), "keep_prose preview:\n{}", ix_keep.preview);
 
         // Hinted col-0 draft fence stays visible in Chapter scope
         let hinted_chapter = "by human:dylan\n\n@HAG.1.14\n  mark gold\n\n::: Hag 1 #sermon\ntestin\n:::\n";

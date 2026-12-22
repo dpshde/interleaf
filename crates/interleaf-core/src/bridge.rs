@@ -197,7 +197,7 @@ impl SearchEngineCache {
     /// and offline `v6-Det` Scripture grounding.
     pub fn convert_draft_blocks_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
         let Ok(val) = parse_json(raw) else {
-            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false}"#.to_string();
+            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[]}"#.to_string();
         };
         let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         let active_tr = val

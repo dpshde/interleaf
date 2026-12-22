@@ -321,6 +321,7 @@ function buildEngine(instance) {
             remainingBlocks: 0,
             changed: false,
             hasElidedProse: false,
+            paraphraseLinks: [],
           };
     },
     formatScoped(fullSource, sliceText, mode = "recent") {

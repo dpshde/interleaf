@@ -513,7 +513,11 @@ if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) 
   const mlSuite: Array<{
     id: string;
     source: string;
-    check: (preview: string, full: string) => void;
+    check: (
+      preview: string,
+      full: string,
+      links: ReadonlyArray<{ fromRef: string; toRef: string; rel: string; paraphrase: string }>,
+    ) => void;
   }> = [
     {
       id: "rom8_with_errand_and_remarkable_signature",
@@ -602,21 +606,54 @@ if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) 
     {
       id: "ref_prefix_plus_bare_paraphrase_as_xref",
       source: "by human:dylan\n\n:::\nRom 8:1 - No condemnation is a legal verdict.\n- he made him who knew no sin to be sin for us\n:::\n",
-      check: (_preview, full) => {
+      check: (preview, full, links) => {
         const doc = parseDocument(full);
+        const notes = doc.artifacts.filter((a) => a.kind === "note");
         const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
         assert(xrefs.some((x) => x.from === "ROM.8.1" && x.to === "2CO.5.21"), `Expected ROM.8.1 -> 2CO.5.21 xref, got ${JSON.stringify(xrefs)}`);
+        assert(
+          notes.some(
+            (n) =>
+              n.ref === "ROM.8.1" &&
+              n.text.includes("he made him who knew no sin to be sin for us [[2CO.5.21]]") &&
+              n.inlineRefs.includes("2CO.5.21"),
+          ),
+          `Expected preserved paraphrase note with inline [[2CO.5.21]] on ROM.8.1, got ${JSON.stringify(notes)}`,
+        );
+        const paraPos = preview.indexOf("he made him who knew no sin to be sin for us [[2CO.5.21]]");
+        const xrefPos = preview.indexOf("xref -> 2CO.5.21");
+        assert(paraPos >= 0 && xrefPos > paraPos, `Paraphrase must sit directly above its xref:\n${preview}`);
+        assert(
+          links.some((l) => l.fromRef === "ROM.8.1" && l.toRef === "2CO.5.21" && l.paraphrase.includes("knew no sin")),
+          `Expected paraphraseLinks tie for ROM.8.1 -> 2CO.5.21, got ${JSON.stringify(links)}`,
+        );
       },
     },
     {
       id: "scoped_unmarked_inline_paraphrase_php1_6",
       source: "by human:dylan\n\n::: Romans 8\nPaul's confidence isn't wishful thinking — he who began a good work in you will carry it on to completion.\n:::\n",
-      check: (_preview, full) => {
+      check: (preview, full, links) => {
         const doc = parseDocument(full);
         const notes = doc.artifacts.filter((a) => a.kind === "note");
         const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
-        assert(notes.some((n) => n.ref === "ROM.8" && n.text.includes("wishful thinking") && n.text.includes("completion")), "Verbatim note missing on ROM.8");
+        assert(
+          notes.some(
+            (n) =>
+              n.ref === "ROM.8" &&
+              n.text.includes("wishful thinking") &&
+              n.text.includes("completion [[PHP.1.6]].") &&
+              n.inlineRefs.includes("PHP.1.6"),
+          ),
+          `Verbatim note with inline [[PHP.1.6]] missing on ROM.8: ${JSON.stringify(notes)}`,
+        );
         assert(xrefs.some((x) => x.from === "ROM.8" && x.to === "PHP.1.6"), `Missing ROM.8 -> PHP.1.6 inline paraphrase xref (got ${JSON.stringify(xrefs)})`);
+        const notePos = preview.indexOf("wishful thinking");
+        const xrefPos = preview.indexOf("xref -> PHP.1.6");
+        assert(notePos >= 0 && xrefPos > notePos, `Note must sit directly above xref -> PHP.1.6:\n${preview}`);
+        assert(
+          links.some((l) => l.fromRef === "ROM.8" && l.toRef === "PHP.1.6" && l.paraphrase.includes("good work")),
+          `Expected paraphraseLinks tie for ROM.8 -> PHP.1.6, got ${JSON.stringify(links)}`,
+        );
       },
     },
     {
@@ -637,7 +674,7 @@ if (fs.existsSync(EXTRACT_PACK_BR_PATH) && fs.existsSync(EXTRACT_VECTORS_PATH)) 
     const t0 = performance.now();
     const res = convertDraftBlocksWasm(mc.source, { activeTranslation: "BSB", today: "2026-12-22" });
     mlLatencies.push(performance.now() - t0);
-    mc.check(res.preview, res.source);
+    mc.check(res.preview, res.source, res.paraphraseLinks ?? []);
   }
   // Verify unified `wasm_plan_capture` zero-prose router matches `il-bert-q8-v1` + `v6-Det`
   const capPlan = planCaptureWasm({

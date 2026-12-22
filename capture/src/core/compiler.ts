@@ -199,13 +199,10 @@ function formatBlocksAsLeafFragment(
   for (const blk of blocks) {
     if (blk.noteSpans.length === 0 && blk.xrefs.length === 0) continue;
     const lines: string[] = [`@${blk.ref}`];
-    for (const xr of blk.xrefs) {
-      const xrDate = xr.dateIso ?? spanDateById.get(xr.spanId) ?? defaultNoteDateIso;
-      lines.push(`  xref -> ${xr.toRef} ${buildMetaBracket(opts, xrDate, verifyDateIso, xr.rel)}`);
-    }
     if (blk.noteSpans.length > 0) {
       // Group note spans by their resolved date (single `note:` in the 99% single-date case;
       // separate `note:` entries if a multi-day notebook annotates the same ref on different dates).
+      // Emit `note:` directly above paired `xref ->` statements so preserved paraphrases stay paired above their xref.
       const dateOrder: string[] = [];
       const byDate = new Map<string, VerbatimSpan[]>();
       for (const sp of blk.noteSpans) {
@@ -226,6 +223,10 @@ function formatBlocksAsLeafFragment(
           lines.push(`    ${sp.rawText}`);
         }
       }
+    }
+    for (const xr of blk.xrefs) {
+      const xrDate = xr.dateIso ?? spanDateById.get(xr.spanId) ?? defaultNoteDateIso;
+      lines.push(`  xref -> ${xr.toRef} ${buildMetaBracket(opts, xrDate, verifyDateIso, xr.rel)}`);
     }
     chunks.push(lines.join("\n"));
   }

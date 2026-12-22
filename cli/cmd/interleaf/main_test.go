@@ -297,8 +297,10 @@ func TestCLIBatchCommands(t *testing.T) {
 	if !strings.Contains(afterScopedConv, "@GEN.1.1\n  mark   gold   #z #a\n  :::\n  Untouched Genesis draft\n  :::") {
 		t.Fatalf("scoped convert must leave GEN.1.1 draft untouched byte-for-byte:\n%s", afterScopedConv)
 	}
-	if !strings.Contains(afterScopedConv, "xref -> 2CO.12.8 [via tool:convert") || !strings.Contains(afterScopedConv, "note: [via tool:convert") {
-		t.Fatalf("scoped convert with embedded SearchPackV3 + --keep-note must ground 2CO.12.8 xref and preserve note:\n%s", afterScopedConv)
+	noteIdx := strings.Index(afterScopedConv, "note: [via tool:convert")
+	xrefIdx := strings.Index(afterScopedConv, "xref -> 2CO.12.8 [rel alludes, via tool:convert")
+	if noteIdx < 0 || xrefIdx < 0 || noteIdx > xrefIdx {
+		t.Fatalf("scoped convert with embedded SearchPackV3 must preserve paraphrase note right above 2CO.12.8 xref:\n%s", afterScopedConv)
 	}
 
 	// 8. Pretty single-document reading preview (`interleaf read --pretty`)

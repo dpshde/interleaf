@@ -2180,6 +2180,7 @@ final class ReaderStore {
             remainingBlocks: res.remainingBlocks,
             changed: res.changed,
             hasElidedProse: res.hasElidedProse,
+            paraphraseLinks: res.paraphraseLinks,
             scopedTarget: scopedTarget
         )
     }
@@ -2216,6 +2217,7 @@ final class ReaderStore {
         pending.remainingBlocks = res.remainingBlocks
         pending.changed = res.changed
         pending.hasElidedProse = res.hasElidedProse
+        pending.paraphraseLinks = res.paraphraseLinks
         pendingConvert = pending
     }
 
@@ -2801,6 +2803,7 @@ final class ReaderStore {
                         remainingBlocks: conv.remainingBlocks,
                         changed: conv.changed,
                         hasElidedProse: conv.hasElidedProse,
+                        paraphraseLinks: conv.paraphraseLinks,
                         noteDateISO: noteDateISO
                     )
                     InterleafHaptics.tap()

@@ -100,6 +100,13 @@ data class ScopedFormatResult(
     val hasConvertDrafts: Boolean,
 )
 
+data class ConvertParaphraseLink(
+    val fromRef: String,
+    val toRef: String,
+    val rel: String,
+    val paraphrase: String,
+)
+
 data class ConvertDraftResult(
     val source: String,
     val preview: String,
@@ -108,6 +115,7 @@ data class ConvertDraftResult(
     val remainingBlocks: Int,
     val changed: Boolean,
     val hasElidedProse: Boolean,
+    val paraphraseLinks: List<ConvertParaphraseLink> = emptyList(),
 )
 
 data class PhraseSpan(val start: Int, val end: Int)
@@ -565,6 +573,24 @@ object InterleafCore {
             return ConvertDraftResult(source, "", 0, 0, 0, false, false)
         }
         val o = JSONObject(out)
+        val linksArr = o.optJSONArray("paraphraseLinks")
+        val links = if (linksArr != null) {
+            buildList(linksArr.length()) {
+                for (i in 0 until linksArr.length()) {
+                    val item = linksArr.optJSONObject(i) ?: continue
+                    add(
+                        ConvertParaphraseLink(
+                            fromRef = item.optString("fromRef", ""),
+                            toRef = item.optString("toRef", ""),
+                            rel = item.optString("rel", "see"),
+                            paraphrase = item.optString("paraphrase", ""),
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
         return ConvertDraftResult(
             source = o.optString("source", source),
             preview = o.optString("preview", ""),
@@ -573,6 +599,7 @@ object InterleafCore {
             remainingBlocks = o.optInt("remainingBlocks", 0),
             changed = o.optBoolean("changed", false),
             hasElidedProse = o.optBoolean("hasElidedProse", false),
+            paraphraseLinks = links,
         )
     }
 

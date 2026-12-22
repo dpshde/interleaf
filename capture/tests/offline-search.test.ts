@@ -297,6 +297,11 @@ Jonathan literally says nothing can hinder the Lord from saving by many or by fe
       expect(romBlk).toBeDefined();
       expect(romBlk?.xrefs.some((x) => x.toRef === "PHP.1.6")).toBe(true);
       expect(romBlk?.xrefs.some((x) => x.toRef === "PRO.29.25")).toBe(true);
+      // Original paraphrase text is preserved verbatim on @ROM.8 right above its paired xref!
+      expect(romBlk?.noteSpans.some((s) => s.rawText === "The fear of man lays a snare")).toBe(true);
+      expect(pCompiled.leafFragment.indexOf("The fear of man lays a snare")).toBeLessThan(
+        pCompiled.leafFragment.indexOf("xref -> PRO.29.25"),
+      );
       // Zero scattered parroted note created on PRO.29.25!
       expect(pCompiled.blocks.some((b) => b.ref === "PRO.29.25")).toBe(false);
     });

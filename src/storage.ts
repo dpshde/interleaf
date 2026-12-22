@@ -1238,6 +1238,7 @@ export const ImportWithWasm = Command.make(
                 remainingBlocks: converted.remainingBlocks,
                 changed: converted.changed,
                 hasElidedProse: converted.hasElidedProse,
+                paraphraseLinks: [...converted.paraphraseLinks],
                 error: null,
                 hint: null,
               };

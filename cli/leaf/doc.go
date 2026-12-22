@@ -1507,15 +1507,24 @@ type ConvertDraftOptions struct {
 	HeaderSource string `json:"headerSource,omitempty"`
 }
 
+// ConvertParaphraseLink records a recognized paraphrase clause tied to its emitted cross-reference.
+type ConvertParaphraseLink struct {
+	FromRef    string `json:"fromRef"`
+	ToRef      string `json:"toRef"`
+	Rel        string `json:"rel"`
+	Paraphrase string `json:"paraphrase"`
+}
+
 // ConvertDraftResult holds the output of single-source Rust draft-block conversion (`wasm_convert_draft_blocks`).
 type ConvertDraftResult struct {
-	Source             string `json:"source"`
-	Preview            string `json:"preview"`
-	ConvertedBlocks    int    `json:"convertedBlocks"`
-	ConvertedArtifacts int    `json:"convertedArtifacts"`
-	RemainingBlocks    int    `json:"remainingBlocks"`
-	Changed            bool   `json:"changed"`
-	HasElidedProse     bool   `json:"hasElidedProse"`
+	Source             string                  `json:"source"`
+	Preview            string                  `json:"preview"`
+	ConvertedBlocks    int                     `json:"convertedBlocks"`
+	ConvertedArtifacts int                     `json:"convertedArtifacts"`
+	RemainingBlocks    int                     `json:"remainingBlocks"`
+	Changed            bool                    `json:"changed"`
+	HasElidedProse     bool                    `json:"hasElidedProse"`
+	ParaphraseLinks    []ConvertParaphraseLink `json:"paraphraseLinks"`
 }
 
 // ConvertDraftBlocks converts closed fenced draft blocks (`::: ... :::` standalone or indented `  :::`

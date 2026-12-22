@@ -682,7 +682,8 @@ enum InterleafFFI {
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
                 changed: false,
-                hasElidedProse: false
+                hasElidedProse: false,
+                paraphraseLinks: []
             )
         }
         let out = str.withCString { takeString(interleaf_convert_draft_blocks($0)) }
@@ -696,7 +697,8 @@ enum InterleafFFI {
                 convertedArtifacts: 0,
                 remainingBlocks: 0,
                 changed: false,
-                hasElidedProse: false
+                hasElidedProse: false,
+                paraphraseLinks: []
             )
         }
         return res
@@ -724,6 +726,15 @@ enum InterleafFFI {
     }
 }
 
+struct CoreConvertParaphraseLink: Codable, Sendable, Hashable, Identifiable {
+    let fromRef: String
+    let toRef: String
+    let rel: String
+    let paraphrase: String
+
+    var id: String { "\(fromRef)->\(toRef):\(paraphrase)" }
+}
+
 struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let source: String
     let preview: String
@@ -732,6 +743,39 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let remainingBlocks: Int
     let changed: Bool
     let hasElidedProse: Bool
+    let paraphraseLinks: [CoreConvertParaphraseLink]
+
+    init(
+        source: String,
+        preview: String,
+        convertedBlocks: Int,
+        convertedArtifacts: Int,
+        remainingBlocks: Int,
+        changed: Bool,
+        hasElidedProse: Bool,
+        paraphraseLinks: [CoreConvertParaphraseLink] = []
+    ) {
+        self.source = source
+        self.preview = preview
+        self.convertedBlocks = convertedBlocks
+        self.convertedArtifacts = convertedArtifacts
+        self.remainingBlocks = remainingBlocks
+        self.changed = changed
+        self.hasElidedProse = hasElidedProse
+        self.paraphraseLinks = paraphraseLinks
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(String.self, forKey: .source)
+        preview = try c.decode(String.self, forKey: .preview)
+        convertedBlocks = try c.decode(Int.self, forKey: .convertedBlocks)
+        convertedArtifacts = try c.decode(Int.self, forKey: .convertedArtifacts)
+        remainingBlocks = try c.decode(Int.self, forKey: .remainingBlocks)
+        changed = try c.decode(Bool.self, forKey: .changed)
+        hasElidedProse = try c.decode(Bool.self, forKey: .hasElidedProse)
+        paraphraseLinks = try c.decodeIfPresent([CoreConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
+    }
 }
 
 struct CoreProposalValidation: Codable, Sendable, Hashable {

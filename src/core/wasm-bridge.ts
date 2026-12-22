@@ -611,6 +611,13 @@ export function validateProposalWasm(source: string): ProposalValidation {
   return JSON.parse(callWasm("wasm_validate_proposal", source)) as ProposalValidation;
 }
 
+export interface ConvertParaphraseLink {
+  readonly fromRef: string;
+  readonly toRef: string;
+  readonly rel: "see" | "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts";
+  readonly paraphrase: string;
+}
+
 export interface ConvertDraftResult {
   readonly source: string;
   readonly preview: string;
@@ -619,6 +626,7 @@ export interface ConvertDraftResult {
   readonly remainingBlocks: number;
   readonly changed: boolean;
   readonly hasElidedProse: boolean;
+  readonly paraphraseLinks: readonly ConvertParaphraseLink[];
 }
 
 export function convertDraftBlocksWasm(
@@ -651,9 +659,14 @@ export function convertDraftBlocksWasm(
       remainingBlocks: 0,
       changed: false,
       hasElidedProse: false,
+      paraphraseLinks: [],
     };
   }
-  return JSON.parse(raw) as ConvertDraftResult;
+  const parsed = JSON.parse(raw) as ConvertDraftResult;
+  return {
+    ...parsed,
+    paraphraseLinks: Array.isArray(parsed.paraphraseLinks) ? parsed.paraphraseLinks : [],
+  };
 }
 
 export interface ExtractSpanItem {

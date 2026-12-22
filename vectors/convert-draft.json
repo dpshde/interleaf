@@ -54,22 +54,23 @@
     {
       "id": "indented_hag1_14_paul_thorn_and_philippians4",
       "bucket": "indented_owned",
-      "description": "Indented ::: inside @HAG.1.14 routes outside verse paraphrases (2CO.12.8, PHP.4.12, PHP.4.13) into clean xrefs on @HAG.1.14 with zero parroted notes",
+      "description": "Indented ::: inside @HAG.1.14 preserves the original paraphrase prose in a note directly above its cross-passage xrefs (2CO.12.8, PHP.4.12, PHP.4.13) on @HAG.1.14",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold #mens-bstudy [date 2026-12-18]\n  note: [date 2026-12-18]\n    - What does it mean that the LORD stirred on their spirits?\n\n  :::\n  reminds me of when paul pleads 3 times to God to remove\n  the thorn. He learned the secret of facing plenty,\n  hunger, abundance and need. No matter what we're going\n  through, we can do all things through Christ.\n  :::\n",
+      "expectNoteRefs": ["HAG.1.14"],
       "expectXrefs": [
         { "from": "HAG.1.14", "to": "2CO.12.8" },
         { "from": "HAG.1.14", "to": "PHP.4.12" },
         { "from": "HAG.1.14", "to": "PHP.4.13" }
       ],
       "forbidNoteRefs": ["2CO.12.8", "PHP.4.12", "PHP.4.13"],
-      "expectExactNoteCount": 0,
-      "expectHasElidedProse": true,
-      "expectRemainingCount": 0
+      "expectExactNoteCount": 1,
+      "expectRemainingCount": 0,
+      "preserveWords": ["pleads", "thorn", "plenty", "abundance", "christ"]
     },
     {
       "id": "indented_hag1_14_paul_thorn_keep_note",
       "bucket": "indented_owned",
-      "description": "Toggling Keep note (keepProse: true) preserves verbatim prose as a note on @HAG.1.14 alongside the cross-passage xrefs",
+      "description": "Indented ::: with keepProse: true preserves verbatim prose right above the cross-passage xrefs on @HAG.1.14",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold #mens-bstudy [date 2026-12-18]\n\n  :::\n  reminds me of when paul pleads 3 times to God to remove\n  the thorn. He learned the secret of facing plenty,\n  hunger, abundance and need. No matter what we're going\n  through, we can do all things through Christ.\n  :::\n",
       "keepProse": true,
       "expectNoteRefs": ["HAG.1.14"],
@@ -80,22 +81,20 @@
       ],
       "forbidNoteRefs": ["2CO.12.8", "PHP.4.12", "PHP.4.13"],
       "expectExactNoteCount": 1,
-      "expectHasElidedProse": true,
       "expectRemainingCount": 0,
       "preserveWords": ["pleads", "thorn", "plenty", "abundance", "christ"]
     },
     {
       "id": "indented_hag1_14_mixed_xref_and_reflection",
       "bucket": "indented_owned",
-      "description": "Indented ::: combining an outside allusion and original commentary emits xref -> on @HAG.1.14 plus a note with the reflection",
+      "description": "Indented ::: combining an outside allusion and original commentary preserves both sentences intact right above xref -> 2CO.12.8 on @HAG.1.14",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold\n\n  :::\n  reminds me of when paul pleads 3 times to God to remove the thorn. God's power shows up when our own strength runs dry.\n  :::\n",
       "expectNoteRefs": ["HAG.1.14"],
       "expectXrefs": [{ "from": "HAG.1.14", "to": "2CO.12.8" }],
       "forbidNoteRefs": ["2CO.12.8"],
       "expectExactNoteCount": 1,
-      "expectHasElidedProse": true,
       "expectRemainingCount": 0,
-      "preserveWords": ["power", "strength", "dry"]
+      "preserveWords": ["pleads", "thorn", "power", "strength", "dry"]
     },
     {
       "id": "paraphrase_rom8_1_quote",
@@ -263,15 +262,16 @@
     {
       "id": "multi_thought_paul_thorn_and_philippians4_standalone",
       "bucket": "multi_thought",
-      "description": "Standalone column-0 connected paraphrases (2CO.12.8, PHP.4.12, PHP.4.13) link as @2CO.12.8 -> PHP.4.12, PHP.4.13 with zero parroted notes",
+      "description": "Standalone column-0 connected paraphrases (2CO.12.8, PHP.4.12, PHP.4.13) preserve original text right above @2CO.12.8 -> PHP.4.12, PHP.4.13",
       "source": "by human:dylan\n\n:::\nreminds me of when paul pleads 3 times to God to remove\nthe thorn. He learned the secret of facing plenty,\nhunger, abundance and need. No matter what we're going\nthrough, we can do all things through Christ.\n:::\n",
+      "expectNoteRefs": ["2CO.12.8"],
       "expectXrefs": [
         { "from": "2CO.12.8", "to": "PHP.4.12" },
         { "from": "2CO.12.8", "to": "PHP.4.13" }
       ],
-      "expectExactNoteCount": 0,
-      "expectHasElidedProse": true,
-      "expectRemainingCount": 0
+      "expectExactNoteCount": 1,
+      "expectRemainingCount": 0,
+      "preserveWords": ["pleads", "thorn", "plenty", "abundance", "christ"]
     },
     {
       "id": "multi_thought_dependent_continuation_stays_together",
@@ -387,12 +387,14 @@
     {
       "id": "safety_indented_block_draft_attaches_xref_inside_owner",
       "bucket": "structural_safety",
-      "description": "Indented ::: inside @HAG.1.14 converts an outside quote into xref -> ROM.8.1 right inside @HAG.1.14 without duplicating @HAG.1.14",
+      "description": "Indented ::: inside @HAG.1.14 preserves an outside paraphrase right above xref -> ROM.8.1 inside @HAG.1.14 without duplicating @HAG.1.14",
       "source": "by human:dylan\n\n@HAG.1.14\n  mark gold #mens-bstudy\n  note: [date 2026-12-18]\n    - Does He do so for us?\n\n  :::\n  There is now no condemnation for those who are in Christ Jesus.\n  :::\n",
+      "expectNoteRefs": ["HAG.1.14"],
       "expectXrefs": [{ "from": "HAG.1.14", "to": "ROM.8.1" }],
       "forbidNoteRefs": ["ROM.8.1"],
-      "expectExactNoteCount": 0,
-      "expectRemainingCount": 0
+      "expectExactNoteCount": 1,
+      "expectRemainingCount": 0,
+      "preserveWords": ["condemnation", "christ"]
     }
   ]
 }
