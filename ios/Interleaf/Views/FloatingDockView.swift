@@ -3,6 +3,7 @@ import SwiftUI
 /// Layer 0 — Whisper-quiet iOS 26 Liquid Glass floating bottom pill + sibling Reader/Raw FAB.
 /// Book/Chapter picker and Display (`Aa`) settings open as native iOS bottom sheets from `RootReaderView`.
 struct FloatingDockView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
     @Namespace private var glassNamespace
 
@@ -151,7 +152,10 @@ struct FloatingDockView: View {
 
                     // Previous chapter button (`‹`)
                     Button {
-                        if store.goToPreviousChapter() {
+                        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                            store.goToPreviousChapter()
+                        }
+                        if moved {
                             InterleafHaptics.soft()
                         }
                     } label: {
@@ -190,7 +194,10 @@ struct FloatingDockView: View {
 
                     // Next chapter button (`›`)
                     Button {
-                        if store.goToNextChapter() {
+                        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                            store.goToNextChapter()
+                        }
+                        if moved {
                             InterleafHaptics.soft()
                         }
                     } label: {

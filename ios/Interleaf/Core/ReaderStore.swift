@@ -414,6 +414,8 @@ final class ReaderStore {
     var currentChapter: String
     var scrollToRef: String?
     var streamEpoch: Int = 0
+    /// Directional slide hint for prev (`-1`) / next (`+1`) chapter turns (`0` for direct jumps).
+    var chapterTurnDirection: Int = 0
     /// Canonical verse refs emphasized after jumping to a reference
     /// (surrounding verses gently dim while the landed passage stays at 100% ink/highlights;
     /// persists across scrolling/dragging and clears on tap anywhere or navigation).
@@ -960,7 +962,10 @@ final class ReaderStore {
         navForwardStack.removeAll()
     }
 
-    func selectChapter(_ chapter: String, recordHistory: Bool = false) {
+    func selectChapter(_ chapter: String, recordHistory: Bool = false, keepTurnDirection: Bool = false) {
+        if !keepTurnDirection {
+            chapterTurnDirection = 0
+        }
         if recordHistory {
             pushNavOrigin(currentNavOrigin(), targetChapter: chapter, targetRef: nil)
         }
@@ -978,22 +983,28 @@ final class ReaderStore {
         persistPrefsDebounced()
     }
 
+    func stepChapter(to chapter: String, direction: Int) {
+        chapterTurnDirection = direction > 0 ? 1 : (direction < 0 ? -1 : 0)
+        selectChapter(chapter, recordHistory: false, keepTurnDirection: true)
+    }
+
     @discardableResult
     func goToNextChapter() -> Bool {
         guard let next = BibleCanon.nextChapter(after: currentChapter) else { return false }
-        selectChapter(next)
+        stepChapter(to: next, direction: 1)
         return true
     }
 
     @discardableResult
     func goToPreviousChapter() -> Bool {
         guard let prev = BibleCanon.prevChapter(before: currentChapter) else { return false }
-        selectChapter(prev)
+        stepChapter(to: prev, direction: -1)
         return true
     }
 
     func jumpToRef(_ rawRef: String, recordHistory: Bool = true) {
         guard let parsed = BibleCanon.parseRef(rawRef) else { return }
+        chapterTurnDirection = 0
         let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
         if recordHistory {
             let targetRef = parsed.verseStart != nil ? parsed.canonical : nil
@@ -1029,6 +1040,7 @@ final class ReaderStore {
     /// Opens a clicked Bible reference from the Raw `.leaf` viewer directly in the Reader.
     func openRefFromRaw(_ rawRef: String, recordHistory: Bool = true) {
         guard let parsed = BibleCanon.parseRef(rawRef) else { return }
+        chapterTurnDirection = 0
         let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
         if recordHistory {
             let targetRef = parsed.verseStart != nil ? parsed.canonical : nil

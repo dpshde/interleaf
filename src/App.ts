@@ -1522,7 +1522,7 @@ export const App = AppDef.make({
                   .attr("type", "button")
                   .attr("aria-label", `Previous chapter: ${humanRefLabel(prevChap)}`)
                   .attr("title", `Go to ${humanRefLabel(prevChap)}`)
-                  .on("click", Msg.SelectChapter({ chapter: prevChap, recordHistory: false }))
+                  .on("click", Msg.SelectChapter({ chapter: prevChap, recordHistory: false, slide: -1 }))
                   .children(
                     icon(h, I.chevLeft, 13),
                     h.span.children(humanRefLabel(prevChap)),
@@ -2218,7 +2218,7 @@ export const App = AppDef.make({
                           .attr("type", "button")
                           .attr("aria-label", `Previous chapter: ${humanRefLabel(chapPrev)}`)
                           .attr("title", `Go to ${humanRefLabel(chapPrev)} ([)`)
-                          .on("click", Msg.SelectChapter({ chapter: chapPrev, recordHistory: false }))
+                          .on("click", Msg.SelectChapter({ chapter: chapPrev, recordHistory: false, slide: -1 }))
                           .children(
                             icon(h, I.chevLeft, 13),
                             h.span.children(humanRefLabel(chapPrev)),
@@ -2230,7 +2230,7 @@ export const App = AppDef.make({
                           .attr("type", "button")
                           .attr("aria-label", `Next chapter: ${humanRefLabel(chapNext)}`)
                           .attr("title", `Go to ${humanRefLabel(chapNext)} (])`)
-                          .on("click", Msg.SelectChapter({ chapter: chapNext, recordHistory: false }))
+                          .on("click", Msg.SelectChapter({ chapter: chapNext, recordHistory: false, slide: 1 }))
                           .children(
                             h.span.children(humanRefLabel(chapNext)),
                             icon(h, I.chevRight, 13),

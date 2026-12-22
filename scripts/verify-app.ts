@@ -22,7 +22,7 @@ import {
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
-import { getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
+import { CHAPTER_SLIDE_DURATION_MS, getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
 import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
@@ -1059,7 +1059,16 @@ assert(
   "ROM.8 initial stream pre-buffers prev & next chapters around ROM.8",
 );
 const backDepthBeforeStep = rom8Base.navBackStack.length;
-const chapSteppedNext = step({ ...rom8Base, pillHidden: true }, { _tag: "StepChapter", delta: 1 }).model;
+const chapSteppedNextRes = step({ ...rom8Base, pillHidden: true }, { _tag: "StepChapter", delta: 1 });
+const chapSteppedNext = chapSteppedNextRes.model;
+assert(
+  CHAPTER_SLIDE_DURATION_MS > 0 && CHAPTER_SLIDE_DURATION_MS <= 100,
+  `Chapter slide animation must stay <=100ms (got ${CHAPTER_SLIDE_DURATION_MS}ms)`,
+);
+assert(
+  JSON.stringify(chapSteppedNextRes.commands).includes('"slide":1'),
+  "StepChapter(+1) emits directional forward slide (+1) on ScrollToChapter",
+);
 assert(
   chapSteppedNext.currentChapter === "ROM.9" &&
     chapSteppedNext.streamAnchorChapter === "ROM.9" &&
@@ -1070,7 +1079,20 @@ assert(
     chapSteppedNext.navBackStack.length === backDepthBeforeStep,
   "StepChapter(+1) turns directly to ROM.9, reveals pill, and does not spam navBackStack",
 );
-const chapSteppedPrev = step(chapSteppedNext, { _tag: "StepChapter", delta: -1 }).model;
+const chapSteppedPrevRes = step(chapSteppedNext, { _tag: "StepChapter", delta: -1 });
+const chapSteppedPrev = chapSteppedPrevRes.model;
+assert(
+  JSON.stringify(chapSteppedPrevRes.commands).includes('"slide":-1'),
+  "StepChapter(-1) emits directional backward slide (-1) on ScrollToChapter",
+);
+assert(
+  !JSON.stringify(step(rom8Base, { _tag: "SelectChapter", chapter: "GEN.1" }).commands).includes('"slide":'),
+  "Direct chapter picker SelectChapter omits directional slide",
+);
+assert(
+  JSON.stringify(step(rom8Base, { _tag: "SelectChapter", chapter: "ROM.9", recordHistory: false, slide: 1 }).commands).includes('"slide":1'),
+  "Footer Next SelectChapter emits forward slide (+1)",
+);
 assert(
   chapSteppedPrev.currentChapter === "ROM.8" &&
     chapSteppedPrev.visibleChapters[0] === "ROM.7" &&

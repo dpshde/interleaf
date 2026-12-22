@@ -573,7 +573,11 @@ export const Msg = UiSchema.TaggedEnum({
   SetDockEdge: { edge: DockEdge, pos: Schema.optional(Schema.Number) },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },
   ClosePanels: {},
-  SelectChapter: { chapter: Schema.String, recordHistory: Schema.optional(Schema.Boolean) },
+  SelectChapter: {
+    chapter: Schema.String,
+    recordHistory: Schema.optional(Schema.Boolean),
+    slide: Schema.optional(Schema.Number),
+  },
   StepChapter: { delta: Schema.Number },
   JumpToRef: { ref: Schema.String },
   ClearArrivalSpotlight: {},
@@ -1473,19 +1477,66 @@ export function captureChapterViewportTop(chapter: string): number | null {
   return anchor ? anchor.getBoundingClientRect().top + window.scrollY : null;
 }
 
+export const CHAPTER_SLIDE_DURATION_MS = 85;
+let activeChapterSlideAnim: Animation | null = null;
+
+function triggerChapterSlide(dir: number): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  activeChapterSlideAnim?.cancel();
+  activeChapterSlideAnim = null;
+  if (dir === 0) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const main = document.querySelector<HTMLElement>(".book-main");
+  if (!main || typeof main.animate !== "function") return;
+  const fromX = dir > 0 ? 36 : -36;
+  const anim = main.animate(
+    [
+      { transform: `translateX(${fromX}px)`, opacity: 0.35 },
+      { transform: "translateX(0px)", opacity: 1 },
+    ],
+    {
+      duration: CHAPTER_SLIDE_DURATION_MS,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      fill: "none",
+    },
+  );
+  activeChapterSlideAnim = anim;
+  anim.onfinish = () => {
+    if (activeChapterSlideAnim === anim) activeChapterSlideAnim = null;
+  };
+  anim.oncancel = () => {
+    if (activeChapterSlideAnim === anim) activeChapterSlideAnim = null;
+  };
+}
+
 /**
  * Deterministic instant scroll positioning for chapter turns and jumps, immune to keyed DOM
  * reorders, 5ms time-sliced VDOM commits, and browser `overflow-anchor` fights.
  * Re-aligns across every mutation/resize slice until layout settles (~140ms quiet) and yields
  * immediately on any user wheel, touch, pointer, or keyboard input.
+ * For prev/next chapter turns (`slide: -1 | 1`), plays a crisp <=100ms (85ms) horizontal slide
+ * right as the new chapter lands in view.
  */
 export const ScrollToChapter = Command.make(
   "ScrollToChapter",
-  { args: { chapter: Schema.String, firstChapter: Schema.String, toTop: Schema.Boolean } },
-  ({ chapter, firstChapter, toTop }) =>
+  {
+    args: {
+      chapter: Schema.String,
+      firstChapter: Schema.String,
+      toTop: Schema.Boolean,
+      slide: Schema.optional(Schema.Number),
+    },
+  },
+  ({ chapter, firstChapter, toTop, slide }) =>
     Effect.sync(() => {
       if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
       const myGen = ++activeScrollGen;
+      const slideDir = slide === -1 || slide === 1 ? slide : 0;
+      let didSlide = false;
+      if (slideDir === 0) {
+        activeChapterSlideAnim?.cancel();
+        activeChapterSlideAnim = null;
+      }
       if (typeof performance !== "undefined") {
         activeScrollTarget = { chapter, toTop, untilMs: performance.now() + 900 };
       }
@@ -1551,16 +1602,20 @@ export const ScrollToChapter = Command.make(
         if (toTop) {
           markProgrammaticScroll(180);
           if (window.scrollY !== 0) window.scrollTo({ top: 0, behavior: "instant" });
-          return true;
+        } else {
+          const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
+          if (!sec) return false;
+          const anchor = sec.querySelector<HTMLElement>(".chapter-scroll-anchor") ?? sec;
+          const marginTop = parseFloat(window.getComputedStyle(anchor).scrollMarginTop) || 44;
+          const targetY = Math.max(0, Math.round(anchor.getBoundingClientRect().top + window.scrollY - marginTop));
+          markProgrammaticScroll(180);
+          if (Math.abs(window.scrollY - targetY) >= 1) {
+            window.scrollTo({ top: targetY, behavior: "instant" });
+          }
         }
-        const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
-        if (!sec) return false;
-        const anchor = sec.querySelector<HTMLElement>(".chapter-scroll-anchor") ?? sec;
-        const marginTop = parseFloat(window.getComputedStyle(anchor).scrollMarginTop) || 44;
-        const targetY = Math.max(0, Math.round(anchor.getBoundingClientRect().top + window.scrollY - marginTop));
-        markProgrammaticScroll(180);
-        if (Math.abs(window.scrollY - targetY) >= 1) {
-          window.scrollTo({ top: targetY, behavior: "instant" });
+        if (!didSlide && slideDir !== 0) {
+          didSlide = true;
+          triggerChapterSlide(slideDir);
         }
         return true;
       };
@@ -1691,11 +1746,16 @@ export const RestoreScrollAnchor = Command.make(
     }),
 );
 
-export function scrollToChapterCmd(chapter: string, stream: readonly string[]): AppCmd {
+export function scrollToChapterCmd(
+  chapter: string,
+  stream: readonly string[],
+  slide?: -1 | 1,
+): AppCmd {
   return ScrollToChapter.make({
     chapter,
     firstChapter: stream[0] ?? chapter,
     toTop: stream[0] === chapter,
+    ...(slide ? { slide } : {}),
   });
 }
 

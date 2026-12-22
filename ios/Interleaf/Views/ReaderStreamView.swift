@@ -241,6 +241,17 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
 
 /// Layer 0 — Calm book-style flowing Scripture stream with bidirectional infinite scroll,
 /// quiet top/bottom chapter turn controls, chapter-level read logging, and inline margin previews.
+private struct HorizontalChapterSlideModifier: ViewModifier {
+    let offsetX: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offsetX)
+            .opacity(opacity)
+    }
+}
+
 struct ReaderStreamView: View {
     private struct ScrollMetrics: Equatable {
         let offsetY: Int
@@ -254,13 +265,24 @@ struct ReaderStreamView: View {
 
     @State private var scrollMetrics = ChapterScrollMetricsBox()
     @State private var scrollPosition = ScrollPosition()
-    @State private var swipeTransitionEdge: Edge = .trailing
     @State private var verseHitRegistry = VerseDragHitRegistry()
     @State private var dragAnchorRef: String?
     @State private var dragFocusRef: String?
     @State private var dragSelectedVerses: Set<String> = []
     @State private var dragRangeLabel: String?
     @State private var lastTappedVerseRef: String?
+
+    private var chapterTurnTransition: AnyTransition {
+        guard !reduceMotion, store.chapterTurnDirection != 0 else { return .identity }
+        let fromX: CGFloat = store.chapterTurnDirection > 0 ? 36 : -36
+        return .asymmetric(
+            insertion: .modifier(
+                active: HorizontalChapterSlideModifier(offsetX: fromX, opacity: 0.35),
+                identity: HorizontalChapterSlideModifier(offsetX: 0, opacity: 1)
+            ),
+            removal: .opacity
+        )
+    }
 
     var body: some View {
         let p = store.palette
@@ -282,7 +304,10 @@ struct ReaderStreamView: View {
                             Spacer()
                             Button {
                                 InterleafHaptics.soft()
-                                store.selectChapter(prevChap)
+                                dockHidden = false
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.stepChapter(to: prevChap, direction: -1)
+                                }
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "chevron.left")
@@ -349,10 +374,7 @@ struct ReaderStreamView: View {
             }
             .id(store.streamEpoch)
             .scrollPosition($scrollPosition)
-            .transition(.asymmetric(
-                insertion: .move(edge: swipeTransitionEdge).combined(with: .opacity),
-                removal: .opacity
-            ))
+            .transition(chapterTurnTransition)
             .background(p.bg)
             .scrollIndicators(.hidden)
             .onAppear {
@@ -407,6 +429,7 @@ struct ReaderStreamView: View {
                 scrollToPendingRef(proxy: proxy, animated: true)
             }
         }
+        .clipped()
         .overlay(alignment: .top) {
             if let label = dragRangeLabel {
                 HStack(spacing: 7) {
@@ -495,8 +518,7 @@ struct ReaderStreamView: View {
     }
 
     private func handleHorizontalSwipe(forward: Bool) {
-        swipeTransitionEdge = forward ? .trailing : .leading
-        let moved: Bool = withAnimation(InterleafMotion.snap) {
+        let moved: Bool = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
             forward ? store.goToNextChapter() : store.goToPreviousChapter()
         }
         if moved {
@@ -950,7 +972,10 @@ struct ReaderStreamView: View {
             if let chapPrev {
                 Button {
                     InterleafHaptics.soft()
-                    store.selectChapter(chapPrev)
+                    dockHidden = false
+                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                        store.stepChapter(to: chapPrev, direction: -1)
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
@@ -977,7 +1002,10 @@ struct ReaderStreamView: View {
             if let chapNext {
                 Button {
                     InterleafHaptics.soft()
-                    store.selectChapter(chapNext)
+                    dockHidden = false
+                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                        store.stepChapter(to: chapNext, direction: 1)
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Text(BibleCanon.humanRefLabel(chapNext))

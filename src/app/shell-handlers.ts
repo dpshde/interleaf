@@ -359,9 +359,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     });
     return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
   },
-  SelectChapter: ($, { chapter, recordHistory }) => {
+  SelectChapter: ($, { chapter, recordHistory, slide }) => {
     resetPillScrollState(true);
     const stream = initialStreamFor(chapter);
+    const slideDir = slide === -1 || slide === 1 ? slide : undefined;
     const nextHistory =
       $.model.openPanel === "omni"
         ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
@@ -378,7 +379,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       pendingReaderChapterScroll = chapter;
     }
     const cmds: AppCmd[] = [
-      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(chapter, stream)] : []),
+      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(chapter, stream, slideDir)] : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
@@ -419,8 +420,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       pendingReaderChapterScroll = target;
     }
     const next = { ...$.model, currentChapter: target };
+    const slideDir: -1 | 1 = delta < 0 ? -1 : 1;
     const cmds: AppCmd[] = [
-      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(target, stream)] : []),
+      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(target, stream, slideDir)] : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];

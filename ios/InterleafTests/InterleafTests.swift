@@ -741,13 +741,20 @@ by human:dylan
         XCTAssertEqual(store.visibleChapters.last, "ROM.10")
         XCTAssertTrue(store.goToNextChapter())
         XCTAssertEqual(store.currentChapter, "ROM.9")
+        XCTAssertEqual(store.chapterTurnDirection, 1)
         XCTAssertEqual(store.visibleChapters, ["ROM.8", "ROM.9", "ROM.10"])
         XCTAssertTrue(store.goToPreviousChapter())
         XCTAssertEqual(store.currentChapter, "ROM.8")
+        XCTAssertEqual(store.chapterTurnDirection, -1)
+        store.stepChapter(to: "ROM.9", direction: 1)
+        XCTAssertEqual(store.currentChapter, "ROM.9")
+        XCTAssertEqual(store.chapterTurnDirection, 1)
         store.selectChapter("GEN.1")
+        XCTAssertEqual(store.chapterTurnDirection, 0)
         XCTAssertNil(store.previousChapterRef)
         XCTAssertFalse(store.goToPreviousChapter())
         XCTAssertEqual(store.currentChapter, "GEN.1")
+        XCTAssertLessThanOrEqual(InterleafMotion.snapDuration, 0.1)
     }
 
     @MainActor

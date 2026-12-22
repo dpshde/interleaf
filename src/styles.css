@@ -317,6 +317,7 @@ body,
   color: var(--ink);
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 .page.is-dragging {

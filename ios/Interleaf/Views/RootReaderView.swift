@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// and the Sumi-Capped Omnibox.
 struct RootReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var store = ReaderStore()
     @State private var fileImporterPresented = false
     @State private var pendingFileImporter = false
@@ -604,7 +605,9 @@ struct RootReaderView: View {
 
     private func handleStepChapterCommand(delta: Int) {
         guard activeSheet == nil else { return }
-        let moved = delta < 0 ? store.goToPreviousChapter() : store.goToNextChapter()
+        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+            delta < 0 ? store.goToPreviousChapter() : store.goToNextChapter()
+        }
         if moved {
             dockHiddenByScroll = false
             InterleafHaptics.medium()
