@@ -8,7 +8,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      releaseVersion = "0.7.3";
+      releaseVersion = "0.7.4";
 
       # Prebuilt static (CGO_ENABLED=0) interleaf binaries from GitHub Releases, kept in
       # sync with release checksums.txt via `mise run sync:flake` and verified by
@@ -16,19 +16,19 @@
       sources = {
         aarch64-darwin = {
           asset = "interleaf_darwin_arm64.tar.gz";
-          hash = "sha256-2z7VnDWkbFsi0Xxr3UxNlI+EAUdd8nXj59tOHg7Hay8=";
+          hash = "sha256-QiIJy8nx3u42V45Fna/UreFa8f9O6YeTpLz50F8qQVM=";
         };
         x86_64-darwin = {
           asset = "interleaf_darwin_amd64.tar.gz";
-          hash = "sha256-9koTtom2QxqZi0z2Y1XtMRALqNe6rTKbG//8esKqioE=";
+          hash = "sha256-vsK23mmgNz5j8/wZSXBsF4izDyj0zkIloPo793h0/ok=";
         };
         aarch64-linux = {
           asset = "interleaf_linux_arm64.tar.gz";
-          hash = "sha256-CzpVwpKHc3Udfdx0KqqkQs+hmpIJ2EZkTV+e1u3l4rI=";
+          hash = "sha256-oNwX0xB1wUEty9qlU95mXZBV2JNR84OHzAWZT02ky64=";
         };
         x86_64-linux = {
           asset = "interleaf_linux_amd64.tar.gz";
-          hash = "sha256-N8L9+ktOvwaYL7dNvAOhnW2mnx9t5nrV0Ds6S2csO+M=";
+          hash = "sha256-xrz64ULJCVBTfM3SJJs5c3MKkWoDkiBROEbOsOWmnSg=";
         };
       };
 
