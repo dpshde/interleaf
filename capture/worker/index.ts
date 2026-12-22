@@ -482,24 +482,13 @@ async function handlePush(
   });
 }
 
-function resolveEmailIngestDomain(request: Request, env: CaptureEnv): {
-  domain: string;
+function resolveEmailIngestDomain(env: CaptureEnv): {
+  domain: string | null;
   configured: boolean;
 } {
   const explicit = env.EMAIL_INGEST_DOMAIN?.trim().toLowerCase();
   if (explicit) return { domain: explicit, configured: true };
-  try {
-    const host = new URL(request.url).hostname.toLowerCase();
-    if (host.startsWith("capture.") && host.length > "capture.".length) {
-      return { domain: `in.${host.slice("capture.".length)}`, configured: false };
-    }
-    if (host && host !== "localhost" && !/^\d+(?:\.\d+){3}$/.test(host)) {
-      return { domain: `in.${host}`, configured: false };
-    }
-  } catch {
-    // ignore malformed URL
-  }
-  return { domain: "in.localhost", configured: false };
+  return { domain: null, configured: false };
 }
 
 async function handleEmailSettings(
@@ -530,7 +519,13 @@ async function handleEmailSettings(
     );
   }
 
-  const { domain, configured } = resolveEmailIngestDomain(request, env);
+  const { domain: localDomain, configured: localConfigured } = resolveEmailIngestDomain(env);
+  const upstreamDomain =
+    typeof data.emailDomain === "string" && data.emailDomain.trim()
+      ? data.emailDomain.trim().toLowerCase()
+      : null;
+  const domain = localDomain ?? upstreamDomain;
+  const configured = localConfigured || Boolean(data.emailRoutingConfigured && upstreamDomain);
   const token = typeof data.token === "string" && data.token ? data.token : null;
   return noStoreJson(
     {
@@ -538,7 +533,7 @@ async function handleEmailSettings(
       ...data,
       emailDomain: domain,
       emailRoutingConfigured: configured,
-      address: token ? `${token}@${domain}` : null,
+      address: token && domain ? `${token}@${domain}` : null,
     },
     upstream.status,
   );

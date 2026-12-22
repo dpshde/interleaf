@@ -211,6 +211,7 @@ struct StudyControlsSheet: View {
         .preferredColorScheme(store.theme.colorScheme)
         .task {
             await refreshYouVersionConfig()
+            store.loadEmailIngest()
         }
         .sheet(isPresented: Binding(
             get: { mergeSheetConfig != nil },
@@ -392,6 +393,8 @@ struct StudyControlsSheet: View {
                         }
                     }
 
+                    emailIngestRow(palette: p)
+
                     if !store.isAccountWorkspace {
                         Button {
                             store.openAccountWorkspace()
@@ -476,6 +479,184 @@ struct StudyControlsSheet: View {
                     .stroke(p.cardBorder, lineWidth: 1)
             )
         }
+    }
+
+    @ViewBuilder
+    private func emailIngestRow(palette p: ThemePalette) -> some View {
+        Rectangle()
+            .fill(p.border.opacity(0.65))
+            .frame(height: 0.5)
+
+        VStack(alignment: .leading, spacing: 6) {
+            if let email = store.emailIngestStatus, email.enabled {
+                HStack(spacing: 8) {
+                    Image(systemName: "envelope")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.inkSoft)
+                    Text("Email-to-.leaf")
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Spacer(minLength: 4)
+                    Text(email.configured && email.address != nil ? "Active" : "Setup")
+                        .font(InterleafFonts.mono(11, weight: .medium))
+                        .foregroundStyle(email.configured && email.address != nil ? p.ok : p.accentInk)
+                    Button {
+                        store.loadEmailIngest(force: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.emailIngestLoading)
+                    .accessibilityLabel("Refresh email activity")
+                }
+
+                if let addr = email.address, !addr.isEmpty {
+                    HStack(spacing: 6) {
+                        Button {
+                            store.copyEmailIngestAddress()
+                        } label: {
+                            Text(addr)
+                                .font(InterleafFonts.mono(11.5, weight: .regular))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Copy Email-to-.leaf address")
+
+                        Button {
+                            store.copyEmailIngestAddress()
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Copy address")
+
+                        Button {
+                            store.enableOrRotateEmailIngest()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.emailIngestBusy)
+                        .accessibilityLabel("Rotate address")
+
+                        Button {
+                            store.disableEmailIngest()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.emailIngestBusy)
+                        .accessibilityLabel("Disable Email-to-.leaf")
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 3)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    HStack(spacing: 8) {
+                        Text("Inbound Email Routing not configured")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkFaint)
+                        Spacer(minLength: 4)
+                        Button("Disable") {
+                            store.disableEmailIngest()
+                        }
+                        .font(InterleafFonts.ui(12, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if let latest = email.recent.first {
+                    let badgeText: String = {
+                        if latest.status == "ingested" {
+                            return latest.added > 0 ? "+\(latest.added)" : "saved"
+                        }
+                        if latest.status == "duplicate" {
+                            return "dup"
+                        }
+                        return latest.detail ?? latest.status
+                    }()
+                    HStack(spacing: 6) {
+                        Text(formatShortEmailAge(latest.at))
+                            .font(InterleafFonts.mono(11))
+                            .monospacedDigit()
+                            .foregroundStyle(p.inkFaint)
+                        Text(latest.subject.isEmpty ? "Email" : latest.subject)
+                            .font(InterleafFonts.ui(11.5))
+                            .foregroundStyle(p.inkSoft)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(badgeText)
+                            .font(InterleafFonts.mono(11, weight: latest.status == "ingested" ? .semibold : .regular))
+                            .foregroundStyle(
+                                latest.status == "ingested" ? p.ok : (latest.status == "duplicate" ? p.inkFaint : p.accentInk)
+                            )
+                            .lineLimit(1)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "envelope")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.inkSoft)
+                    Text("Email-to-.leaf")
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Spacer(minLength: 4)
+                    if store.emailIngestLoading {
+                        Text("Loading…")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkFaint)
+                    } else if store.emailIngestStatus == nil || store.emailIngestStatus?.configured == true {
+                        Button {
+                            store.enableOrRotateEmailIngest()
+                        } label: {
+                            Text(store.emailIngestBusy ? "Enabling…" : "Enable")
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(p.accentSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.emailIngestBusy)
+                    } else {
+                        Text("Unavailable")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                }
+            }
+
+            if let err = store.emailIngestError {
+                Text(err)
+                    .font(InterleafFonts.ui(11.5))
+                    .foregroundStyle(p.accentInk)
+            }
+        }
+    }
+
+    private func formatShortEmailAge(_ unixSec: Int) -> String {
+        let diff = max(0, Int(Date().timeIntervalSince1970) - unixSec)
+        if diff < 60 { return "now" }
+        if diff < 3600 { return "\(diff / 60)m" }
+        if diff < 86_400 { return "\(diff / 3600)h" }
+        return "\(diff / 86_400)d"
     }
 
     @ViewBuilder

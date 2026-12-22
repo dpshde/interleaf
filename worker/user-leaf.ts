@@ -92,11 +92,30 @@ const PRE_SHRINK_BACKUP_META_KEY = "pre_shrink_backup_meta";
 const EMAIL_INGEST_HASH_KEY = "email_ingest_token_hash";
 const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
 const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
+const EMAIL_INGEST_RECENT_KEY = "email_ingest_recent";
+const MAX_EMAIL_INGEST_RECENT = 5;
+
+export type EmailIngestEventStatus =
+  | "ingested"
+  | "duplicate"
+  | "skipped"
+  | "unsupported"
+  | "rate_limited"
+  | "error";
+
+export interface EmailIngestEvent {
+  at: number;
+  status: EmailIngestEventStatus;
+  subject: string;
+  added: number;
+  detail: string | null;
+}
 
 export interface EmailIngestStatus {
   enabled: boolean;
   token: string | null;
   createdAt: number | null;
+  recent: EmailIngestEvent[];
 }
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
@@ -411,6 +430,62 @@ export class UserLeafEngine {
     this.sql.exec("DELETE FROM leaf_meta WHERE key = ?1", key);
   }
 
+  private getEmailIngestRecent(): EmailIngestEvent[] {
+    const raw = this.getMeta(EMAIL_INGEST_RECENT_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: EmailIngestEvent[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        const at = typeof rec.at === "number" && Number.isFinite(rec.at) ? rec.at : 0;
+        const status = typeof rec.status === "string" ? rec.status : "";
+        if (
+          status !== "ingested" &&
+          status !== "duplicate" &&
+          status !== "skipped" &&
+          status !== "unsupported" &&
+          status !== "rate_limited" &&
+          status !== "error"
+        ) {
+          continue;
+        }
+        out.push({
+          at,
+          status,
+          subject: typeof rec.subject === "string" ? rec.subject.slice(0, 80) : "",
+          added: typeof rec.added === "number" && Number.isFinite(rec.added) ? Math.max(0, Math.floor(rec.added)) : 0,
+          detail: typeof rec.detail === "string" && rec.detail ? rec.detail.slice(0, 120) : null,
+        });
+        if (out.length >= MAX_EMAIL_INGEST_RECENT) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private recordEmailIngestEvent(ev: {
+    status: EmailIngestEventStatus;
+    subject?: string | null;
+    added?: number;
+    detail?: string | null;
+  }): void {
+    const cleanText = (raw: string | null | undefined, max: number): string =>
+      (raw ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+    const entry: EmailIngestEvent = {
+      at: Math.floor(this.now() / 1000),
+      status: ev.status,
+      subject: cleanText(ev.subject, 80),
+      added: typeof ev.added === "number" && Number.isFinite(ev.added) ? Math.max(0, Math.floor(ev.added)) : 0,
+      detail: cleanText(ev.detail, 120) || null,
+    };
+    const next = [entry, ...this.getEmailIngestRecent()].slice(0, MAX_EMAIL_INGEST_RECENT);
+    this.setMeta(EMAIL_INGEST_RECENT_KEY, JSON.stringify(next));
+  }
+
   private getEmailIngestStatus(): EmailIngestStatus {
     const token = this.getMeta(EMAIL_INGEST_TOKEN_KEY);
     const hash = this.getMeta(EMAIL_INGEST_HASH_KEY);
@@ -420,6 +495,7 @@ export class UserLeafEngine {
       enabled,
       token: enabled ? token : null,
       createdAt: enabled && createdAtRaw > 0 ? createdAtRaw : null,
+      recent: enabled ? this.getEmailIngestRecent() : [],
     };
   }
 
@@ -2007,7 +2083,13 @@ export class UserLeafEngine {
     }
 
     if (subPath === "push" && method === "POST") {
-      return this.applyLeafFragmentPatch({
+      let subjectHeader = request.headers.get("x-interleaf-email-subject") ?? "";
+      try {
+        subjectHeader = decodeURIComponent(subjectHeader);
+      } catch {
+        // keep raw header value
+      }
+      const res = await this.applyLeafFragmentPatch({
         userId: parsed.userId,
         rawFragment: await request.text(),
         fullWrite: false,
@@ -2017,6 +2099,56 @@ export class UserLeafEngine {
         originClientId: "email-ingest",
         wantPlain: false,
       });
+      try {
+        const body = (await res.clone().json().catch(() => null)) as {
+          ok?: boolean;
+          duplicate?: boolean;
+          added?: number;
+          error?: string;
+        } | null;
+        if (res.ok && body?.ok) {
+          this.recordEmailIngestEvent({
+            status: body.duplicate ? "duplicate" : "ingested",
+            subject: subjectHeader,
+            added: body.added ?? 0,
+            detail: null,
+          });
+        } else if (!res.ok) {
+          this.recordEmailIngestEvent({
+            status: "error",
+            subject: subjectHeader,
+            added: 0,
+            detail: body?.error ?? `Push rejected (${res.status}).`,
+          });
+        }
+      } catch {
+        // never fail ingest push on activity logging
+      }
+      return res;
+    }
+
+    if (subPath === "event" && method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        status?: unknown;
+        subject?: unknown;
+        detail?: unknown;
+      } | null;
+      const rawStatus = typeof payload?.status === "string" ? payload.status : "";
+      if (
+        rawStatus !== "skipped" &&
+        rawStatus !== "unsupported" &&
+        rawStatus !== "rate_limited" &&
+        rawStatus !== "error"
+      ) {
+        return jsonResp({ ok: false, error: "Invalid email ingest event status." }, 400);
+      }
+      this.recordEmailIngestEvent({
+        status: rawStatus,
+        subject: typeof payload?.subject === "string" ? payload.subject : "",
+        added: 0,
+        detail: typeof payload?.detail === "string" ? payload.detail : null,
+      });
+      return jsonResp({ ok: true });
     }
 
     return jsonResp({ ok: false, error: "not found" }, 404);
@@ -3044,6 +3176,7 @@ export class UserLeafEngine {
       this.deleteMeta(EMAIL_INGEST_HASH_KEY);
       this.deleteMeta(EMAIL_INGEST_TOKEN_KEY);
       this.deleteMeta(EMAIL_INGEST_CREATED_KEY);
+      this.deleteMeta(EMAIL_INGEST_RECENT_KEY);
       return jsonResp({ ok: true, ...this.getEmailIngestStatus() });
     }
 

@@ -106,6 +106,21 @@ struct RouteBibleLiveShare: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+struct RouteBibleEmailIngestEvent: Codable, Equatable, Sendable {
+    let at: Int
+    let status: String
+    let subject: String
+    let added: Int
+    let detail: String?
+}
+
+struct RouteBibleEmailIngestStatus: Equatable, Sendable {
+    let enabled: Bool
+    let configured: Bool
+    let address: String?
+    let recent: [RouteBibleEmailIngestEvent]
+}
+
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let sha: String
     let shortSha: String
@@ -1272,6 +1287,39 @@ final class RouteBibleLiveSyncClient {
         struct ErrResp: Decodable { let error: String? }
         let decoded = try? JSONDecoder().decode(ErrResp.self, from: data)
         return (false, decoded?.error ?? "Could not revoke Live link (\(http.statusCode)).")
+    }
+
+    func manageEmailIngest(method: String) async -> (ok: Bool, status: RouteBibleEmailIngestStatus?, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let url = URL(string: "\(active.origin)/api/me/email-ingest") else {
+            return (false, nil, "Sign in to manage Email-to-.leaf.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, nil, "Network error loading Email-to-.leaf.")
+        }
+        struct EmailResp: Decodable {
+            let enabled: Bool?
+            let emailRoutingConfigured: Bool?
+            let address: String?
+            let recent: [RouteBibleEmailIngestEvent]?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(EmailResp.self, from: data)
+        guard (200..<300).contains(http.statusCode) else {
+            return (false, nil, decoded?.error ?? "Email-to-.leaf request failed (\(http.statusCode)).")
+        }
+        let status = RouteBibleEmailIngestStatus(
+            enabled: decoded?.enabled ?? false,
+            configured: decoded?.emailRoutingConfigured ?? false,
+            address: decoded?.address,
+            recent: decoded?.recent ?? []
+        )
+        return (true, status, nil)
     }
 
     private func sendViaHTTP(

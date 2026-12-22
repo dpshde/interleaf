@@ -272,6 +272,14 @@ export const ColdBackupCommitItem = Schema.Struct({
   htmlUrl: Schema.String,
 });
 
+export const EmailIngestEventItem = Schema.Struct({
+  at: Schema.Number,
+  status: Schema.Literals(["ingested", "duplicate", "skipped", "unsupported", "rate_limited", "error"]),
+  subject: Schema.String,
+  added: Schema.Number,
+  detail: Schema.NullOr(Schema.String),
+});
+
 export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
 export type QuickRuleMode = typeof QuickRuleMode.Type;
 export const QuickRuleScope = Schema.Literals(["all", "book", "chapter"]);
@@ -533,6 +541,15 @@ export const Model = Schema.Struct({
   coldBackupHistoryLoaded: Schema.Boolean,
   coldBackupDiffRev: Schema.Number,
   coldBackupLoadingDiffSha: Schema.NullOr(Schema.String),
+  emailIngestLoaded: Schema.Boolean,
+  emailIngestLoading: Schema.Boolean,
+  emailIngestBusy: Schema.Boolean,
+  emailIngestEnabled: Schema.Boolean,
+  emailIngestConfigured: Schema.Boolean,
+  emailIngestAddress: Schema.NullOr(Schema.String),
+  emailIngestCopied: Schema.Boolean,
+  emailIngestRecent: Schema.Array(EmailIngestEventItem),
+  emailIngestError: Schema.NullOr(Schema.String),
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
   obsFolderName: Schema.NullOr(Schema.String),
@@ -939,6 +956,16 @@ export const Msg = UiSchema.TaggedEnum({
     error: Schema.NullOr(Schema.String),
   },
   BackupDiffsPrefetched: { count: Schema.Number },
+  EmailIngestAction: { action: Schema.Literals(["get", "enable", "disable"]) },
+  EmailIngestUpdated: {
+    ok: Schema.Boolean,
+    enabled: Schema.Boolean,
+    configured: Schema.Boolean,
+    address: Schema.NullOr(Schema.String),
+    recent: Schema.Array(EmailIngestEventItem),
+    error: Schema.NullOr(Schema.String),
+  },
+  CopyEmailIngestAddress: {},
   DismissWelcome: {},
   FileDropHover: { active: Schema.Boolean },
   AccountStartSignIn: {},
@@ -1356,6 +1383,8 @@ export const I = {
     "M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z",
   paperPlane:
     "M227.32,28.68a16,16,0,0,0-15.66-4.08l-.15,0L19.57,82.84a16,16,0,0,0-2.49,29.8L102,154l41.3,84.87A15.86,15.86,0,0,0,157.74,248q.69,0,1.38-.06a15.88,15.88,0,0,0,14-11.51l58.2-191.94c0-.05,0-.1,0-.15A16,16,0,0,0,227.32,28.68ZM157.83,231.85l-.05.14,0-.07-40.06-82.3,48-48a8,8,0,0,0-11.31-11.31l-48,48L24.08,98.25l-.07,0,.14,0L216,40Z",
+  mail:
+    "M224,48H32a8,8,0,0,0-8,8V192a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A8,8,0,0,0,224,48ZM203.43,64,128,133.15,52.57,64ZM216,192H40V74.19l82.59,75.71a8,8,0,0,0,10.82,0L216,74.19V192Z",
   routeBible:
     "M32.5 32.5 L45 45 L45 35 L55 35 L55 45 L67.5 32.5 L52.828 17.828 A4 4 0 0 0 47.172 17.828 ZM67.5 32.5 L55 45 L65 45 L65 55 L55 55 L67.5 67.5 L82.172 52.828 A4 4 0 0 0 82.172 47.172 ZM67.5 67.5 L55 55 L55 58 L57.111 72.247 A2.5 2.5 0 0 0 61.352 73.648 ZM32.5 67.5 L38.648 73.648 A2.5 2.5 0 0 0 42.889 72.247 L45 58 L45 55 ZM32.5 67.5 L45 55 L35 55 L35 45 L45 45 L32.5 32.5 L17.828 47.172 A4 4 0 0 0 17.828 52.828 Z",
   arrowsLeftRight:

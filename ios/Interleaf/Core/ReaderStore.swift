@@ -524,6 +524,10 @@ final class ReaderStore {
     var liveSharesLoading = false
     var liveShareBusy = false
     var liveShareError: String? = nil
+    var emailIngestStatus: RouteBibleEmailIngestStatus? = nil
+    var emailIngestLoading = false
+    var emailIngestBusy = false
+    var emailIngestError: String? = nil
     var refreshingLiveLayerId: String? = nil
     var accountAuthInFlight: Bool = false
     var accountError: String?
@@ -2482,6 +2486,10 @@ final class ReaderStore {
         coldBackupHistoryLoaded = false
         coldBackupDiffs = [:]
         coldBackupLoadingDiffShas = []
+        emailIngestStatus = nil
+        emailIngestLoading = false
+        emailIngestBusy = false
+        emailIngestError = nil
         accountError = nil
         Task { @MainActor [weak self] in
             await self?.accountSync.signOut()
@@ -3578,6 +3586,74 @@ final class ReaderStore {
                 self.liveShareError = res.error ?? "Could not revoke Live link."
             }
         }
+    }
+
+    func loadEmailIngest(force: Bool = false) {
+        guard accountGrant != nil else { return }
+        if emailIngestLoading || (!force && emailIngestStatus != nil) { return }
+        emailIngestLoading = true
+        emailIngestError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.manageEmailIngest(method: "GET")
+            self.emailIngestLoading = false
+            if res.ok, let status = res.status {
+                self.emailIngestStatus = status
+            } else {
+                self.emailIngestError = res.error
+            }
+        }
+    }
+
+    func enableOrRotateEmailIngest() {
+        guard accountGrant != nil, !emailIngestBusy else { return }
+        let wasEnabled = emailIngestStatus?.enabled == true
+        emailIngestBusy = true
+        emailIngestError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.manageEmailIngest(method: "POST")
+            self.emailIngestBusy = false
+            if res.ok, let status = res.status {
+                self.emailIngestStatus = status
+                if let addr = status.address, !addr.isEmpty {
+                    UIPasteboard.general.string = addr
+                    InterleafHaptics.success()
+                    self.showToast(wasEnabled ? "Address rotated and copied" : "Email address copied")
+                } else {
+                    InterleafHaptics.soft()
+                }
+            } else {
+                InterleafHaptics.warning()
+                self.emailIngestError = res.error ?? "Email-to-.leaf request failed."
+            }
+        }
+    }
+
+    func disableEmailIngest() {
+        guard accountGrant != nil, !emailIngestBusy else { return }
+        emailIngestBusy = true
+        emailIngestError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.manageEmailIngest(method: "DELETE")
+            self.emailIngestBusy = false
+            if res.ok, let status = res.status {
+                self.emailIngestStatus = status
+                InterleafHaptics.soft()
+                self.showToast("Disabled Email-to-.leaf")
+            } else {
+                InterleafHaptics.warning()
+                self.emailIngestError = res.error ?? "Could not disable Email-to-.leaf."
+            }
+        }
+    }
+
+    func copyEmailIngestAddress() {
+        guard let addr = emailIngestStatus?.address, !addr.isEmpty else { return }
+        UIPasteboard.general.string = addr
+        InterleafHaptics.success()
+        showToast("Email address copied")
     }
 
     func commitImportReplace() {

@@ -52,6 +52,21 @@ export interface LiveShareRecord {
   readonly createdAt: number;
 }
 
+export interface EmailIngestEventRecord {
+  readonly at: number;
+  readonly status: "ingested" | "duplicate" | "skipped" | "unsupported" | "rate_limited" | "error";
+  readonly subject: string;
+  readonly added: number;
+  readonly detail: string | null;
+}
+
+export interface EmailIngestState {
+  readonly enabled: boolean;
+  readonly configured: boolean;
+  readonly address: string | null;
+  readonly recent: readonly EmailIngestEventRecord[];
+}
+
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
@@ -1095,6 +1110,72 @@ class LiveAccountClient {
         error: err instanceof Error ? err.message : "Network error revoking Live link.",
       };
     }
+  }
+
+  private async requestEmailIngest(method: "GET" | "POST" | "DELETE"): Promise<{
+    readonly ok: boolean;
+    readonly state?: EmailIngestState;
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to manage Email-to-.leaf." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/email-ingest`, {
+        method,
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        enabled?: boolean;
+        emailRoutingConfigured?: boolean;
+        address?: string | null;
+        recent?: EmailIngestEventRecord[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || `Email-to-.leaf request failed (${res.status}).` };
+      }
+      return {
+        ok: true,
+        state: {
+          enabled: Boolean(data.enabled),
+          configured: Boolean(data.emailRoutingConfigured),
+          address: typeof data.address === "string" && data.address ? data.address : null,
+          recent: Array.isArray(data.recent) ? data.recent : [],
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error contacting Email-to-.leaf.",
+      };
+    }
+  }
+
+  public getEmailIngest(): Promise<{
+    readonly ok: boolean;
+    readonly state?: EmailIngestState;
+    readonly error?: string;
+  }> {
+    return this.requestEmailIngest("GET");
+  }
+
+  public enableOrRotateEmailIngest(): Promise<{
+    readonly ok: boolean;
+    readonly state?: EmailIngestState;
+    readonly error?: string;
+  }> {
+    return this.requestEmailIngest("POST");
+  }
+
+  public disableEmailIngest(): Promise<{
+    readonly ok: boolean;
+    readonly state?: EmailIngestState;
+    readonly error?: string;
+  }> {
+    return this.requestEmailIngest("DELETE");
   }
 
   public async disconnectColdBackup(): Promise<{ ok: boolean; status?: ColdBackupStatus; error?: string }> {

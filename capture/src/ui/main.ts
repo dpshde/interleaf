@@ -1447,16 +1447,35 @@ async function handleFiles(
   }
 }
 
+interface EmailIngestEventItem {
+  at: number;
+  status: "ingested" | "duplicate" | "skipped" | "unsupported" | "rate_limited" | "error";
+  subject: string;
+  added: number;
+  detail: string | null;
+}
+
 interface EmailIngestPayload {
   ok?: boolean;
   enabled?: boolean;
+  emailRoutingConfigured?: boolean;
   address?: string | null;
+  recent?: EmailIngestEventItem[];
   error?: string;
+}
+
+function formatShortAge(unixSec: number): string {
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (diff < 60) return "now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
 }
 
 function setupEmailIngestPanel(): void {
   const toggleBtn = el<HTMLButtonElement>("email-ingest-btn");
   const panel = el<HTMLElement>("email-panel");
+  const refreshBtn = el<HTMLButtonElement>("email-refresh-btn");
   const closeBtn = el<HTMLButtonElement>("email-close-btn");
   const statusPill = el<HTMLSpanElement>("email-status-pill");
   const disabledView = el<HTMLDivElement>("email-disabled-view");
@@ -1467,6 +1486,7 @@ function setupEmailIngestPanel(): void {
   const rotateBtn = el<HTMLButtonElement>("email-rotate-btn");
   const disableBtn = el<HTMLButtonElement>("email-disable-btn");
   const feedbackEl = el<HTMLDivElement>("email-feedback");
+  const recentEl = el<HTMLDivElement>("email-recent");
 
   let activeAddress: string | null = null;
   let loadedOnce = false;
@@ -1477,14 +1497,70 @@ function setupEmailIngestPanel(): void {
     feedbackEl.dataset.tone = tone;
   };
 
+  const renderRecent = (items: readonly EmailIngestEventItem[]) => {
+    recentEl.replaceChildren();
+    if (items.length === 0) {
+      recentEl.hidden = true;
+      return;
+    }
+    recentEl.hidden = false;
+    for (const ev of items.slice(0, 3)) {
+      const row = document.createElement("div");
+      row.className = "ic-email-recent-row";
+
+      const meta = document.createElement("span");
+      meta.className = "ic-email-recent-meta";
+      meta.textContent = formatShortAge(ev.at);
+
+      const subj = document.createElement("span");
+      subj.className = "ic-email-recent-subj";
+      subj.textContent = ev.subject || "Email";
+      if (ev.detail) subj.title = ev.detail;
+
+      const badge = document.createElement("span");
+      badge.className = "ic-email-recent-badge";
+      if (ev.status === "ingested") {
+        badge.dataset.tone = "ok";
+        badge.textContent = ev.added > 0 ? `+${ev.added}` : "saved";
+      } else if (ev.status === "duplicate") {
+        badge.dataset.tone = "muted";
+        badge.textContent = "dup";
+      } else {
+        badge.dataset.tone = "err";
+        badge.textContent = ev.detail ? ev.detail : ev.status;
+        if (ev.detail) badge.title = ev.detail;
+      }
+
+      row.appendChild(meta);
+      row.appendChild(subj);
+      row.appendChild(badge);
+      recentEl.appendChild(row);
+    }
+  };
+
   const renderEmailState = (data: EmailIngestPayload) => {
-    const enabled = Boolean(data.enabled && data.address);
-    activeAddress = enabled ? (data.address ?? null) : null;
-    statusPill.textContent = enabled ? "Active" : "Off";
-    statusPill.dataset.state = enabled ? "on" : "off";
+    const enabled = Boolean(data.enabled);
+    const configured = Boolean(data.emailRoutingConfigured && data.address);
+    activeAddress = enabled && configured ? (data.address ?? null) : null;
+    if (!enabled) {
+      statusPill.textContent = "Off";
+      statusPill.dataset.state = "off";
+    } else if (configured) {
+      statusPill.textContent = "Active";
+      statusPill.dataset.state = "on";
+    } else {
+      statusPill.textContent = "Setup";
+      statusPill.dataset.state = "warn";
+    }
+    refreshBtn.hidden = !enabled;
     disabledView.hidden = enabled;
     enabledView.hidden = !enabled;
-    addrEl.textContent = activeAddress ?? "";
+    addrEl.textContent = activeAddress ?? "Inbound Email Routing not configured";
+    copyBtn.disabled = !activeAddress;
+    renderRecent(Array.isArray(data.recent) ? data.recent : []);
+    if (enabled && !configured) {
+      setFeedback("Set INTERLEAF_CAPTURE_EMAIL_DOMAIN to activate inbound routing.", "err");
+    }
   };
 
   const callEmailApi = async (method: "GET" | "POST" | "DELETE", btn?: HTMLButtonElement, okMsg?: string) => {
@@ -1518,6 +1594,7 @@ function setupEmailIngestPanel(): void {
   };
 
   toggleBtn.addEventListener("click", () => setOpen(Boolean(panel.hidden)));
+  refreshBtn.addEventListener("click", () => void callEmailApi("GET", refreshBtn));
   closeBtn.addEventListener("click", () => setOpen(false));
   enableBtn.addEventListener("click", () => void callEmailApi("POST", enableBtn));
   rotateBtn.addEventListener("click", () => void callEmailApi("POST", rotateBtn, "Address rotated — old address revoked."));

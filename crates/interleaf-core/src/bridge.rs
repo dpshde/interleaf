@@ -581,6 +581,10 @@ pub fn combine_documents_json(raw: &str) -> String {
             .and_then(|o| o.get("by"))
             .and_then(JsonVal::as_str)
             .map(str::to_string),
+        via: opts_val
+            .and_then(|o| o.get("via"))
+            .and_then(JsonVal::as_str)
+            .map(str::to_string),
         date: opts_val
             .and_then(|o| o.get("date"))
             .and_then(JsonVal::as_str)

@@ -52,6 +52,8 @@ interface Env {
   LIBRARY_BUCKET?: R2BucketLike;
   /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
   ROUTE_BIBLE?: AssetsBinding;
+  /** Optional inbound Email Routing domain (`INTERLEAF_CAPTURE_EMAIL_DOMAIN`, e.g. apex domain) for Email-to-.leaf address formatting. */
+  EMAIL_INGEST_DOMAIN?: string;
   APPLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -613,6 +615,27 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
   }
 
   const stub = authEnv.USER_LEAFS.get(authEnv.USER_LEAFS.idFromName(parsed.userId));
+  if (url.pathname === "/api/me/email-ingest") {
+    const doRes = await stub.fetch(request);
+    if (!doRes.ok) return withRequestCors(doRes, request);
+    const data = (await doRes.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!data) return withRequestCors(doRes, request);
+    const domain = env.EMAIL_INGEST_DOMAIN?.trim().toLowerCase() || null;
+    const token = typeof data.token === "string" && data.token ? data.token : null;
+    return withRequestCors(
+      noStoreJson(
+        {
+          ok: true,
+          ...data,
+          emailDomain: domain,
+          emailRoutingConfigured: Boolean(domain),
+          address: token && domain ? `${token}@${domain}` : null,
+        },
+        doRes.status,
+      ),
+      request,
+    );
+  }
   if (url.pathname.startsWith("/api/me/live-shares/") && request.method === "DELETE") {
     const doRes = await stub.fetch(request);
     if (doRes.ok) {

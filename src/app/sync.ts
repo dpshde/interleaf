@@ -4,6 +4,7 @@ import {
   CompleteGitHubOAuth,
   CompleteYouVersionImport,
   ConnectRouteBibleAccount,
+  CopyToClipboard,
   DisconnectColdBackup,
   EnableColdBackupOAuthRepo,
   FetchColdBackupCommitDiff,
@@ -11,6 +12,7 @@ import {
   getCachedBackupDiffSync,
   LinkObsidianFolder,
   LoadStudyTools,
+  ManageEmailIngest,
   PrefetchColdBackupDiffs,
   RefreshFollowedSpaces,
   ResolveAndFetchLibraryPack,
@@ -290,7 +292,10 @@ export type SyncMsgTag =
   | "GitHubOAuthCompleted"
   | "GitHubSelectBackupRepo"
   | "GitHubCancelPicker"
-  | "FollowedSpacesRefreshed";
+  | "FollowedSpacesRefreshed"
+  | "EmailIngestAction"
+  | "EmailIngestUpdated"
+  | "CopyEmailIngestAddress";
 
 export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ObsidianLinkFolder: ($) =>
@@ -495,6 +500,15 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupHistoryLoaded: false,
       coldBackupDiffRev: 0,
       coldBackupLoadingDiffSha: null,
+      emailIngestLoaded: false,
+      emailIngestLoading: false,
+      emailIngestBusy: false,
+      emailIngestEnabled: false,
+      emailIngestConfigured: false,
+      emailIngestAddress: null,
+      emailIngestCopied: false,
+      emailIngestRecent: [],
+      emailIngestError: null,
       ghOAuthStep: "idle",
       ghRepos: [],
       ghError: null,
@@ -643,13 +657,78 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     const shouldFetchHistory = $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
     if (shouldFetchHistory) cmds.push(fetchHistoryCmd());
+    const shouldFetchEmail =
+      Boolean($.model.accountUserId) && !$.model.emailIngestLoaded && !$.model.emailIngestLoading;
+    if (shouldFetchEmail) {
+      cmds.push(
+        ManageEmailIngest.make({ action: "get" }).pipe(
+          Command.map((res) =>
+            Msg.EmailIngestUpdated({
+              ok: res.ok,
+              enabled: res.enabled,
+              configured: res.configured,
+              address: res.address,
+              recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
     const step = $.evolve({
       openPanel: "script",
       scriptTab: "history",
       ghError: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
+      ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
     });
     return cmds.length > 0 ? step.run(...cmds) : step;
+  },
+  EmailIngestAction: ($, { action }) => {
+    if (!$.model.accountUserId || $.model.emailIngestBusy) return $.model;
+    return $.evolve({
+      emailIngestLoading: action === "get",
+      emailIngestBusy: action !== "get",
+      emailIngestCopied: false,
+      emailIngestError: null,
+    }).run(
+      ManageEmailIngest.make({ action }).pipe(
+        Command.map((res) =>
+          Msg.EmailIngestUpdated({
+            ok: res.ok,
+            enabled: res.enabled,
+            configured: res.configured,
+            address: res.address,
+            recent: [...res.recent],
+            error: res.error,
+          }),
+        ),
+      ),
+    );
+  },
+  EmailIngestUpdated: ($, { ok, enabled, configured, address, recent, error }) => {
+    if (!ok) {
+      return $.evolve({
+        emailIngestLoading: false,
+        emailIngestBusy: false,
+        emailIngestError: error ?? "Email-to-.leaf request failed.",
+      });
+    }
+    return $.evolve({
+      emailIngestLoaded: true,
+      emailIngestLoading: false,
+      emailIngestBusy: false,
+      emailIngestEnabled: enabled,
+      emailIngestConfigured: configured,
+      emailIngestAddress: address,
+      emailIngestRecent: [...recent],
+      emailIngestError: null,
+    });
+  },
+  CopyEmailIngestAddress: ($) => {
+    const addr = $.model.emailIngestAddress;
+    if (!addr) return $.model;
+    return $.evolve({ emailIngestCopied: true }).run(CopyToClipboard.make({ text: addr }));
   },
   VaultHydrated: ($, {
     source,
@@ -1155,6 +1234,117 @@ export function renderSyncHistoryTab(
                   ? h.div.class("sync-error").children(
                       h.span.children(model.coldBackupError ?? model.ghError ?? ""),
                     )
+                  : null,
+              ),
+              // Email-to-.leaf capability ingest address
+              h.div.class("cold-backup-row email-ingest-row").children(
+                model.emailIngestEnabled
+                  ? h.div.class("room-active-col").children(
+                      h.div.class("sync-bar-head").children(
+                        h.span.class("obs-meta email-ingest-label").children(
+                          icon(h, I.mail, 13),
+                          "Email-to-.leaf",
+                        ),
+                        h.span
+                          .class(
+                            "sync-pill",
+                            model.emailIngestConfigured && model.emailIngestAddress ? "is-ok" : "is-warn",
+                          )
+                          .children(
+                            model.emailIngestConfigured && model.emailIngestAddress ? "Active" : "Setup",
+                          ),
+                      ),
+                      model.emailIngestAddress
+                        ? h.div.class("email-ingest-addr-row").children(
+                            h.code
+                              .class("email-ingest-addr")
+                              .attr(
+                                "title",
+                                `${model.emailIngestAddress} (add +tag before @ or #tag in Subject)`,
+                              )
+                              .children(model.emailIngestAddress),
+                            h.div.class("email-ingest-actions").children(
+                              h.button
+                                .class("space-row-export")
+                                .attr("type", "button")
+                                .attr("aria-label", "Copy Email-to-.leaf address")
+                                .attr("title", model.emailIngestCopied ? "Copied" : "Copy address")
+                                .on("click", Msg.CopyEmailIngestAddress())
+                                .children(icon(h, model.emailIngestCopied ? I.check : I.copy, 12)),
+                              h.button
+                                .class("space-row-export")
+                                .attr("type", "button")
+                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                .attr("aria-label", "Rotate Email-to-.leaf address")
+                                .attr("title", "Rotate address")
+                                .on("click", Msg.EmailIngestAction({ action: "enable" }))
+                                .children(icon(h, I.refresh, 12)),
+                              h.button
+                                .class("space-row-remove")
+                                .attr("type", "button")
+                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                .attr("aria-label", "Disable Email-to-.leaf")
+                                .attr("title", "Disable")
+                                .on("click", Msg.EmailIngestAction({ action: "disable" }))
+                                .children(icon(h, I.trash, 12)),
+                            ),
+                          )
+                        : h.div.class("sync-micro-row").children(
+                            h.span.class("sync-micro-hint").children("Inbound Email Routing not configured"),
+                            h.span.class("sync-sep").children("·"),
+                            h.button
+                              .class("sync-link-btn")
+                              .attr("type", "button")
+                              .on("click", Msg.EmailIngestAction({ action: "disable" }))
+                              .children("Disable"),
+                          ),
+                      model.emailIngestRecent.length > 0
+                        ? (() => {
+                            const ev = model.emailIngestRecent[0]!;
+                            const badgeText =
+                              ev.status === "ingested"
+                                ? ev.added > 0
+                                  ? `+${ev.added}`
+                                  : "saved"
+                                : ev.status === "duplicate"
+                                  ? "dup"
+                                  : ev.detail || ev.status;
+                            return h.div.class("email-ingest-recent").children(
+                              h.span.class("email-ingest-recent-age").children(formatSyncTimeAgo(ev.at)),
+                              h.span.class("email-ingest-recent-subj").children(ev.subject || "Email"),
+                              h.span
+                                .class(
+                                  "email-ingest-recent-status",
+                                  ev.status === "ingested"
+                                    ? "is-ok"
+                                    : ev.status === "duplicate"
+                                      ? ""
+                                      : "is-err",
+                                )
+                                .attr("title", ev.detail ?? "")
+                                .children(badgeText),
+                            );
+                          })()
+                        : null,
+                    )
+                  : h.div.class("sync-bar-head").children(
+                      h.span.class("obs-meta email-ingest-label").children(
+                        icon(h, I.mail, 13),
+                        "Email-to-.leaf",
+                      ),
+                      model.emailIngestLoading
+                        ? h.span.class("sync-micro-hint").children("Loading…")
+                        : !model.emailIngestLoaded || model.emailIngestConfigured
+                          ? h.button
+                              .class("drop-pill")
+                              .attr("type", "button")
+                              .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                              .on("click", Msg.EmailIngestAction({ action: "enable" }))
+                              .children(model.emailIngestBusy ? "Enabling…" : "Enable")
+                          : h.span.class("sync-micro-hint").children("Unavailable"),
+                    ),
+                model.emailIngestError
+                  ? h.div.class("sync-error").children(h.span.children(model.emailIngestError))
                   : null,
               ),
             )

@@ -172,6 +172,7 @@ export interface LeafSourceFile {
 export interface CombineOptions {
   readonly title?: string;
   readonly by?: string;
+  readonly via?: string;
   readonly date?: string;
   readonly extraTags?: readonly string[];
   readonly tagFromFilename?: boolean;

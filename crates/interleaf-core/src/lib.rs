@@ -3022,4 +3022,41 @@ chain "Creation to New Creation" [rel parallel]
         assert!(dispatched.contains("#picked"));
         assert!(!dispatched.contains("No condemnation."));
     }
+
+    #[test]
+    fn combine_with_via_mediates_human_and_verified_artifacts_into_valid_proposals() {
+        let src = concat!(
+            "title \"Stamped Study\"\n",
+            "v11n eng\n",
+            "by human:dylan\n\n",
+            "@ROM.8.1\n",
+            "  mark gold \"no condemnation\" [verified human:dylan 2026-12-20]\n",
+            "  note: #grace [verified human:dylan 2026-12-20]\n",
+            "    Forensic acquittal in Christ.\n",
+            "  xref -> JHN.3.18 (parallel) [by ai:claude, verified human:dylan 2026-12-21]\n",
+        );
+        let mediated = combine_documents_to_source(
+            &[LeafSourceFile {
+                name: "stamped.leaf".to_string(),
+                source: src.to_string(),
+            }],
+            &CombineOptions {
+                by: Some("human:dylan".to_string()),
+                via: Some("tool:email".to_string()),
+                extra_tags: vec!["#sermon".to_string()],
+                dedupe: true,
+                order: OrderMode::Canonical,
+                ..CombineOptions::default()
+            },
+        );
+        assert!(mediated.source.contains("via tool:email"));
+        assert!(mediated.source.contains("#sermon"));
+        assert!(!mediated.source.contains("verified "));
+        let check = validate_proposal_fragment(&mediated.source);
+        assert!(
+            check.ok,
+            "mediated combine output must pass validate_proposal_fragment, got: {:?}\n{}",
+            check.error, mediated.source
+        );
+    }
 }

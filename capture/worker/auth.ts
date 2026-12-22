@@ -13,7 +13,7 @@ export interface CaptureEnv {
   AI_LIMITER?: RateLimiterBinding;
   OCR_LIMITER?: RateLimiterBinding;
   AUTH_LIMITER?: RateLimiterBinding;
-  /** Optional custom inbound Email Routing domain (e.g. `in.interleaf.bible`), set via `INTERLEAF_CAPTURE_EMAIL_DOMAIN`. */
+  /** Optional custom inbound Email Routing apex domain (e.g. `example.com`), set via `INTERLEAF_CAPTURE_EMAIL_DOMAIN`. */
   EMAIL_INGEST_DOMAIN?: string;
 }
 

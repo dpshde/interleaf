@@ -1,6 +1,8 @@
 import PostalMime from "postal-mime";
-import type { InterleafEngine } from "../../packages/interleaf/index.js";
+import type { InterleafEngine, LeafSourceFile } from "../../packages/interleaf/index.js";
 import { parseEmailIngestAddress } from "../../worker/auth/clients.js";
+import { parseRemarkableRmdoc } from "../src/core/remarkable.js";
+import { parseSupernoteBinary } from "../src/core/supernote.js";
 import type { SourceModality } from "../src/core/types.js";
 import {
   scanCanonicalRefs,
@@ -162,7 +164,58 @@ function toBytes(content: ArrayBuffer | Uint8Array | string): Uint8Array {
   return new TextEncoder().encode(content);
 }
 
-function combineTags(plusTag: string | null, subjectTags: readonly string[], fallback: string): string {
+interface ToMarkdownResultLike {
+  readonly format?: string;
+  readonly data?: string;
+  readonly error?: string;
+}
+
+interface AiWithToMarkdown {
+  toMarkdown?: (
+    files:
+      | { name: string; blob: Blob }
+      | ReadonlyArray<{ name: string; blob: Blob }>,
+  ) => Promise<ToMarkdownResultLike | ReadonlyArray<ToMarkdownResultLike>>;
+}
+
+function cleanConvertedMarkdownText(md: string): string {
+  return md
+    .replace(/\r\n/g, "\n")
+    .replace(/```[a-z0-9_-]*\n?/gi, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*_]{3,}\s*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function extractDocumentTextViaToMarkdown(
+  ai: Ai | undefined,
+  filename: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<{ text: string; available: boolean }> {
+  const fn = (ai as unknown as AiWithToMarkdown | undefined)?.toMarkdown;
+  if (typeof fn !== "function") return { text: "", available: false };
+  try {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const raw = await fn.call(ai, {
+      name: filename,
+      blob: new Blob([copy], { type: mimeType }),
+    });
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (!first || first.format === "error" || typeof first.data !== "string") {
+      return { text: "", available: true };
+    }
+    return { text: cleanConvertedMarkdownText(first.data), available: true };
+  } catch {
+    return { text: "", available: true };
+  }
+}
+
+function collectExplicitTags(plusTag: string | null, subjectTags: readonly string[]): string[] {
   const tags: string[] = [];
   for (const raw of [plusTag, ...subjectTags]) {
     if (!raw) continue;
@@ -172,7 +225,38 @@ function combineTags(plusTag: string | null, subjectTags: readonly string[], fal
       if (!tags.includes(t)) tags.push(t);
     }
   }
+  return tags;
+}
+
+function combineTags(plusTag: string | null, subjectTags: readonly string[], fallback: string): string {
+  const tags = collectExplicitTags(plusTag, subjectTags);
   return tags.length > 0 ? tags.join(" ") : fallback;
+}
+
+async function recordEmailOutcomeEvent(
+  env: CaptureEnv,
+  token: string,
+  ev: {
+    status: "skipped" | "unsupported" | "rate_limited" | "error";
+    subject: string;
+    detail: string;
+  },
+): Promise<void> {
+  if (!env.VAULT) return;
+  try {
+    await env.VAULT.fetch(
+      new Request(`${SERVICE_VAULT_ORIGIN}/v1/ingest/email/event`, {
+        method: "POST",
+        headers: {
+          "x-interleaf-ingest-token": token,
+          "content-type": "application/json; charset=utf-8",
+        },
+        body: JSON.stringify(ev),
+      }),
+    );
+  } catch {
+    // best-effort activity logging; never break email processing
+  }
 }
 
 async function readStreamBounded(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | null> {
@@ -251,7 +335,13 @@ export async function ingestRawEmail(
       : "human:reader";
 
   if (!(await enforceRateLimit(env.AI_LIMITER, `email:${resolved.userId || actor}`))) {
-    return { ok: false, status: "rate_limited", actor, detail: "Rate limit reached." };
+    const detail = "Rate limit reached.";
+    await recordEmailOutcomeEvent(env, parsedAddr.token.raw, {
+      status: "rate_limited",
+      subject: "Rate limited",
+      detail,
+    });
+    return { ok: false, status: "rate_limited", actor, detail };
   }
 
   // 2. Parse MIME email with `postal-mime` (RFC 5322 / 2047 / 6532 / 2231)
@@ -271,22 +361,131 @@ export async function ingestRawEmail(
   const lines: string[] = [];
   const extras: Array<{ page?: number; paragraph?: number }> = [];
   const ocrPages: VisionOcrPageInput[] = [];
+  const directLeafFiles: LeafSourceFile[] = [];
   let sourceKind: SourceModality = fromRemarkable ? "remarkable_text" : "text";
-  let hadPdfOnly = false;
+  let unsupportedDetail: string | null = null;
   let usedOcr = false;
   let usedWhisper = false;
 
-  // 3. Extract supported attachments: Text, PNG/JPEG/WebP (skipping tiny inline signature icons), Audio
+  // 3. Extract supported attachments:
+  //    - Direct `.leaf` & stamped PNG/PDF containers (lossless $0 via single-source Rust WASM)
+  //    - Text PDF / `.docx` (free Workers AI `toMarkdown`, with honest scan-only PDF reporting)
+  //    - reMarkable `.rmdoc` & Supernote `.note`/`.mark` text layers ($0 pure-TS parsers)
+  //    - Plain text/Markdown, handwritten PNG/JPEG/WebP (Vision OCR), and Audio (Whisper)
   for (const att of email.attachments) {
     const mime = (att.mimeType || "").toLowerCase();
     const name = (att.filename || "").toLowerCase();
     const bytes = toBytes(att.content);
     if (bytes.byteLength === 0) continue;
 
-    if (mime === "application/pdf" || name.endsWith(".pdf")) {
-      hadPdfOnly = true;
+    if (name.endsWith(".leaf") || mime === "text/x-interleaf") {
+      const leafText = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
+      if (leafText) {
+        const parsedLeaf = engine.parse(leafText);
+        const hasErrors = parsedLeaf.diagnostics.some((d) => d.severity === "error");
+        const hasContent =
+          parsedLeaf.artifacts.length > 0 || parsedLeaf.chains.length > 0 || parsedLeaf.rules.length > 0;
+        if (!hasErrors && hasContent) {
+          directLeafFiles.push({ name: att.filename || "attached.leaf", source: leafText });
+          continue;
+        }
+        // Fallback: treat malformed `.leaf` attachment as plain text notes
+        const txt = cleanEmailBodyText(leafText);
+        for (const seg of splitRawSegmentsWithParagraphs(txt, "lines")) {
+          lines.push(seg.text);
+          extras.push({ paragraph: seg.paragraph });
+        }
+      }
       continue;
     }
+
+    if (mime === "application/pdf" || name.endsWith(".pdf")) {
+      const embedded = engine.extractLeafContainer(bytes);
+      if (embedded.ok && embedded.leaf) {
+        directLeafFiles.push({
+          name: embedded.filename || att.filename || "stamped.leaf",
+          source: embedded.leaf,
+        });
+        continue;
+      }
+      const md = await extractDocumentTextViaToMarkdown(
+        env.AI,
+        att.filename || "notes.pdf",
+        bytes,
+        "application/pdf",
+      );
+      if (md.text.length >= 8) {
+        for (const seg of splitRawSegmentsWithParagraphs(md.text, "lines")) {
+          lines.push(seg.text);
+          extras.push({ paragraph: seg.paragraph });
+        }
+      } else {
+        unsupportedDetail = md.available
+          ? "Scanned PDF has no text layer — resend as PNG or Text."
+          : "PDF attachments are not yet supported — resend as PNG or Text.";
+      }
+      continue;
+    }
+
+    if (
+      mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      name.endsWith(".docx")
+    ) {
+      const md = await extractDocumentTextViaToMarkdown(
+        env.AI,
+        att.filename || "notes.docx",
+        bytes,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
+      if (md.text.length >= 4) {
+        for (const seg of splitRawSegmentsWithParagraphs(md.text, "lines")) {
+          lines.push(seg.text);
+          extras.push({ paragraph: seg.paragraph });
+        }
+      } else {
+        unsupportedDetail = "Could not extract text from .docx attachment — resend as Text or PNG.";
+      }
+      continue;
+    }
+
+    if (name.endsWith(".rmdoc")) {
+      try {
+        const rm = await parseRemarkableRmdoc(bytes, att.filename || "notebook.rmdoc");
+        if (rm.lines.length > 0) {
+          sourceKind = "remarkable_text";
+          for (const ln of rm.lines) {
+            lines.push(ln);
+            extras.push({});
+          }
+        } else if (rm.hasRawStrokePages) {
+          unsupportedDetail = "reMarkable .rmdoc has raw strokes only — convert to text or send as PNG.";
+        }
+      } catch {
+        unsupportedDetail = "Could not read .rmdoc archive — resend as PNG or Text.";
+      }
+      continue;
+    }
+
+    if (name.endsWith(".note") || name.endsWith(".mark")) {
+      try {
+        const sn = parseSupernoteBinary(bytes, { decodeBitmaps: false });
+        if (sn.hasRecognitionText && sn.textElements.length > 0) {
+          sourceKind = "supernote_rtr";
+          for (const item of sn.textElements) {
+            for (const seg of splitRawSegmentsWithParagraphs(item.text, "lines")) {
+              lines.push(seg.text);
+              extras.push({ page: item.page, paragraph: seg.paragraph });
+            }
+          }
+        } else {
+          unsupportedDetail = "Supernote file has no Real-Time Recognition text — enable RTR or send as PNG.";
+        }
+      } catch {
+        unsupportedDetail = "Could not read Supernote attachment — resend as PNG or Text.";
+      }
+      continue;
+    }
+
     if (mime === "text/plain" || mime === "text/markdown" || /\.(?:txt|md|markdown)$/.test(name)) {
       const txt = cleanEmailBodyText(new TextDecoder("utf-8", { fatal: false }).decode(bytes));
       for (const seg of splitRawSegmentsWithParagraphs(txt, "lines")) {
@@ -295,15 +494,27 @@ export async function ingestRawEmail(
       }
       continue;
     }
+
     if ((mime.startsWith("image/") && mime !== "image/svg+xml") || /\.(?:png|jpe?g|webp)$/.test(name)) {
+      if (mime === "image/png" || name.endsWith(".png")) {
+        const embedded = engine.extractLeafContainer(bytes);
+        if (embedded.ok && embedded.leaf) {
+          directLeafFiles.push({
+            name: embedded.filename || att.filename || "stamped.leaf",
+            source: embedded.leaf,
+          });
+          continue;
+        }
+      }
       const isInline = att.disposition === "inline" || Boolean(att.related) || (att.disposition !== "attachment" && Boolean(att.contentId));
-      if (isInline && cleanedBody && (mime === "image/gif" || bytes.byteLength < 4096)) continue;
+      if (isInline && (cleanedBody || directLeafFiles.length > 0) && (mime === "image/gif" || bytes.byteLength < 4096)) continue;
       if (ocrPages.length < MAX_EMAIL_OCR_PAGES) {
         const safeMime = mime === "image/png" || mime === "image/webp" ? mime : "image/jpeg";
         ocrPages.push({ page: ocrPages.length + 1, dataUrl: `data:${safeMime};base64,${bytesToBase64(bytes)}` });
       }
       continue;
     }
+
     if ((mime.startsWith("audio/") || /\.(?:m4a|mp3|wav|ogg|webm)$/.test(name)) && bytes.byteLength <= MAX_EMAIL_AUDIO_BYTES && env.AI) {
       try {
         const transcript = await runWhisperTranscribe(env.AI, bytes, chapterHint);
@@ -322,9 +533,15 @@ export async function ingestRawEmail(
   }
 
   if (ocrPages.length > 0) {
-    if (!env.AI) return { ok: false, status: "error", actor, detail: "Workers AI binding is not configured for OCR." };
+    if (!env.AI) {
+      const detail = "Workers AI binding is not configured for OCR.";
+      await recordEmailOutcomeEvent(env, parsedAddr.token.raw, { status: "error", subject: title, detail });
+      return { ok: false, status: "error", actor, detail };
+    }
     if (!(await enforceRateLimit(env.OCR_LIMITER, `email-ocr:${resolved.userId || actor}`))) {
-      return { ok: false, status: "rate_limited", actor, detail: "OCR rate limit reached." };
+      const detail = "OCR rate limit reached.";
+      await recordEmailOutcomeEvent(env, parsedAddr.token.raw, { status: "rate_limited", subject: title, detail });
+      return { ok: false, status: "rate_limited", actor, detail };
     }
     const ocr = await runVisionHandwritingOcr(env.AI, ocrPages);
     if (ocr.lines.length > 0) {
@@ -349,57 +566,89 @@ export async function ingestRawEmail(
     }
   }
 
-  if (lines.length === 0) {
-    return hadPdfOnly
-      ? { ok: false, status: "unsupported", actor, sourceKind, detail: "PDF attachments are not yet supported — resend as PNG or Text." }
-      : { ok: false, status: "skipped", actor, sourceKind, detail: "No readable text or supported attachments found." };
+  if (lines.length === 0 && directLeafFiles.length === 0) {
+    if (unsupportedDetail) {
+      await recordEmailOutcomeEvent(env, parsedAddr.token.raw, {
+        status: "unsupported",
+        subject: title,
+        detail: unsupportedDetail,
+      });
+      return { ok: false, status: "unsupported", actor, sourceKind, detail: unsupportedDetail };
+    }
+    const detail = "No readable text or supported attachments found.";
+    await recordEmailOutcomeEvent(env, parsedAddr.token.raw, { status: "skipped", subject: title, detail });
+    return { ok: false, status: "skipped", actor, sourceKind, detail };
   }
 
-  // Enforce Capture span & char bounds
-  const boundedLines: string[] = [];
-  const boundedExtras: Array<{ page?: number; paragraph?: number }> = [];
-  let charTotal = 0;
-  for (let i = 0; i < lines.length && boundedLines.length < MAX_SPANS_PER_REQUEST; i++) {
-    const ln = lines[i]!;
-    if (charTotal + ln.length > MAX_TOTAL_CHARS) break;
-    boundedLines.push(ln);
-    boundedExtras.push(extras[i] ?? {});
-    charTotal += ln.length + 1;
-  }
-
-  // 4. Run the EXACT shared Capture conversion pipeline (BSB grounding -> Zero-Prose Router -> SHA-256 Proof Compiler)
   const parsedDateMs = email.date ? Date.parse(email.date) : NaN;
   const dateIso =
     Number.isFinite(parsedDateMs) && new Date(parsedDateMs).getUTCFullYear() >= 1990
       ? new Date(parsedDateMs).toISOString().slice(0, 10)
       : new Date().toISOString().slice(0, 10);
+  const explicitTags = collectExplicitTags(parsedAddr.tag, subjectTags);
   const fallbackTag = fromRemarkable ? "#remarkable" : sourceKind === "voice" ? "#voice" : "#email";
   const tag = combineTags(parsedAddr.tag, subjectTags, fallbackTag);
   const fallbackAiActor = usedOcr ? "ai:cf-gemma-4-26b" : usedWhisper ? "ai:cf-whisper-large-v3-turbo" : "tool:email";
 
-  const result = await routeAndCompileCapture(
-    {
-      lines: boundedLines,
-      extras: boundedExtras,
-      sourceKind,
-      chapterHint,
-      precision: "verse",
-      humanActor: actor,
-      tag,
-      title,
-      dateIso,
-      fallbackAiActor,
-    },
-    env,
-    engine,
-  );
+  let routedFragment = "";
+  let proofPassed = true;
+  if (lines.length > 0) {
+    const boundedLines: string[] = [];
+    const boundedExtras: Array<{ page?: number; paragraph?: number }> = [];
+    let charTotal = 0;
+    for (let i = 0; i < lines.length && boundedLines.length < MAX_SPANS_PER_REQUEST; i++) {
+      const ln = lines[i]!;
+      if (charTotal + ln.length > MAX_TOTAL_CHARS) break;
+      boundedLines.push(ln);
+      boundedExtras.push(extras[i] ?? {});
+      charTotal += ln.length + 1;
+    }
 
-  const fragment = result.pending.leafFragment.trim();
-  if (!fragment) {
-    return { ok: false, status: "skipped", actor, sourceKind, detail: "No Scripture notes detected.", proofPassed: result.pending.proof.passed };
+    const result = await routeAndCompileCapture(
+      {
+        lines: boundedLines,
+        extras: boundedExtras,
+        sourceKind,
+        chapterHint,
+        precision: "verse",
+        humanActor: actor,
+        tag,
+        title,
+        dateIso,
+        fallbackAiActor,
+      },
+      env,
+      engine,
+    );
+    proofPassed = result.pending.proof.passed;
+    if (!proofPassed) {
+      const detail = "0-byte mutation proof failed.";
+      await recordEmailOutcomeEvent(env, parsedAddr.token.raw, { status: "error", subject: title, detail });
+      return { ok: false, status: "error", actor, sourceKind, detail, proofPassed: false };
+    }
+    routedFragment = result.pending.leafFragment.trim();
   }
-  if (!result.pending.proof.passed) {
-    return { ok: false, status: "error", actor, sourceKind, detail: "0-byte mutation proof failed.", proofPassed: false };
+
+  let finalFragment = routedFragment;
+  if (directLeafFiles.length > 0) {
+    const combineInputs: LeafSourceFile[] = [...directLeafFiles];
+    if (routedFragment) {
+      combineInputs.push({ name: "email-body.leaf", source: routedFragment });
+    }
+    const combined = engine.combine(combineInputs, {
+      by: actor,
+      via: "tool:email",
+      extraTags: explicitTags,
+      dedupe: true,
+      order: "canonical",
+    });
+    finalFragment = combined.source.trim();
+  }
+
+  if (!finalFragment) {
+    const detail = "No Scripture notes detected.";
+    await recordEmailOutcomeEvent(env, parsedAddr.token.raw, { status: "skipped", subject: title, detail });
+    return { ok: false, status: "skipped", actor, sourceKind, detail, proofPassed };
   }
 
   // 5. Push strictly `proposed` fragment to Vault via shared `applyLeafFragmentPatch` (`Idempotency-Key` dedup)
@@ -414,8 +663,9 @@ export async function ingestRawEmail(
         "x-interleaf-ingest-token": parsedAddr.token.raw,
         "content-type": "text/plain; charset=utf-8",
         "idempotency-key": idempotencyKey,
+        "x-interleaf-email-subject": encodeURIComponent(title.slice(0, 80)),
       },
-      body: result.pending.leafFragment,
+      body: finalFragment,
     }),
   );
   const pushJson = (await pushRes.json().catch(() => null)) as {
@@ -439,8 +689,8 @@ export async function ingestRawEmail(
     added: pushJson.added ?? 0,
     rev: pushJson.rev,
     duplicate: isDup,
-    leafFragment: result.pending.leafFragment,
-    proofPassed: true,
+    leafFragment: finalFragment,
+    proofPassed,
   };
 }
 
@@ -463,8 +713,10 @@ export async function handleCaptureEmail(
     return { ok: false, status: "rejected", rejectReason: "Email exceeds the 15 MB limit." };
   }
   const result = await ingestRawEmail(rawBytes, message.to, env, engine, { envelopeFrom: message.from });
-  if (result.status === "rejected") {
-    message.setReject(result.rejectReason ?? "Invalid or revoked Interleaf ingest address.");
+  if (result.status === "rejected" || result.status === "unsupported") {
+    message.setReject(
+      result.rejectReason ?? result.detail ?? "Invalid or unsupported Interleaf email.",
+    );
   }
   return result;
 }

@@ -7,6 +7,7 @@ import {
   FormatWithWasm,
   LoadSkillMd,
   LoadStudyTools,
+  ManageEmailIngest,
   OrderWithWasm,
   PreserveRawPosition,
   ScrollActiveIntelliSenseItem,
@@ -1012,12 +1013,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   SetScriptTab: ($, { tab }) => {
     const shouldFetchHistory =
       tab === "history" && $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
+    const shouldFetchEmail =
+      tab === "history" &&
+      Boolean($.model.accountUserId) &&
+      !$.model.emailIngestLoaded &&
+      !$.model.emailIngestLoading;
     const step = $.evolve({
       openPanel: "script",
       scriptTab: tab,
       copiedItem: null,
       recordingShortcutId: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
+      ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
     });
     const cmds: AppCmd[] = [];
     if (!getStudyTools()) {
@@ -1025,6 +1032,22 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     if (tab === "spec" && $.model.skillMd === null) {
       cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+    }
+    if (shouldFetchEmail) {
+      cmds.push(
+        ManageEmailIngest.make({ action: "get" }).pipe(
+          Command.map((res) =>
+            Msg.EmailIngestUpdated({
+              ok: res.ok,
+              enabled: res.enabled,
+              configured: res.configured,
+              address: res.address,
+              recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
     }
     if (shouldFetchHistory) {
       cmds.push(

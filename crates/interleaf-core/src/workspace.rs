@@ -1,6 +1,6 @@
 use crate::parser::{
-    draft_fence_open, format_actor, format_document, is_draft_fence_close_with, parse_document,
-    Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
+    draft_fence_open, format_actor, format_document, is_draft_fence_close_with, parse_actor,
+    parse_document, ActorKind, Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -35,6 +35,7 @@ impl OrderMode {
 pub struct CombineOptions {
     pub title: Option<String>,
     pub by: Option<String>,
+    pub via: Option<String>,
     pub date: Option<String>,
     pub extra_tags: Vec<String>,
     pub tag_from_filename: bool,
@@ -1080,6 +1081,27 @@ pub fn combine_documents_to_source(
     combine_documents_to_source_inner(files, opts, comments.as_ref())
 }
 
+fn mediate_proposal_blame(blame: &Blame, via_actor: Option<&str>) -> Blame {
+    let mut out = blame.clone();
+    let Some(via) = via_actor else {
+        return out;
+    };
+    let already_mediated = out
+        .via
+        .as_deref()
+        .and_then(parse_actor)
+        .is_some_and(|(k, _)| matches!(k, ActorKind::Ai | ActorKind::Tool));
+    if !already_mediated
+        && !matches!(out.actor_kind, ActorKind::Ai | ActorKind::Tool | ActorKind::Source)
+    {
+        out.via = Some(via.to_string());
+    }
+    out.verified_by = None;
+    out.verified_date = None;
+    out.status = "proposed";
+    out
+}
+
 fn combine_documents_to_source_inner(
     files: &[LeafSourceFile],
     opts: &CombineOptions,
@@ -1087,6 +1109,17 @@ fn combine_documents_to_source_inner(
 ) -> CombineResult {
     let parsed: Vec<(&LeafSourceFile, ParsedDocument)> =
         files.iter().map(|f| (f, parse_document(&f.source))).collect();
+
+    let via_actor_owned: Option<String> = opts
+        .via
+        .as_deref()
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            parse_actor(trimmed)
+                .filter(|(k, _)| matches!(k, ActorKind::Ai | ActorKind::Tool))
+                .map(|_| format_actor(trimmed).into_owned())
+        });
+    let via_actor = via_actor_owned.as_deref();
 
     let first_hdr = parsed.first().map(|(_, d)| &d.header);
     let header_title = opts
@@ -1137,19 +1170,20 @@ fn combine_documents_to_source_inner(
         for a in &doc.artifacts {
             match a {
                 Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
+                    let eff_blame = mediate_proposal_blame(blame, via_actor);
                     let merged = merge_tags(tags, &per_file_tags);
                     let key = mark_identity_key(
                         ref_str,
                         style,
                         quote.as_deref(),
                         tr.as_deref(),
-                        &blame.by,
+                        &eff_blame.by,
                     );
                     if opts.dedupe {
                         if let Some(&idx) = seen_marks.get(&key) {
                             let existing = &mut buckets.get_mut(ref_str).unwrap().marks[idx];
                             existing.3 = merge_tags(&existing.3, &merged);
-                            existing.4 = merge_blame(&existing.4, blame);
+                            existing.4 = merge_blame(&existing.4, &eff_blame);
                             skipped_duplicates += 1;
                             continue;
                         }
@@ -1165,7 +1199,7 @@ fn combine_documents_to_source_inner(
                         quote.clone(),
                         tr.clone(),
                         merged,
-                        blame.clone(),
+                        eff_blame,
                     ));
                     if opts.dedupe {
                         seen_marks.insert(key, idx);
@@ -1176,11 +1210,12 @@ fn combine_documents_to_source_inner(
                     if *from_chain {
                         continue;
                     }
-                    let key = xref_identity_key(from, to, *bidirectional, rel, &blame.by);
+                    let eff_blame = mediate_proposal_blame(blame, via_actor);
+                    let key = xref_identity_key(from, to, *bidirectional, rel, &eff_blame.by);
                     if opts.dedupe {
                         if let Some(&idx) = seen_xrefs.get(&key) {
                             let existing = &mut buckets.get_mut(from).unwrap().xrefs[idx];
-                            existing.3 = merge_blame(&existing.3, blame);
+                            existing.3 = merge_blame(&existing.3, &eff_blame);
                             skipped_duplicates += 1;
                             continue;
                         }
@@ -1195,7 +1230,7 @@ fn combine_documents_to_source_inner(
                         to.clone(),
                         *bidirectional,
                         rel.clone(),
-                        blame.clone(),
+                        eff_blame,
                     ));
                     if opts.dedupe {
                         seen_xrefs.insert(key, idx);
@@ -1203,13 +1238,14 @@ fn combine_documents_to_source_inner(
                     added += 1;
                 }
                 Artifact::Note { ref_str, text, tags, blame, .. } => {
+                    let eff_blame = mediate_proposal_blame(blame, via_actor);
                     let merged = merge_tags(tags, &per_file_tags);
-                    let key = note_identity_key(ref_str, text, &blame.by);
+                    let key = note_identity_key(ref_str, text, &eff_blame.by);
                     if opts.dedupe {
                         if let Some(&idx) = seen_notes.get(&key) {
                             let existing = &mut buckets.get_mut(ref_str).unwrap().notes[idx];
                             existing.1 = merge_tags(&existing.1, &merged);
-                            existing.2 = merge_blame(&existing.2, blame);
+                            existing.2 = merge_blame(&existing.2, &eff_blame);
                             skipped_duplicates += 1;
                             continue;
                         }
@@ -1223,7 +1259,7 @@ fn combine_documents_to_source_inner(
                     entry.notes.push((
                         text.clone(),
                         merged,
-                        blame.clone(),
+                        eff_blame,
                     ));
                     if opts.dedupe {
                         seen_notes.insert(key, idx);
@@ -1231,17 +1267,18 @@ fn combine_documents_to_source_inner(
                     added += 1;
                 }
                 Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                    let eff_blame = mediate_proposal_blame(blame, via_actor);
                     let key = read_identity_key(
                         ref_str,
                         date,
                         plan.as_deref(),
                         tr.as_deref(),
-                        &blame.by,
+                        &eff_blame.by,
                     );
                     if opts.dedupe {
                         if let Some(&idx) = seen_reads.get(&key) {
                             let existing = &mut buckets.get_mut(ref_str).unwrap().reads[idx];
-                            existing.3 = merge_blame(&existing.3, blame);
+                            existing.3 = merge_blame(&existing.3, &eff_blame);
                             skipped_duplicates += 1;
                             continue;
                         }
@@ -1256,7 +1293,7 @@ fn combine_documents_to_source_inner(
                         date.clone(),
                         plan.clone(),
                         tr.clone(),
-                        blame.clone(),
+                        eff_blame,
                     ));
                     if opts.dedupe {
                         seen_reads.insert(key, idx);
@@ -1267,16 +1304,18 @@ fn combine_documents_to_source_inner(
         }
 
         for c in &doc.chains {
-            let key = chain_identity_key(c);
+            let mut cc = c.clone();
+            cc.blame = mediate_proposal_blame(&c.blame, via_actor);
+            let key = chain_identity_key(&cc);
             if opts.dedupe {
                 if let Some(&idx) = seen_chains.get(&key) {
-                    chains[idx].blame = merge_blame(&chains[idx].blame, &c.blame);
+                    chains[idx].blame = merge_blame(&chains[idx].blame, &cc.blame);
                     skipped_duplicates += 1;
                     continue;
                 }
             }
             let idx = chains.len();
-            chains.push(c.clone());
+            chains.push(cc);
             if opts.dedupe {
                 seen_chains.insert(key, idx);
             }
@@ -1285,12 +1324,13 @@ fn combine_documents_to_source_inner(
 
         for r in &doc.rules {
             let norm_apply_tags = merge_tags(&r.apply_tags, &[]);
+            let eff_blame = mediate_proposal_blame(&r.blame, via_actor);
             let key = rule_identity_key(
                 &r.name,
                 &r.where_expr,
                 r.style.as_deref(),
                 &norm_apply_tags,
-                &r.blame.by,
+                &eff_blame.by,
             );
             if opts.dedupe {
                 if let Some(&idx) = seen_rules.get(&key) {
@@ -1298,12 +1338,13 @@ fn combine_documents_to_source_inner(
                         let incoming_tags = merge_tags(&r.tags, &per_file_tags);
                         rules[idx].tags = merge_tags(&rules[idx].tags, &incoming_tags);
                     }
-                    rules[idx].blame = merge_blame(&rules[idx].blame, &r.blame);
+                    rules[idx].blame = merge_blame(&rules[idx].blame, &eff_blame);
                     skipped_duplicates += 1;
                     continue;
                 }
             }
             let mut rc = r.clone();
+            rc.blame = eff_blame;
             rc.apply_tags = norm_apply_tags;
             if rc.style.is_some() {
                 rc.tags = merge_tags(&r.tags, &per_file_tags);

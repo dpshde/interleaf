@@ -478,4 +478,198 @@ describe("End-to-end Email-to-.leaf (postal-mime + shared Capture pipeline <-> R
     expect((await handleCaptureEmail(afterDisableMsg, env, engine)).status).toBe("rejected");
     expect(disableRej()).toBeTruthy();
   });
+
+  test("ingests .leaf files, stamped PNG/PDF containers at 0 AI cost, text PDFs via toMarkdown, bounces scan-only PDFs, and records recent activity", async () => {
+    const vault = await createRealVaultHarness("Dylan");
+    let aiRunCalls = 0;
+    let toMarkdownCalls = 0;
+
+    const mockAi = {
+      async run(_model: string, input: { messages?: Array<{ content: unknown }> }): Promise<unknown> {
+        aiRunCalls++;
+        const content = input?.messages?.[0]?.content;
+        const prompt = typeof content === "string" ? content : "";
+        if (prompt.includes("Faith comes from hearing")) {
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    s: [
+                      [0, "h", "ROM.10"],
+                      [1, "h", "ROM.10.17"],
+                      [2, "n", "ROM.10.17"],
+                    ],
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { choices: [{ message: { content: JSON.stringify({ s: [[0, "n", "ROM.8.1"]] }) } }] };
+      },
+      async toMarkdown(file: { name: string; blob: Blob }): Promise<{ format: string; data: string }> {
+        toMarkdownCalls++;
+        const raw = await file.blob.text();
+        if (raw.includes("TEXT_LAYER_OK")) {
+          return { format: "markdown", data: "# Romans 10\n\nRomans 10:17\nFaith comes from hearing the message." };
+        }
+        return { format: "markdown", data: "" };
+      },
+    } as unknown as Ai;
+
+    const env: CaptureEnv = {
+      VAULT: vault.fetcher,
+      AI: mockAi,
+      EMAIL_INGEST_DOMAIN: "example.test",
+    };
+
+    // Enable address
+    const enableRes = await handleCaptureFetch(
+      new Request("https://capture.example.test/api/capture/email", {
+        method: "POST",
+        headers: { authorization: `Bearer ${vault.ownerToken}` },
+      }),
+      env,
+      engine,
+    );
+    const enabled = (await enableRes.json()) as { address: string; recent?: unknown[] };
+    expect(enabled.address).toMatch(/^in1\.[a-z2-7]{27}\.[a-z2-7]{24}@example\.test$/);
+    expect(Array.isArray(enabled.recent)).toBe(true);
+
+    // 1. Direct `.leaf` attachment carrying human verified stamp -> demoted to proposed via tool:email (0 AI calls)
+    const verifiedLeaf = [
+      'title "Sunday Notes"',
+      "v11n eng",
+      "by human:dylan",
+      "",
+      "@JHN.1.1",
+      '  mark gold "In the beginning" [verified human:dylan 2026-12-20]',
+      "  note: [verified human:dylan 2026-12-20]",
+      "    The eternal Word was with God.",
+      "",
+    ].join("\n");
+    const leafEml = [
+      "From: dylan@example.com",
+      `To: ${enabled.address.replace("@", "+gospel@")}`,
+      "Subject: John 1 #prologue",
+      "Message-ID: <leaf-att-001@example.com>",
+      'Content-Type: multipart/mixed; boundary="lf1"',
+      "",
+      "--lf1",
+      'Content-Type: text/plain; name="john1.leaf"',
+      'Content-Disposition: attachment; filename="john1.leaf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from(verifiedLeaf, "utf8").toString("base64"),
+      "--lf1--",
+    ].join("\r\n");
+
+    const resLeaf = await ingestRawEmail(leafEml, enabled.address.replace("@", "+gospel@"), env, engine);
+    expect(resLeaf.ok).toBe(true);
+    expect(aiRunCalls).toBe(0);
+    const afterLeaf = await vault.getLeaf();
+    expect(afterLeaf).toContain("@JHN.1.1");
+    expect(afterLeaf).toContain("The eternal Word was with God.");
+    expect(afterLeaf).toContain("via tool:email");
+    expect(afterLeaf).toContain("#gospel");
+    expect(afterLeaf).toContain("#prologue");
+    expect(afterLeaf).not.toContain("verified ");
+
+    // 2. Stamped PNG container -> extracts embedded .leaf at 0 AI calls (no Vision OCR!)
+    const rawPng = Uint8Array.from(Buffer.from(TINY_PNG_B64, "base64"));
+    const stampedPng = engine.embedLeafContainer(
+      rawPng,
+      'v11n eng\nby human:dylan\n\n@EPH.2.8\n  note: [verified human:dylan 2026-12-20]\n    Saved by grace through faith.\n',
+    );
+    expect(stampedPng.ok).toBe(true);
+    expect(stampedPng.bytes).toBeTruthy();
+
+    const stampedPngEml = [
+      "From: dylan@example.com",
+      `To: ${enabled.address}`,
+      "Subject: Ephesians 2",
+      "Message-ID: <stamped-png-002@example.com>",
+      'Content-Type: multipart/mixed; boundary="sp1"',
+      "",
+      "--sp1",
+      'Content-Type: image/png; name="eph2-interleaf.png"',
+      'Content-Disposition: attachment; filename="eph2-interleaf.png"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from(stampedPng.bytes!).toString("base64"),
+      "--sp1--",
+    ].join("\r\n");
+
+    const resStampedPng = await ingestRawEmail(stampedPngEml, enabled.address, env, engine);
+    expect(resStampedPng.ok).toBe(true);
+    expect(aiRunCalls).toBe(0);
+    expect(await vault.getLeaf()).toContain("Saved by grace through faith.");
+
+    // 3. Text PDF -> Workers AI `toMarkdown` extracts text -> routed & saved
+    const textPdfEml = [
+      "From: dylan@example.com",
+      `To: ${enabled.address}`,
+      "Subject: Romans 10",
+      "Message-ID: <text-pdf-003@example.com>",
+      'Content-Type: multipart/mixed; boundary="tp1"',
+      "",
+      "--tp1",
+      'Content-Type: application/pdf; name="romans10.pdf"',
+      'Content-Disposition: attachment; filename="romans10.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("%PDF-1.7\nTEXT_LAYER_OK\n%%EOF", "utf8").toString("base64"),
+      "--tp1--",
+    ].join("\r\n");
+
+    const resTextPdf = await ingestRawEmail(textPdfEml, enabled.address, env, engine);
+    expect(resTextPdf.ok).toBe(true);
+    expect(toMarkdownCalls).toBe(1);
+    expect(await vault.getLeaf()).toContain("Faith comes from hearing the message.");
+
+    // 4. Scan-only PDF (empty `toMarkdown`) -> unsupported + SMTP bounce + recorded in `recent`
+    const scanPdfEml = [
+      "From: dylan@example.com",
+      `To: ${enabled.address}`,
+      "Subject: Handwritten Scan",
+      "Message-ID: <scan-pdf-004@example.com>",
+      'Content-Type: multipart/mixed; boundary="sc1"',
+      "",
+      "--sc1",
+      'Content-Type: application/pdf; name="scan.pdf"',
+      'Content-Disposition: attachment; filename="scan.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("%PDF-1.7\n%%EOF", "utf8").toString("base64"),
+      "--sc1--",
+    ].join("\r\n");
+
+    const { message: scanMsg, getRejectedReason: scanRej } = makeInboundMessage(scanPdfEml, enabled.address);
+    const resScan = await handleCaptureEmail(scanMsg, env, engine);
+    expect(resScan.ok).toBe(false);
+    expect(resScan.status).toBe("unsupported");
+    expect(scanRej()).toContain("Scanned PDF has no text layer");
+
+    // 5. GET /api/capture/email reports recent activity ring buffer (newest first, <= 5 entries)
+    const statusRes = await handleCaptureFetch(
+      new Request("https://capture.example.test/api/capture/email", {
+        method: "GET",
+        headers: { authorization: `Bearer ${vault.ownerToken}` },
+      }),
+      env,
+      engine,
+    );
+    const status = (await statusRes.json()) as {
+      ok: boolean;
+      recent: Array<{ status: string; subject: string; added: number; detail: string | null }>;
+    };
+    expect(status.ok).toBe(true);
+    expect(status.recent.length).toBe(4);
+    expect(status.recent[0]?.status).toBe("unsupported");
+    expect(status.recent[0]?.subject).toBe("Handwritten Scan");
+    expect(status.recent[0]?.detail).toContain("Scanned PDF has no text layer");
+    expect(status.recent[1]?.status).toBe("ingested");
+    expect(status.recent[1]?.subject).toBe("Romans 10");
+  });
 });

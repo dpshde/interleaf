@@ -39,6 +39,7 @@ import {
   type AccountSyncStatus,
   type ColdBackupCommit,
   type ColdBackupStatus,
+  type EmailIngestEventRecord,
   type LiveShareRecord,
 } from "./core/account-sync";
 import {
@@ -2392,6 +2393,35 @@ export const RevokeLiveShare = Command.make(
     }>(async () => {
       const res = await liveAccountClient.revokeLiveShare(id);
       return { ok: res.ok, id, error: res.error ?? null };
+    }),
+);
+
+export const ManageEmailIngest = Command.make(
+  "ManageEmailIngest",
+  { args: { action: Schema.Literals(["get", "enable", "disable"]) } },
+  ({ action }) =>
+    Effect.promise<{
+      ok: boolean;
+      enabled: boolean;
+      configured: boolean;
+      address: string | null;
+      recent: readonly EmailIngestEventRecord[];
+      error: string | null;
+    }>(async () => {
+      const res =
+        action === "enable"
+          ? await liveAccountClient.enableOrRotateEmailIngest()
+          : action === "disable"
+            ? await liveAccountClient.disableEmailIngest()
+            : await liveAccountClient.getEmailIngest();
+      return {
+        ok: res.ok,
+        enabled: res.state?.enabled ?? false,
+        configured: res.state?.configured ?? false,
+        address: res.state?.address ?? null,
+        recent: res.state?.recent ?? [],
+        error: res.error ?? null,
+      };
     }),
 );
 
