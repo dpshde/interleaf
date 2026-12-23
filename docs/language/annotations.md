@@ -23,7 +23,7 @@ Omit `"phrase"` for a whole-verse/range mark. Phrase matching is case-insensitiv
 
 ## Margin Notes (`note:`)
 
-`note: [#tag...] [meta]` collects every deeper-indented line (prose, blank-line paragraphs, `-` bullets, `*italic*`/`**bold**`, unescaped quotes, and `?` study questions queryable via `notes where has question`). Inline `[[REF]]` links are indexed automatically for backlinks and `links` queries.
+`note: [#tag...] [meta]` collects every deeper-indented line (prose, blank-line paragraphs, `-` bullets, `*italic*`/`**bold**`, unescaped quotes, and `?` study questions queryable via `notes where has question`). Inline `[[REF]]` links surface automatically as incoming backlinks on the target passage in the Reader, as edges in Graph View, and in `links` / `has = backlink` queries—no duplicate `xref` line needed.
 
 ```interleaf
 @ROM.8.1-4
@@ -44,6 +44,19 @@ Omit `"phrase"` for a whole-verse/range mark. Phrase matching is case-insensitiv
 chain "Seed of the Woman" [rel fulfills]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
 ```
+
+## Inline Scripture Search
+
+In Web and iOS Raw editors (and the Reader note composer), every passage-reference slot falls back to offline `v6-Det` Scripture search when you type remembered words or a paraphrase instead of a book code:
+
+| Slot | Type | Inserts |
+| --- | --- | --- |
+| Note link | `[[valley of the shadow` | `[[PSA.23.4]]` |
+| Cross-ref | `xref -> no condemnation` | `xref -> ROM.8.1` |
+| Passage anchor | `@love your enemies` | `@MAT.5.44` |
+| Chain hop | `JHN.10.11 -> valley` | `JHN.10.11 -> PSA.23.4` |
+
+Add a book or chapter hint alongside prose (`[[romans 8 no condemnation`) to narrow results; valid ref prefixes (`[[Rom 8`) keep standard reference autocomplete. Each pick inserts only the single construct you typed, keeping `.leaf` single-source.
 
 ## Reading Logs (`read`)
 

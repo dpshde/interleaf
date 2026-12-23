@@ -30,6 +30,7 @@ by human:dylan
 | Passage & pericope | `@ROM.8.1-3` · `@ISA.52.13-53.12` | [References](/docs/language/references) |
 | Highlights & notes | `mark gold "phrase" #tag [tr BSB]` · `note:` | [Annotations](/docs/language/annotations) |
 | Xrefs & read logs | `xref -> ISA.53.5 [rel fulfills]` · `read 2026-12-19` | [Annotations](/docs/language/annotations) |
+| Inline search | `[[valley of the shadow` · `xref -> no condemnation` | [Inline Search](/docs/language/annotations#inline-scripture-search) |
 | Draft container | `::: Prov 16 #sermon` → `[via tool:convert]` | [Capture & Convert](/docs/workflows/capture) |
 | Chains & rules | `chain "Title"` · `rule "Chesed"` (`strongs = H2617`) | [Rules](/docs/query/rules) |
 

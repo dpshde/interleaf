@@ -44,7 +44,7 @@ interleaf convert study.leaf          # preview on stdout
 interleaf convert --write study.leaf  # apply in place
 ```
 
-> Closed non-empty draft blocks emit `W007` and round-trip verbatim through `interleaf fmt` and 3-way sync; unclosed fences emit `E017`.
+> Closed non-empty draft blocks emit `W007` and round-trip verbatim through `interleaf fmt` and 3-way sync; unclosed fences emit `E017`. Already editing inside an `@REF` block? Search verses inline without `:::` by typing remembered words after `[[`, `xref ->`, or `@` ([Inline Scripture Search](/docs/language/annotations#inline-scripture-search)).
 
 ## Interleaf Capture (`capture.interleaf.bible`)
 
