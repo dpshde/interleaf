@@ -2237,7 +2237,7 @@ export function getCachedScriptTokens(
   }
   cachedScriptTokSource = text;
   cachedScriptTokNoteKey = noteKey;
-  cachedScriptTokens = tokenizeScript(text, initialNoteState);
+  cachedScriptTokens = tokenizeScript(text, initialNoteState, true);
   return cachedScriptTokens;
 }
 
@@ -2762,10 +2762,12 @@ export function persistSourceCmds(
   extra: readonly AppCmd[] = [],
 ): AppCmd[] {
   const cmds: AppCmd[] = [...extra, persistCmd(next)];
+  // Semantic diff + parse only matter for live account sync; skip them entirely when signed out.
+  if (!prev.accountUserId) return cmds;
   const sourceChanged = hasSemanticLeafChanges(prev.source, next.source);
   const hasSyntaxErrors =
     sourceChanged && parseDocument(next.source).diagnostics.some((d) => d.severity === "error");
-  if (prev.accountUserId && sourceChanged && !hasSyntaxErrors) {
+  if (sourceChanged && !hasSyntaxErrors) {
     cmds.push(SendAccountEdit.make({ source: next.source }));
   }
   return cmds;

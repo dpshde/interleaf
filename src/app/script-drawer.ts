@@ -93,6 +93,7 @@ import {
 } from "./script-scope";
 import {
   buildLineMatchMap,
+  CodeRowCache,
   findRawLinkAtPoint,
   measureEditorCaretAnchor,
   type RawRefPreview,
@@ -157,6 +158,9 @@ function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderMo
   if (!group.ascMode) return group.descMode;
   return current === group.descMode ? group.ascMode : group.descMode;
 }
+
+/** Incremental row memo for the single live Raw `.leaf` editor highlight layer. */
+const rawRowCache = new CodeRowCache();
 
 let cachedFmtSource = "";
 let cachedFmtMode: OrderModeVal = "recent";
@@ -384,8 +388,23 @@ function countRefBlocks(text: string): number {
   return count;
 }
 
-let cachedGuideKey = "";
+let cachedGuideKey: {
+  readonly source: string;
+  readonly diagnostics: ParsedDocument["diagnostics"];
+  readonly activeLine: number | undefined;
+  readonly currentChapter: string;
+  readonly todayIso: string;
+  readonly activeActor: string;
+} | null = null;
 let cachedGuideVal: readonly GuidedDiagnostic[] = [];
+
+/** 1-based line number of `offset` in `text` (no per-render line array allocation). */
+function lineNumberAt(text: string, offset: number): number {
+  const end = Math.max(0, Math.min(offset, text.length));
+  let line = 1;
+  for (let i = text.indexOf("\n"); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) line++;
+  return line;
+}
 let tabMovesFocus = false;
 
 function getCachedGuidedDiagnostics(
@@ -398,9 +417,19 @@ function getCachedGuidedDiagnostics(
   tools: StudyTools | null,
 ): readonly GuidedDiagnostic[] {
   if (!tools || primaryDoc.diagnostics.length === 0) return [];
-  const key = `${source.length}:${activeLine ?? -1}:${currentChapter}:${todayIso}:${activeActor}:${primaryDoc.diagnostics.length}:${source}`;
-  if (key === cachedGuideKey) return cachedGuideVal;
-  cachedGuideKey = key;
+  const k = cachedGuideKey;
+  if (
+    k &&
+    k.source === source &&
+    k.diagnostics === primaryDoc.diagnostics &&
+    k.activeLine === activeLine &&
+    k.currentChapter === currentChapter &&
+    k.todayIso === todayIso &&
+    k.activeActor === activeActor
+  ) {
+    return cachedGuideVal;
+  }
+  cachedGuideKey = { source, diagnostics: primaryDoc.diagnostics, activeLine, currentChapter, todayIso, activeActor };
   cachedGuideVal = tools.guideDocumentDiagnostics(source, primaryDoc.diagnostics, {
     activeLine,
     currentChapter,
@@ -1853,9 +1882,7 @@ export function computeScriptDrawerState(
       : null;
   const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
   const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
-  const activeSliceLine = isScriptSourceOpen
-    ? activeEditorText.slice(0, model.editorCursor).split("\n").length
-    : undefined;
+  const activeSliceLine = isScriptSourceOpen ? lineNumberAt(activeEditorText, model.editorCursor) : undefined;
   const activeFullLine =
     activeSliceLine === undefined
       ? undefined
@@ -2378,8 +2405,9 @@ function renderRawEditorBody(
                         modActiveUrl,
                         lineMatchesByLine,
                         null,
+                        rawRowCache,
                       )
-                    : h.lazy(renderCodeHighlightLayer, tokenLines, "", modActiveRef, modActiveUrl),
+                    : h.lazy(renderCodeHighlightLayer, tokenLines, "", modActiveRef, modActiveUrl, null, null, rawRowCache),
                 ),
               renderWindowPager("bottom"),
             )
@@ -2399,8 +2427,9 @@ function renderRawEditorBody(
                 modActiveUrl,
                 lineMatchesByLine,
                 lineCursorsByLine,
+                rawRowCache,
               )
-            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
+            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl, null, null, rawRowCache),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer", state.isReadOnly && "is-readonly")

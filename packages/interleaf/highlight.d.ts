@@ -40,6 +40,11 @@ export interface TokenizeScriptOptions {
     readonly noteIndent: number;
     readonly inDraftFence?: boolean;
   };
+  /**
+   * Optional caller-owned per-line memo. Unchanged lines return the identical token array
+   * across calls. Use one Map per `parseRef` / `tokenizeNoteBodyLine` configuration.
+   */
+  readonly lineCache?: Map<string, readonly LeafHighlightToken[]>;
 }
 
 export function tokenizeLeafLine(

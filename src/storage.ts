@@ -2090,6 +2090,13 @@ export const PreserveRawPosition = Command.make(
     }),
 );
 
+/** The rendered `.code-line` row for a 1-based line in the Raw editor's highlight layer. */
+function rawCodeLineEl(line: number): HTMLElement | null {
+  const hl = document.querySelector<HTMLElement>(".raw-editor-host .code-hl-layer");
+  const el = hl?.children[Math.max(1, Math.floor(line)) - 1];
+  return el instanceof HTMLElement ? el : null;
+}
+
 export const ScrollRawToLine = Command.make(
   "ScrollRawToLine",
   { args: { line: Schema.Number, smooth: Schema.Boolean } },
@@ -2097,9 +2104,7 @@ export const ScrollRawToLine = Command.make(
     Effect.sync(() => {
       if (typeof window !== "undefined" && typeof document !== "undefined") {
         const scrollAndFlash = (): boolean => {
-          const target = document.querySelector<HTMLElement>(
-            `.raw-editor-host .code-hl-layer .code-line[data-line="${Math.max(1, Math.floor(line))}"]`,
-          );
+          const target = rawCodeLineEl(line);
           if (!target) return false;
           target.scrollIntoView({ block: "center", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
           target.classList.remove("is-jump-flash");
@@ -2128,9 +2133,7 @@ export const EnsureRawCaretVisible = Command.make(
       if (typeof window !== "undefined" && typeof document !== "undefined") {
         window.requestAnimationFrame(() => {
           const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
-          const target = document.querySelector<HTMLElement>(
-            `.raw-editor-host .code-hl-layer .code-line[data-line="${Math.max(1, Math.floor(line))}"]`,
-          );
+          const target = rawCodeLineEl(line);
           if (!scrollEl || !target) return;
           const scrollRect = scrollEl.getBoundingClientRect();
           const lineRect = target.getBoundingClientRect();

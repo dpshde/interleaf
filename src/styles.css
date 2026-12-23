@@ -7223,6 +7223,14 @@ body.is-dock-dragging * {
   font-style: italic;
 }
 
+/* One block per logical line: each row is its own inline formatting context, so an edit relays out
+   only the changed row instead of re-breaking every line of the file (textarea wraps identically
+   because each logical line restarts at a forced break). Empty rows keep exactly one line box. */
+.code-hl-layer > .code-line {
+  display: block;
+  min-height: 1lh;
+}
+
 .code-line.has-guide {
   background: var(--guide-soft);
   border-radius: 2px;

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { Effect } from "effect";
-import { HtmlServer } from "effect/ui/html";
+import { View } from "effect/ui";
+import { Html, HtmlServer } from "effect/ui/html";
 import { App, resolveDockPos, resolveNearestDockEdge } from "../src/App";
 import { collectPrimaryProposals, orderTriageQueue } from "../src/app/triage-modal";
 import {
@@ -22,7 +23,7 @@ import {
 } from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
-import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
+import { CodeRowCache, refAtTextOffset, renderCodeHighlightLayer, urlAtTextOffset } from "../src/app/script-overlay";
 import { CHAPTER_SLIDE_DURATION_MS, getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
 import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
@@ -1340,6 +1341,42 @@ assert(
     noteTokLines[3].some((t) => t.kind === "style-pink" && t.text === "pink"),
   "statement following note: block resumes normal syntax highlighting",
 );
+
+// Raw editor incremental rendering: per-line token memo keeps unchanged lines identical by reference
+// (same tokens as a cold tokenize), and CodeRowCache reuses unchanged row nodes across keystrokes.
+{
+  const memoBase = `${noteProseSample}\n\n:::\nrough draft\n:::\n@ROM.8.1\n  mark gold #grace\n`;
+  const memoEdited = memoBase.replace("mark gold #grace", "mark gold #grace #hope");
+  const memoA = tokenizeScript(memoBase, undefined, true);
+  const memoB = tokenizeScript(memoEdited, undefined, true);
+  assert(
+    JSON.stringify(memoB) === JSON.stringify(tokenizeScript(memoEdited)),
+    "memoized tokenizeScript must produce identical tokens to a cold tokenize",
+  );
+  const editedIdx = memoEdited.split("\n").findIndex((l) => l.includes("#hope"));
+  assert(
+    memoA.every((row, i) => (i === editedIdx ? row !== memoB[i] : row === memoB[i])),
+    "memoized tokenizeScript must return the identical token array for every unchanged line",
+  );
+  const rowCache = new CodeRowCache();
+  const hh = Object.assign(Object.create(Html.tags), { text: View.text }) as Parameters<typeof renderCodeHighlightLayer>[0];
+  const rowsOf = (toks: typeof memoA) =>
+    View.toNode(renderCodeHighlightLayer(hh, toks, "", null, null, null, null, rowCache)) as View.Element<unknown>;
+  const first = rowsOf(memoA).children;
+  const second = rowsOf(memoB).children;
+  assert(
+    first.length === second.length &&
+      first.every((node, i) => (i === editedIdx ? node !== second[i] : node === second[i])),
+    "CodeRowCache must reuse every unchanged row node and rebuild only the edited row",
+  );
+  const inserted = tokenizeScript(memoEdited.replace("@ROM.8.1\n", "@ROM.8.1\n  read 2026-12-23\n"), undefined, true);
+  const third = rowsOf(inserted).children;
+  const keyOf = (n: unknown) => (n as { elementKey?: string }).elementKey;
+  assert(
+    keyOf(third[third.length - 1]) === keyOf(second[second.length - 1]) && third[third.length - 1] === second[second.length - 1],
+    "Inserting a line keeps stable keys and nodes for unchanged trailing rows",
+  );
+}
 
 // Verify WASM typo auto-conversion + canonical note: rewrite end-to-end
 const typoFormatted = formatDocument(

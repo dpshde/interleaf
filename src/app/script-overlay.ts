@@ -1,4 +1,4 @@
-import type { View } from "effect/ui";
+import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { expandRefToVerses, humanRefLabel, parseRef, splitTextWithAtRefs, type Translation } from "../core/bible";
 import type { FindMatch } from "../core/find-replace";
@@ -7,6 +7,8 @@ import { formatShortcutCombo } from "../core/shortcuts";
 import { VERSE_BY_REF } from "../demo-provider";
 import type { HighlightToken } from "../study-tools-types";
 import { type Model, type Msg, resolveLoadedChapterForRef, splitTextWithUrls } from "./def";
+
+const { toNode } = View;
 
 export interface CaretAnchorPos {
   readonly left: number;
@@ -563,6 +565,154 @@ function renderTextWithOverlays(
   return out.length > 0 ? out : [h.text(text)];
 }
 
+function renderCodeRow(
+  h: Html.H<Msg>,
+  lineToks: readonly HighlightToken[],
+  rowKey: string,
+  hasGuide: boolean,
+  modActiveRef: string | null,
+  modActiveUrl: string | null,
+  lineMatches: readonly LineMatchSpan[] | null,
+  lineCursors: LineCursorOverlay | null,
+): View.Node<Msg> {
+  let col = 0;
+  const children: Array<View.Content<Msg>> =
+    lineToks.length > 0
+      ? lineToks.map((tok, ti) => {
+          const tokStart = col;
+          const tokEnd = tokStart + tok.text.length;
+          col = tokEnd;
+          const key = `t:${ti}`;
+          const hasMatch =
+            lineMatches !== null &&
+            lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
+          const hasCursor =
+            lineCursors !== null &&
+            (lineCursors.selections.some((s) => s.colStart < tokEnd && s.colEnd > tokStart) ||
+              lineCursors.carets.some((c) => c >= tokStart && c < tokEnd));
+          if (hasMatch || hasCursor) {
+            const pieces = renderTextWithOverlays(h, tok.text, tokStart, lineMatches, lineCursors, key);
+            return tok.kind === "plain"
+              ? h.span.key(key).children(...pieces)
+              : h.span.key(key).class(`tok-${tok.kind}`).children(...pieces);
+          }
+          if (tok.kind === "plain") {
+            if (tok.text.includes("http://") || tok.text.includes("https://")) {
+              return h.span.key(key).children(...renderRawUrlSpans(h, tok.text, `tu:${ti}`, modActiveUrl));
+            }
+            return h.text(tok.text);
+          }
+          if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+            const parsedAnchor = parseRef(tok.text.slice(1));
+            if (parsedAnchor) {
+              return renderRawCodeRefSpan(h, key, parsedAnchor.canonical, tok.text, "tok-anchor tok-anchor-link", modActiveRef);
+            }
+          }
+          if (tok.kind === "ref") {
+            const parsedRef = parseRef(tok.text);
+            if (parsedRef) {
+              return renderRawCodeRefSpan(h, key, parsedRef.canonical, tok.text, "tok-ref tok-ref-link", modActiveRef);
+            }
+          }
+          if (
+            tok.kind === "string" &&
+            (tok.text.includes("[[") ||
+              tok.text.includes("@") ||
+              tok.text.includes("http://") ||
+              tok.text.includes("https://"))
+          ) {
+            return h.span
+              .key(key)
+              .class("tok-string")
+              .children(...renderScriptStringToken(h, tok.text, `ts:${ti}`, modActiveRef, modActiveUrl));
+          }
+          if (tok.kind === "comment" && (tok.text.includes("http://") || tok.text.includes("https://"))) {
+            return h.span
+              .key(key)
+              .class("tok-comment")
+              .children(...renderRawUrlSpans(h, tok.text, `tc:${ti}`, modActiveUrl));
+          }
+          return h.span.key(key).class(`tok-${tok.kind}`).children(tok.text);
+        })
+      : [h.text("")];
+  if (lineCursors && lineCursors.carets.includes(col)) {
+    children.push(h.span.key("eol").class("code-mc-caret").attr("aria-hidden", "true"));
+  }
+  return toNode(
+    h.span
+      .key(rowKey)
+      .class("code-line", hasGuide && "has-guide", lineCursors !== null && "has-mc-line")
+      .children(...children),
+  );
+}
+
+interface CachedCodeRow {
+  readonly tokens: readonly HighlightToken[];
+  readonly guide: boolean;
+  readonly ref: string | null;
+  readonly url: string | null;
+  readonly node: View.Node<Msg>;
+}
+
+/**
+ * Per-editor incremental row memo for `renderCodeHighlightLayer`.
+ *
+ * Lines keep a stable identity across edits (common prefix/suffix of token-array identities from
+ * the per-line tokenizer memo), and each unchanged row reuses its previously built VDOM node, so the
+ * renderer skips it by reference. One keystroke rebuilds and patches O(changed lines), not O(file).
+ */
+export class CodeRowCache {
+  private prevTokens: ReadonlyArray<readonly HighlightToken[]> = [];
+  private prevIds: number[] = [];
+  private nextId = 1;
+  private rows = new Map<number, CachedCodeRow>();
+
+  /** Stable ids for `tokenLines`, reusing ids of unchanged leading/trailing lines. */
+  idsFor(tokenLines: ReadonlyArray<readonly HighlightToken[]>): readonly number[] {
+    const prev = this.prevTokens;
+    const prevIds = this.prevIds;
+    if (prev === tokenLines) return prevIds;
+    const n = tokenLines.length;
+    const m = prev.length;
+    let p = 0;
+    while (p < n && p < m && prev[p] === tokenLines[p]) p++;
+    let s = 0;
+    while (s < n - p && s < m - p && prev[m - 1 - s] === tokenLines[n - 1 - s]) s++;
+    const ids = new Array<number>(n);
+    for (let i = 0; i < p; i++) ids[i] = prevIds[i];
+    // Edited middle: positionally reuse old ids (patch in place), mint fresh ids for inserted lines.
+    const oldMid = m - p - s;
+    for (let i = p; i < n - s; i++) ids[i] = i - p < oldMid ? prevIds[i] : this.nextId++;
+    for (let i = n - s; i < n; i++) ids[i] = prevIds[m - (n - i)];
+    this.prevTokens = tokenLines;
+    this.prevIds = ids;
+    return ids;
+  }
+
+  row(
+    h: Html.H<Msg>,
+    id: number,
+    tokens: readonly HighlightToken[],
+    guide: boolean,
+    ref: string | null,
+    url: string | null,
+    used: Map<number, CachedCodeRow>,
+  ): View.Node<Msg> {
+    const hit = this.rows.get(id);
+    if (hit && hit.tokens === tokens && hit.guide === guide && hit.ref === ref && hit.url === url) {
+      used.set(id, hit);
+      return hit.node;
+    }
+    const node = renderCodeRow(h, tokens, `ln:${id}`, guide, ref, url, null, null);
+    used.set(id, { tokens, guide, ref, url, node });
+    return node;
+  }
+
+  commit(used: Map<number, CachedCodeRow>): void {
+    this.rows = used;
+  }
+}
+
 export function renderCodeHighlightLayer(
   h: Html.H<Msg>,
   tokenLines: ReadonlyArray<readonly HighlightToken[]>,
@@ -571,113 +721,24 @@ export function renderCodeHighlightLayer(
   modActiveUrl: string | null = null,
   lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
   lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
+  rowCache: CodeRowCache | null = null,
 ) {
   const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
-  return h.pre.class("code-hl-layer").children(
-    ...tokenLines.flatMap((lineToks, li) => {
-      const lineNum = li + 1;
-      const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
-      const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
-      let col = 0;
-      const children: Array<View.Content<Msg>> =
-        lineToks.length > 0
-          ? lineToks.map((tok, ti) => {
-              const tokStart = col;
-              const tokEnd = tokStart + tok.text.length;
-              col = tokEnd;
-              const hasMatch =
-                lineMatches !== null &&
-                lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
-              const hasCursor =
-                lineCursors !== null &&
-                (lineCursors.selections.some((s) => s.colStart < tokEnd && s.colEnd > tokStart) ||
-                  lineCursors.carets.some((c) => c >= tokStart && c < tokEnd));
-              if (hasMatch || hasCursor) {
-                const pieces = renderTextWithOverlays(
-                  h,
-                  tok.text,
-                  tokStart,
-                  lineMatches,
-                  lineCursors,
-                  `t:${li}:${ti}`,
-                );
-                return tok.kind === "plain"
-                  ? h.span.key(`t:${li}:${ti}`).children(...pieces)
-                  : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
-              }
-              if (tok.kind === "plain") {
-                if (tok.text.includes("http://") || tok.text.includes("https://")) {
-                  return h.span
-                    .key(`t:${li}:${ti}`)
-                    .children(...renderRawUrlSpans(h, tok.text, `tu:${li}:${ti}`, modActiveUrl));
-                }
-                return h.text(tok.text);
-              }
-              if (tok.kind === "anchor" && tok.text.startsWith("@")) {
-                const parsedAnchor = parseRef(tok.text.slice(1));
-                if (parsedAnchor) {
-                  return renderRawCodeRefSpan(
-                    h,
-                    `t:${li}:${ti}`,
-                    parsedAnchor.canonical,
-                    tok.text,
-                    "tok-anchor tok-anchor-link",
-                    modActiveRef,
-                  );
-                }
-              }
-              if (tok.kind === "ref") {
-                const parsedRef = parseRef(tok.text);
-                if (parsedRef) {
-                  return renderRawCodeRefSpan(
-                    h,
-                    `t:${li}:${ti}`,
-                    parsedRef.canonical,
-                    tok.text,
-                    "tok-ref tok-ref-link",
-                    modActiveRef,
-                  );
-                }
-              }
-              if (
-                tok.kind === "string" &&
-                (tok.text.includes("[[") ||
-                  tok.text.includes("@") ||
-                  tok.text.includes("http://") ||
-                  tok.text.includes("https://"))
-              ) {
-                return h.span
-                  .key(`t:${li}:${ti}`)
-                  .class("tok-string")
-                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`, modActiveRef, modActiveUrl));
-              }
-              if (tok.kind === "comment" && (tok.text.includes("http://") || tok.text.includes("https://"))) {
-                return h.span
-                  .key(`t:${li}:${ti}`)
-                  .class("tok-comment")
-                  .children(...renderRawUrlSpans(h, tok.text, `tc:${li}:${ti}`, modActiveUrl));
-              }
-              return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
-            })
-          : [h.text("")];
-      if (lineCursors && lineCursors.carets.includes(col)) {
-        children.push(
-          h.span
-            .key(`ln:${li}:eol`)
-            .class("code-mc-caret")
-            .attr("aria-hidden", "true"),
-        );
-      }
-      const row = h.span
-        .key(`ln:${li}`)
-        .class(
-          "code-line",
-          guideLines !== null && guideLines.has(lineNum) && "has-guide",
-          lineCursors !== null && "has-mc-line",
-        )
-        .attr("data-line", String(lineNum))
-        .children(...children);
-      return [row, h.text("\n")];
-    }),
-  );
+  const ids = rowCache ? rowCache.idsFor(tokenLines) : null;
+  const used = new Map<number, CachedCodeRow>();
+  const out = new Array<View.Content<Msg>>(tokenLines.length);
+  for (let li = 0; li < tokenLines.length; li++) {
+    const lineNum = li + 1;
+    const lineToks = tokenLines[li];
+    const guide = guideLines !== null && guideLines.has(lineNum);
+    const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
+    const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
+    out[li] =
+      ids && rowCache && lineMatches === null && lineCursors === null
+        ? rowCache.row(h, ids[li], lineToks, guide, modActiveRef, modActiveUrl, used)
+        : renderCodeRow(h, lineToks, `ln:${ids ? ids[li] : li}`, guide, modActiveRef, modActiveUrl, lineMatches, lineCursors);
+  }
+  rowCache?.commit(used);
+  return h.pre.class("code-hl-layer").children(...out);
 }
+

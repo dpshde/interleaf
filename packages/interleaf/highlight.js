@@ -31,6 +31,8 @@ const LEAF_MASTER_RE = new RegExp(
   "g",
 );
 
+const EMPTY_TOKENS = Object.freeze([]);
+
 const LEAF_NOTE_BODY_REF_RE = new RegExp(`(\\[\\[[^\\]]+\\]\\])|(${LEAF_AT_REF_PATTERN})`, "g");
 const CANON_BOOK_RE = /^(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)$/;
 
@@ -242,10 +244,26 @@ function tokenizeDraftFenceOpenLine(line, indent, colons) {
 export function tokenizeLeafScript(source, options = {}) {
   const lines = String(source ?? "").split(/\r?\n/);
   const parseRefFn = typeof options?.parseRef === "function" ? options.parseRef : null;
-  const noteBodyFn =
+  const rawNoteBodyFn =
     typeof options?.tokenizeNoteBodyLine === "function"
       ? options.tokenizeNoteBodyLine
       : (ln) => tokenizeLeafNoteBodyLine(ln, parseRefFn);
+  // Optional caller-owned per-line memo: each line tokenizer is a pure function of the line text,
+  // so unchanged lines return the identical token array across calls (cheap re-tokenize + stable
+  // identity for incremental renderers). Callers must use one cache per parseRef/noteBody config.
+  const cache = options?.lineCache instanceof Map ? options.lineCache : null;
+  const memo = (tag, line, fn) => {
+    if (!cache) return fn(line);
+    const key = tag + line;
+    let hit = cache.get(key);
+    if (hit === undefined) {
+      hit = fn(line);
+      cache.set(key, hit);
+    }
+    return hit;
+  };
+  const noteBodyFn = (ln) => memo("n", ln, rawNoteBodyFn);
+  const leafLineFn = (ln) => memo("l", ln, (s) => tokenizeLeafLine(s, parseRefFn));
   const result = new Array(lines.length);
   let inNote = Boolean(options?.initialNoteState?.inNote);
   let noteIndent = Number(options?.initialNoteState?.noteIndent ?? 0);
@@ -265,13 +283,15 @@ export function tokenizeLeafScript(source, options = {}) {
         closeInfo.colons >= draftFenceLen &&
         line.slice(closeInfo.indent + closeInfo.colons).trim().length === 0
       ) {
-        result[i] =
-          closeInfo.indent > 0
+        const closeIndent = closeInfo.indent;
+        result[i] = memo("c", line, (s) =>
+          closeIndent > 0
             ? [
-                { kind: "plain", text: line.slice(0, closeInfo.indent) },
-                { kind: "blame-ai", text: line.slice(closeInfo.indent) },
+                { kind: "plain", text: s.slice(0, closeIndent) },
+                { kind: "blame-ai", text: s.slice(closeIndent) },
               ]
-            : [{ kind: "blame-ai", text: line }];
+            : [{ kind: "blame-ai", text: s }],
+        );
         draftFenceLen = 0;
         draftFenceMaxIndent = 0;
       } else {
@@ -290,7 +310,7 @@ export function tokenizeLeafScript(source, options = {}) {
           }
         }
         if (nextIndent > noteIndent) {
-          result[i] = [];
+          result[i] = EMPTY_TOKENS;
           continue;
         }
         inNote = false;
@@ -304,13 +324,13 @@ export function tokenizeLeafScript(source, options = {}) {
 
     const openInfo = draftFenceOpenInfo(line);
     if (openInfo) {
-      result[i] = tokenizeDraftFenceOpenLine(line, openInfo.indent, openInfo.colons);
+      result[i] = memo("o", line, (s) => tokenizeDraftFenceOpenLine(s, openInfo.indent, openInfo.colons));
       draftFenceLen = openInfo.colons;
       draftFenceMaxIndent = openInfo.indent;
       continue;
     }
 
-    result[i] = /^-\s+\S/.test(trimmed) ? noteBodyFn(line) : tokenizeLeafLine(line, parseRefFn);
+    result[i] = /^-\s+\S/.test(trimmed) ? noteBodyFn(line) : leafLineFn(line);
     if (/^note\s*:(?:\s|$)/i.test(trimmed)) {
       inNote = true;
       noteIndent = indent;

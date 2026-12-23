@@ -276,14 +276,30 @@ export function tokenizeNoteBodyLine(line: string): readonly HighlightToken[] {
   return tokens;
 }
 
+const scriptLineCaches = { ready: new Map<string, readonly HighlightToken[]>(), cold: new Map<string, readonly HighlightToken[]>() };
+
+/**
+ * Tokenizes a `.leaf` document. With `memoLines`, each unchanged line returns the identical token
+ * array across calls (per-line memo), so live editors re-tokenize in O(changed lines) and
+ * incremental renderers can skip unchanged rows by identity.
+ */
 export function tokenizeScript(
   source: string,
   initialNoteState?: { readonly inNote: boolean; readonly noteIndent: number },
+  memoLines = false,
 ): ReadonlyArray<readonly HighlightToken[]> {
+  const ready = isWasmReady();
+  let lineCache: Map<string, readonly HighlightToken[]> | undefined;
+  if (memoLines) {
+    lineCache = ready ? scriptLineCaches.ready : scriptLineCaches.cold;
+    // Bound memory: entries for deleted/edited lines accumulate; reset once the memo far outgrows the doc.
+    if (lineCache.size > 4096 && lineCache.size > source.length / 8) lineCache.clear();
+  }
   return tokenizeLeafScript(source, {
-    parseRef: isWasmReady() ? parseRef : null,
+    parseRef: ready ? parseRef : null,
     tokenizeNoteBodyLine: tokenizeNoteBodyLine as unknown as (line: string) => readonly { readonly kind: LeafHighlightTokenKind; readonly text: string }[],
     initialNoteState,
+    lineCache: lineCache as Map<string, readonly { readonly kind: LeafHighlightTokenKind; readonly text: string }[]> | undefined,
   }) as ReadonlyArray<readonly HighlightToken[]>;
 }
 
