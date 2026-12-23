@@ -440,3 +440,10 @@ run = "./scripts/ios-ship.sh ota"
 description = "Archive, App-Store sign Interleaf.ipa via asc, and upload to TestFlight (supports `-- --build-only`, `-- --app APP_ID`, `-- --group GROUP_ID`)"
 depends = ["ios:core", "ios:proj"]
 run = "./scripts/ios-ship.sh testflight"
+
+# --- Blood Lang Sideline Canary & Upstream Learning Radar (ADR 0014 / 0015) ---
+
+[tasks."blood:watch"]
+description = "Check https://github.com/anomalyco/blood releases + dev commits for Gate A/B progress and backportable compiler/runtime perf learnings (supports `-- --json`, `--limit N`, `--upgrade [--bench]`)"
+quiet = true
+run = "node scripts/watch-blood.mjs"
