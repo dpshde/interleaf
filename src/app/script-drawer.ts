@@ -3217,7 +3217,7 @@ export function renderScriptDrawer(
                     h.span.class("slip-mono-tag is-accent").children("/s#"),
                   ),
                 ),
-              h.div.class("slip-row").children(
+              h.div.class("slip-row slip-row-stack").children(
                 h.span.class("slip-left").children(icon(h, I.upload, 14), "Import"),
                 h.span.class("slip-inline-group").children(
                   h.button

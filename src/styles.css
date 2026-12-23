@@ -6754,7 +6754,7 @@ body.is-dock-dragging * {
 
 /* Floating Study Controls — compact pill-width ledger (heavy views use full-screen .washi-sheet) */
 .slip-popover {
-  width: min(296px, calc(100vw - 24px));
+  width: min(324px, calc(100vw - 24px));
   max-height: min(72dvh, 580px);
   overflow: hidden;
   display: flex;
@@ -6937,6 +6937,26 @@ body.is-dock-dragging * {
   border-top: 1px solid var(--border);
 }
 
+.slip-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px 13px 6px;
+}
+
+.slip-row-stack .slip-inline-group {
+  justify-content: flex-start;
+  gap: 1px;
+  row-gap: 2px;
+  padding-left: 18px;
+}
+
+.slip-row-stack .slip-inline-btn {
+  height: 24px;
+  padding: 0 5px;
+}
+
 .slip-row-btn {
   cursor: pointer;
 }
@@ -6956,6 +6976,7 @@ body.is-dock-dragging * {
   gap: 9px;
   color: var(--ink);
   min-width: 0;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
@@ -6998,8 +7019,11 @@ body.is-dock-dragging * {
 .slip-inline-group {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 2px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .slip-dot {
@@ -8028,7 +8052,7 @@ body.is-dock-dragging * {
   }
 
   .slip-popover {
-    width: min(304px, calc(100vw - 24px));
+    width: min(324px, calc(100vw - 24px));
     max-height: min(74dvh, calc(100dvh - 104px));
   }
 
@@ -8040,6 +8064,16 @@ body.is-dock-dragging * {
     height: 32px;
     padding: 0 7px;
     font-size: 12.5px;
+  }
+
+  .slip-row-stack {
+    padding: 10px 13px 7px;
+  }
+
+  .slip-row-stack .slip-inline-btn {
+    height: 30px;
+    padding: 0 5px;
+    font-size: 12px;
   }
 
   .seg-opt {
