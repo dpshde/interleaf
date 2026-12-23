@@ -1776,7 +1776,12 @@ pub fn apply_gui_read(
             ..
         } = a
         {
-            if r_ref == ref_str && r_plan.as_deref() == plan_norm && blame.by == actor {
+            if r_ref == ref_str
+                && r_plan.as_deref() == plan_norm
+                && blame.by == actor
+                && blame.via.is_none()
+                && blame.status == "verified"
+            {
                 if r_date == date {
                     return source.to_string();
                 }

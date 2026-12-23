@@ -2530,18 +2530,21 @@ fn render_emitted_statements(
                     out.push(format!("@{ref_str}"));
                     current_ref = Some(ref_str.as_str());
                 }
-                let mut meta_parts: Vec<String> = Vec::with_capacity(3);
+                let mut meta_parts: Vec<String> = Vec::with_capacity(2);
                 if let Some(p) = plan {
                     meta_parts.push(format!(
                         "plan \"{}\"",
                         p.replace('\\', "\\\\").replace('"', "\\\"")
                     ));
                 }
-                meta_parts.push("via tool:convert".to_string());
                 if let Some(t) = tr {
                     meta_parts.push(format!("tr {t}"));
                 }
-                out.push(format!("  read {resolved_date} [{}]", meta_parts.join(", ")));
+                if meta_parts.is_empty() {
+                    out.push(format!("  read {resolved_date}"));
+                } else {
+                    out.push(format!("  read {resolved_date} [{}]", meta_parts.join(", ")));
+                }
             }
         }
     }
@@ -5433,6 +5436,7 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
     #[test]
     fn converts_reading_logs_and_rejects_future_or_commentary_traps() {
         // 1. Exact user scenario: `:::\nToday I read 1sam 18-21\n:::` splits by chapter (@1SA.18..@1SA.21)
+        //    with zero `[via tool:convert]` clutter (deterministic explicit ref + date, no fuzzy search inference).
         let src = "by human:dylan\n\n:::\nToday I read 1sam 18-21\n:::\n";
         let res = convert_draft_blocks(src, None, None, "BSB", "2026-12-20");
         assert!(res.changed, "expected conversion:\n{}", res.source);
@@ -5440,9 +5444,10 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
         assert_eq!(res.converted_artifacts, 4);
         assert_eq!(res.remaining_blocks, 0);
         assert!(!res.has_elided_prose);
+        assert!(!res.source.contains("via tool:convert"), "deterministic read must omit via:\n{}", res.source);
         for ch in ["1SA.18", "1SA.19", "1SA.20", "1SA.21"] {
             assert!(
-                res.source.contains(&format!("@{ch}\n  read 2026-12-20 [via tool:convert]")),
+                res.source.contains(&format!("@{ch}\n  read 2026-12-20\n")),
                 "missing @{ch} in:\n{}",
                 res.source
             );
@@ -5450,24 +5455,21 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
         assert!(!res.source.contains("@1SA.18-21"), "must split by chapter:\n{}", res.source);
         let parsed = parse_document(&res.source);
         assert!(parsed.diagnostics.is_empty(), "diags: {:?}", parsed.diagnostics);
-        assert!(crate::parser::validate_proposal_fragment(&res.source).ok);
         assert_eq!(parsed.artifacts.len(), 4);
         for (idx, expected_ref) in ["1SA.18", "1SA.19", "1SA.20", "1SA.21"].iter().enumerate() {
             match &parsed.artifacts[idx] {
                 crate::parser::Artifact::Read { ref_str, date, blame, .. } => {
                     assert_eq!(ref_str, expected_ref);
                     assert_eq!(date, "2026-12-20");
-                    assert_eq!(blame.status, "proposed");
-                    assert_eq!(blame.via.as_deref(), Some("tool:convert"));
+                    assert_eq!(blame.status, "verified");
+                    assert_eq!(blame.via, None);
                 }
                 other => panic!("expected Artifact::Read, got {other:?}"),
             }
         }
-        let verified = crate::mutations::verify_line(&res.source, 4, "human:dylan", "2026-12-20");
-        assert!(
-            verified.contains("read 2026-12-20 [via tool:convert, verified human:dylan 2026-12-20]"),
-            "verified:\n{verified}"
-        );
+        // Subsequent GUI read compacts onto the same `read` line cleanly
+        let next_read = crate::mutations::apply_gui_read(&res.source, "1SA.18", "2027-01-15", None, "human:dylan");
+        assert!(next_read.contains("@1SA.18\n  read 2026-12-20, 2027-01-15\n"), "next:\n{next_read}");
         assert_eq!(format_document(&res.source), res.source);
 
         // 2. Natural dates, ranges, multi-passage lists, cross-chapter pericopes, translation/plan modifiers, and bullets
@@ -5488,11 +5490,11 @@ Today I read John 3:16-4:10
         let jres = convert_draft_blocks(journal, None, None, "BSB", "2026-12-20");
         assert!(jres.changed);
         assert_eq!(jres.remaining_blocks, 0, "src:\n{}", jres.source);
-        assert!(jres.source.contains("@ROM.8\n  read 2026-12-19 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@PSA.23\n  read 2026-12-14 [via tool:convert, tr ESV]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@ROM.8\n  read 2026-12-19\n"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@PSA.23\n  read 2026-12-14 [tr ESV]\n"), "src:\n{}", jres.source);
         for ch in ["JHN.1", "JHN.2", "JHN.3", "JHN.4"] {
             assert!(
-                jres.source.contains(&format!("@{ch}\n  read 2026-11-05 [plan \"Gospels\", via tool:convert]")),
+                jres.source.contains(&format!("@{ch}\n  read 2026-11-05 [plan \"Gospels\"]\n")),
                 "missing @{ch} in:\n{}",
                 jres.source
             );
@@ -5512,7 +5514,7 @@ Today I read John 3:16-4:10
             "PHM.1",
         ] {
             assert!(
-                jres.source.contains(&format!("@{ch}\n  read 2026-12-20 [via tool:convert]")),
+                jres.source.contains(&format!("@{ch}\n  read 2026-12-20\n")),
                 "missing @{ch} in:\n{}",
                 jres.source
             );
@@ -5523,17 +5525,17 @@ Today I read John 3:16-4:10
         let owned = "by human:dylan\n\n@1SA.18\n  mark gold\n  :::\n  Today I read this chapter\n  :::\n";
         let ores = convert_draft_blocks(owned, None, None, "BSB", "2026-12-20");
         assert!(ores.changed);
-        assert!(ores.source.contains("@1SA.18\n  mark gold\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", ores.source);
+        assert!(ores.source.contains("@1SA.18\n  mark gold\n  read 2026-12-20\n"), "src:\n{}", ores.source);
 
-        // 4. Read log followed by reflection scopes the reflection to the read passage
+        // 4. Read log followed by reflection: read omits `via`, while inferred verse match keeps `[via tool:convert]`
         let corpus = mini_corpus();
         let mut search = SearchEngineCache::new();
         let combo = "by human:dylan\n\n:::\nToday I read Rom 8. All things work together for good.\n:::\n";
         let cres = convert_draft_blocks(combo, Some(&corpus), Some(&mut search), "BSB", "2026-12-20");
         assert!(cres.changed);
         assert_eq!(cres.remaining_blocks, 0, "src:\n{}", cres.source);
-        assert!(cres.source.contains("@ROM.8\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", cres.source);
-        assert!(cres.source.contains("@ROM.8.28\n"), "src:\n{}", cres.source);
+        assert!(cres.source.contains("@ROM.8\n  read 2026-12-20\n"), "src:\n{}", cres.source);
+        assert!(cres.source.contains("@ROM.8.28\n") && cres.source.contains("via tool:convert"), "src:\n{}", cres.source);
 
         // 5. Strict non-read traps: future plans, modals, negations, and study commentary never emit `read`
         for trap in [
