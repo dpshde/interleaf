@@ -1,7 +1,7 @@
 {
   "id": "interleaf",
   "name": "Interleaf",
-  "version": "0.13.5",
+  "version": "0.13.6",
   "minAppVersion": "1.4.0",
   "description": "View, navigate, edit, and optionally sync .leaf Bible study annotations (highlights, margin notes, cross-references, chains, rules, and reading logs).",
   "author": "Dylan Shade",
