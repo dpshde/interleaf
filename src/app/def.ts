@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { Command, Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
+  isReaderViewActive,
   LoadBookBsb,
   LoadBookKjv,
   LoadFullBsb,
@@ -10,6 +11,7 @@ import {
   SaveWorkspace,
   SendAccountEdit,
 } from "../storage";
+export { isReaderViewActive };
 import { formatActorDisplay } from "../core/actor-display";
 import { splitNoteEmphasis, tokenizeScript } from "../core/highlight";
 import { hasSemanticLeafChanges, mergeDocuments, resolveCommitMessage } from "../core/workspace";
@@ -626,7 +628,8 @@ export const Msg = UiSchema.TaggedEnum({
   ClearArrivalSpotlight: {},
   NavBack: {},
   NavForward: {},
-  // Infinite Scroll
+  // Infinite Scroll & Handoff
+  ReaderActivated: {},
   AppendNextChapter: {},
   PrependPrevChapter: {},
   ScrollViewportChanged: {
@@ -1544,7 +1547,7 @@ export function isProgrammaticScrollActive(): boolean {
 }
 
 export function captureChapterViewportTop(chapter: string): number | null {
-  if (typeof window === "undefined" || typeof document === "undefined") return null;
+  if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) return null;
   const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
   const anchor = sec?.querySelector<HTMLElement>(".chapter-head-row") ?? sec;
   return anchor ? anchor.getBoundingClientRect().top + window.scrollY : null;
@@ -1554,7 +1557,7 @@ export const CHAPTER_SLIDE_DURATION_MS = 85;
 let activeChapterSlideAnim: Animation | null = null;
 
 function triggerChapterSlide(dir: number): void {
-  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) return;
   activeChapterSlideAnim?.cancel();
   activeChapterSlideAnim = null;
   if (dir === 0) return;
@@ -1602,7 +1605,9 @@ export const ScrollToChapter = Command.make(
   },
   ({ chapter, firstChapter, toTop, slide }) =>
     Effect.sync(() => {
-      if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+      if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) {
+        return Component.noop;
+      }
       const myGen = ++activeScrollGen;
       const slideDir = slide === -1 || slide === 1 ? slide : 0;
       let didSlide = false;
@@ -1667,7 +1672,7 @@ export const ScrollToChapter = Command.make(
       };
 
       const align = (): boolean => {
-        if (cleaned || myGen !== activeScrollGen) {
+        if (cleaned || myGen !== activeScrollGen || !isReaderViewActive()) {
           cleanup();
           return true;
         }
@@ -1741,7 +1746,9 @@ export const RestoreScrollAnchor = Command.make(
   { args: { chapter: Schema.String, prevTop: Schema.Number } },
   ({ chapter, prevTop }) =>
     Effect.sync(() => {
-      if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+      if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) {
+        return Component.noop;
+      }
       const myGen = activeScrollGen;
       let lastDocTop = prevTop;
       let observer: MutationObserver | null = null;
@@ -1772,7 +1779,7 @@ export const RestoreScrollAnchor = Command.make(
       };
 
       const compensate = (): boolean => {
-        if (cleaned || myGen !== activeScrollGen) {
+        if (cleaned || myGen !== activeScrollGen || !isReaderViewActive()) {
           cleanup();
           return false;
         }
@@ -1784,7 +1791,7 @@ export const RestoreScrollAnchor = Command.make(
         if (Math.abs(delta) > 0.5) {
           lastDocTop = nextDocTop;
           markProgrammaticScroll(120);
-          window.scrollBy(0, delta);
+          window.scrollBy({ top: delta, left: 0, behavior: "instant" });
           return true;
         }
         return false;

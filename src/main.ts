@@ -235,6 +235,8 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
       root.appendChild(readerHost);
 
       let activeView: "landing" | "reader" = "landing";
+      let savedLandingScrollY = 0;
+      document.documentElement.dataset.ilActiveView = "landing";
       let readerMounted = false;
       let landingHandle: { readonly pause: () => void; readonly resume: () => void } | null = null;
 
@@ -257,37 +259,43 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
 
       const showReader = (pushHistory: boolean): void => {
         if (activeView === "reader") return;
+        savedLandingScrollY = window.scrollY;
         activeView = "reader";
+        if (pushHistory) {
+          try {
+            window.history.pushState({ view: "reader" }, "", "/");
+          } catch {
+            // Ignore history restrictions
+          }
+        }
         landingHost.hidden = true;
         landingHost.inert = true;
-        document.documentElement.classList.remove("il-landing-snap");
         if (savedReaderTheme === "ink") {
           document.documentElement.classList.add("theme-ink");
         }
         readerHost.classList.remove("il-view-concealed");
         readerHost.inert = false;
+        window.scrollTo({ top: 0, behavior: "instant" });
+        document.documentElement.dataset.ilActiveView = "reader";
         ensureReaderMounted();
         landingHandle?.pause();
         queueMicrotask(() => {
           if (activeView !== "reader") return;
           document.title = READER_TITLE;
-          if (pushHistory) {
-            try {
-              window.history.pushState({ view: "reader" }, "", "/");
-            } catch {
-              // Ignore history restrictions
-            }
-          }
+          document.dispatchEvent(new CustomEvent("interleaf:reader-activated", { bubbles: true }));
         });
       };
 
       const showLanding = (): void => {
         if (activeView === "landing") return;
         activeView = "landing";
+        document.documentElement.dataset.ilActiveView = "landing";
         readerHost.classList.add("il-view-concealed");
         readerHost.inert = true;
+        document.documentElement.classList.remove("theme-ink");
         landingHost.hidden = false;
         landingHost.inert = false;
+        window.scrollTo({ top: savedLandingScrollY, behavior: "instant" });
         landingHandle?.resume();
       };
 

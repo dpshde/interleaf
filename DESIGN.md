@@ -159,13 +159,15 @@ Four deliberate families, each with one strict job:
 - Alternating paper material rhythm:
   1. Hero Folded Crease Spread (Vermilion + Sumi Ink / Washi Cream)
   2. `#one-file` — Washi Paper (Contrast Table + 5-step Fold Sequence)
-  3. `#syntax` — Washi Cream (Interactive 6-item Syntax Anatomy)
-  4. `#queries` — Washi Paper (Measured Scale Facts + Live Query Recipes)
-  5. `#portability` — Washi Cream (Live Local WASM Import/Export Converter)
-  6. Closing Snap Frame (`.il-close-snap`) — Vermilion Provenance Trust Band + Washi Paper Colophon Footer
+  3. `#provenance` — Vermilion Provenance Trust Band
+  4. `#syntax` — Washi Cream (Interactive 6-item Syntax Anatomy)
+  5. `#queries` — Washi Paper (Measured Scale Facts + Live Query Recipes)
+  6. `#portability` — Washi Cream (Live Local WASM Import/Export Converter)
+  7. `#library` — Washi Paper (Open `.leaf` Library Shelf)
+  8. `#embed` — Washi Cream (Interactive `interleaf-embed` Playground) + Washi Paper Colophon Footer
 
 ### Responsive Breakpoints
-- **`<= 1120px` (Tablet / Narrow Desktop):** Hero stacks to `1fr`, below-the-fold 2-column grids collapse to `1fr`, desktop snap scroll releases to natural document scroll.
+- **`<= 1120px` (Tablet / Narrow Desktop):** Hero stacks to `1fr`, below-the-fold 2-column grids collapse to `1fr`.
 - **`<= 760px` (Mobile — verified zero horizontal overflow at `390×844`):**
   - `.il-decade-rail` converts from a `124px` right-edge vertical rail into a horizontal 5-segment strip (`01 1998` – `05 2058`) with bottom `3px` progress bar (`scaleX`).
   - `.il-right-top` hides in favor of compact `.il-mobile-reader-link` in the top vermilion bar.
@@ -175,20 +177,20 @@ Four deliberate families, each with one strict job:
 
 ---
 
-## 6. Motion, Snap Scroll & Scroll Isolation
+## 6. Motion, Natural Document Scroll & Scroll Isolation
 
 ### Timing & Easing
 - **Landing:** `--w-ease: cubic-bezier(0.16, 1, 0.3, 1)` (crisp paper-fold deceleration), `--w-dur: 180ms`.
 - **App / Reader:** `--dur-fast: 110ms`, `--dur-base: 160ms`, `--ease: cubic-bezier(0.2, 0, 0, 1)`.
-- **Reduced Motion:** Every stylesheet MUST include `@media (prefers-reduced-motion: reduce)` disabling animations and transitions; JS auto-cycle and custom snap animation check `prefers-reduced-motion` and jump cleanly without animation.
+- **Reduced Motion:** Every stylesheet MUST include `@media (prefers-reduced-motion: reduce)` disabling animations and transitions; JS auto-cycle and in-page `#hash` smooth scrolling respect `prefers-reduced-motion`.
 
-### Weighted Zero-Delay Desktop Snap Scroll (`> 1120px && >= 660px && fine pointer`)
-- Desktop fine-pointer landing locks to `100dvh` full-section snapping across all stops (Hero through `.il-close-snap`). Once hydrated (`html.il-landing-snap-ready`), `.il-landing` switches to `overflow: hidden` so Blink/WebKit compositor-driven trackpad momentum (`cancelable: false` wheel events) can never overshoot past a section boundary or trigger a CSS snap bounce-back.
-- Custom wheel handler absorbs brief brushes and trailing macOS trackpad inertia, animates monotonically on `requestAnimationFrame`'s vsync clock (`480ms` `cubic-bezier(0.25, 0.1, 0.15, 1)`), re-aligns on window resize and `Tab` focus changes, and supports `ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` / `Home` / `End` and in-page `#hash` anchor jumps.
+### Natural Document Scroll (Zero Scroll-Jacking)
+- Landing, Docs, and Reader all use native browser document scrolling on every viewport size—never intercept `wheel` or lock `overflow: hidden` for full-page section snapping.
+- On desktop (`> 1120px && >= 660px`), `.il-hero` holds exact `100dvh` height so the 50/50 Folded Crease Spread seams align cleanly on first paint while below-the-fold sections flow naturally underneath.
+- Pre-mounted concealed Reader instances on `/docs` and `/landing` (`data-il-active-view="docs" | "landing"`) MUST stay strictly inert with respect to `window.scroll`, `ScrollToChapter`, `RestoreScrollAnchor`, `document` shortcuts, and deferred corpus loading until `interleaf:reader-activated` hands off control.
 
 ### Scroll Isolation Contract
-- **`.il-script-pane` (top-right raw `.leaf` source):** Strictly isolated (`overscroll-behavior: contain` + boundary `preventDefault()`). Scrolling inside the raw `.leaf` pane MUST NEVER scroll or snap the outer page, even at top/bottom bounds.
-- **`.il-ui-pane`, `.il-port-textarea`, `.il-port-output`:** Overflow-aware inner scrolling (`canInnerScroll`) — when content overflows, wheeling scrolls the inner pane cleanly before releasing to outer section navigation.
+- Inner scrollable panes (`.il-script-code`, `.il-ui-pane`, `.il-port-textarea`, `.il-port-output`, `.il-lib-list`, `.il-embed-code`) declare CSS `overscroll-behavior: contain` so scrolling within a scrollable pane never chains momentum into the outer page, without swallowing wheel events on non-scrolling page chrome.
 
 ---
 

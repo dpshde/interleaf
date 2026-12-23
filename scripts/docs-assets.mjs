@@ -2188,11 +2188,15 @@ export const DOCS_JS = `(() => {
         existing.classList.add("is-open");
       }
 
-      // Gently ensure active item stays visible in sidebar without jumping
+      // Gently ensure active item stays visible in sidebar without ever scrolling the page
       const rect = activeLi.getBoundingClientRect();
       const sRect = sidebarEl.getBoundingClientRect();
-      if (rect.top < sRect.top + 36 || rect.bottom > sRect.bottom - 36) {
-        activeLi.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "instant" : "smooth" });
+      if (rect.top < sRect.top + 36) {
+        const nextTop = Math.max(0, sidebarEl.scrollTop - (sRect.top + 36 - rect.top));
+        sidebarEl.scrollTo({ top: nextTop, behavior: prefersReducedMotion() ? "instant" : "smooth" });
+      } else if (rect.bottom > sRect.bottom - 36) {
+        const nextTop = sidebarEl.scrollTop + (rect.bottom - (sRect.bottom - 36));
+        sidebarEl.scrollTo({ top: nextTop, behavior: prefersReducedMotion() ? "instant" : "smooth" });
       }
     }
   }
@@ -2796,6 +2800,7 @@ export const DOCS_JS = `(() => {
   let readerWarmPromise = null;
   let readerCssLink = null;
   let readerHost = null;
+  let savedDocsScrollY = 0;
 
   function readSavedReaderTheme() {
     try {
@@ -2904,13 +2909,22 @@ export const DOCS_JS = `(() => {
       el.inert = false;
     }
     if (lastDocsTitle) document.title = lastDocsTitle;
+    window.scrollTo({ top: savedDocsScrollY, behavior: "instant" });
   }
 
   async function activateReader(targetUrl, pushHistory) {
     if (activeView === "reader") return;
+    savedDocsScrollY = window.scrollY;
     lastDocsTitle = document.title;
     activeView = "reader";
-    document.documentElement.dataset.ilActiveView = "reader";
+
+    if (pushHistory) {
+      try {
+        history.pushState({ view: "reader", fromDocs: true }, "", targetUrl || "/");
+      } catch {
+        // Ignore history restrictions
+      }
+    }
 
     const warmP = warmReader();
 
@@ -2933,15 +2947,8 @@ export const DOCS_JS = `(() => {
     document.title = READER_TITLE;
     window.scrollTo({ top: 0, behavior: "instant" });
 
-    if (pushHistory) {
-      try {
-        history.pushState({ view: "reader", fromDocs: true }, "", targetUrl || "/");
-      } catch {
-        // Ignore history restrictions
-      }
-    }
-
-    window.dispatchEvent(new Event("interleaf:reader-activated"));
+    document.documentElement.dataset.ilActiveView = "reader";
+    document.dispatchEvent(new CustomEvent("interleaf:reader-activated", { bubbles: true }));
 
     const immediateApi = window.__INTERLEAF_READER_HANDOFF__;
     if (immediateApi && immediateApi.isReady()) {

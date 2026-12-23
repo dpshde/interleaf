@@ -69,6 +69,7 @@ import {
   initialPreset,
   initialStreamFor,
   interleafBrandIcon,
+  isReaderViewActive,
   layersSignature,
   loadBooksForChapters,
   markProgrammaticScroll,
@@ -517,12 +518,14 @@ export const App = AppDef.make({
         ),
       ),
     ];
-    if (urlTarget?.vStart && VERSE_BY_REF.has(urlTarget.vStart)) {
-      markProgrammaticScroll();
-      cmds.push(HtmlCommand.scrollIntoView(VerseRef.at(urlTarget.vStart), () => Msg.Noop(), { block: "center" }));
-    } else if (initialModel.visibleChapters[0] !== startChapter) {
-      markProgrammaticScroll();
-      cmds.push(scrollToChapterCmd(startChapter, initialModel.visibleChapters));
+    if (isReaderViewActive()) {
+      if (urlTarget?.vStart && VERSE_BY_REF.has(urlTarget.vStart)) {
+        markProgrammaticScroll();
+        cmds.push(HtmlCommand.scrollIntoView(VerseRef.at(urlTarget.vStart), () => Msg.Noop(), { block: "center" }));
+      } else if (initialModel.visibleChapters[0] !== startChapter) {
+        markProgrammaticScroll();
+        cmds.push(scrollToChapterCmd(startChapter, initialModel.visibleChapters));
+      }
     }
     cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
     if (!isSuggestionsLoaded()) {
@@ -607,6 +610,7 @@ export const App = AppDef.make({
         ? HtmlSubscription.onDocument(
             "keydown",
             (ev) => {
+              if (!isReaderViewActive()) return undefined;
               if (ev.key === "Escape") return Msg.CancelRecordShortcut();
               if (ev.key === "Backspace" || ev.key === "Delete") {
                 return Msg.SetShortcutBinding({ id: recId, combo: "" });
@@ -772,6 +776,7 @@ export const App = AppDef.make({
                   : []),
               ]);
               return (ev) => {
+                if (!isReaderViewActive()) return undefined;
                 if (
                   !ev.defaultPrevented &&
                   !ev.composing &&
@@ -803,8 +808,12 @@ export const App = AppDef.make({
             })(),
             { preventDefault: true },
           ),
-      HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
-      HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
+      HtmlSubscription.onDocument("pointerup", () =>
+        isReaderViewActive() ? Msg.DocumentPointerUp() : undefined,
+      ),
+      HtmlSubscription.onDocument("pointercancel", () =>
+        isReaderViewActive() ? Msg.DocumentPointerUp() : undefined,
+      ),
       HtmlSubscription.onWindow("scroll", () =>
         checkScrollPosition(
           model.currentChapter,
@@ -813,6 +822,7 @@ export const App = AppDef.make({
           model.openPanel !== "none",
         ),
       ),
+      HtmlSubscription.onCustomEvent("interleaf:reader-activated", () => Msg.ReaderActivated()),
       HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,

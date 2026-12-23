@@ -65,6 +65,7 @@ readerHost.inert = true;
 root.appendChild(readerHost);
 
 let activeView: "landing" | "reader" = "landing";
+let savedLandingScrollY = 0;
 document.documentElement.dataset.ilActiveView = "landing";
 
 let landingHandle: LandingHandle | null = null;
@@ -119,11 +120,17 @@ function warmReader(): Promise<ReaderHandoffApi | null> {
 
 const showReader = (pushHistory: boolean): void => {
   if (activeView === "reader") return;
+  savedLandingScrollY = window.scrollY;
   activeView = "reader";
-  document.documentElement.dataset.ilActiveView = "reader";
+  if (pushHistory) {
+    try {
+      window.history.pushState({ view: "reader" }, "", "/");
+    } catch {
+      // Ignore history restrictions
+    }
+  }
   landingHost!.hidden = true;
   landingHost!.inert = true;
-  document.documentElement.classList.remove("il-landing-snap", "il-landing-snap-ready");
   if (readSavedReaderTheme() === "ink") {
     document.documentElement.classList.add("theme-ink");
   }
@@ -131,6 +138,8 @@ const showReader = (pushHistory: boolean): void => {
   if (readerCssLink) readerCssLink.media = "all";
   readerHost.classList.remove("il-view-concealed");
   readerHost.inert = false;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  document.documentElement.dataset.ilActiveView = "reader";
   landingHandle?.pause();
 
   const warmP = warmReader();
@@ -152,14 +161,7 @@ const showReader = (pushHistory: boolean): void => {
   queueMicrotask(() => {
     if (activeView !== "reader") return;
     document.title = READER_TITLE;
-    if (pushHistory) {
-      try {
-        window.history.pushState({ view: "reader" }, "", "/");
-      } catch {
-        // Ignore history restrictions
-      }
-    }
-    window.dispatchEvent(new Event("interleaf:reader-activated"));
+    document.dispatchEvent(new CustomEvent("interleaf:reader-activated", { bubbles: true }));
   });
 };
 
@@ -174,6 +176,7 @@ const showLanding = (): void => {
   document.documentElement.classList.remove("theme-ink");
   landingHost!.hidden = false;
   landingHost!.inert = false;
+  window.scrollTo({ top: savedLandingScrollY, behavior: "instant" });
   landingHandle?.resume();
 };
 

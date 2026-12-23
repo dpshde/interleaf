@@ -484,7 +484,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
   const libraryListHtml = buildLibraryListHtml(ssrLibraryCatalog, "all");
   const libraryFootHtml = buildLibraryFootHtml(ssrLibraryCatalog);
 
-  // 9. Provenance specimen (.il-close-snap)
+  // 9. Provenance specimen (#provenance)
   const provLine = `xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]`;
   const provLineHtml = provLine
     .split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i)

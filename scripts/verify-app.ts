@@ -24,7 +24,14 @@ import {
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { CodeRowCache, refAtTextOffset, renderCodeHighlightLayer, urlAtTextOffset } from "../src/app/script-overlay";
-import { CHAPTER_SLIDE_DURATION_MS, getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
+import {
+  CHAPTER_SLIDE_DURATION_MS,
+  getDerivedWorkspace,
+  graphUrlForModel,
+  isReaderViewActive,
+  splitTextWithUrls,
+} from "../src/app/def";
+import { checkScrollPosition } from "../src/app/gestures";
 import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
@@ -1139,6 +1146,54 @@ assert(
     appended.currentChapter === "ROM.8",
   "AppendNextChapter silently appends ROM.10 below ROM.9 without hijacking currentChapter",
 );
+const activatedReader = step({ ...rom8Base, pillHidden: true }, { _tag: "ReaderActivated" });
+assert(
+  activatedReader.model.pillHidden === false &&
+    JSON.stringify(activatedReader.commands).includes('"chapter":"ROM.8"') &&
+    JSON.stringify(activatedReader.commands).includes('"firstChapter":"ROM.7"'),
+  "ReaderActivated reveals the dock and aligns scroll to currentChapter on handoff from /docs or /landing",
+);
+const activatedRaw = step(
+  { ...step(rom8Base, { _tag: "SetViewMode", mode: "raw" }).model, pillHidden: true },
+  { _tag: "ReaderActivated" },
+);
+assert(
+  activatedRaw.model.pillHidden === false && activatedRaw.commands.length === 0,
+  "ReaderActivated skips chapter scroll alignment when Reader is in Raw mode",
+);
+{
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  const prevWin = (globalThis as { window?: unknown }).window;
+  const fakeDataset: { ilActiveView?: string } = {};
+  (globalThis as { document?: unknown }).document = {
+    documentElement: { dataset: fakeDataset, scrollHeight: 2400 },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  (globalThis as { window?: unknown }).window = { scrollY: 10, innerHeight: 900 };
+  try {
+    assert(isReaderViewActive() === true, "isReaderViewActive defaults to true when ilActiveView is unset");
+    fakeDataset.ilActiveView = "docs";
+    assert(isReaderViewActive() === false, "isReaderViewActive is false while concealed behind /docs");
+    assert(
+      checkScrollPosition("ROM.8", ["ROM.7", "ROM.8", "ROM.9"], false, false) === undefined,
+      "checkScrollPosition stays completely inert while concealed behind /docs",
+    );
+    fakeDataset.ilActiveView = "landing";
+    assert(isReaderViewActive() === false, "isReaderViewActive is false while concealed behind /landing");
+    assert(
+      checkScrollPosition("ROM.8", ["ROM.7", "ROM.8", "ROM.9"], false, false) === undefined,
+      "checkScrollPosition stays completely inert while concealed behind /landing",
+    );
+    fakeDataset.ilActiveView = "reader";
+    assert(isReaderViewActive() === true, "isReaderViewActive is true once handed off to Reader");
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWin;
+  }
+}
 assert(
   ssr.html.includes("pill-step-prev") &&
     ssr.html.includes("pill-step-next") &&

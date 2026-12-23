@@ -129,7 +129,7 @@ function enterReaderFromRaw($: AppUpdate) {
   return step;
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -536,6 +536,17 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       isDragging: false,
       inlineDraft: "",
     }).run(...cmds);
+  },
+
+  // Handoff from /docs or /landing into the pre-mounted Reader: align cleanly to currentChapter
+  ReaderActivated: ($) => {
+    resetPillScrollState(true);
+    const step = $.evolve({ pillHidden: false });
+    if ($.model.viewMode === "reader") {
+      markProgrammaticScroll();
+      return step.run(scrollToChapterCmd($.model.currentChapter, $.model.visibleChapters));
+    }
+    return step;
   },
 
   // Bidirectional infinite scroll: append below or prepend above with zero-jump scroll anchoring

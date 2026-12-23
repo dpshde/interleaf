@@ -91,9 +91,9 @@ body {
 
 /* Defer layout, paint, and below-the-fold plate/font fetching until scrolled near viewport */
 .il-landing .il-section,
-.il-landing .il-close-snap {
+.il-landing .il-provenance-band {
   content-visibility: auto;
-  contain-intrinsic-size: auto 100dvh;
+  contain-intrinsic-size: auto 720px;
 }
 
 /* Concealed pre-mounted Reader layer while on /landing so OPEN READER switches in <= 1ms */
@@ -107,64 +107,10 @@ body {
   contain: layout style paint;
 }
 
-/* Weighted full-viewport snap scroll on desktop fine-pointer landing viewports */
-@media (min-width: 1121px) and (min-height: 660px) and (hover: hover) and (pointer: fine) {
-  html.il-landing-snap,
-  html.il-landing-snap body,
-  html.il-landing-snap #app {
-    height: 100%;
-    overflow: hidden;
-  }
-
-  html.il-landing-snap .il-landing {
-    height: 100dvh;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior-y: none;
-  }
-
-  /* Once the JS snap controller hydrates, disable native outer scrolling so
-     uncancelable macOS trackpad momentum can never overshoot or fight animations. */
-  html.il-landing-snap.il-landing-snap-ready .il-landing {
-    overflow: hidden;
-  }
-
-  html.il-landing-snap .il-landing main {
-    display: contents;
-  }
-
-  .il-snap-section {
-    height: 100dvh;
-    min-height: 100dvh;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    contain: layout style paint;
-  }
-
-  .il-section.il-snap-section {
-    padding-top: clamp(28px, 3.5dvh, 48px);
-    padding-bottom: clamp(28px, 3.5dvh, 48px);
-  }
-
-  .il-snap-section .il-section-head {
-    margin-bottom: clamp(20px, 2.8dvh, 36px);
-  }
-
-  .il-snap-section .il-lib-list {
-    max-height: min(440px, 46dvh);
-  }
-
-  .il-snap-section > .il-wrap,
-  .il-snap-section > .il-prov-grid {
-    margin-block: auto;
-    width: 100%;
-  }
-
-  .il-hero.il-snap-section {
-    display: grid;
+/* Keep the first-viewport 50/50 Folded Crease Spread pinned to 100dvh on desktop
+   while allowing natural document scrolling across the rest of the page. */
+@media (min-width: 1121px) and (min-height: 660px) {
+  .il-hero {
     height: 100dvh;
     min-height: 100dvh;
     max-height: 100dvh;
@@ -175,38 +121,6 @@ body {
   .il-hero .il-sheet-right {
     height: 100%;
     min-height: 0;
-  }
-
-  .il-close-snap {
-    min-height: 100dvh;
-    height: 100dvh;
-    display: grid;
-    grid-template-rows: 1fr auto;
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    contain: layout style paint;
-  }
-
-  .il-close-snap .il-embed-section {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
-    padding-top: clamp(24px, 3.2dvh, 44px);
-    padding-bottom: clamp(24px, 3dvh, 40px);
-  }
-
-  .il-close-snap .il-section-head {
-    margin-bottom: clamp(18px, 2.5dvh, 32px);
-  }
-
-  .il-close-snap .il-embed-section > .il-wrap {
-    margin-block: auto;
-    width: 100%;
-  }
-
-  .il-close-snap .il-footer {
-    padding-top: clamp(28px, 3.5dvh, 44px);
-    padding-bottom: clamp(32px, 4dvh, 48px);
   }
 }
 

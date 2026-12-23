@@ -5,6 +5,7 @@ import {
   clearActiveScrollTarget,
   type DockEdge,
   isProgrammaticScrollActive,
+  isReaderViewActive,
   Msg,
 } from "./def";
 
@@ -119,6 +120,7 @@ export const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     };
 
     const onPointerDown = (ev: PointerEvent) => {
+      if (!isReaderViewActive()) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
       const target = ev.target;
       if (!(target instanceof Element)) return;
@@ -280,7 +282,9 @@ export function checkScrollPosition(
   pillHidden: boolean,
   panelOpen: boolean,
 ): Msg | undefined {
-  if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+  if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) {
+    return undefined;
+  }
   // Park Reader scroll tracking while full-page Raw mode is active.
   if (document.querySelector(".page.is-raw-mode")) {
     return undefined;

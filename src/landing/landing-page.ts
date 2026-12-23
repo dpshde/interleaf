@@ -164,7 +164,6 @@ export interface LandingHandle {
 export function mountLandingPage(root: HTMLElement, options: LandingMountOptions = {}): LandingHandle {
   document.title = "Interleaf | Digital notes you can pass on";
   document.documentElement.classList.remove("theme-ink");
-  document.documentElement.classList.add("il-landing-snap", "il-landing-snap-ready");
 
   const withWasm = (fn: () => void): void => {
     if (isWasmReady()) {
@@ -1835,11 +1834,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         }
         renderDecades();
         renderWorkbench(true);
-        if (isDesktopSnapActive()) {
-          snapToStop(0);
-        } else {
-          document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
+        document
+          .getElementById("workbench")
+          ?.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
         qbTargetEl.focus();
       });
       return;
@@ -2187,11 +2184,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           });
         });
       } else if (action === "view-imported-top" || action === "inspect-fold-top") {
-        if (isDesktopSnapActive()) {
-          snapToStop(0);
-        } else {
-          document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
+        document
+          .getElementById("workbench")
+          ?.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
         qbTargetEl.focus();
       } else if (action === "dismiss-import-notice") {
         importFeedback = "";
@@ -2493,290 +2488,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     loadUploadedFile(file);
   });
 
-  // Weighted full-section snap controller on desktop fine-pointer viewports (> 1120px & >= 660px)
-  const snapStops = Array.from(
-    container.querySelectorAll<HTMLElement>(".il-snap-section, .il-close-snap"),
-  );
-  const finePointerQuery =
-    typeof window.matchMedia === "function"
-      ? window.matchMedia("(hover: hover) and (pointer: fine)")
-      : null;
-
-  function isDesktopSnapActive(): boolean {
-    return (
-      window.innerWidth > 1120 &&
-      window.innerHeight >= 660 &&
-      (finePointerQuery ? finePointerQuery.matches : true)
-    );
-  }
-
-  let snapOffsets: number[] = [];
-  let snapIndex = 0;
-  let snapAnimating = false;
-  let snapLockUntil = 0;
-  let snapRaf: number | null = null;
-  let wheelAccum = 0;
-  let wheelResetTimer: number | null = null;
-  let wheelInertiaDir = 0;
-  let lastWheelTime = 0;
-  let lastWheelAbsDelta = 0;
-  let lastInnerScrollTime = 0;
-  let lastInnerScrollDir = 0;
-
-  function currentNearestStop(): number {
-    const scrollTop = container.scrollTop;
-    let best = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < snapOffsets.length; i++) {
-      const dist = Math.abs(snapOffsets[i] - scrollTop);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
-      }
-    }
-    return best;
-  }
-
-  const refreshSnapOffsets = (realign = true) => {
-    snapOffsets = snapStops.map((el) => el.offsetTop);
-    if (realign && isDesktopSnapActive() && !snapAnimating) {
-      const targetY = snapOffsets[snapIndex];
-      if (targetY !== undefined && Math.abs(container.scrollTop - targetY) > 1) {
-        container.scrollTop = targetY;
-      }
-    }
-  };
-  refreshSnapOffsets(false);
-  if (isDesktopSnapActive()) {
-    const initialHash = window.location.hash;
-    let initialIdx = currentNearestStop();
-    if (initialHash && initialHash.length > 1) {
-      try {
-        const hashTarget = container.querySelector<HTMLElement>(initialHash);
-        const hashStop = hashTarget?.closest<HTMLElement>(".il-snap-section, .il-close-snap") ?? hashTarget;
-        const idx = hashStop ? snapStops.indexOf(hashStop) : -1;
-        if (idx >= 0) initialIdx = idx;
-      } catch {
-        // Ignore invalid hash selectors
-      }
-    }
-    snapIndex = initialIdx;
-    const initialY = snapOffsets[snapIndex];
-    if (initialY !== undefined && Math.abs(container.scrollTop - initialY) > 1) {
-      container.scrollTop = initialY;
-    }
-  }
-  window.addEventListener("resize", () => refreshSnapOffsets(true), { passive: true });
-
-  // Smooth paper-fold S-curve: cubic-bezier(0.25, 0.1, 0.15, 1)
-  // Soft initial acceleration (zero abrupt jump), smooth glide into settle.
-  function easeSnapFold(x: number): number {
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
-    const x1 = 0.25;
-    const y1 = 0.1;
-    const x2 = 0.15;
-    const y2 = 1.0;
-    const cx = 3 * x1;
-    const bx = 3 * (x2 - x1) - cx;
-    const ax = 1 - cx - bx;
-    const cy = 3 * y1;
-    const by = 3 * (y2 - y1) - cy;
-    const ay = 1 - cy - by;
-    let u = x;
-    for (let i = 0; i < 6; i++) {
-      const xu = ((ax * u + bx) * u + cx) * u - x;
-      const dx = (3 * ax * u + 2 * bx) * u + cx;
-      if (Math.abs(xu) < 1e-6 || dx < 1e-6) break;
-      u -= xu / dx;
-    }
-    const clampedU = Math.min(1, Math.max(0, u));
-    return ((ay * clampedU + by) * clampedU + cy) * clampedU;
-  }
-
-  function snapToStop(targetIdx: number): void {
-    const clamped = Math.max(0, Math.min(snapStops.length - 1, targetIdx));
-    const stopEl = snapStops[clamped];
-    if (!stopEl) return;
-    const endY = stopEl.offsetTop;
-    snapOffsets[clamped] = endY;
-
-    snapIndex = clamped;
-    const startY = container.scrollTop;
-    if (Math.abs(endY - startY) < 2) {
-      if (container.scrollTop !== endY) container.scrollTop = endY;
-      return;
-    }
-
-    if (snapRaf !== null) {
-      window.cancelAnimationFrame(snapRaf);
-      snapRaf = null;
-    }
-
-    const dir = endY > startY ? 1 : -1;
-    wheelAccum = 0;
-    wheelInertiaDir = dir;
-
-    if (prefersReducedMotion) {
-      snapLockUntil = performance.now() + 360;
-      container.scrollTop = endY;
-      snapAnimating = false;
-      return;
-    }
-
-    snapAnimating = true;
-    const duration = 480;
-    snapLockUntil = performance.now() + duration + 80;
-
-    // Anchor exclusively to rAF's own monotonic vsync clock (never mix performance.now()
-    // with rAF timestamps or mutate scrollTop synchronously before the first painted frame).
-    let t0: number | null = null;
-    const step = (now: number) => {
-      if (t0 === null) t0 = now - 8;
-      const p = Math.min(1, Math.max(0, (now - t0) / duration));
-      container.scrollTop = startY + (endY - startY) * easeSnapFold(p);
-      if (p < 1) {
-        snapRaf = window.requestAnimationFrame(step);
-      } else {
-        container.scrollTop = endY;
-        snapAnimating = false;
-        snapRaf = null;
-      }
-    };
-    snapRaf = window.requestAnimationFrame(step);
-  }
-
-  function findIsolatedScrollable(target: HTMLElement | null): HTMLElement | null {
-    // Zero-reflow selector check (no getComputedStyle during 120Hz wheel events)
-    const dedicated = target?.closest<HTMLElement>(
-      ".il-script-code, .il-port-textarea, .il-port-output, .il-anatomy-input",
-    );
-    if (dedicated) return dedicated;
-
-    const overflowable = target?.closest<HTMLElement>(
-      ".il-ui-pane, .il-anatomy-after, .il-recipe-preview, .il-lib-list, .il-embed-code",
-    );
-    if (overflowable && overflowable.scrollHeight > overflowable.clientHeight + 1) {
-      return overflowable;
-    }
-    return null;
-  }
-
-  container.addEventListener(
-    "wheel",
-    (ev) => {
-      const target = ev.target as HTMLElement | null;
-
-      // Never allow scrolling inside any scrollable container (or the raw .leaf pane) to scroll/snap the page
-      const isolated = findIsolatedScrollable(target);
-      if (isolated) {
-        const atTop = isolated.scrollTop <= 0;
-        const atBottom = isolated.scrollTop + isolated.clientHeight >= isolated.scrollHeight - 1;
-        if (ev.cancelable && ((ev.deltaY < 0 && atTop) || (ev.deltaY > 0 && atBottom))) {
-          ev.preventDefault();
-        }
-        return;
-      }
-
-      if (target?.closest(".il-script-pane")) {
-        if (ev.cancelable) ev.preventDefault();
-        return;
-      }
-
-      if (!isDesktopSnapActive()) return;
-      if (ev.deltaY === 0 || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
-
-      const now = performance.now();
-      const absY = Math.abs(ev.deltaY);
-      const eventDir = Math.sign(ev.deltaY);
-
-      // Allow tall snap sections (including the closing embed + footer band) to
-      // scroll through their own overflow smoothly before releasing to outer navigation.
-      const snapSection = target?.closest<HTMLElement>(".il-snap-section, .il-close-snap");
-      if (snapSection && snapSection.scrollHeight > snapSection.clientHeight + 2) {
-        const atTop = snapSection.scrollTop <= 1;
-        const atBottom = snapSection.scrollTop + snapSection.clientHeight >= snapSection.scrollHeight - 2;
-        if ((ev.deltaY > 0 && !atBottom) || (ev.deltaY < 0 && !atTop)) {
-          lastInnerScrollTime = now;
-          lastInnerScrollDir = eventDir;
-          wheelAccum = 0;
-          return;
-        }
-        // Brief cooldown after hitting the edge of an overflowing section so trailing
-        // trackpad momentum does not unexpectedly catapult into the adjacent section.
-        if (eventDir === lastInnerScrollDir && now - lastInnerScrollTime < 160) {
-          lastInnerScrollTime = now;
-          wheelAccum = 0;
-          return;
-        }
-      }
-
-      if (ev.cancelable) ev.preventDefault();
-
-      const gap = now - lastWheelTime;
-      lastWheelTime = now;
-
-      if (snapAnimating || now < snapLockUntil) {
-        lastWheelAbsDelta = absY;
-        wheelAccum = 0;
-        return;
-      }
-
-      // Absorb trailing macOS trackpad momentum after a snap completes:
-      // - In Blink, momentum-phase wheel events arrive with cancelable === false.
-      // - In Safari/Firefox, momentum decays continuously without a pause or velocity spike.
-      if (wheelInertiaDir !== 0) {
-        if (!ev.cancelable && eventDir === wheelInertiaDir) {
-          lastWheelAbsDelta = absY;
-          wheelAccum = 0;
-          return;
-        }
-        if (gap >= 120 || eventDir !== wheelInertiaDir || absY > lastWheelAbsDelta * 1.45 + 6) {
-          wheelInertiaDir = 0;
-        } else {
-          lastWheelAbsDelta = absY;
-          wheelAccum = 0;
-          return;
-        }
-      }
-      lastWheelAbsDelta = absY;
-
-      // Reset accumulator if scroll direction flips
-      if (wheelAccum !== 0 && eventDir !== Math.sign(wheelAccum)) {
-        wheelAccum = 0;
-      }
-      wheelAccum += ev.deltaY;
-      if (wheelResetTimer !== null) window.clearTimeout(wheelResetTimer);
-      wheelResetTimer = window.setTimeout(() => {
-        wheelAccum = 0;
-      }, 140);
-
-      // Balanced snap weight: absorbs brief brushes, responds smoothly to deliberate scroll
-      if (Math.abs(wheelAccum) < 28) return;
-
-      const dir = wheelAccum > 0 ? 1 : -1;
-      wheelAccum = 0;
-      snapIndex = currentNearestStop();
-      snapToStop(snapIndex + dir);
-    },
-    { passive: false },
-  );
-
-  // Keep Tab keyboard focus cleanly aligned to full-viewport section stops
-  container.addEventListener("focusin", (ev) => {
-    if (!isDesktopSnapActive() || snapAnimating) return;
-    const stopEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".il-snap-section, .il-close-snap");
-    if (!stopEl) return;
-    const idx = snapStops.indexOf(stopEl);
-    if (idx < 0) return;
-    if (idx !== snapIndex) {
-      snapToStop(idx);
-    } else if (Math.abs(container.scrollTop - stopEl.offsetTop) > 1) {
-      container.scrollTop = stopEl.offsetTop;
-    }
-  });
-
-  // Intercept in-page anchor links (#one-file, #syntax, #queries, #portability) for weighted snap
+  // Smooth in-page anchor links (#one-file, #syntax, #queries, #portability, #library, #embed)
   container.addEventListener("click", (ev) => {
     const link = (ev.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href^="#"]');
     if (!link) return;
@@ -2785,48 +2497,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const targetEl = container.querySelector<HTMLElement>(hash);
     if (!targetEl) return;
     ev.preventDefault();
-    if (isDesktopSnapActive()) {
-      const snapTarget = targetEl.closest<HTMLElement>(".il-snap-section, .il-close-snap") ?? targetEl;
-      const idx = snapStops.indexOf(snapTarget);
-      if (idx >= 0) {
-        if (targetEl.scrollTop > 0) targetEl.scrollTop = 0;
-        snapToStop(idx);
-        return;
-      }
-    }
     targetEl.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
-  });
-
-  window.addEventListener("keydown", (ev) => {
-    if (!isLandingVisible() || !isDesktopSnapActive()) return;
-    const active = document.activeElement as HTMLElement | null;
-    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) {
-      return;
-    }
-    if (ev.key === "ArrowDown" || ev.key === "PageDown") {
-      ev.preventDefault();
-      if (!snapAnimating) snapIndex = currentNearestStop();
-      snapToStop(snapIndex + 1);
-    } else if (ev.key === "ArrowUp" || ev.key === "PageUp") {
-      ev.preventDefault();
-      if (!snapAnimating) snapIndex = currentNearestStop();
-      snapToStop(snapIndex - 1);
-    } else if (ev.key === "Home") {
-      ev.preventDefault();
-      snapToStop(0);
-    } else if (ev.key === "End") {
-      ev.preventDefault();
-      snapToStop(snapStops.length - 1);
-    }
-  });
-
-  let snapSettleTimer: number | null = null;
-  container.addEventListener("scroll", () => {
-    if (!isDesktopSnapActive() || snapAnimating) return;
-    if (snapSettleTimer !== null) window.clearTimeout(snapSettleTimer);
-    snapSettleTimer = window.setTimeout(() => {
-      snapIndex = currentNearestStop();
-    }, 120);
   });
 
   composerEl.addEventListener("submit", (ev) => {
@@ -2901,14 +2572,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   });
 
   function focusPortabilitySection(instant = false): void {
-    const portIdx = snapStops.findIndex((el) => el.id === "portability");
-    if (isDesktopSnapActive() && portIdx >= 0) {
-      snapToStop(portIdx);
-    } else {
-      document
-        .getElementById("portability")
-        ?.scrollIntoView({ behavior: instant ? "auto" : "smooth", block: "start" });
-    }
+    document
+      .getElementById("portability")
+      ?.scrollIntoView({ behavior: instant || prefersReducedMotion ? "auto" : "smooth", block: "start" });
   }
 
   async function initYouVersionImport(): Promise<void> {
@@ -3183,17 +2849,10 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         window.clearInterval(autoCycleTimer);
         autoCycleTimer = null;
       }
-      if (snapRaf !== null) {
-        window.cancelAnimationFrame(snapRaf);
-        snapRaf = null;
-        snapAnimating = false;
-      }
     },
     resume() {
       document.title = "Interleaf | Digital notes you can pass on";
       document.documentElement.classList.remove("theme-ink");
-      document.documentElement.classList.add("il-landing-snap", "il-landing-snap-ready");
-      refreshSnapOffsets(true);
       startAutoCycle();
     },
   };

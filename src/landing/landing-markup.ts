@@ -669,7 +669,7 @@ export interface LandingSsrSlots {
 
 export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
   return `
-    <section class="il-hero il-snap-section" aria-label="Interleaf overview and live workbench">
+    <section class="il-hero" aria-label="Interleaf overview and live workbench">
       <div class="il-sheet-left il-surface-vermilion">
         ${renderCreaseBackgroundSvg()}
         <header class="il-left-top">
@@ -831,7 +831,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
     </section>
 
     <main>
-      <section class="il-section il-snap-section il-surface-paper" id="one-file">
+      <section class="il-section il-surface-paper" id="one-file">
         <div class="il-wrap">
           <div class="il-section-head">
             <h2 class="il-h2">A worn paper Bible passes down. Most Bible apps do not.</h2>
@@ -873,7 +873,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-provenance-band il-snap-section il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
+      <section class="il-provenance-band il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
         <div class="il-prov-grid">
           <div>
             <h2 class="il-prov-title">Your children always know which notes were yours.</h2>
@@ -886,7 +886,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-snap-section il-surface-washi" id="syntax">
+      <section class="il-section il-surface-washi" id="syntax">
         <div class="il-wrap">
           <div class="il-section-head">
             <h2 class="il-h2">Simple syntax anyone can read in sixty seconds.</h2>
@@ -902,7 +902,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-snap-section il-surface-paper" id="queries">
+      <section class="il-section il-surface-paper" id="queries">
         <div class="il-wrap">
           <div class="il-section-head">
             <h2 class="il-h2">Query decades of notes without a database.</h2>
@@ -939,7 +939,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-snap-section il-surface-washi" id="portability">
+      <section class="il-section il-surface-washi" id="portability">
         <div class="il-wrap">
           <div class="il-section-head">
             <h2 class="il-h2">Convert any type of notes into .leaf.</h2>
@@ -1015,7 +1015,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-snap-section il-surface-paper" id="library" data-library-shelf>
+      <section class="il-section il-surface-paper" id="library" data-library-shelf>
         <div class="il-wrap">
           <div class="il-lib-head">
             <div>
@@ -1032,9 +1032,6 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
           </div>
         </div>
       </section>
-    </main>
-
-    <div class="il-close-snap">
       <section class="il-section il-embed-section il-surface-washi" id="embed" data-embed-section>
         <div class="il-wrap">
           <div class="il-section-head">
@@ -1060,31 +1057,31 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
           </div>
         </div>
       </section>
+    </main>
 
-      <footer class="il-footer il-surface-paper">
-        <div class="il-footer-inner">
-          <div class="il-footer-brand">
-            <a class="il-brand-link" href="/landing">
-              ${renderBrandMarkSvg("footer")}
-              <span class="il-brand-name">INTERLEAF</span>
-            </a>
-            <p class="il-footer-note">
-              Named after historic interleaved Bibles. MIT open source · DPS Labs.
-            </p>
-          </div>
-
-          <div class="il-footer-actions">
-            <a class="il-btn-vermilion" href="/">Open Web Reader</a>
-            <nav class="il-footer-links" aria-label="Project links">
-              <a href="https://capture.interleaf.bible">Capture</a>
-              <a href="/SPEC.md">Specification (SPEC.md)</a>
-              <a href="/docs">Documentation</a>
-              <a href="/examples/romans-8-study.leaf">Sample .leaf File</a>
-              <a href="https://github.com/dpshde/interleaf" rel="noreferrer">GitHub</a>
-            </nav>
-          </div>
+    <footer class="il-footer il-surface-paper">
+      <div class="il-footer-inner">
+        <div class="il-footer-brand">
+          <a class="il-brand-link" href="/landing">
+            ${renderBrandMarkSvg("footer")}
+            <span class="il-brand-name">INTERLEAF</span>
+          </a>
+          <p class="il-footer-note">
+            Named after historic interleaved Bibles. MIT open source · DPS Labs.
+          </p>
         </div>
-      </footer>
-    </div>
+
+        <div class="il-footer-actions">
+          <a class="il-btn-vermilion" href="/">Open Web Reader</a>
+          <nav class="il-footer-links" aria-label="Project links">
+            <a href="https://capture.interleaf.bible">Capture</a>
+            <a href="/SPEC.md">Specification (SPEC.md)</a>
+            <a href="/docs">Documentation</a>
+            <a href="/examples/romans-8-study.leaf">Sample .leaf File</a>
+            <a href="https://github.com/dpshde/interleaf" rel="noreferrer">GitHub</a>
+          </nav>
+        </div>
+      </div>
+    </footer>
   `;
 }

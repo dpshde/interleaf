@@ -575,10 +575,11 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
     let accountGrant: AccountGrant | null = loadSavedAccountGrant();
     let accountJustSignedIn = false;
     let accountError: string | null = null;
+    const isReaderActive = isReaderViewActive();
     const isLandingView =
       typeof window !== "undefined" &&
       window.location.pathname.replace(/\/+$/, "") === "/landing";
-    if (typeof window !== "undefined" && !isLandingView) {
+    if (typeof window !== "undefined" && isReaderActive && !isLandingView) {
       const yvAction = inspectYouVersionOAuthCallback(window.location.search);
       if (yvAction.kind === "hop1_redirect") {
         window.location.assign(yvAction.url);
@@ -867,20 +868,25 @@ export const CompleteGitHubOAuth = Command.make(
     }),
 );
 
+export function isReaderViewActive(): boolean {
+  if (typeof document === "undefined") return true;
+  const view = document.documentElement.dataset.ilActiveView;
+  return view !== "docs" && view !== "landing";
+}
+
 function whenReaderVisible(): Promise<void> {
-  if (typeof document === "undefined" || document.documentElement.dataset.ilActiveView !== "docs") {
+  if (isReaderViewActive()) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
-    window.addEventListener(
-      "interleaf:reader-activated",
-      () => {
-        // Yield until after the first painted Reader frame so heavy corpus/index
-        // hydration never contends with the Docs -> Reader visual handoff.
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      },
-      { once: true },
-    );
+    const onActivated = () => {
+      if (!isReaderViewActive()) return;
+      window.removeEventListener("interleaf:reader-activated", onActivated);
+      // Yield until after the first painted Reader frame so heavy corpus/index
+      // hydration never contends with the Docs/Landing -> Reader visual handoff.
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    };
+    window.addEventListener("interleaf:reader-activated", onActivated);
   });
 }
 
@@ -2013,8 +2019,9 @@ export const ScrollRawFindMatch = Command.make(
   { args: { smooth: Schema.Boolean } },
   ({ smooth }) =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         window.requestAnimationFrame(() => {
+          if (!isReaderViewActive()) return;
           const active = document.querySelector<HTMLElement>(".raw-editor-host .code-find-match.is-active");
           if (active) {
             active.scrollIntoView({ block: "center", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
@@ -2030,8 +2037,9 @@ export const ScrollRawToBottom = Command.make(
   { args: { smooth: Schema.Boolean, focus: Schema.Boolean } },
   ({ smooth, focus }) =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         const jumpToBottom = (): boolean => {
+          if (!isReaderViewActive()) return true;
           const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
           const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
           if (!scrollEl && !ta) return false;
@@ -2070,8 +2078,9 @@ export const PreserveRawPosition = Command.make(
   { args: { scrollTop: Schema.Number, cursor: Schema.Number, restoreSelection: Schema.Boolean } },
   ({ scrollTop, cursor, restoreSelection }) =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         const apply = () => {
+          if (!isReaderViewActive()) return;
           const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
           const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
           if (ta && restoreSelection && document.activeElement === ta) {
@@ -2102,8 +2111,9 @@ export const ScrollRawToLine = Command.make(
   { args: { line: Schema.Number, smooth: Schema.Boolean } },
   ({ line, smooth }) =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         const scrollAndFlash = (): boolean => {
+          if (!isReaderViewActive()) return true;
           const target = rawCodeLineEl(line);
           if (!target) return false;
           target.scrollIntoView({ block: "center", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
@@ -2130,8 +2140,9 @@ export const EnsureRawCaretVisible = Command.make(
   { args: { line: Schema.Number } },
   ({ line }) =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         window.requestAnimationFrame(() => {
+          if (!isReaderViewActive()) return;
           const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
           const target = rawCodeLineEl(line);
           if (!scrollEl || !target) return;
@@ -2156,8 +2167,9 @@ export const ScrollActiveIntelliSenseItem = Command.make(
   {},
   () =>
     Effect.sync(() => {
-      if (typeof window !== "undefined" && typeof document !== "undefined") {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         window.requestAnimationFrame(() => {
+          if (!isReaderViewActive()) return;
           const active = document.querySelector<HTMLElement>(".intellisense-list .is-opt.is-active");
           const list = active?.closest<HTMLElement>(".intellisense-list");
           if (!active || !list) return;
@@ -2613,7 +2625,7 @@ export const RefreshFollowedSpaces = Command.make(
 
 export const ClearLiveLocationUrl = Command.make("ClearLiveLocationUrl", {}, () =>
   Effect.sync(() => {
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && isReaderViewActive()) {
       try {
         const u = new URL(window.location.href);
         const changed = /^\/live\//i.test(u.pathname) || u.searchParams.has("follow");
