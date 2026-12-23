@@ -2459,6 +2459,7 @@ export const ManageConnectHandoff = Command.make(
       action: "list" | "create" | "revoke";
       ok: boolean;
       signInUrl: string | null;
+      terminalCommand: string | null;
       sshHost: string | null;
       sshCommand: string | null;
       keys: readonly SshKeyRecord[] | null;
@@ -2474,6 +2475,7 @@ export const ManageConnectHandoff = Command.make(
         action,
         ok: res.ok,
         signInUrl: res.signInUrl ?? null,
+        terminalCommand: res.terminalCommand ?? null,
         sshHost: res.sshHost ?? null,
         sshCommand: res.sshCommand ?? null,
         keys: res.keys ?? null,

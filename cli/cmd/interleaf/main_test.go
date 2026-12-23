@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,8 +13,55 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/leaf"
 )
+
+func TestParseConnectTargetAndRedeemBrowserHandoff(t *testing.T) {
+	t1 := parseConnectTarget("https://example.test/auth/handoff#h1_abcdefghijklmnopqrstuv", "https://fallback.test")
+	if t1.kind != "handoff" || t1.origin != "https://example.test" || t1.token != "h1_abcdefghijklmnopqrstuv" {
+		t.Fatalf("unexpected handoff URL parse: %+v", t1)
+	}
+	t2 := parseConnectTarget("h1_abcdefghijklmnopqrstuv", "https://example.test/")
+	if t2.kind != "handoff" || t2.origin != "https://example.test" || t2.token != "h1_abcdefghijklmnopqrstuv" {
+		t.Fatalf("unexpected bare handoff parse: %+v", t2)
+	}
+	t3 := parseConnectTarget("https://example.test/live/lf1.u_1234567890123456789012.abcdefghijklmnopqrstuvwxyz012345.leaf", "https://fallback.test")
+	if t3.kind != "live" || t3.origin != "https://example.test" || !strings.HasPrefix(t3.token, "lf1.") {
+		t.Fatalf("unexpected live URL parse: %+v", t3)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/handoff/redeem" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Code != "h1_abcdefghijklmnopqrstuv" {
+			http.Error(w, `{"error":"invalid"}`, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "sv2.u_test.tok",
+			"refresh_token": "svr2.u_test.ref",
+			"expires_in":    86400,
+			"scope":         "read leaf:write",
+			"user":          map[string]string{"id": "u_test", "name": "Dylan"},
+		})
+	}))
+	defer srv.Close()
+
+	res, err := client.RedeemBrowserHandoff(context.Background(), srv.URL, "h1_abcdefghijklmnopqrstuv")
+	if err != nil || res.AccessToken != "sv2.u_test.tok" || res.User.Name != "Dylan" {
+		t.Fatalf("RedeemBrowserHandoff failed: err=%v res=%+v", err, res)
+	}
+	if err := run([]string{"connect", "--help"}); err != nil {
+		t.Fatalf("interleaf connect --help should succeed: %v", err)
+	}
+}
 
 func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {
 	dir := t.TempDir()

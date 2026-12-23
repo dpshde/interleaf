@@ -78,6 +78,7 @@ export interface ConnectHandoffResult {
   readonly ok: boolean;
   readonly code?: string | null;
   readonly signInUrl?: string | null;
+  readonly terminalCommand?: string | null;
   readonly sshHost?: string | null;
   readonly sshCommand?: string | null;
   readonly expiresAt?: number | null;
@@ -1264,6 +1265,7 @@ class LiveAccountClient {
       const data = (await res.json().catch(() => ({}))) as {
         code?: string;
         signInUrl?: string;
+        terminalCommand?: string;
         sshHost?: string | null;
         sshCommand?: string | null;
         expiresAt?: number;
@@ -1275,13 +1277,18 @@ class LiveAccountClient {
       const webOrigin =
         typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : active.origin;
       const signInUrl = `${webOrigin}/auth/handoff#${data.code}`;
+      const terminalCommand =
+        typeof data.terminalCommand === "string" && data.terminalCommand
+          ? data.terminalCommand
+          : `sh -c "$(curl -fsSL ${webOrigin}/sh)" -- ${data.code}`;
       const sshHost = typeof data.sshHost === "string" && data.sshHost ? data.sshHost : null;
       return {
         ok: true,
         code: data.code,
         signInUrl,
+        terminalCommand,
         sshHost,
-        sshCommand: sshHost ? `ssh ${data.code}@${sshHost}` : null,
+        sshCommand: typeof data.sshCommand === "string" && data.sshCommand ? data.sshCommand : sshHost ? `ssh ${data.code}@${sshHost}` : null,
         expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
       };
     } catch (err) {

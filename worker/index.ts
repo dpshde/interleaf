@@ -871,6 +871,106 @@ async function handleEmailIngestRoute(request: Request, env: Env): Promise<Respo
   return stub.fetch(request);
 }
 
+function buildTerminalConnectScript(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return `#!/usr/bin/env sh
+# Interleaf one-command terminal entry (0ms local TTY, zero sudo, SHA-256 verified).
+# Usage:
+#   sh -c "$(curl -fsSL ${cleanOrigin}/sh)" -- h1_<code>
+#   sh -c "$(curl -fsSL ${cleanOrigin}/sh)" -- lf1.<userId>.<secret>
+set -eu
+
+ORIGIN="\${INTERLEAF_ORIGIN:-${cleanOrigin}}"
+REPO="\${INTERLEAF_REPO:-dpshde/interleaf}"
+CACHE_DIR="\${XDG_CACHE_HOME:-$HOME/.cache}/interleaf/bin"
+CACHED_BIN="$CACHE_DIR/interleaf"
+
+has_connect() {
+  [ -x "$1" ] && "$1" connect --help >/dev/null 2>&1
+}
+
+BIN=""
+if command -v interleaf >/dev/null 2>&1; then
+  FOUND="$(command -v interleaf)"
+  if has_connect "$FOUND"; then
+    BIN="$FOUND"
+  fi
+fi
+if [ -z "$BIN" ] && has_connect "$HOME/.local/bin/interleaf"; then
+  BIN="$HOME/.local/bin/interleaf"
+fi
+if [ -z "$BIN" ] && has_connect "$CACHED_BIN"; then
+  BIN="$CACHED_BIN"
+fi
+
+if [ -z "$BIN" ]; then
+  case "$(uname -s)" in
+    Darwin*) OS="darwin" ;;
+    Linux*)  OS="linux" ;;
+    *)
+      echo "interleaf: unsupported OS $(uname -s)" >&2
+      exit 1
+      ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) ARCH="arm64" ;;
+    x86_64|amd64)  ARCH="amd64" ;;
+    *)
+      echo "interleaf: unsupported architecture $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+
+  ASSET="interleaf_\${OS}_\${ARCH}.tar.gz"
+  BASE_URL="https://github.com/\${REPO}/releases/latest/download"
+  TMP_DIR="$(mktemp -d)"
+  trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
+  echo "Downloading interleaf (\${OS}/\${ARCH})..." >&2
+  curl -fsSL "\${BASE_URL}/\${ASSET}" -o "\${TMP_DIR}/\${ASSET}"
+  curl -fsSL "\${BASE_URL}/checksums.txt" -o "\${TMP_DIR}/checksums.txt"
+
+  EXPECTED="$(awk -v name="$ASSET" '$2 == name || $2 == "*" name { print $1; exit }' "\${TMP_DIR}/checksums.txt")"
+  if [ -z "$EXPECTED" ]; then
+    echo "interleaf: missing checksum entry for \${ASSET}" >&2
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "\${TMP_DIR}/\${ASSET}" | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL="$(shasum -a 256 "\${TMP_DIR}/\${ASSET}" | awk '{ print $1 }')"
+  else
+    echo "interleaf: neither shasum nor sha256sum found; refusing unverified binary" >&2
+    exit 1
+  fi
+  if [ "$ACTUAL" != "$EXPECTED" ]; then
+    echo "interleaf: SHA-256 mismatch for \${ASSET}" >&2
+    exit 1
+  fi
+
+  mkdir -p "$CACHE_DIR"
+  tar -xzf "\${TMP_DIR}/\${ASSET}" -C "$TMP_DIR"
+  chmod 755 "\${TMP_DIR}/interleaf"
+  mv "\${TMP_DIR}/interleaf" "$CACHED_BIN"
+  rm -rf "$TMP_DIR"
+  trap - EXIT INT TERM
+  BIN="$CACHED_BIN"
+fi
+
+if [ $# -eq 0 ]; then
+  if [ ! -t 0 ] && [ -r /dev/tty ]; then
+    exec "$BIN" --origin "$ORIGIN" edit --tui --remote </dev/tty
+  fi
+  exec "$BIN" --origin "$ORIGIN" edit --tui --remote
+fi
+
+if [ ! -t 0 ] && [ -r /dev/tty ]; then
+  exec "$BIN" --origin "$ORIGIN" connect "$@" </dev/tty
+fi
+exec "$BIN" --origin "$ORIGIN" connect "$@"
+`;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -1283,6 +1383,20 @@ export default {
     // Stateless one-shot YouVersion Platform OAuth import (zero server DB or stored tokens)
     if (url.pathname.startsWith("/api/youversion/")) {
       return withApiSecurityHeaders(request, await handleYouVersionApi(request, url, env));
+    }
+
+    // One-command terminal bootstrapper (`sh -c "$(curl -fsSL <origin>/sh)" -- h1_<code>`)
+    if (isRead && (url.pathname === "/sh" || url.pathname === "/sh/")) {
+      return withApiSecurityHeaders(
+        request,
+        new Response(buildTerminalConnectScript(url.origin), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/x-shellscript; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+          },
+        }),
+      );
     }
 
     // Dedicated pre-rendered `/landing` page — serves static SSR HTML + inlined CSS directly

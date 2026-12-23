@@ -446,6 +446,7 @@ export const App = AppDef.make({
       emailIngestError: null,
       connectHandoffBusy: false,
       connectHandoffSignInUrl: null,
+      connectHandoffTerminalCommand: null,
       connectHandoffSshCommand: null,
       connectHandoffCopied: null,
       connectHandoffError: null,

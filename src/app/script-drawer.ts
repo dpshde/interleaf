@@ -1061,6 +1061,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               action: res.action,
               ok: res.ok,
               signInUrl: res.signInUrl,
+              terminalCommand: res.terminalCommand,
               sshHost: res.sshHost,
               sshCommand: res.sshCommand,
               keys: res.keys ? [...res.keys] : null,

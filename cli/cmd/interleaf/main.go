@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -162,6 +163,8 @@ doneGlobal:
 		return cmdStatus(g)
 	case "mcp":
 		return cmdMCP(g, args)
+	case "connect":
+		return cmdConnect(g, args)
 	case "ssh-serve":
 		return cmdSSHServe(g, args)
 	case "help":
@@ -838,10 +841,16 @@ func cmdEdit(g globalOpts, args []string) error {
 		})
 	}
 	if !*external {
-		return editor.Run(st, editor.Options{
+		opts := editor.Options{
 			StartPretty: *startPretty,
 			Theme:       *theme,
-		})
+		}
+		if rs, ok := st.(*store.RemoteStore); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			opts.Spaces = buildRemoteSpaces(ctx, rs.Client(), rs)
+			cancel()
+		}
+		return editor.Run(st, opts)
 	}
 
 	ed := strings.TrimSpace(os.Getenv("VISUAL"))
@@ -1133,6 +1142,223 @@ func splitTags(raw string) []string {
 	return out
 }
 
+type connectTarget struct {
+	kind   string // "handoff", "live", or ""
+	origin string
+	token  string
+}
+
+func parseConnectTarget(raw, defaultOrigin string) connectTarget {
+	trimmed := strings.TrimSpace(raw)
+	origin := strings.TrimRight(strings.TrimSpace(defaultOrigin), "/")
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" && u.Host != "" {
+			origin = u.Scheme + "://" + u.Host
+			frag := strings.TrimSpace(u.Fragment)
+			if strings.HasPrefix(frag, "h1_") {
+				return connectTarget{kind: "handoff", origin: origin, token: frag}
+			}
+			p := strings.Trim(u.Path, "/")
+			if strings.HasPrefix(p, "live/") {
+				tok := strings.TrimSuffix(strings.TrimPrefix(p, "live/"), ".leaf")
+				if strings.HasPrefix(tok, "lf1.") {
+					return connectTarget{kind: "live", origin: origin, token: tok}
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(trimmed, "h1_") {
+		return connectTarget{kind: "handoff", origin: origin, token: trimmed}
+	}
+	cleanLive := strings.TrimSuffix(trimmed, ".leaf")
+	if strings.HasPrefix(cleanLive, "lf1.") {
+		return connectTarget{kind: "live", origin: origin, token: cleanLive}
+	}
+	return connectTarget{origin: origin}
+}
+
+type readOnlyLeafStore struct {
+	label string
+	raw   string
+}
+
+func (s *readOnlyLeafStore) Info() store.Info {
+	return store.Info{Kind: store.KindRemote, Label: s.label, Status: "Read-only"}
+}
+func (s *readOnlyLeafStore) Load(_ context.Context) (*leaf.Document, string, error) {
+	return leaf.Parse(s.raw), s.raw, nil
+}
+func (s *readOnlyLeafStore) Refresh(_ context.Context) (*leaf.Document, string, bool, error) {
+	return nil, "", false, nil
+}
+func (s *readOnlyLeafStore) Query(_ context.Context, expr string) (*leaf.QueryResult, error) {
+	res := leaf.EvaluateQuery(leaf.Parse(s.raw), expr)
+	return &res, nil
+}
+func (s *readOnlyLeafStore) ExportMarkdown(_ context.Context, wikilinks bool) (string, error) {
+	return leaf.ExportMarkdown(leaf.Parse(s.raw), wikilinks), nil
+}
+func (s *readOnlyLeafStore) AppendFragment(_ context.Context, _ string) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+func (s *readOnlyLeafStore) PatchFragment(_ context.Context, _ string) error {
+	return errors.New("read-only live space")
+}
+func (s *readOnlyLeafStore) SaveDocument(_ context.Context, _ *leaf.Document) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+func (s *readOnlyLeafStore) SaveRaw(_ context.Context, _ string) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+func (s *readOnlyLeafStore) Watch(_ context.Context, _ func(), _ func(string)) {}
+
+func buildRemoteSpaces(ctx context.Context, cl *client.Client, st *store.RemoteStore) []editor.SpaceOption {
+	spaces := []editor.SpaceOption{
+		{
+			ID:       "primary",
+			Label:    "study.leaf (My Study)",
+			ReadOnly: false,
+			Load: func(lctx context.Context) (store.Store, *leaf.Document, string, error) {
+				doc, raw, err := st.Load(lctx)
+				return st, doc, raw, err
+			},
+		},
+	}
+	if shares, err := cl.ListLiveShares(ctx); err == nil {
+		for _, sh := range shares {
+			share := sh
+			lbl := share.Title
+			if lbl == "" {
+				lbl = share.ScopeRef
+			}
+			if lbl == "" {
+				lbl = "Live Space"
+			}
+			spaces = append(spaces, editor.SpaceOption{
+				ID:       share.ID,
+				Label:    lbl,
+				ReadOnly: true,
+				Load: func(lctx context.Context) (store.Store, *leaf.Document, string, error) {
+					raw, err := client.FetchLiveSpace(lctx, cl.Origin, share.Token)
+					if err != nil {
+						return nil, nil, "", err
+					}
+					ro := &readOnlyLeafStore{label: lbl, raw: raw}
+					return ro, leaf.Parse(raw), raw, nil
+				},
+			})
+		}
+	}
+	return spaces
+}
+
+func cmdConnect(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
+	theme := fs.String("theme", os.Getenv("INTERLEAF_THEME"), "Editor theme: ink or paper")
+	startPretty := fs.Bool("pretty", false, "Start in Pretty view")
+	noSave := fs.Bool("no-save", false, "Do not save redeemed credentials to local XDG config")
+	fs.Usage = func() {
+		fmt.Println("Usage: interleaf connect <h1_code | handoff-url | lf1_live_token> [passage|spaces]")
+	}
+	if err := parseFlexFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	origin := firstNonEmpty(g.origin, os.Getenv("INTERLEAF_ORIGIN"), auth.DefaultOrigin)
+	if fs.NArg() == 0 {
+		// No code provided: open existing signed-in remote `.leaf` in the Web-RAW terminal editor.
+		g.remote = true
+		st, err := openStore(g, "")
+		if err != nil {
+			return errors.New("missing Quick Connect code (usage: interleaf connect <h1_code | handoff-url | lf1...>)")
+		}
+		opts := editor.Options{StartPretty: *startPretty, Theme: *theme}
+		if rs, ok := st.(*store.RemoteStore); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			opts.Spaces = buildRemoteSpaces(ctx, rs.Client(), rs)
+			cancel()
+		}
+		return editor.Run(st, opts)
+	}
+
+	target := parseConnectTarget(fs.Arg(0), origin)
+	extraArg := ""
+	if fs.NArg() > 1 {
+		extraArg = strings.TrimSpace(strings.Join(fs.Args()[1:], " "))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	switch target.kind {
+	case "live":
+		raw, err := client.FetchLiveSpace(ctx, target.origin, target.token)
+		if err != nil {
+			return err
+		}
+		doc := leaf.Parse(raw)
+		lbl := "live-space.leaf"
+		if doc.Header.Title != nil && strings.TrimSpace(*doc.Header.Title) != "" {
+			lbl = strings.TrimSpace(*doc.Header.Title)
+		}
+		ro := &readOnlyLeafStore{label: lbl, raw: raw}
+		opts := editor.Options{
+			StartPretty: *startPretty,
+			Theme:       *theme,
+			ReadOnly:    true,
+			SSHTag:      "live-space",
+		}
+		if extraArg != "" {
+			opts.InitialRef = extraArg
+		}
+		return editor.Run(ro, opts)
+
+	case "handoff":
+		redeemed, err := client.RedeemBrowserHandoff(ctx, target.origin, target.token)
+		if err != nil {
+			return err
+		}
+		actorSlug := strings.ToLower(strings.TrimSpace(redeemed.User.Name))
+		actorSlug = strings.ReplaceAll(actorSlug, " ", "-")
+		if actorSlug == "" {
+			actorSlug = "reader"
+		}
+		actor := "human:" + actorSlug
+		if !*noSave {
+			_ = auth.Save(&auth.Config{
+				Origin:       target.origin,
+				Token:        redeemed.AccessToken,
+				RefreshToken: redeemed.RefreshToken,
+				Scope:        redeemed.Scope,
+				UserID:       redeemed.User.ID,
+				UserName:     redeemed.User.Name,
+				Actor:        actor,
+			})
+		}
+		cl := client.New(target.origin, redeemed.AccessToken)
+		st := store.NewRemoteStore(cl)
+		opts := editor.Options{
+			StartPretty: *startPretty,
+			Theme:       *theme,
+			Actor:       actor,
+			SSHTag:      "live",
+			Spaces:      buildRemoteSpaces(ctx, cl, st),
+		}
+		if strings.EqualFold(extraArg, "spaces") {
+			opts.OpenSpaces = true
+		} else if extraArg != "" {
+			opts.InitialRef = extraArg
+		}
+		return editor.Run(st, opts)
+
+	default:
+		return fmt.Errorf("unrecognized connect target %q (expected h1_... code, /auth/handoff#... URL, or lf1... Live Space)", fs.Arg(0))
+	}
+}
+
 func cmdSSHServe(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("ssh-serve", flag.ContinueOnError)
 	addr := fs.String("addr", envDefault("INTERLEAF_SSH_ADDR", "127.0.0.1:2222"), "TCP listen address (e.g. :2222)")
@@ -1223,6 +1449,7 @@ Usage:
   interleaf xref <FROM> <TO> [--rel ...]                 Add a cross-reference
   interleaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
   interleaf edit [file.leaf] [--web|--tui|--external]    Syntax-highlighted .leaf editor with Raw <-> Pretty toggle (WebKit overlay via --web, or --tui / --external)
+  interleaf connect <h1_code|url|lf1...> [ref|spaces]    One-command sign-in & open your live .leaf + Spaces in the terminal editor
   interleaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
   interleaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
   interleaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)

@@ -3500,12 +3500,25 @@ async function run() {
     const minted = (await mintRes!.json()) as {
       code: string;
       signInUrl: string;
+      terminalCommand: string;
       sshHost: string;
       sshCommand: string;
     };
     assert(minted.code.startsWith("h1_"), "handoff code prefix");
     assert(minted.signInUrl === `https://example.test/auth/handoff#${minted.code}`, "signInUrl must place code in #fragment");
+    assert(
+      minted.terminalCommand === `sh -c "$(curl -fsSL https://example.test/sh)" -- ${minted.code}`,
+      `terminalCommand must point to /sh bootstrapper, got: ${minted.terminalCommand}`,
+    );
     assert(minted.sshCommand === `ssh ${minted.code}@leaf.example.test`, "sshCommand matches configured SSH_HOST");
+
+    // GET /sh serves a valid POSIX shell bootstrapper dynamically bound to url.origin
+    const shRes = await workerDefault.fetch(new Request("https://example.test/sh"), workerEnv as never);
+    assert(shRes.status === 200 && (shRes.headers.get("content-type") ?? "").includes("text/x-shellscript"), "GET /sh serves shellscript");
+    const shBody = await shRes.text();
+    assert(shBody.includes('ORIGIN="${INTERLEAF_ORIGIN:-https://example.test}"') && shBody.includes("connect \"$@\""), "/sh embeds origin and invokes connect");
+    const shSyntax = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(shBody) });
+    assert(shSyntax.exitCode === 0, `/sh must pass sh -n syntax check: ${shSyntax.stderr.toString()}`);
 
     // GET /auth/handoff serves SPA HTML with Cache-Control: no-store
     const spaRes = await workerDefault.fetch(

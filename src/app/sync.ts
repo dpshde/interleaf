@@ -528,6 +528,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       emailIngestError: null,
       connectHandoffBusy: false,
       connectHandoffSignInUrl: null,
+      connectHandoffTerminalCommand: null,
       connectHandoffSshCommand: null,
       connectHandoffCopied: null,
       connectHandoffError: null,
@@ -710,6 +711,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
               action: res.action,
               ok: res.ok,
               signInUrl: res.signInUrl,
+              terminalCommand: res.terminalCommand,
               sshHost: res.sshHost,
               sshCommand: res.sshCommand,
               keys: res.keys ? [...res.keys] : null,
@@ -787,6 +789,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
             action: res.action,
             ok: res.ok,
             signInUrl: res.signInUrl,
+            terminalCommand: res.terminalCommand,
             sshHost: res.sshHost,
             sshCommand: res.sshCommand,
             keys: res.keys ? [...res.keys] : null,
@@ -796,7 +799,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       ),
     );
   },
-  ConnectHandoffUpdated: ($, { action, ok, signInUrl, sshHost, sshCommand, keys, error }) => {
+  ConnectHandoffUpdated: ($, { action, ok, signInUrl, terminalCommand, sshHost, sshCommand, keys, error }) => {
     if (!ok) {
       return $.evolve({
         connectHandoffBusy: false,
@@ -811,6 +814,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       ...(action === "create"
         ? {
             connectHandoffSignInUrl: signInUrl,
+            connectHandoffTerminalCommand: terminalCommand,
             connectHandoffSshCommand: sshCommand,
             connectHandoffCopied: null,
           }
@@ -825,9 +829,11 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   },
   CopyConnectHandoff: ($, { target }) => {
     const text =
-      target === "ssh"
-        ? $.model.connectHandoffSshCommand ?? ($.model.sshHost ? `ssh ${$.model.sshHost}` : null)
-        : $.model.connectHandoffSignInUrl;
+      target === "terminal"
+        ? $.model.connectHandoffTerminalCommand
+        : target === "ssh"
+          ? $.model.connectHandoffSshCommand ?? ($.model.sshHost ? `ssh ${$.model.sshHost}` : null)
+          : $.model.connectHandoffSignInUrl;
     if (!text) return $.model;
     return $.evolve({ connectHandoffCopied: target }).run(CopyToClipboard.make({ text }));
   },
@@ -1516,11 +1522,30 @@ export function renderSyncHistoryTab(
                             : "Create link",
                       ),
                   ),
-                  model.connectHandoffSignInUrl
+                  model.connectHandoffTerminalCommand
                     ? h.div.class("email-ingest-addr-row").children(
+                        h.span.class("email-ingest-guide-k").children("Terminal"),
                         h.code
                           .class("email-ingest-addr")
-                          .attr("title", "Single-use sign-in link (10 min)")
+                          .attr("title", "Paste in any Mac/Linux terminal (10-min single-use)")
+                          .children(model.connectHandoffTerminalCommand),
+                        h.div.class("email-ingest-actions").children(
+                          h.button
+                            .class("space-row-export")
+                            .attr("type", "button")
+                            .attr("aria-label", "Copy terminal command")
+                            .attr("title", model.connectHandoffCopied === "terminal" ? "Copied" : "Copy terminal command")
+                            .on("click", Msg.CopyConnectHandoff({ target: "terminal" }))
+                            .children(icon(h, model.connectHandoffCopied === "terminal" ? I.check : I.copy, 12)),
+                        ),
+                      )
+                    : null,
+                  model.connectHandoffSignInUrl
+                    ? h.div.class("email-ingest-addr-row").children(
+                        h.span.class("email-ingest-guide-k").children("Browser"),
+                        h.code
+                          .class("email-ingest-addr")
+                          .attr("title", "Single-use browser sign-in link (10 min)")
                           .children(model.connectHandoffSignInUrl),
                         h.div.class("email-ingest-actions").children(
                           h.button
@@ -1535,6 +1560,7 @@ export function renderSyncHistoryTab(
                     : null,
                   model.connectHandoffSshCommand || (model.sshHost && model.sshKeys.length > 0)
                     ? h.div.class("email-ingest-addr-row").children(
+                        h.span.class("email-ingest-guide-k").children("SSH"),
                         h.code
                           .class("email-ingest-addr")
                           .attr(
@@ -1555,14 +1581,10 @@ export function renderSyncHistoryTab(
                         ),
                       )
                     : null,
-                  !model.connectHandoffSignInUrl && model.sshKeys.length === 0
+                  !model.connectHandoffTerminalCommand && !model.connectHandoffSignInUrl && model.sshKeys.length === 0
                     ? h.span
                         .class("email-ingest-lead")
-                        .children(
-                          model.sshHost
-                            ? "10-minute single-use sign-in link or SSH pairing command."
-                            : "10-minute single-use link to sign in on another browser or device.",
-                        )
+                        .children("One-command terminal editor or instant browser sign-in (10-min single-use).")
                     : null,
                   ...model.sshKeys.map((k) =>
                     h.div.key(`ssh:${k.fp}`).class("email-ingest-recent").children(

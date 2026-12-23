@@ -1767,6 +1767,16 @@ function sshClientIdForFp(fp: string): string {
   return `ssh:${fp}`;
 }
 
+function formatSshCommand(user: string | null, rawHost: string): string {
+  const host = rawHost.trim();
+  const colonIdx = host.lastIndexOf(":");
+  const hasPort = colonIdx > 0 && /^\d+$/.test(host.slice(colonIdx + 1)) && !host.includes("]");
+  const hostOnly = hasPort ? host.slice(0, colonIdx) : host;
+  const portFlag = hasPort ? `-p ${host.slice(colonIdx + 1)} ` : "";
+  const target = user ? `${user}@${hostOnly}` : hostOnly;
+  return `ssh ${portFlag}${target}`;
+}
+
 async function handleHandoffCreate(
   request: Request,
   env: AuthEnv,
@@ -1812,8 +1822,9 @@ async function handleHandoffCreate(
     expiresAt,
     ttlSeconds: Math.floor(HANDOFF_TTL_MS / 1000),
     signInUrl: `${cleanOrigin}/auth/handoff#${code}`,
+    terminalCommand: `sh -c "$(curl -fsSL ${cleanOrigin}/sh)" -- ${code}`,
     sshHost,
-    sshCommand: sshHost ? `ssh ${code}@${sshHost}` : null,
+    sshCommand: sshHost ? formatSshCommand(code, sshHost) : null,
   });
 }
 

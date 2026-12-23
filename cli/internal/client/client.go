@@ -549,6 +549,55 @@ func FetchLiveSpace(ctx context.Context, origin, token string) (string, error) {
 	return string(raw), nil
 }
 
+// BrowserHandoffResponse is returned by `POST /auth/handoff/redeem`.
+type BrowserHandoffResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
+	User         struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	} `json:"user"`
+}
+
+// RedeemBrowserHandoff exchanges a 10-minute single-use `h1_...` Quick Connect code
+// via `POST <origin>/auth/handoff/redeem` (no gateway secret needed — public single-use code).
+func RedeemBrowserHandoff(ctx context.Context, origin, code string) (*BrowserHandoffResponse, error) {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	if cleanOrigin == "" {
+		return nil, errors.New("missing origin")
+	}
+	payload, _ := json.Marshal(map[string]string{"code": strings.TrimSpace(code)})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cleanOrigin+"/auth/handoff/redeem", strings.NewReader(string(payload)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	hc := &http.Client{Timeout: 15 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, readAPIError(resp, "POST /auth/handoff/redeem")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "POST /auth/handoff/redeem")
+	}
+	var out BrowserHandoffResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	if out.AccessToken == "" {
+		return nil, ErrUnauthorized
+	}
+	return &out, nil
+}
+
 // SSHSessionAuth is returned by `/auth/handoff/redeem-ssh` and `/auth/ssh/lookup`.
 type SSHSessionAuth struct {
 	Token     string `json:"token"`
