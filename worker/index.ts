@@ -958,13 +958,13 @@ if [ -z "$BIN" ]; then
 fi
 
 if [ $# -eq 0 ]; then
-  if [ ! -t 0 ] && [ -r /dev/tty ]; then
+  if [ ! -t 0 ] && (exec </dev/tty) 2>/dev/null; then
     exec "$BIN" --origin "$ORIGIN" edit --tui --remote </dev/tty
   fi
   exec "$BIN" --origin "$ORIGIN" edit --tui --remote
 fi
 
-if [ ! -t 0 ] && [ -r /dev/tty ]; then
+if [ ! -t 0 ] && (exec </dev/tty) 2>/dev/null; then
   exec "$BIN" --origin "$ORIGIN" connect "$@" </dev/tty
 fi
 exec "$BIN" --origin "$ORIGIN" connect "$@"
