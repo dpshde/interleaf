@@ -1576,41 +1576,55 @@ struct PassageSheetView: View {
             InterleafHaptics.detent()
             applyInlineIntelliSense(item)
         } label: {
-            HStack(spacing: 5) {
-                if let styleSwatch {
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(styleSwatch)
-                        .frame(width: 10, height: 10)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                .stroke(p.border, lineWidth: 0.75)
-                        )
-                } else if item.kind == "quote" {
-                    Image(systemName: "text.quote")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
-                } else if isSearch {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
-                }
-                Text(item.label)
-                    .font(InterleafFonts.mono(12, weight: .semibold))
-                    .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
-                if isSearch && !item.detail.isEmpty {
+            if isSearch && !item.detail.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(BibleCanon.humanRefLabel(item.label))
+                            .font(InterleafFonts.ui(12, weight: .semibold))
+                    }
+                    .foregroundStyle(p.accentInk)
                     Text(item.detail)
-                        .font(InterleafFonts.ui(11.5))
-                        .foregroundStyle(p.inkSoft)
-                        .lineLimit(1)
-                        .frame(maxWidth: 190, alignment: .leading)
+                        .font(InterleafFonts.serif(13.5))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
+                .frame(maxWidth: 240, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(p.border, lineWidth: 1)
+                )
+            } else {
+                HStack(spacing: 5) {
+                    if let styleSwatch {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(styleSwatch)
+                            .frame(width: 10, height: 10)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .stroke(p.border, lineWidth: 0.75)
+                            )
+                    } else if item.kind == "quote" {
+                        Image(systemName: "text.quote")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(p.accentInk)
+                    }
+                    Text(item.label)
+                        .font(InterleafFonts.mono(12, weight: .semibold))
+                        .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    item.kind == "meta" || item.kind == "field" ? p.guideSoft : p.accentSoft,
+                    in: Capsule()
+                )
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                item.kind == "meta" || item.kind == "field" ? p.guideSoft : p.accentSoft,
-                in: Capsule()
-            )
         }
         .buttonStyle(.plain)
     }

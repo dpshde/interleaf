@@ -2559,27 +2559,42 @@ export function renderIntelliSensePopover(
   if (items.length === 0) return null;
   const clampedActive = Math.max(0, Math.min(activeIdx, items.length - 1));
   const ctxLabel = result.label || "Syntax";
+  const isSearch = Boolean(result.searchQuery);
   const box = h.div
-    .class("intellisense-pop", opts.extraClass || false)
+    .class("intellisense-pop", isSearch && "is-search", opts.extraClass || false)
     .attr("role", "listbox")
     .attr("aria-label", `Syntax suggestions: ${ctxLabel}`);
   const styledBox = opts.style ? box.attr("style", opts.style) : box;
   return styledBox.children(
     h.div.class("intellisense-list").children(
-      ...items.map((item, i) =>
-        h.button
+      ...items.map((item, i) => {
+        const isVerseRow = isSearch && item.kind === "ref";
+        const humanRef = isVerseRow ? humanRefLabel(item.label) : "";
+        const versePreview = isVerseRow && item.detail && item.detail !== humanRef ? item.detail : "";
+        return h.button
           .key(`is:${i}:${item.label}:${item.replaceStart}`)
-          .class("is-opt", i === clampedActive && "is-active")
+          .class("is-opt", isVerseRow && "is-search-opt", i === clampedActive && "is-active")
           .attr("type", "button")
           .attr("role", "option")
           .attr("aria-selected", i === clampedActive ? "true" : "false")
           .on("mousedown", onPick(i), { preventDefault: true })
           .children(
-            intelliSenseKindBadge(h, item),
-            h.span.class("is-label").children(item.label),
-            h.span.class("is-detail").children(item.detail),
-          ),
-      ),
+            ...(isVerseRow
+              ? [
+                  h.span.class("is-opt-head").children(
+                    intelliSenseKindBadge(h, item),
+                    h.span.class("is-label").children(item.label),
+                    humanRef ? h.span.class("is-ref-human").children(humanRef) : null,
+                  ),
+                  versePreview ? h.span.class("is-verse-preview").children(versePreview) : null,
+                ]
+              : [
+                  intelliSenseKindBadge(h, item),
+                  h.span.class("is-label").children(item.label),
+                  h.span.class("is-detail").children(item.detail),
+                ]),
+          );
+      }),
     ),
     h.div.class("intellisense-foot").children(
       h.span.class("is-ctx").children(ctxLabel),

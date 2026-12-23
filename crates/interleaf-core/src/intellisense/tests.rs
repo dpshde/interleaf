@@ -1102,8 +1102,10 @@ fn passage_slots_fall_back_to_scripture_search_and_format_hits() {
     });
     assert_eq!(filled_wl.items.len(), 1);
     assert_eq!(filled_wl.items[0].label, "PSA.23.4");
-    assert!(filled_wl.items[0].detail.contains("Psalms 23:4"));
-    assert!(filled_wl.items[0].detail.contains("Even though I walk"));
+    assert_eq!(
+        filled_wl.items[0].detail,
+        "Even though I walk through the valley of the shadow of death, I will fear no evil."
+    );
     let (after_wl, caret_wl) = apply(note_src, &filled_wl.items[0]);
     assert_eq!(after_wl, "@ROM.8.1\n  note:\n    He walks with us [[PSA.23.4]] ");
     assert_eq!(caret_wl, after_wl.encode_utf16().count());

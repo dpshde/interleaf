@@ -2133,7 +2133,12 @@ function renderRawEditorBody(
             first && first.replaceStart >= lineStart && first.replaceStart <= cur
               ? first.replaceStart
               : cur;
-          return measureEditorCaretAnchor(activeEditorText, anchorIdx, isItems.length);
+          return measureEditorCaretAnchor(
+            activeEditorText,
+            anchorIdx,
+            isItems.length,
+            Boolean(editorIntelliSense.searchQuery),
+          );
         })()
       : null;
 

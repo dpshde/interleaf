@@ -1026,11 +1026,11 @@ pub(super) fn suggest_refs_or_search(
         let Some(parsed) = parse_ref(&hit.ref_str) else {
             continue;
         };
-        let human = human_ref_label(&parsed.canonical);
-        let detail = if !hit.text.trim().is_empty() {
-            format!("{} — \"{}\"", human, truncate_text(&hit.text, 48))
+        let clean_text = hit.text.trim();
+        let detail = if !clean_text.is_empty() {
+            truncate_text(clean_text, 180)
         } else {
-            human
+            human_ref_label(&parsed.canonical)
         };
         push_ref_item(
             &mut search_items,

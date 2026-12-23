@@ -49,6 +49,7 @@ export function measureEditorCaretAnchor(
   text: string,
   anchorIndex: number,
   itemCount: number,
+  isSearch = false,
 ): CaretAnchorPos | null {
   if (typeof document === "undefined" || typeof window === "undefined") return null;
   const ta = document.querySelector<HTMLTextAreaElement>(
@@ -116,7 +117,9 @@ export function measureEditorCaretAnchor(
   const safeBottom = Math.min(scrollRect ? scrollRect.bottom : vvHeight, vvHeight - dockReserve);
   const safeTop = Math.max(scrollRect ? scrollRect.top : 0, 68);
 
-  const estimatedPopHeight = Math.min(286, Math.max(1, Math.min(itemCount, 8)) * 31 + 38);
+  const estimatedPopHeight = isSearch
+    ? Math.min(368, Math.max(1, Math.min(itemCount, 6)) * 58 + 34)
+    : Math.min(286, Math.max(1, Math.min(itemCount, 8)) * 31 + 38);
   const caretViewportTop = taRect.top + rawTop;
   const caretViewportBottom = caretViewportTop + lineHeight;
 
@@ -125,7 +128,8 @@ export function measureEditorCaretAnchor(
   const flipUp = spaceBelow < estimatedPopHeight && spaceAbove > spaceBelow;
 
   const stageWidth = ta.clientWidth || 320;
-  const popWidth = Math.min(360, Math.max(220, window.innerWidth - 24));
+  const targetWidth = isSearch ? 460 : 360;
+  const popWidth = Math.min(targetWidth, Math.max(220, window.innerWidth - 24));
   const maxLeft = Math.max(8, stageWidth - popWidth - 8);
   const left = Math.max(8, Math.min(rawLeft, maxLeft));
   const top = flipUp ? Math.max(8, rawTop - 5) : rawTop + lineHeight + 5;

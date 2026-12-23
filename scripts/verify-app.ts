@@ -4414,6 +4414,14 @@ date 2026-12-18
     noteSearchStep.model.editorCompleteOpen,
     "Typing remembered words inside `[[...` opens Raw Scripture search IntelliSense",
   );
+  const noteSearchPopJson = JSON.stringify(App.view(noteSearchStep.model, {}));
+  assert(
+    noteSearchPopJson.includes("is-search") &&
+      noteSearchPopJson.includes("is-verse-preview") &&
+      noteSearchPopJson.includes("Romans 8:1") &&
+      noteSearchPopJson.includes("no condemnation for those who are in Christ Jesus"),
+    "Raw Scripture search IntelliSense renders wider two-line serif verse preview",
+  );
   const noteAccepted = step(noteSearchStep.model, { _tag: "EditorCompleteAccept", index: 0 }).model;
   assert(
     noteAccepted.source.includes("Grounded in [[ROM.8.1]] ") && !noteAccepted.source.includes("xref ->"),

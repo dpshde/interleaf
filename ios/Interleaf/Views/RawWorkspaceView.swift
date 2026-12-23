@@ -2724,21 +2724,22 @@ private struct ScriptKeywordLegendBar: View {
                         } label: {
                             Group {
                                 if isSearchHit && !item.detail.isEmpty {
-                                    VStack(alignment: .leading, spacing: 1) {
+                                    VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 4) {
                                             Image(systemName: "magnifyingglass")
-                                                .font(.system(size: 10.5, weight: .semibold))
-                                            Text(item.label)
-                                                .font(InterleafFonts.mono(13, weight: .semibold))
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text(BibleCanon.humanRefLabel(item.label))
+                                                .font(InterleafFonts.ui(12, weight: .semibold))
                                         }
                                         .foregroundStyle(palette.accentInk)
                                         Text(item.detail)
-                                            .font(InterleafFonts.ui(11.5))
-                                            .foregroundStyle(palette.inkSoft)
+                                            .font(InterleafFonts.serif(13.5))
+                                            .foregroundStyle(palette.ink)
                                             .lineLimit(1)
                                     }
-                                    .frame(maxWidth: 220, alignment: .leading)
+                                    .frame(maxWidth: 260, alignment: .leading)
                                     .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
                                 } else {
                                     HStack(spacing: 4) {
                                         if isConvertBlock {
