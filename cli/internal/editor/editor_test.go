@@ -3,16 +3,21 @@ package editor
 import (
 	"bytes"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/leaf"
+	"github.com/gorilla/websocket"
 )
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
@@ -431,4 +436,203 @@ func TestSyncFrameWriterThemeSwitch(t *testing.T) {
 	if !strings.Contains(raw.String(), "\x1b[48;2;247;244;234m\x1b[2K") {
 		t.Fatalf("expected Paper-colored synchronized frame after SetPaper(true), got %q", raw.String())
 	}
+}
+
+func TestEditorLivePullCleanDirtyMergeAndDeferredSyntax(t *testing.T) {
+	var base strings.Builder
+	base.WriteString("title \"Personal\"\nv11n eng\nby human:dylan\n\n")
+	for i := 1; i <= 30; i++ {
+		base.WriteString("@ROM.8.1\n  note \"Line item\"\n\n")
+	}
+	baseSrc := base.String()
+	m := New(nil, baseSrc, leaf.Parse(baseSrc), Options{})
+	m.width = 120
+	m.height = 30
+	m.topVis = 10 // User scrolled down reading!
+
+	// 1. Clean buffer: incoming remote update replaces verbatim & preserves user's scroll position!
+	remoteV2 := baseSrc + "@JHN.3.16\n  mark gold \"so loved\"\n"
+	m.applyRemoteUpdate(remoteV2, false)
+	if m.dirty {
+		t.Fatalf("clean live pull should keep dirty=false")
+	}
+	if m.topVis != 10 {
+		t.Fatalf("clean live pull must preserve scroll position (topVis=10), got %d", m.topVis)
+	}
+	if !strings.Contains(m.source(), "so loved") {
+		t.Fatalf("expected remote update in buffer, got:\n%s", m.source())
+	}
+
+	// 2. Dirty valid buffer: local edit + concurrent remote edit -> single-source Rust 3-way merge!
+	m.row = len(m.lines) - 1
+	m.col = len([]rune(m.lines[m.row]))
+	m.insertText("\n@PSA.23.1\n  note \"Local terminal thought\"")
+	if !m.dirty || m.errorCount != 0 {
+		t.Fatalf("expected dirty valid buffer, dirty=%v errors=%d", m.dirty, m.errorCount)
+	}
+	remoteV3 := remoteV2 + "\n@HEB.11.1\n  note \"Remote browser thought\"\n"
+	m.applyRemoteUpdate(remoteV3, false)
+	got := m.source()
+	if !strings.Contains(got, "Local terminal thought") || !strings.Contains(got, "Remote browser thought") {
+		t.Fatalf("expected 3-way live merge to preserve BOTH local and remote edits, got:\n%s", got)
+	}
+	if !m.dirty {
+		t.Fatalf("expected buffer to remain dirty since local edit has not yet been pushed")
+	}
+
+	// 3. Dirty mid-typing syntax-invalid buffer: incoming remote edit MUST queue safely without clobbering,
+	//    then auto-merge the instant the user completes the valid syntax!
+	m.row = len(m.lines) - 1
+	m.col = len([]rune(m.lines[m.row]))
+	m.insertText("\n@ROM.8.28\n  note \"Unfinished")
+	if m.errorCount == 0 {
+		t.Fatalf("expected syntax error on unclosed quote")
+	}
+	remoteV4 := remoteV3 + "\n@PHP.4.6\n  note \"Be anxious for nothing\"\n"
+	m.applyRemoteUpdate(remoteV4, false)
+	if m.pendingRemoteRaw == "" {
+		t.Fatalf("expected incoming remote update to be queued while buffer has syntax errors")
+	}
+	if strings.Contains(m.source(), "Be anxious for nothing") {
+		t.Fatalf("must not mutate syntax-invalid in-progress buffer before user finishes line")
+	}
+	// Finish typing the closing quote -> maybeFlushPendingRemote auto-merges @PHP.4.6!
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(`"`)})
+	m = nm.(Model)
+	if m.pendingRemoteRaw != "" {
+		t.Fatalf("expected pendingRemoteRaw to auto-merge once syntax became valid, errorCount=%d", m.errorCount)
+	}
+	finalSrc := m.source()
+	if !strings.Contains(finalSrc, "Unfinished") || !strings.Contains(finalSrc, "Be anxious for nothing") {
+		t.Fatalf("expected auto-merged buffer to keep both completed local note and queued remote note, got:\n%s", finalSrc)
+	}
+}
+
+func TestRunWithIOLiveWebSocketPokePullsRemoteChangeEndToEnd(t *testing.T) {
+	var mu sync.Mutex
+	curRev := 1
+	curRaw := "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"Initial\"\n"
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{"interleaf-poke-v1"},
+		CheckOrigin:  func(*http.Request) bool { return true },
+	}
+	wsReady := make(chan *websocket.Conn, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/leaf" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			rev := curRev
+			mu.Unlock()
+			_ = conn.WriteJSON(map[string]int{"rev": rev})
+			select {
+			case wsReady <- conn:
+			default:
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+		mu.Lock()
+		raw := curRaw
+		etag := `"` + string(rune('0'+curRev)) + `"`
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write([]byte(raw))
+	}))
+	defer srv.Close()
+
+	rs := store.NewRemoteStore(client.New(srv.URL, "sv2.u_test.secret"))
+	pr, pw := io.Pipe()
+	var outMu sync.Mutex
+	var out bytes.Buffer
+	syncOut := &lockedBuf{mu: &outMu, buf: &out}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithIO(rs, Options{}, pr, syncOut, func(p *tea.Program) {
+			go func() {
+				time.Sleep(25 * time.Millisecond)
+				p.Send(tea.WindowSizeMsg{Width: 110, Height: 30})
+			}()
+		})
+	}()
+
+	// Wait for live WebSocket connection to come up
+	var wsConn *websocket.Conn
+	select {
+	case wsConn = <-wsReady:
+	case <-time.After(3 * time.Second):
+		_ = pw.Close()
+		t.Fatal("editor did not connect to interleaf-poke-v1 WebSocket")
+	}
+
+	// Simulate an edit arriving from Web/iOS and push rev=2 poke over WebSocket!
+	mu.Lock()
+	curRev = 2
+	curRaw = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"Initial\"\n\n@JHN.1.1\n  note \"Live from Web!\"\n"
+	mu.Unlock()
+	if err := wsConn.WriteJSON(map[string]int{"rev": 2}); err != nil {
+		t.Fatalf("ws send poke failed: %v", err)
+	}
+
+	// Wait for "Live from Web!" to render automatically in the terminal without any keypress!
+	deadline := time.Now().Add(3 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		outMu.Lock()
+		snap := out.String()
+		outMu.Unlock()
+		if strings.Contains(snap, "Live from Web!") {
+			found = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Cleanly quit with Ctrl+Q
+	_, _ = pw.Write([]byte{0x11})
+	_ = pw.Close()
+	_ = wsConn.Close()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunWithIO exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunWithIO did not exit cleanly after Ctrl+Q")
+	}
+
+	if !found {
+		outMu.Lock()
+		snap := ansiRe.ReplaceAllString(out.String(), "")
+		outMu.Unlock()
+		t.Fatalf("live WebSocket poke did not render incoming remote change in terminal! output:\n%s", snap)
+	}
+}
+
+type lockedBuf struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
 }

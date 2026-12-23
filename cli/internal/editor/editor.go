@@ -144,6 +144,14 @@ type Model struct {
 	// Save-time escape-corruption detector (tracks whether loaded file already had any)
 	loadedHadEscGarbage bool
 
+	// Live pull & single-source Rust 3-way merge state
+	baseRaw          string
+	pendingRemoteRaw string
+	syncStatus       string
+	refreshing       bool
+	refreshAgain     bool
+	watch            *watchHub
+
 	// Terminal stream guards & OSC 52 output
 	clipOut   io.Writer
 	frameOut  *syncFrameWriter
@@ -171,6 +179,10 @@ func RunWithIO(st store.Store, opts Options, in io.Reader, out io.Writer, onProg
 		}
 	}
 	m := New(st, raw, doc, opts)
+
+	hub := newWatchHub()
+	defer hub.stop()
+	m.watch = hub
 
 	wrappedIn, stopIn := wrapTerminalInput(in)
 	defer stopIn()
@@ -250,6 +262,10 @@ func New(st store.Store, raw string, doc *leaf.Document, opts Options) Model {
 		spacesOpen:  opts.OpenSpaces && len(opts.Spaces) > 0,
 	}
 	m.reparse()
+	m.baseRaw = normalizeLeafText(m.source())
+	if st != nil {
+		m.syncStatus = st.Info().Status
+	}
 	m.loadedHadEscGarbage = containsMouseEscapeGarbage(m.source())
 	if opts.InitialRef != "" {
 		m.jumpToRef(opts.InitialRef)
@@ -257,7 +273,13 @@ func New(st store.Store, raw string, doc *leaf.Document, opts Options) Model {
 	return m
 }
 
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd {
+	if m.watch != nil && m.st != nil {
+		m.watch.start(m.st)
+		return m.watch.waitCmd()
+	}
+	return nil
+}
 
 func (m *Model) source() string {
 	return strings.Join(m.lines, "\n") + "\n"
@@ -924,6 +946,15 @@ func (m *Model) save() {
 		m.noticeErr = true
 		return
 	}
+	// If a live remote update was queued while typing, merge it cleanly before pushing!
+	if m.pendingRemoteRaw != "" {
+		m.applyRemoteUpdate(m.pendingRemoteRaw, false)
+		if m.errorCount > 0 {
+			m.notice = fmt.Sprintf("Cannot save: %d syntax error(s) — fix or Ctrl+Z to undo", m.errorCount)
+			m.noticeErr = true
+			return
+		}
+	}
 	src := m.source()
 	if !m.loadedHadEscGarbage && containsMouseEscapeGarbage(src) {
 		m.notice = "Blocked save: unexpected terminal escape text in buffer (Ctrl+Z to undo)"
@@ -932,6 +963,8 @@ func (m *Model) save() {
 	}
 	if m.st == nil {
 		m.dirty = false
+		m.baseRaw = normalizeLeafText(src)
+		m.pendingRemoteRaw = ""
 		m.notice = "Saved"
 		m.noticeErr = false
 		return
@@ -945,24 +978,22 @@ func (m *Model) save() {
 		return
 	}
 	m.dirty = false
-	if savedRaw != "" && savedRaw != src {
-		normalized := strings.ReplaceAll(strings.ReplaceAll(savedRaw, "\r\n", "\n"), "\r", "\n")
-		lines := strings.Split(normalized, "\n")
-		if len(lines) > 1 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		if len(lines) == 0 {
-			lines = []string{""}
-		}
-		m.lines = lines
+	m.pendingRemoteRaw = ""
+	if savedRaw != "" && normalizeLeafText(savedRaw) != normalizeLeafText(src) {
+		m.lines = splitLeafLines(savedRaw)
+		m.baseRaw = normalizeLeafText(savedRaw)
 		m.hasSel = false
 		m.reparse()
 		m.clampCursor()
-		m.ensureCursorVisible()
+		m.clampScrollPreserveView()
+		if m.mode == modePretty {
+			m.ensurePretty()
+		}
 		m.notice = "Saved & merged remote changes"
 		m.noticeErr = false
 		return
 	}
+	m.baseRaw = normalizeLeafText(src)
 	m.notice = "Saved " + m.label
 	m.noticeErr = false
 }
@@ -1062,6 +1093,18 @@ func (m *Model) switchToSpace(opt SpaceOption) {
 	m.peekOpen = false
 	m.spacesOpen = false
 	m.reparse()
+	m.baseRaw = normalizeLeafText(m.source())
+	m.pendingRemoteRaw = ""
+	m.refreshing = false
+	m.refreshAgain = false
+	if st != nil {
+		m.syncStatus = st.Info().Status
+	} else {
+		m.syncStatus = ""
+	}
+	if m.watch != nil {
+		m.watch.start(m.st)
+	}
 	m.loadedHadEscGarbage = containsMouseEscapeGarbage(m.source())
 	if opt.ReadOnly {
 		m.notice = "Opened " + opt.Label + " (read-only)"
@@ -1072,6 +1115,9 @@ func (m *Model) switchToSpace(opt SpaceOption) {
 }
 
 func (m *Model) quitCmd() tea.Cmd {
+	if m.watch != nil {
+		m.watch.stop()
+	}
 	if m.stopInput != nil {
 		m.stopInput()
 	}
@@ -1115,6 +1161,60 @@ func (m *Model) scrollViewport(delta int) {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case liveWatchEventMsg:
+		if m.watch == nil {
+			return m, nil
+		}
+		wait := m.watch.waitCmd()
+		if msg.gen != m.watch.currentGen() {
+			return m, wait
+		}
+		if msg.status != "" {
+			m.syncStatus = msg.status
+		}
+		if msg.reload && m.st != nil {
+			if m.refreshing {
+				m.refreshAgain = true
+				return m, wait
+			}
+			m.refreshing = true
+			return m, tea.Batch(wait, fetchLiveRefreshCmd(m.st, msg.gen, false))
+		}
+		return m, wait
+
+	case liveRefreshResultMsg:
+		if m.watch != nil && msg.gen != m.watch.currentGen() {
+			return m, nil
+		}
+		m.refreshing = false
+		if msg.err != nil {
+			if msg.manual {
+				m.notice = "Sync failed: " + msg.err.Error()
+				m.noticeErr = true
+			} else if m.syncStatus == "Live" {
+				m.syncStatus = "Reconnecting"
+			}
+		} else if msg.changed {
+			m.applyRemoteUpdate(msg.raw, msg.manual)
+		} else if msg.manual {
+			if m.pendingRemoteRaw != "" {
+				m.applyRemoteUpdate(m.pendingRemoteRaw, true)
+			} else {
+				m.notice = "Already up to date"
+				m.noticeErr = false
+			}
+		}
+		if m.refreshAgain && m.st != nil {
+			m.refreshAgain = false
+			m.refreshing = true
+			gen := msg.gen
+			if m.watch != nil {
+				gen = m.watch.currentGen()
+			}
+			return m, fetchLiveRefreshCmd(m.st, gen, false)
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		m.width = maxInt(24, msg.Width)
 		m.height = maxInt(6, msg.Height)
@@ -1209,6 +1309,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+s":
 			m.save()
 			return m, nil
+		case "ctrl+r":
+			if m.st == nil {
+				if m.pendingRemoteRaw != "" {
+					m.applyRemoteUpdate(m.pendingRemoteRaw, true)
+				} else {
+					m.notice = "Already up to date"
+					m.noticeErr = false
+				}
+				return m, nil
+			}
+			gen := uint64(0)
+			if m.watch != nil {
+				gen = m.watch.currentGen()
+			}
+			m.refreshing = true
+			m.notice = "Syncing..."
+			m.noticeErr = false
+			return m, fetchLiveRefreshCmd(m.st, gen, true)
 		case "ctrl+l", "alt+F":
 			m.compOpen = false
 			m.formatBuffer()
@@ -1404,6 +1522,7 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.compOpen {
 			m.compOpen = false
+			m.maybeFlushPendingRemote()
 			return m, nil
 		}
 		if m.hasSel {
@@ -1442,6 +1561,7 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "tab", "enter":
 			m.acceptCompletion()
+			m.maybeFlushPendingRemote()
 			return m, nil
 		}
 	}
@@ -1605,6 +1725,7 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	m.maybeFlushPendingRemote()
 	return m, nil
 }
 
@@ -2298,10 +2419,39 @@ func (m Model) View() string {
 			statusLeft = m.syn.strongs.Background(m.syn.barBg).Render(txt)
 		} else {
 			meta := "v11n eng · valid"
-			if m.sshTag != "" {
+			if m.sshTag != "" && m.sshTag != "live" {
 				meta += " · " + m.sshTag
 			}
-			statusLeft = m.syn.faint.Background(m.syn.barBg).Render(truncateStr(meta, maxStatusLeft))
+			var liveBadge string
+			var liveBadgeW int
+			switch {
+			case m.pendingRemoteRaw != "":
+				txt := " · ↓ update queued"
+				liveBadge = m.syn.strongs.Background(m.syn.barBg).Render(txt)
+				liveBadgeW = len([]rune(txt))
+			case m.syncStatus == "Live":
+				txt := " · ● Live"
+				liveBadge = m.syn.ok.Background(m.syn.barBg).Render(txt)
+				liveBadgeW = len([]rune(txt))
+			case m.syncStatus == "Reconnecting" || m.syncStatus == "Connecting":
+				txt := " · ○ " + m.syncStatus
+				liveBadge = m.syn.muted.Background(m.syn.barBg).Render(txt)
+				liveBadgeW = len([]rune(txt))
+			case m.syncStatus == "Unauthorized":
+				txt := " · ! session expired"
+				liveBadge = m.syn.anchor.Background(m.syn.barBg).Render(txt)
+				liveBadgeW = len([]rune(txt))
+			case m.syncStatus == "Local":
+				txt := " · Local"
+				liveBadge = m.syn.faint.Background(m.syn.barBg).Render(txt)
+				liveBadgeW = len([]rune(txt))
+			}
+			if liveBadge != "" && maxStatusLeft > liveBadgeW+8 {
+				metaBudget := maxStatusLeft - liveBadgeW
+				statusLeft = m.syn.faint.Background(m.syn.barBg).Render(truncateStr(meta, metaBudget)) + liveBadge
+			} else {
+				statusLeft = m.syn.faint.Background(m.syn.barBg).Render(truncateStr(meta, maxStatusLeft))
+			}
 		}
 	}
 	footBar := renderBarLine(statusLeft, m.syn.faint.Background(m.syn.barBg).Render(pos), barX, barSpan, totalW, barStyle)

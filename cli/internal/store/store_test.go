@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/leaf"
@@ -208,5 +210,73 @@ func TestRemoteStoreLoadVerbatimAndSafeMergeOn412(t *testing.T) {
 	}
 	if !strings.Contains(serverRaw, "so loved") || !strings.Contains(serverRaw, "The LORD is my shepherd") {
 		t.Fatalf("server did not receive merged document:\n%s", serverRaw)
+	}
+}
+
+func TestLiveSpaceStoreETagPollingAndRefresh(t *testing.T) {
+	var mu sync.Mutex
+	curBody := "title \"Shared Space\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"Initial\"\n"
+	curEtag := `"lf-1111"`
+	hits304 := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		body := curBody
+		etag := curEtag
+		if r.Header.Get("If-None-Match") == etag {
+			hits304++
+			mu.Unlock()
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	ls := NewLiveSpaceStore(srv.URL, "lf1.u_test.secret", "Shared Space", curBody, curEtag)
+	ls.pollInterval = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changedCh := make(chan struct{}, 2)
+	go ls.Watch(ctx, func() {
+		select {
+		case changedCh <- struct{}{}:
+		default:
+		}
+	}, nil)
+
+	// Wait for at least one 304 no-op poll
+	time.Sleep(55 * time.Millisecond)
+
+	// Publish a live update to the shared Space
+	mu.Lock()
+	curBody = "title \"Shared Space\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"Initial\"\n\n@JHN.3.16\n  note \"Live shared update\"\n"
+	curEtag = `"lf-2222"`
+	mu.Unlock()
+
+	select {
+	case <-changedCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("LiveSpaceStore.Watch did not detect live update")
+	}
+
+	doc, raw, changed, err := ls.Refresh(ctx)
+	if err != nil || !changed {
+		t.Fatalf("expected changed=true on Refresh after Watch, got changed=%v err=%v", changed, err)
+	}
+	if !strings.Contains(raw, "Live shared update") || doc.Summary().Notes != 2 {
+		t.Fatalf("unexpected refreshed Live Space doc: summary=%+v raw=%q", doc.Summary(), raw)
+	}
+	mu.Lock()
+	got304 := hits304
+	mu.Unlock()
+	if got304 == 0 {
+		t.Fatalf("expected ETag 304 conditional polling before change")
 	}
 }

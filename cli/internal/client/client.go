@@ -429,12 +429,27 @@ func (c *Client) WatchPokes(ctx context.Context, onPoke func(rev int), onStatus 
 			onStatus("Live")
 		}
 
+		// Keepalive ping every 30s so idle connections through NAT/Cloudflare never go zombie;
+		// UserLeafDO replies `{"type":"pong","rev":N}` which also catches any missed revision!
+		_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 		done := make(chan struct{})
 		go func() {
-			select {
-			case <-ctx.Done():
-				_ = conn.Close()
-			case <-done:
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					_ = conn.Close()
+					return
+				case <-done:
+					return
+				case <-ticker.C:
+					_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+					if werr := conn.WriteMessage(websocket.TextMessage, []byte("ping")); werr != nil {
+						_ = conn.Close()
+						return
+					}
+				}
 			}
 		}()
 
@@ -448,11 +463,12 @@ func (c *Client) WatchPokes(ctx context.Context, onPoke func(rev int), onStatus 
 				}
 				break
 			}
+			_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 			var msg struct {
 				Type string `json:"type"`
 				Rev  *int   `json:"rev"`
 			}
-			if json.Unmarshal(data, &msg) == nil && msg.Rev != nil && (msg.Type == "" || msg.Type == "poke") {
+			if json.Unmarshal(data, &msg) == nil && msg.Rev != nil && (msg.Type == "" || msg.Type == "poke" || msg.Type == "pong") {
 				if onPoke != nil {
 					onPoke(*msg.Rev)
 				}
@@ -523,30 +539,47 @@ func (c *Client) ListLiveShares(ctx context.Context) ([]LiveShare, error) {
 
 // FetchLiveSpace fetches a public read-only Live Space `.leaf` feed (`GET /live/<token>.leaf`).
 func FetchLiveSpace(ctx context.Context, origin, token string) (string, error) {
+	raw, _, _, err := FetchLiveSpaceIfModified(ctx, origin, token, "")
+	return raw, err
+}
+
+// FetchLiveSpaceIfModified fetches a public read-only Live Space `.leaf` feed with optional
+// `If-None-Match` ETag support, returning `modified=false` cleanly on `304 Not Modified`.
+func FetchLiveSpaceIfModified(ctx context.Context, origin, token, ifNoneMatch string) (text, etag string, modified bool, err error) {
 	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
 	cleanTok := strings.TrimSuffix(strings.TrimSpace(token), ".leaf")
 	if cleanOrigin == "" || cleanTok == "" {
-		return "", errors.New("missing origin or live space token")
+		return "", "", false, errors.New("missing origin or live space token")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanOrigin+"/live/"+url.PathEscape(cleanTok)+".leaf", nil)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	req.Header.Set("Accept", "text/plain")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	hc := &http.Client{Timeout: 20 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	defer resp.Body.Close()
+	etag = resp.Header.Get("ETag")
+	if etag == "" {
+		etag = ifNoneMatch
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return "", etag, false, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return "", readAPIError(resp, "GET /live/"+cleanTok+".leaf")
+		return "", "", false, readAPIError(resp, "GET /live/"+cleanTok+".leaf")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
-	return string(raw), nil
+	return string(raw), etag, true, nil
 }
 
 // BrowserHandoffResponse is returned by `POST /auth/handoff/redeem`.

@@ -570,6 +570,203 @@ func (s *RemoteStore) Watch(ctx context.Context, onChange func(), onStatus func(
 	)
 }
 
+// --- LiveSpaceStore (read-only shared `lf1.*` Live Space with ETag live polling) ---
+
+// LiveSpaceStore reads and live-polls a hosted read-only Live Space (`/live/<token>.leaf`)
+// using content-addressed `ETag` / `304 Not Modified` conditional requests.
+type LiveSpaceStore struct {
+	origin       string
+	token        string
+	label        string
+	pollInterval time.Duration
+
+	mu          sync.Mutex
+	raw         string
+	etag        string
+	pendingRaw  string
+	pendingEtag string
+	hasPending  bool
+	status      string
+}
+
+// NewLiveSpaceStore creates a read-only live-updating store for a shared Live Space.
+func NewLiveSpaceStore(origin, token, label, initialRaw, initialEtag string) *LiveSpaceStore {
+	return &LiveSpaceStore{
+		origin:       strings.TrimRight(strings.TrimSpace(origin), "/"),
+		token:        strings.TrimSuffix(strings.TrimSpace(token), ".leaf"),
+		label:        label,
+		pollInterval: 5 * time.Second,
+		raw:          initialRaw,
+		etag:         initialEtag,
+		status:       "Live",
+	}
+}
+
+func (s *LiveSpaceStore) Info() Info {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lbl := s.label
+	if lbl == "" {
+		lbl = "live-space.leaf"
+	}
+	return Info{
+		Kind:   KindRemote,
+		Label:  lbl,
+		Target: s.origin + "/live/" + s.token + ".leaf",
+		ETag:   s.etag,
+		Status: s.status,
+	}
+}
+
+func (s *LiveSpaceStore) Load(ctx context.Context) (*leaf.Document, string, error) {
+	s.mu.Lock()
+	if s.raw != "" {
+		raw := s.raw
+		s.mu.Unlock()
+		doc := leaf.Parse(raw)
+		doc.Raw = raw
+		return doc, raw, nil
+	}
+	s.mu.Unlock()
+
+	raw, etag, _, err := client.FetchLiveSpaceIfModified(ctx, s.origin, s.token, "")
+	if err != nil {
+		return nil, "", err
+	}
+	doc := leaf.Parse(raw)
+	doc.Raw = raw
+	s.mu.Lock()
+	s.raw = raw
+	s.etag = etag
+	s.hasPending = false
+	s.mu.Unlock()
+	return doc, raw, nil
+}
+
+func (s *LiveSpaceStore) Refresh(ctx context.Context) (*leaf.Document, string, bool, error) {
+	s.mu.Lock()
+	if s.hasPending {
+		raw := s.pendingRaw
+		s.raw = raw
+		s.etag = s.pendingEtag
+		s.pendingRaw = ""
+		s.pendingEtag = ""
+		s.hasPending = false
+		s.mu.Unlock()
+		doc := leaf.Parse(raw)
+		doc.Raw = raw
+		return doc, raw, true, nil
+	}
+	curEtag := s.etag
+	curRaw := s.raw
+	s.mu.Unlock()
+
+	raw, etag, mod, err := client.FetchLiveSpaceIfModified(ctx, s.origin, s.token, curEtag)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if !mod || raw == curRaw {
+		return nil, "", false, nil
+	}
+	doc := leaf.Parse(raw)
+	doc.Raw = raw
+	s.mu.Lock()
+	s.raw = raw
+	s.etag = etag
+	s.mu.Unlock()
+	return doc, raw, true, nil
+}
+
+func (s *LiveSpaceStore) Query(ctx context.Context, expr string) (*leaf.QueryResult, error) {
+	doc, _, err := s.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := leaf.EvaluateQuery(doc, expr)
+	return &res, nil
+}
+
+func (s *LiveSpaceStore) ExportMarkdown(ctx context.Context, wikilinks bool) (string, error) {
+	doc, _, err := s.Load(ctx)
+	if err != nil {
+		return "", err
+	}
+	return leaf.ExportMarkdown(doc, wikilinks), nil
+}
+
+func (s *LiveSpaceStore) AppendFragment(_ context.Context, _ string) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+
+func (s *LiveSpaceStore) PatchFragment(_ context.Context, _ string) error {
+	return errors.New("read-only live space")
+}
+
+func (s *LiveSpaceStore) SaveDocument(_ context.Context, _ *leaf.Document) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+
+func (s *LiveSpaceStore) SaveRaw(_ context.Context, _ string) (*leaf.Document, string, error) {
+	return nil, "", errors.New("read-only live space")
+}
+
+func (s *LiveSpaceStore) Watch(ctx context.Context, onChange func(), onStatus func(string)) {
+	if s.origin == "" || s.token == "" {
+		return
+	}
+	setSt := func(st string) {
+		s.mu.Lock()
+		s.status = st
+		s.mu.Unlock()
+		if onStatus != nil {
+			onStatus(st)
+		}
+	}
+	setSt("Live")
+	interval := s.pollInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			curEtag := s.etag
+			curRaw := s.raw
+			if s.hasPending {
+				curEtag = s.pendingEtag
+				curRaw = s.pendingRaw
+			}
+			s.mu.Unlock()
+
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			raw, etag, mod, err := client.FetchLiveSpaceIfModified(pctx, s.origin, s.token, curEtag)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					setSt("Reconnecting")
+				}
+				continue
+			}
+			setSt("Live")
+			if mod && raw != curRaw {
+				s.mu.Lock()
+				s.pendingRaw = raw
+				s.pendingEtag = etag
+				s.hasPending = true
+				s.mu.Unlock()
+				if onChange != nil {
+					onChange()
+				}
+			}
+		}
+	}
+}
+
 func hasTopLevelBy(raw string) bool {
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(line, "by ") {

@@ -1177,41 +1177,6 @@ func parseConnectTarget(raw, defaultOrigin string) connectTarget {
 	return connectTarget{origin: origin}
 }
 
-type readOnlyLeafStore struct {
-	label string
-	raw   string
-}
-
-func (s *readOnlyLeafStore) Info() store.Info {
-	return store.Info{Kind: store.KindRemote, Label: s.label, Status: "Read-only"}
-}
-func (s *readOnlyLeafStore) Load(_ context.Context) (*leaf.Document, string, error) {
-	return leaf.Parse(s.raw), s.raw, nil
-}
-func (s *readOnlyLeafStore) Refresh(_ context.Context) (*leaf.Document, string, bool, error) {
-	return nil, "", false, nil
-}
-func (s *readOnlyLeafStore) Query(_ context.Context, expr string) (*leaf.QueryResult, error) {
-	res := leaf.EvaluateQuery(leaf.Parse(s.raw), expr)
-	return &res, nil
-}
-func (s *readOnlyLeafStore) ExportMarkdown(_ context.Context, wikilinks bool) (string, error) {
-	return leaf.ExportMarkdown(leaf.Parse(s.raw), wikilinks), nil
-}
-func (s *readOnlyLeafStore) AppendFragment(_ context.Context, _ string) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *readOnlyLeafStore) PatchFragment(_ context.Context, _ string) error {
-	return errors.New("read-only live space")
-}
-func (s *readOnlyLeafStore) SaveDocument(_ context.Context, _ *leaf.Document) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *readOnlyLeafStore) SaveRaw(_ context.Context, _ string) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *readOnlyLeafStore) Watch(_ context.Context, _ func(), _ func(string)) {}
-
 func buildRemoteSpaces(ctx context.Context, cl *client.Client, st *store.RemoteStore) []editor.SpaceOption {
 	spaces := []editor.SpaceOption{
 		{
@@ -1239,11 +1204,11 @@ func buildRemoteSpaces(ctx context.Context, cl *client.Client, st *store.RemoteS
 				Label:    lbl,
 				ReadOnly: true,
 				Load: func(lctx context.Context) (store.Store, *leaf.Document, string, error) {
-					raw, err := client.FetchLiveSpace(lctx, cl.Origin, share.Token)
+					raw, etag, _, err := client.FetchLiveSpaceIfModified(lctx, cl.Origin, share.Token, "")
 					if err != nil {
 						return nil, nil, "", err
 					}
-					ro := &readOnlyLeafStore{label: lbl, raw: raw}
+					ro := store.NewLiveSpaceStore(cl.Origin, share.Token, lbl, raw, etag)
 					return ro, leaf.Parse(raw), raw, nil
 				},
 			})
@@ -1295,7 +1260,7 @@ func cmdConnect(g globalOpts, args []string) error {
 
 	switch target.kind {
 	case "live":
-		raw, err := client.FetchLiveSpace(ctx, target.origin, target.token)
+		raw, etag, _, err := client.FetchLiveSpaceIfModified(ctx, target.origin, target.token, "")
 		if err != nil {
 			return err
 		}
@@ -1304,7 +1269,7 @@ func cmdConnect(g globalOpts, args []string) error {
 		if doc.Header.Title != nil && strings.TrimSpace(*doc.Header.Title) != "" {
 			lbl = strings.TrimSpace(*doc.Header.Title)
 		}
-		ro := &readOnlyLeafStore{label: lbl, raw: raw}
+		ro := store.NewLiveSpaceStore(target.origin, target.token, lbl, raw, etag)
 		opts := editor.Options{
 			StartPretty: *startPretty,
 			Theme:       *theme,

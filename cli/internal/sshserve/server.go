@@ -267,41 +267,6 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	}
 }
 
-type staticReadOnlyStore struct {
-	label string
-	raw   string
-}
-
-func (s *staticReadOnlyStore) Info() store.Info {
-	return store.Info{Kind: store.KindRemote, Label: s.label, Status: "Read-only"}
-}
-func (s *staticReadOnlyStore) Load(_ context.Context) (*leaf.Document, string, error) {
-	return leaf.Parse(s.raw), s.raw, nil
-}
-func (s *staticReadOnlyStore) Refresh(_ context.Context) (*leaf.Document, string, bool, error) {
-	return nil, "", false, nil
-}
-func (s *staticReadOnlyStore) Query(_ context.Context, expr string) (*leaf.QueryResult, error) {
-	res := leaf.EvaluateQuery(leaf.Parse(s.raw), expr)
-	return &res, nil
-}
-func (s *staticReadOnlyStore) ExportMarkdown(_ context.Context, wikilinks bool) (string, error) {
-	return leaf.ExportMarkdown(leaf.Parse(s.raw), wikilinks), nil
-}
-func (s *staticReadOnlyStore) AppendFragment(_ context.Context, _ string) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *staticReadOnlyStore) PatchFragment(_ context.Context, _ string) error {
-	return errors.New("read-only live space")
-}
-func (s *staticReadOnlyStore) SaveDocument(_ context.Context, _ *leaf.Document) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *staticReadOnlyStore) SaveRaw(_ context.Context, _ string) (*leaf.Document, string, error) {
-	return nil, "", errors.New("read-only live space")
-}
-func (s *staticReadOnlyStore) Watch(_ context.Context, _ func(), _ func(string)) {}
-
 func (s *Server) openSessionStore(ctx context.Context, perms *ssh.Permissions) (store.Store, editor.Options, error) {
 	ext := map[string]string{}
 	if perms != nil && perms.Extensions != nil {
@@ -328,7 +293,7 @@ func (s *Server) openSessionStore(ctx context.Context, perms *ssh.Permissions) (
 		return st, opts, nil
 
 	case "live":
-		raw, err := client.FetchLiveSpace(ctx, s.cfg.Origin, user)
+		raw, etag, _, err := client.FetchLiveSpaceIfModified(ctx, s.cfg.Origin, user, "")
 		if err != nil {
 			return nil, opts, err
 		}
@@ -339,7 +304,7 @@ func (s *Server) openSessionStore(ctx context.Context, perms *ssh.Permissions) (
 		}
 		opts.ReadOnly = true
 		opts.SSHTag = "live-space"
-		return &staticReadOnlyStore{label: lbl, raw: raw}, opts, nil
+		return store.NewLiveSpaceStore(s.cfg.Origin, user, lbl, raw, etag), opts, nil
 
 	case "remote":
 		cl := client.New(s.cfg.Origin, ext["token"])
@@ -384,11 +349,11 @@ func (s *Server) openSessionStore(ctx context.Context, perms *ssh.Permissions) (
 					Label:    lbl,
 					ReadOnly: true,
 					Load: func(lctx context.Context) (store.Store, *leaf.Document, string, error) {
-						raw, err := client.FetchLiveSpace(lctx, s.cfg.Origin, share.Token)
+						raw, etag, _, err := client.FetchLiveSpaceIfModified(lctx, s.cfg.Origin, share.Token, "")
 						if err != nil {
 							return nil, nil, "", err
 						}
-						ro := &staticReadOnlyStore{label: lbl, raw: raw}
+						ro := store.NewLiveSpaceStore(s.cfg.Origin, share.Token, lbl, raw, etag)
 						return ro, leaf.Parse(raw), raw, nil
 					},
 				})
