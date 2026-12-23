@@ -250,6 +250,17 @@
       "preserveWords": ["shepherd", "valley", "mercy"]
     },
     {
+      "id": "scoped_multi_chapter_hint_snaps_to_verses",
+      "bucket": "scoped_sermon",
+      "description": "Multi-chapter fence hint (:::1 sam 18-21) anchors each reflection to its local pericope instead of parking notes on the literal 1SA.18-21 range",
+      "source": "by human:dylan\n\n:::1 sam 18-21\n\nSauls quick transition from loving and admiring David to envying him is a bit wild.\nEven to the point to pawn off his on daughter in hopes it would bait the Philistines to take David out.\nThen Saul lies to Jonathan saying David won't be put to death, only to literally go try to kill him again.\n:::\n",
+      "expectNoteRefs": ["1SA.18.5-11", "1SA.18.25-28", "1SA.19.1-6"],
+      "forbidNoteRefs": ["1SA.18-21"],
+      "expectExactNoteCount": 3,
+      "expectRemainingCount": 0,
+      "preserveWords": ["envying", "pawn", "philistines", "jonathan"]
+    },
+    {
       "id": "multi_thought_two_verses_one_paragraph",
       "bucket": "multi_thought",
       "description": "Single paragraph with two distinct verses and original commentary keeps both notes AND links them via xref <->",

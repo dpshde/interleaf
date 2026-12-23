@@ -1824,18 +1824,50 @@ fn search_refine_in_scope(
         .filter(|h| ref_in_scope(&h.canonical_ref, &scope.canonical))
         .collect();
     let s1 = *in_scope.first()?;
-    let s2 = in_scope.get(1).copied();
-    let ratio = match s2 {
-        Some(t2) if t2.score > 0.0 => s1.score / t2.score,
-        _ => 2.0,
-    };
-    let overlap = count_verse_content_overlap(&norm_q, &s1.text);
-    if res.pack_loaded {
-        if overlap >= 1 && ((s1.score >= 22.0 && ratio >= 1.22) || s1.score >= 55.0) {
-            return Some(s1.canonical_ref.clone());
-        }
-    } else if overlap >= 1 && ((s1.score >= 12.0 && ratio >= 1.22) || s1.score >= 30.0) {
+    if count_verse_content_overlap(&norm_q, &s1.text) == 0 {
+        return None;
+    }
+    let (floor, strong) = if res.pack_loaded { (22.0, 55.0) } else { (12.0, 30.0) };
+    if s1.score < floor {
+        return None;
+    }
+    // Competitors that keep the top verse from clearing the `ratio >= 1.22` dominance gate.
+    let comp_floor = s1.score / 1.22;
+    let comps: Vec<&ScriptureSearchHit> = in_scope[1..]
+        .iter()
+        .copied()
+        .filter(|h| h.score > comp_floor)
+        .collect();
+    if comps.is_empty() {
         return Some(s1.canonical_ref.clone());
+    }
+    let spans_chapters = match scope.chapter {
+        None => true,
+        Some(ch) => scope.end_chapter.is_some_and(|e| e != ch),
+    };
+    if !spans_chapters {
+        return (s1.score >= strong).then(|| s1.canonical_ref.clone());
+    }
+
+    // Multi-chapter / whole-book scope is an anchor, not a destination: snap ambiguous clauses to
+    // the local pericope around the top verse (`1SA.18.5-11`), else to its chapter (`1SA.18`),
+    // instead of parking them on the literal fence range (`1SA.18-21`).
+    let (local, far): (Vec<&ScriptureSearchHit>, Vec<&ScriptureSearchHit>) =
+        comps.into_iter().partition(|h| {
+            h.book == s1.book && h.chapter == s1.chapter && h.verse.abs_diff(s1.verse) <= 6
+        });
+    if !local.is_empty() && (far.is_empty() || s1.score >= strong) {
+        let lo = local.iter().map(|h| h.verse).fold(s1.verse, u16::min);
+        let hi = local.iter().map(|h| h.verse).fold(s1.verse, u16::max);
+        return parse_ref(&format!("{}.{}.{lo}-{hi}", s1.book, s1.chapter)).map(|p| p.canonical);
+    }
+    if s1.score >= strong {
+        return Some(s1.canonical_ref.clone());
+    }
+    // Only snap to a chapter when every competitor agrees on it; a split vote across chapters
+    // stays on the broader scope rather than guessing the wrong chapter.
+    if far.iter().all(|h| h.book == s1.book && h.chapter == s1.chapter) {
+        return parse_ref(&format!("{}.{}", s1.book, s1.chapter)).map(|p| p.canonical);
     }
     None
 }
@@ -3001,6 +3033,9 @@ pub fn convert_draft_blocks_with_options(
                                         {
                                             if pg.canonical_ref != owner
                                                 && !ref_in_scope(&pg.canonical_ref, &owner)
+                                                && !scope_ctx.is_some_and(|sc| {
+                                                    ref_in_scope(&pg.canonical_ref, &sc.canonical)
+                                                })
                                                 && !inline_xrefs
                                                     .iter()
                                                     .any(|(r, _, _)| r == &pg.canonical_ref)
@@ -5431,6 +5466,39 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
         assert!(is_same_or_overlapping_scope("PSA.23", "PSA.23.2"));
         assert!(is_same_or_overlapping_scope("PSA.23.5", "PSA.23"));
         assert!(!is_same_or_overlapping_scope("LUK.24", "LUK.19.10"));
+    }
+
+    #[test]
+    fn multi_chapter_hint_anchors_notes_inside_scope_not_on_literal_range() {
+        let tsv = "\
+1SA.18.8\tAnd Saul was furious and resented this song.\tAnd Saul was very wroth.
+1SA.18.9\tAnd from that day forward Saul kept a jealous eye on David.\tAnd Saul eyed David from that day and forward.
+1SA.18.25\tBut Saul intended to cause David's death at the hands of the Philistines.\tBut Saul thought to make David fall by the hand of the Philistines.
+1SA.18.27\tThen Saul gave his daughter Michal to David in marriage.\tAnd Saul gave him Michal his daughter to wife.
+1SA.19.1\tThen Saul ordered his son Jonathan and all his servants to kill David.\tAnd Saul spake to Jonathan his son, that they should kill David.
+1SA.19.6\tSaul listened to the voice of Jonathan and swore an oath: As surely as the LORD lives, David will not be put to death.\tAs the LORD liveth, he shall not be slain.
+";
+        let corpus = CorpusIndex::from_tsv(tsv);
+        let mut search = SearchEngineCache::new();
+        let src = "by human:dylan\n\n:::1 sam 18-19\n\nSaul kept a jealous eye on David after the song.\nSaul swore to Jonathan that David will not be put to death.\n:::\n";
+        let res = convert_draft_blocks(src, Some(&corpus), Some(&mut search), "BSB", "2026-12-23");
+        assert!(res.changed, "src:\n{}", res.source);
+        let parsed = parse_document(&res.source);
+        let note_refs: Vec<&str> = parsed
+            .artifacts
+            .iter()
+            .filter_map(|a| match a {
+                Artifact::Note { ref_str, .. } => Some(ref_str.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(note_refs.len(), 2, "src:\n{}", res.source);
+        for r in &note_refs {
+            assert_ne!(*r, "1SA.18-19", "note parked on literal fence range:\n{}", res.source);
+            assert!(ref_in_scope(r, "1SA.18-19"), "{r} escaped scope:\n{}", res.source);
+        }
+        assert!(note_refs[0].starts_with("1SA.18."), "src:\n{}", res.source);
+        assert!(note_refs[1].starts_with("1SA.19."), "src:\n{}", res.source);
     }
 
     #[test]
