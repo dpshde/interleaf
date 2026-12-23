@@ -118,7 +118,7 @@ export function measureEditorCaretAnchor(
   const safeTop = Math.max(scrollRect ? scrollRect.top : 0, 68);
 
   const estimatedPopHeight = isSearch
-    ? Math.min(368, Math.max(1, Math.min(itemCount, 6)) * 58 + 34)
+    ? Math.min(398, Math.max(1, Math.min(itemCount, 6)) * 72 + 34)
     : Math.min(286, Math.max(1, Math.min(itemCount, 8)) * 31 + 38);
   const caretViewportTop = taRect.top + rawTop;
   const caretViewportBottom = caretViewportTop + lineHeight;
