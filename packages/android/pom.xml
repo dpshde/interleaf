@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>bible.interleaf</groupId>
   <artifactId>interleaf-android</artifactId>
-  <version>0.13.4</version>
+  <version>0.13.5</version>
   <packaging>aar</packaging>
   <name>Interleaf Android Core</name>
   <description>Zero-dependency native Android AAR (Kotlin + JNI) wrapping the single-source Rust Interleaf (.leaf) Scripture study engine.</description>
