@@ -41,6 +41,8 @@ import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
+import { pickStaleSearchResult, type LastScopeSearchResult } from "../src/core/search-client";
+import type { WasmSearchResponse } from "../src/core/wasm-bridge";
 import {
   addCursorVertical,
   addNextOccurrence,
@@ -4489,6 +4491,43 @@ date 2026-12-18
     backlinkModalJson.includes("Romans 8:28 · note") &&
       backlinkModalJson.includes("All things work together"),
     "Passage Modal on target verse renders incoming [[REF]] note backlink with note snippet",
+  );
+
+  // Worker stale-while-revalidate keeps inline Scripture search pinned between consecutive keystrokes
+  const mkSearchRes = (ref: string): WasmSearchResponse => ({
+    ok: true,
+    packLoaded: true,
+    bareBook: false,
+    bookHint: null,
+    chapterHint: null,
+    snapped: [],
+    results: [{ idx: 1, ref, book: ref.split(".")[0], chapter: 5, verse: 28, text: "Verse text", score: 50, pop: 1 }],
+  });
+  const scope = "BSB\x006\x000";
+  const resLust = mkSearchRes("MAT.5.28");
+  const resLusti = mkSearchRes("COL.3.5");
+  const fakeCache = new Map<string, WasmSearchResponse>([
+    [`${scope}\x00lust`, resLust],
+    [`${scope}\x00lusti`, resLusti],
+  ]);
+  const fakeLast = new Map<string, LastScopeSearchResult>([
+    [scope, { query: "lusti", res: resLusti, atMs: 10_000 }],
+  ]);
+  assert(
+    pickStaleSearchResult(fakeCache, fakeLast, scope, "lustin", 10_200) === resLusti,
+    "Typing forward (`lustin`) holds the longest cached prefix (`lusti`) while Worker runs",
+  );
+  assert(
+    pickStaleSearchResult(fakeCache, fakeLast, scope, "lus", 10_200) === resLusti,
+    "Backspacing (`lus`) holds related last scope result while Worker runs",
+  );
+  assert(
+    pickStaleSearchResult(fakeCache, fakeLast, scope, "shepherd", 11_000) === resLusti,
+    "Retyping a new search within 4s holds popover pinned until Worker replies",
+  );
+  assert(
+    pickStaleSearchResult(fakeCache, fakeLast, scope, "shepherd", 25_000) === null,
+    "Unrelated search after >4s does not flash stale results from an earlier session",
   );
 }
 
