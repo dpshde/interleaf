@@ -10,11 +10,11 @@ Add the Maven Central dependency in `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("bible.interleaf:interleaf-android:0.13.1")
+    implementation("bible.interleaf:interleaf-android:0.13.2")
 }
 ```
 
-Or download `interleaf-android-0.13.1.aar` directly from [GitHub Releases](https://github.com/dpshde/interleaf/releases), place it in `app/libs/`, and add `implementation(files("libs/interleaf-android-0.13.1.aar"))`.
+Or download `interleaf-android-0.13.2.aar` directly from [GitHub Releases](https://github.com/dpshde/interleaf/releases), place it in `app/libs/`, and add `implementation(files("libs/interleaf-android-0.13.2.aar"))`.
 
 ## Quickstart
 
