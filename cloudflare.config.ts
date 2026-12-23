@@ -23,6 +23,7 @@ const OTA_R2_BUCKET = envStr("INTERLEAF_OTA_R2_BUCKET");
 const LIBRARY_R2_BUCKET = envStr("INTERLEAF_LIBRARY_R2_BUCKET");
 const ROUTE_BIBLE_WORKER = envStr("INTERLEAF_ROUTE_BIBLE_WORKER");
 const EMAIL_INGEST_DOMAIN = envStr("INTERLEAF_CAPTURE_EMAIL_DOMAIN");
+const SSH_HOST = envStr("INTERLEAF_SSH_HOST");
 
 export default defineConfig(({ mode }) => ({
   worker: {
@@ -92,6 +93,7 @@ export default defineConfig(({ mode }) => ({
       ...(LIBRARY_R2_BUCKET ? { LIBRARY_BUCKET: bindings.r2({ name: LIBRARY_R2_BUCKET }) } : {}),
       ...(ROUTE_BIBLE_WORKER ? { ROUTE_BIBLE: bindings.worker({ worker: ROUTE_BIBLE_WORKER }) } : {}),
       ...(EMAIL_INGEST_DOMAIN ? { EMAIL_INGEST_DOMAIN: bindings.text(EMAIL_INGEST_DOMAIN) } : {}),
+      ...(SSH_HOST ? { SSH_HOST: bindings.text(SSH_HOST) } : {}),
     },
   },
 }));

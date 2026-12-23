@@ -281,6 +281,13 @@ export const EmailIngestEventItem = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
 });
 
+export const SshKeyItem = Schema.Struct({
+  fp: Schema.String,
+  label: Schema.String,
+  createdAt: Schema.Number,
+  lastUsedAt: Schema.NullOr(Schema.Number),
+});
+
 export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
 export type QuickRuleMode = typeof QuickRuleMode.Type;
 export const QuickRuleScope = Schema.Literals(["all", "book", "chapter"]);
@@ -551,6 +558,14 @@ export const Model = Schema.Struct({
   emailIngestCopied: Schema.Boolean,
   emailIngestRecent: Schema.Array(EmailIngestEventItem),
   emailIngestError: Schema.NullOr(Schema.String),
+  connectHandoffBusy: Schema.Boolean,
+  connectHandoffSignInUrl: Schema.NullOr(Schema.String),
+  connectHandoffSshCommand: Schema.NullOr(Schema.String),
+  connectHandoffCopied: Schema.NullOr(Schema.Literals(["link", "ssh"])),
+  connectHandoffError: Schema.NullOr(Schema.String),
+  sshHost: Schema.NullOr(Schema.String),
+  sshKeysLoaded: Schema.Boolean,
+  sshKeys: Schema.Array(SshKeyItem),
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
   obsFolderName: Schema.NullOr(Schema.String),
@@ -967,6 +982,20 @@ export const Msg = UiSchema.TaggedEnum({
     error: Schema.NullOr(Schema.String),
   },
   CopyEmailIngestAddress: {},
+  ConnectHandoffAction: {
+    action: Schema.Literals(["list", "create", "revoke"]),
+    fp: Schema.optional(Schema.String),
+  },
+  ConnectHandoffUpdated: {
+    action: Schema.Literals(["list", "create", "revoke"]),
+    ok: Schema.Boolean,
+    signInUrl: Schema.NullOr(Schema.String),
+    sshHost: Schema.NullOr(Schema.String),
+    sshCommand: Schema.NullOr(Schema.String),
+    keys: Schema.NullOr(Schema.Array(SshKeyItem)),
+    error: Schema.NullOr(Schema.String),
+  },
+  CopyConnectHandoff: { target: Schema.Literals(["link", "ssh"]) },
   DismissWelcome: {},
   FileDropHover: { active: Schema.Boolean },
   AccountStartSignIn: {},

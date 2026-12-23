@@ -8,6 +8,7 @@ import {
   LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
+  ManageConnectHandoff,
   ManageEmailIngest,
   OrderWithWasm,
   PreserveRawPosition,
@@ -1034,6 +1035,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (tab === "spec" && $.model.skillMd === null) {
       cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
     }
+    const shouldFetchSshKeys =
+      tab === "history" && Boolean($.model.accountUserId) && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy;
     if (shouldFetchEmail) {
       cmds.push(
         ManageEmailIngest.make({ action: "get" }).pipe(
@@ -1044,6 +1047,23 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               configured: res.configured,
               address: res.address,
               recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    if (shouldFetchSshKeys) {
+      cmds.push(
+        ManageConnectHandoff.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ConnectHandoffUpdated({
+              action: res.action,
+              ok: res.ok,
+              signInUrl: res.signInUrl,
+              sshHost: res.sshHost,
+              sshCommand: res.sshCommand,
+              keys: res.keys ? [...res.keys] : null,
               error: res.error,
             }),
           ),

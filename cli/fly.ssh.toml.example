@@ -1,0 +1,22 @@
+# Example stateless Fly.io deployment for `interleaf ssh-serve` (copy to `fly.toml` and fill in your app name & origin).
+# Set secrets via:
+#   fly secrets set INTERLEAF_SSH_HOST_KEY="$(cat host_ed25519)" INTERLEAF_SSH_GATEWAY_SECRET="<shared-secret>"
+app = "interleaf-ssh"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile.ssh"
+
+[env]
+  INTERLEAF_SSH_ADDR = ":2222"
+  INTERLEAF_ORIGIN = "https://your-interleaf-host.example.com"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 2222
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[services.ports]]
+    port = 22

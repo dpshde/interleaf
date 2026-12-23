@@ -12,6 +12,7 @@ import {
   getCachedBackupDiffSync,
   LinkObsidianFolder,
   LoadStudyTools,
+  ManageConnectHandoff,
   ManageEmailIngest,
   PrefetchColdBackupDiffs,
   RefreshFollowedSpaces,
@@ -308,7 +309,10 @@ export type SyncMsgTag =
   | "FollowedSpacesRefreshed"
   | "EmailIngestAction"
   | "EmailIngestUpdated"
-  | "CopyEmailIngestAddress";
+  | "CopyEmailIngestAddress"
+  | "ConnectHandoffAction"
+  | "ConnectHandoffUpdated"
+  | "CopyConnectHandoff";
 
 export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ObsidianLinkFolder: ($) =>
@@ -522,6 +526,14 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       emailIngestCopied: false,
       emailIngestRecent: [],
       emailIngestError: null,
+      connectHandoffBusy: false,
+      connectHandoffSignInUrl: null,
+      connectHandoffSshCommand: null,
+      connectHandoffCopied: null,
+      connectHandoffError: null,
+      sshHost: null,
+      sshKeysLoaded: false,
+      sshKeys: [],
       ghOAuthStep: "idle",
       ghRepos: [],
       ghError: null,
@@ -672,6 +684,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (shouldFetchHistory) cmds.push(fetchHistoryCmd());
     const shouldFetchEmail =
       Boolean($.model.accountUserId) && !$.model.emailIngestLoaded && !$.model.emailIngestLoading;
+    const shouldFetchSshKeys =
+      Boolean($.model.accountUserId) && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy;
     if (shouldFetchEmail) {
       cmds.push(
         ManageEmailIngest.make({ action: "get" }).pipe(
@@ -682,6 +696,23 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
               configured: res.configured,
               address: res.address,
               recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    if (shouldFetchSshKeys) {
+      cmds.push(
+        ManageConnectHandoff.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ConnectHandoffUpdated({
+              action: res.action,
+              ok: res.ok,
+              signInUrl: res.signInUrl,
+              sshHost: res.sshHost,
+              sshCommand: res.sshCommand,
+              keys: res.keys ? [...res.keys] : null,
               error: res.error,
             }),
           ),
@@ -742,6 +773,63 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     const addr = $.model.emailIngestAddress;
     if (!addr) return $.model;
     return $.evolve({ emailIngestCopied: true }).run(CopyToClipboard.make({ text: addr }));
+  },
+  ConnectHandoffAction: ($, { action, fp }) => {
+    if (!$.model.accountUserId || $.model.connectHandoffBusy) return $.model;
+    return $.evolve({
+      connectHandoffBusy: true,
+      connectHandoffCopied: null,
+      connectHandoffError: null,
+    }).run(
+      ManageConnectHandoff.make({ action, ...(fp ? { fp } : {}) }).pipe(
+        Command.map((res) =>
+          Msg.ConnectHandoffUpdated({
+            action: res.action,
+            ok: res.ok,
+            signInUrl: res.signInUrl,
+            sshHost: res.sshHost,
+            sshCommand: res.sshCommand,
+            keys: res.keys ? [...res.keys] : null,
+            error: res.error,
+          }),
+        ),
+      ),
+    );
+  },
+  ConnectHandoffUpdated: ($, { action, ok, signInUrl, sshHost, sshCommand, keys, error }) => {
+    if (!ok) {
+      return $.evolve({
+        connectHandoffBusy: false,
+        sshKeysLoaded: action === "list" ? true : $.model.sshKeysLoaded,
+        connectHandoffError: error ?? "Quick Connect request failed.",
+      });
+    }
+    return $.evolve({
+      connectHandoffBusy: false,
+      connectHandoffError: null,
+      sshHost: sshHost ?? $.model.sshHost,
+      ...(action === "create"
+        ? {
+            connectHandoffSignInUrl: signInUrl,
+            connectHandoffSshCommand: sshCommand,
+            connectHandoffCopied: null,
+          }
+        : {}),
+      ...(keys !== null
+        ? {
+            sshKeysLoaded: true,
+            sshKeys: [...keys],
+          }
+        : {}),
+    });
+  },
+  CopyConnectHandoff: ($, { target }) => {
+    const text =
+      target === "ssh"
+        ? $.model.connectHandoffSshCommand ?? ($.model.sshHost ? `ssh ${$.model.sshHost}` : null)
+        : $.model.connectHandoffSignInUrl;
+    if (!text) return $.model;
+    return $.evolve({ connectHandoffCopied: target }).run(CopyToClipboard.make({ text }));
   },
   VaultHydrated: ($, {
     source,
@@ -1405,6 +1493,94 @@ export function renderSyncHistoryTab(
                     ),
                 model.emailIngestError
                   ? h.div.class("sync-error").children(h.span.children(model.emailIngestError))
+                  : null,
+              ),
+              // Quick Connect: single-use 10-min sign-in link & one-command SSH pairing
+              h.div.class("cold-backup-row email-ingest-row").children(
+                h.div.class("room-active-col").children(
+                  h.div.class("sync-bar-head").children(
+                    h.span.class("obs-meta email-ingest-label").children(
+                      icon(h, I.link, 13),
+                      "Quick Connect",
+                    ),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
+                      .on("click", Msg.ConnectHandoffAction({ action: "create" }))
+                      .children(
+                        model.connectHandoffBusy
+                          ? "Creating…"
+                          : model.connectHandoffSignInUrl
+                            ? "New link"
+                            : "Create link",
+                      ),
+                  ),
+                  model.connectHandoffSignInUrl
+                    ? h.div.class("email-ingest-addr-row").children(
+                        h.code
+                          .class("email-ingest-addr")
+                          .attr("title", "Single-use sign-in link (10 min)")
+                          .children(model.connectHandoffSignInUrl),
+                        h.div.class("email-ingest-actions").children(
+                          h.button
+                            .class("space-row-export")
+                            .attr("type", "button")
+                            .attr("aria-label", "Copy sign-in link")
+                            .attr("title", model.connectHandoffCopied === "link" ? "Copied" : "Copy sign-in link")
+                            .on("click", Msg.CopyConnectHandoff({ target: "link" }))
+                            .children(icon(h, model.connectHandoffCopied === "link" ? I.check : I.copy, 12)),
+                        ),
+                      )
+                    : null,
+                  model.connectHandoffSshCommand || (model.sshHost && model.sshKeys.length > 0)
+                    ? h.div.class("email-ingest-addr-row").children(
+                        h.code
+                          .class("email-ingest-addr")
+                          .attr(
+                            "title",
+                            model.connectHandoffSshCommand
+                              ? "One-command SSH (pairs your SSH key on connect)"
+                              : "SSH into your live .leaf & Spaces",
+                          )
+                          .children(model.connectHandoffSshCommand ?? `ssh ${model.sshHost}`),
+                        h.div.class("email-ingest-actions").children(
+                          h.button
+                            .class("space-row-export")
+                            .attr("type", "button")
+                            .attr("aria-label", "Copy SSH command")
+                            .attr("title", model.connectHandoffCopied === "ssh" ? "Copied" : "Copy SSH command")
+                            .on("click", Msg.CopyConnectHandoff({ target: "ssh" }))
+                            .children(icon(h, model.connectHandoffCopied === "ssh" ? I.check : I.copy, 12)),
+                        ),
+                      )
+                    : null,
+                  !model.connectHandoffSignInUrl && model.sshKeys.length === 0
+                    ? h.span
+                        .class("email-ingest-lead")
+                        .children(
+                          model.sshHost
+                            ? "10-minute single-use sign-in link or SSH pairing command."
+                            : "10-minute single-use link to sign in on another browser or device.",
+                        )
+                    : null,
+                  ...model.sshKeys.map((k) =>
+                    h.div.key(`ssh:${k.fp}`).class("email-ingest-recent").children(
+                      h.span.class("email-ingest-recent-subj").attr("title", k.fp).children(k.label || "SSH key"),
+                      h.span.class("email-ingest-recent-age").children(k.fp.slice(0, 18)),
+                      h.button
+                        .class("space-row-remove")
+                        .attr("type", "button")
+                        .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
+                        .attr("aria-label", `Revoke SSH key ${k.label}`)
+                        .attr("title", "Revoke SSH key")
+                        .on("click", Msg.ConnectHandoffAction({ action: "revoke", fp: k.fp }))
+                        .children(icon(h, I.close, 11)),
+                    ),
+                  ),
+                ),
+                model.connectHandoffError
+                  ? h.div.class("sync-error").children(h.span.children(model.connectHandoffError))
                   : null,
               ),
             )

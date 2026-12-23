@@ -37,6 +37,7 @@ import {
   sha256Bytes,
   sha256Hex,
   signedInHintCookieHeader,
+  timingSafeEqualStr,
   validateOAuthClient,
   webauthnRpId,
   withRequestCors,
@@ -65,6 +66,11 @@ export const PASSKEY_REGISTER_PER_IP_MAX = 30;
 export const PASSKEY_LOGIN_PER_IP_MAX = 60;
 export const APPLE_AUTH_PER_IP_MAX = 30;
 export const OAUTH_TOKEN_PER_IP_MAX = 60;
+export const HANDOFF_CREATE_PER_USER_MAX = 20;
+export const HANDOFF_REDEEM_PER_IP_MAX = 60;
+export const HANDOFF_TTL_MS = 10 * 60_000;
+export const SSH_SESSION_TTL_SEC = 24 * 3600;
+export const SSH_MAX_KEYS_PER_USER = 16;
 export const AUTH_IP_WINDOW_MS = 60 * 60_000;
 export const RATE_LIMIT_PRUNE_AGE_MS = 2 * 60 * 60_000;
 
@@ -1727,6 +1733,362 @@ async function handleOAuthRevoke(request: Request, env: AuthEnv): Promise<Respon
   return json({});
 }
 
+const SSH_FP_RE = /^SHA256:[A-Za-z0-9+/=_-]{32,64}$/;
+const HANDOFF_CODE_RE = /^h1_[A-Za-z0-9_-]{16,48}$/;
+
+function sanitizeSshKeyLabel(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 64);
+}
+
+function isAuthorizedConnectCaller(
+  verified: NonNullable<Awaited<ReturnType<typeof verifyBearerOrCookie>>>,
+): boolean {
+  if (verified.scopes.includes("*")) return true;
+  return (
+    verified.clientId === "interleaf" &&
+    (verified.scopes.includes("leaf:write") || verified.scopes.includes("write"))
+  );
+}
+
+function isSshGatewayAuthorized(request: Request, env: AuthEnv): boolean {
+  const expected = (env.SSH_GATEWAY_SECRET ?? "").trim();
+  if (!expected) return false;
+  const got = (request.headers.get("x-interleaf-ssh-secret") ?? "").trim();
+  if (!got) return false;
+  return timingSafeEqualStr(got, expected);
+}
+
+function sshClientIdForFp(fp: string): string {
+  return `ssh:${fp}`;
+}
+
+async function handleHandoffCreate(
+  request: Request,
+  env: AuthEnv,
+  nowMs: number,
+): Promise<Response> {
+  const csrf = cookieWriteOriginError(request);
+  if (csrf) return json({ error: csrf }, 403);
+  const verified = await verifyBearerOrCookie(env, request);
+  if (!verified) return json({ error: "unauthorized" }, 401);
+  if (!isAuthorizedConnectCaller(verified)) {
+    return json({ error: "first-party interleaf or owner session required" }, 403);
+  }
+  const userId = verified.parsed.userId;
+  const limit = await bumpRateLimit(
+    env.DB,
+    `handoff_create:${userId}`,
+    HANDOFF_CREATE_PER_USER_MAX,
+    AUTH_IP_WINDOW_MS,
+    nowMs,
+  );
+  if (!limit.ok) return json({ error: "too many connect links created; try again later" }, 429);
+
+  // Never escalate scope: owner `*` stays `*`; first-party reader stays `read leaf:write`.
+  const grantedScope = verified.scopes.includes("*") ? "*" : "read leaf:write";
+  const code = `h1_${b64uEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
+  const secretHash = await sha256Hex(code);
+  const id = `ho_${b64uEncode(crypto.getRandomValues(new Uint8Array(12)))}`;
+  const expiresAt = nowMs + HANDOFF_TTL_MS;
+
+  await env.DB.prepare(
+    `INSERT INTO auth_challenges (id, kind, target, secret_hash, user_id, attempts, expires_at, created_at)
+     VALUES (?, 'connect_handoff', ?, ?, ?, 0, ?, ?)`,
+  )
+    .bind(id, grantedScope, secretHash, userId, expiresAt, nowMs)
+    .run();
+
+  const reqOrigin = request.headers.get("origin")?.trim() || new URL(request.url).origin;
+  const cleanOrigin = reqOrigin.replace(/\/+$/, "");
+  const sshHost = (env.SSH_HOST ?? "").trim() || null;
+
+  return json({
+    code,
+    expiresAt,
+    ttlSeconds: Math.floor(HANDOFF_TTL_MS / 1000),
+    signInUrl: `${cleanOrigin}/auth/handoff#${code}`,
+    sshHost,
+    sshCommand: sshHost ? `ssh ${code}@${sshHost}` : null,
+  });
+}
+
+async function consumeHandoffChallenge(
+  env: AuthEnv,
+  code: string,
+  nowMs: number,
+): Promise<{ userId: string; scope: string } | null> {
+  if (!HANDOFF_CODE_RE.test(code)) return null;
+  const secretHash = await sha256Hex(code);
+  const row = await env.DB.prepare(
+    `DELETE FROM auth_challenges
+     WHERE kind = 'connect_handoff' AND secret_hash = ?
+     RETURNING user_id, target, expires_at`,
+  )
+    .bind(secretHash)
+    .first<{ user_id: string | null; target: string | null; expires_at: number }>();
+  if (!row || !row.user_id || row.expires_at <= nowMs) return null;
+  return { userId: row.user_id, scope: row.target ?? "read leaf:write" };
+}
+
+async function handleHandoffRedeemBrowser(
+  request: Request,
+  env: AuthEnv,
+  nowMs: number,
+): Promise<Response> {
+  const ipLimit = await bumpRateLimit(
+    env.DB,
+    `handoff_redeem_ip:${clientIp(request)}`,
+    HANDOFF_REDEEM_PER_IP_MAX,
+    AUTH_IP_WINDOW_MS,
+    nowMs,
+  );
+  if (!ipLimit.ok) return json({ error: "too many sign-in attempts" }, 429);
+
+  let body: Record<string, unknown> = {};
+  try {
+    const t = await request.text();
+    if (t) body = JSON.parse(t) as Record<string, unknown>;
+  } catch {
+    return json({ error: "invalid JSON" }, 400);
+  }
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const consumed = await consumeHandoffChallenge(env, code, nowMs);
+  if (!consumed) {
+    return json({ error: "Sign-in link is invalid, expired, or already used." }, 401);
+  }
+
+  const user = await env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?")
+    .bind(consumed.userId)
+    .first<{ id: string; email: string | null; name: string }>();
+  if (!user) return json({ error: "account not found" }, 404);
+
+  const grantToken = makeToken(user.id);
+  const refreshToken = makeRefreshToken(user.id);
+  const grantSecretHash = await sha256Hex(grantToken.secret);
+  const refreshHash = await sha256Hex(refreshToken.secret);
+  const regRes = await callUserLeafInternal(env, user.id, "/_internal/tokens", {
+    name: user.name,
+    secretHash: grantSecretHash,
+    refreshHash,
+    scopes: ["read", "leaf:write"],
+    clientId: "interleaf",
+    ttlSec: OAUTH_GRANT_TTL_SEC,
+    refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
+  });
+  const reg = (await regRes.json()) as { library?: { id: string; name: string } };
+  const accountName = user.name?.trim() || reg.library?.name?.trim() || "Personal";
+
+  const headers = new Headers({
+    ...CORS_HEADERS,
+    "content-type": "application/json",
+    "cache-control": "no-store",
+  });
+  if (consumed.scope === "*") {
+    const ownerSess = await issueSession(env, request, { ...user, name: accountName });
+    for (const cookie of ownerSess.cookies) {
+      headers.append("set-cookie", cookie);
+    }
+  }
+
+  return new Response(
+    JSON.stringify({
+      access_token: grantToken.raw,
+      refresh_token: refreshToken.raw,
+      expires_in: OAUTH_GRANT_TTL_SEC,
+      scope: "read leaf:write",
+      user: { id: user.id, email: user.email, name: accountName },
+    }),
+    { status: 200, headers },
+  );
+}
+
+async function mintSshSessionToken(
+  env: AuthEnv,
+  user: { id: string; name: string },
+  clientId: string,
+): Promise<{ token: string; expiresIn: number; userName: string }> {
+  const tok = makeToken(user.id);
+  const secretHash = await sha256Hex(tok.secret);
+  const regRes = await callUserLeafInternal(env, user.id, "/_internal/tokens", {
+    name: user.name,
+    secretHash,
+    scopes: ["leaf:read", "leaf:write"],
+    clientId,
+    ttlSec: SSH_SESSION_TTL_SEC,
+  });
+  const reg = (await regRes.json()) as { library?: { id: string; name: string } };
+  return {
+    token: tok.raw,
+    expiresIn: SSH_SESSION_TTL_SEC,
+    userName: user.name?.trim() || reg.library?.name?.trim() || "Personal",
+  };
+}
+
+async function handleHandoffRedeemSsh(
+  request: Request,
+  env: AuthEnv,
+  nowMs: number,
+): Promise<Response> {
+  if (!isSshGatewayAuthorized(request, env)) {
+    return json({ error: "unauthorized gateway" }, 401);
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    const t = await request.text();
+    if (t) body = JSON.parse(t) as Record<string, unknown>;
+  } catch {
+    return json({ error: "invalid JSON" }, 400);
+  }
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const fp = typeof body.pubkey_fp === "string" ? body.pubkey_fp.trim() : "";
+  const label = sanitizeSshKeyLabel(body.label);
+
+  if (fp && !SSH_FP_RE.test(fp)) {
+    return json({ error: "invalid pubkey_fp" }, 400);
+  }
+  const consumed = await consumeHandoffChallenge(env, code, nowMs);
+  if (!consumed) {
+    return json({ error: "invalid or expired handoff code" }, 401);
+  }
+
+  const user = await env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?")
+    .bind(consumed.userId)
+    .first<{ id: string; email: string | null; name: string }>();
+  if (!user) return json({ error: "account not found" }, 404);
+
+  let boundKey = false;
+  let clientId = `ssh:ephemeral:${b64uEncode(crypto.getRandomValues(new Uint8Array(6)))}`;
+  if (fp) {
+    const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM ssh_keys WHERE user_id = ?")
+      .bind(user.id)
+      .first<{ n: number }>();
+    const existing = await env.DB.prepare("SELECT user_id FROM ssh_keys WHERE fp = ?")
+      .bind(fp)
+      .first<{ user_id: string }>();
+    if (existing && existing.user_id !== user.id) {
+      return json({ error: "SSH key is already linked to another account" }, 409);
+    }
+    if (!existing && (countRow?.n ?? 0) >= SSH_MAX_KEYS_PER_USER) {
+      return json({ error: "maximum linked SSH keys reached" }, 400);
+    }
+    await env.DB.prepare(
+      `INSERT INTO ssh_keys (fp, user_id, label, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(fp) DO UPDATE SET
+         label = CASE WHEN excluded.label != '' THEN excluded.label ELSE ssh_keys.label END,
+         last_used_at = excluded.last_used_at`,
+    )
+      .bind(fp, user.id, label || "SSH key", nowMs, nowMs)
+      .run();
+    boundKey = true;
+    clientId = sshClientIdForFp(fp);
+  }
+
+  const minted = await mintSshSessionToken(env, user, clientId);
+  return json({
+    token: minted.token,
+    expires_in: minted.expiresIn,
+    bound_key: boundKey,
+    user: { id: user.id, name: minted.userName },
+  });
+}
+
+async function handleSshLookup(
+  request: Request,
+  env: AuthEnv,
+  nowMs: number,
+): Promise<Response> {
+  if (!isSshGatewayAuthorized(request, env)) {
+    return json({ error: "unauthorized gateway" }, 401);
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    const t = await request.text();
+    if (t) body = JSON.parse(t) as Record<string, unknown>;
+  } catch {
+    return json({ error: "invalid JSON" }, 400);
+  }
+  const fp = typeof body.pubkey_fp === "string" ? body.pubkey_fp.trim() : "";
+  if (!SSH_FP_RE.test(fp)) return json({ error: "invalid pubkey_fp" }, 400);
+
+  const row = await env.DB.prepare("SELECT user_id, label FROM ssh_keys WHERE fp = ?")
+    .bind(fp)
+    .first<{ user_id: string; label: string }>();
+  if (!row) return json({ error: "unknown ssh key" }, 404);
+
+  const user = await env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?")
+    .bind(row.user_id)
+    .first<{ id: string; email: string | null; name: string }>();
+  if (!user) return json({ error: "account not found" }, 404);
+
+  await env.DB.prepare("UPDATE ssh_keys SET last_used_at = ? WHERE fp = ?")
+    .bind(nowMs, fp)
+    .run();
+  const minted = await mintSshSessionToken(env, user, sshClientIdForFp(fp));
+  return json({
+    token: minted.token,
+    expires_in: minted.expiresIn,
+    label: row.label,
+    user: { id: user.id, name: minted.userName },
+  });
+}
+
+async function handleSshKeysList(request: Request, env: AuthEnv): Promise<Response> {
+  const verified = await verifyBearerOrCookie(env, request);
+  if (!verified) return json({ error: "unauthorized" }, 401);
+  if (!isAuthorizedConnectCaller(verified)) {
+    return json({ error: "first-party interleaf or owner session required" }, 403);
+  }
+  const rows = await env.DB.prepare(
+    "SELECT fp, label, created_at, last_used_at FROM ssh_keys WHERE user_id = ? ORDER BY created_at DESC",
+  )
+    .bind(verified.parsed.userId)
+    .all<{ fp: string; label: string; created_at: number; last_used_at: number | null }>();
+  return json({
+    sshHost: (env.SSH_HOST ?? "").trim() || null,
+    keys: (rows.results ?? []).map((r) => ({
+      fp: r.fp,
+      label: r.label || "SSH key",
+      createdAt: r.created_at,
+      lastUsedAt: r.last_used_at,
+    })),
+  });
+}
+
+async function handleSshKeyRevoke(
+  request: Request,
+  env: AuthEnv,
+  rawFp: string,
+): Promise<Response> {
+  const csrf = cookieWriteOriginError(request);
+  if (csrf) return json({ error: csrf }, 403);
+  const verified = await verifyBearerOrCookie(env, request);
+  if (!verified) return json({ error: "unauthorized" }, 401);
+  if (!isAuthorizedConnectCaller(verified)) {
+    return json({ error: "first-party interleaf or owner session required" }, 403);
+  }
+  let fp = "";
+  try {
+    fp = decodeURIComponent(rawFp).trim();
+  } catch {
+    return json({ error: "invalid fingerprint" }, 400);
+  }
+  if (!SSH_FP_RE.test(fp)) return json({ error: "invalid fingerprint" }, 400);
+
+  await env.DB.prepare("DELETE FROM ssh_keys WHERE fp = ? AND user_id = ?")
+    .bind(fp, verified.parsed.userId)
+    .run();
+  await callUserLeafInternal(env, verified.parsed.userId, "/_internal/revoke", {
+    clientId: sshClientIdForFp(fp),
+  });
+  return json({ revoked: true, fp });
+}
+
 export async function handleAuthAndOAuth(
   request: Request,
   env: AuthEnv,
@@ -1816,6 +2178,24 @@ async function dispatchAuthAndOAuth(request: Request, env: AuthEnv): Promise<Res
   }
   if (path === "/auth/methods/rename" && method === "POST") {
     return handleMethodsRename(request, env);
+  }
+  if (path === "/auth/handoff" && method === "POST") {
+    return handleHandoffCreate(request, env, nowMs);
+  }
+  if (path === "/auth/handoff/redeem" && method === "POST") {
+    return handleHandoffRedeemBrowser(request, env, nowMs);
+  }
+  if (path === "/auth/handoff/redeem-ssh" && method === "POST") {
+    return handleHandoffRedeemSsh(request, env, nowMs);
+  }
+  if (path === "/auth/ssh/lookup" && method === "POST") {
+    return handleSshLookup(request, env, nowMs);
+  }
+  if (path === "/auth/ssh/keys" && method === "GET") {
+    return handleSshKeysList(request, env);
+  }
+  if (path.startsWith("/auth/ssh/keys/") && method === "DELETE") {
+    return handleSshKeyRevoke(request, env, path.slice("/auth/ssh/keys/".length));
   }
 
   return null;

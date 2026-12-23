@@ -67,6 +67,24 @@ export interface EmailIngestState {
   readonly recent: readonly EmailIngestEventRecord[];
 }
 
+export interface SshKeyRecord {
+  readonly fp: string;
+  readonly label: string;
+  readonly createdAt: number;
+  readonly lastUsedAt: number | null;
+}
+
+export interface ConnectHandoffResult {
+  readonly ok: boolean;
+  readonly code?: string | null;
+  readonly signInUrl?: string | null;
+  readonly sshHost?: string | null;
+  readonly sshCommand?: string | null;
+  readonly expiresAt?: number | null;
+  readonly keys?: readonly SshKeyRecord[];
+  readonly error?: string;
+}
+
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
@@ -319,6 +337,60 @@ export async function exchangeAccountOAuthCode(
       ok: false,
       grant: null,
       error: err instanceof Error ? err.message : "Could not reach route.bible account server.",
+    };
+  }
+}
+
+export async function redeemConnectHandoff(
+  code: string,
+  originOverride?: string,
+): Promise<{ readonly ok: boolean; readonly grant: AccountGrant | null; readonly error: string | null }> {
+  if (typeof window === "undefined") {
+    return { ok: false, grant: null, error: "Sign-in requires a browser." };
+  }
+  const cleanCode = code.trim();
+  if (!cleanCode) {
+    return { ok: false, grant: null, error: "Missing sign-in handoff code." };
+  }
+  const origin = (originOverride ?? resolveAccountOrigin()).replace(/\/+$/, "");
+  try {
+    const res = await fetch(`${origin}/auth/handoff/redeem`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ code: cleanCode }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      user?: { id?: string; name?: string };
+      error?: string;
+    };
+    if (!res.ok || !data.access_token || !data.user?.id) {
+      return {
+        ok: false,
+        grant: null,
+        error: data.error || `Sign-in link failed (${res.status}).`,
+      };
+    }
+    const grant: AccountGrant = {
+      origin,
+      accessToken: data.access_token,
+      refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
+      expiresAt: typeof data.expires_in === "number" ? Date.now() + data.expires_in * 1000 : null,
+      userId: data.user.id,
+      userName: data.user.name?.trim() || "Personal",
+      scopes: (data.scope ?? OAUTH_SCOPES).split(/\s+/).filter(Boolean),
+    };
+    saveAccountGrant(grant);
+    return { ok: true, grant, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      grant: null,
+      error: err instanceof Error ? err.message : "Could not reach account server.",
     };
   }
 }
@@ -1176,6 +1248,103 @@ class LiveAccountClient {
     readonly error?: string;
   }> {
     return this.requestEmailIngest("DELETE");
+  }
+
+  public async createConnectHandoff(): Promise<ConnectHandoffResult> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to generate a Quick Connect link." };
+    try {
+      const res = await fetch(`${active.origin}/auth/handoff`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        signInUrl?: string;
+        sshHost?: string | null;
+        sshCommand?: string | null;
+        expiresAt?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.code) {
+        return { ok: false, error: data.error || `Could not create connect link (${res.status}).` };
+      }
+      const webOrigin =
+        typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : active.origin;
+      const signInUrl = `${webOrigin}/auth/handoff#${data.code}`;
+      const sshHost = typeof data.sshHost === "string" && data.sshHost ? data.sshHost : null;
+      return {
+        ok: true,
+        code: data.code,
+        signInUrl,
+        sshHost,
+        sshCommand: sshHost ? `ssh ${data.code}@${sshHost}` : null,
+        expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error creating connect link.",
+      };
+    }
+  }
+
+  public async listSshKeys(): Promise<ConnectHandoffResult> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to view linked SSH keys." };
+    try {
+      const res = await fetch(`${active.origin}/auth/ssh/keys`, {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        sshHost?: string | null;
+        keys?: SshKeyRecord[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || `Could not load SSH keys (${res.status}).` };
+      }
+      return {
+        ok: true,
+        sshHost: typeof data.sshHost === "string" && data.sshHost ? data.sshHost : null,
+        keys: Array.isArray(data.keys) ? data.keys : [],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error loading SSH keys.",
+      };
+    }
+  }
+
+  public async revokeSshKey(fp: string): Promise<ConnectHandoffResult> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to revoke SSH keys." };
+    try {
+      const res = await fetch(`${active.origin}/auth/ssh/keys/${encodeURIComponent(fp)}`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        return { ok: false, error: data.error || `Could not revoke SSH key (${res.status}).` };
+      }
+      return this.listSshKeys();
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error revoking SSH key.",
+      };
+    }
   }
 
   public async disconnectColdBackup(): Promise<{ ok: boolean; status?: ColdBackupStatus; error?: string }> {

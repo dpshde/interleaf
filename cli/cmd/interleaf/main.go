@@ -14,8 +14,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -26,6 +28,7 @@ import (
 	"github.com/dpshde/interleaf/cli/leaf"
 	"github.com/dpshde/interleaf/cli/internal/mcp"
 	"github.com/dpshde/interleaf/cli/internal/pretty"
+	"github.com/dpshde/interleaf/cli/internal/sshserve"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/internal/tui"
 	"github.com/dpshde/interleaf/cli/internal/webedit"
@@ -159,6 +162,8 @@ doneGlobal:
 		return cmdStatus(g)
 	case "mcp":
 		return cmdMCP(g, args)
+	case "ssh-serve":
+		return cmdSSHServe(g, args)
 	case "help":
 		printUsage()
 		return nil
@@ -1128,6 +1133,71 @@ func splitTags(raw string) []string {
 	return out
 }
 
+func cmdSSHServe(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("ssh-serve", flag.ContinueOnError)
+	addr := fs.String("addr", envDefault("INTERLEAF_SSH_ADDR", "127.0.0.1:2222"), "TCP listen address (e.g. :2222)")
+	hostKey := fs.String("host-key", envDefault("INTERLEAF_SSH_HOST_KEY_PATH", ".interleaf-ssh-ed25519"), "Path to persisted Ed25519 PEM host key")
+	origin := fs.String("origin", firstNonEmpty(g.origin, os.Getenv("INTERLEAF_ORIGIN")), "Hosted Interleaf Worker origin (enables handoff codes, SSH key auth, and Live Spaces)")
+	gwSecret := fs.String("gateway-secret", os.Getenv("INTERLEAF_SSH_GATEWAY_SECRET"), "Shared gateway secret for /auth/handoff/redeem-ssh & /auth/ssh/lookup")
+	theme := fs.String("theme", os.Getenv("INTERLEAF_THEME"), "Default editor theme: ink or paper")
+	maxSess := fs.Int("max-sessions", 64, "Maximum concurrent SSH sessions")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	localFile := strings.TrimSpace(g.file)
+	if localFile == "" && fs.NArg() > 0 {
+		localFile = strings.TrimSpace(fs.Arg(0))
+	}
+	if localFile == "" && strings.TrimSpace(*origin) == "" {
+		localFile = "study.leaf"
+	}
+
+	srv, err := sshserve.Start(sshserve.Config{
+		ListenAddr:    *addr,
+		HostKeyPath:   *hostKey,
+		HostKeyPEM:    os.Getenv("INTERLEAF_SSH_HOST_KEY"),
+		LocalFile:     localFile,
+		Origin:        strings.TrimSpace(*origin),
+		GatewaySecret: strings.TrimSpace(*gwSecret),
+		DefaultTheme:  strings.TrimSpace(*theme),
+		MaxSessions:   *maxSess,
+		LogWriter:     os.Stderr,
+	})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+
+	fmt.Printf("interleaf ssh-serve %s\n", version)
+	fmt.Printf("  Listen:    %s\n", srv.Addr().String())
+	fmt.Printf("  Host key:  %s\n", srv.HostFingerprint())
+	if localFile != "" {
+		fmt.Printf("  Mode:      local (%s)\n", localFile)
+	} else {
+		fmt.Printf("  Mode:      hosted (%s)\n", strings.TrimSpace(*origin))
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return srv.Serve(ctx)
+}
+
+func envDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func printUsage() {
 	fmt.Print(`interleaf — The Interleaf CLI, Bubbletea TUI & stdio MCP server (powered by Rust WASM)
 
@@ -1156,6 +1226,7 @@ Usage:
   interleaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
   interleaf push [in.leaf] [--patch|--force]             Push local .leaf file to remote /v1/leaf
   interleaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
+  interleaf ssh-serve [file.leaf] [--addr :2222]         Run audited SSH-2 server into local .leaf or hosted Spaces/accounts
   interleaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
   interleaf logout | status                              Manage remote credentials and inspect active source
 

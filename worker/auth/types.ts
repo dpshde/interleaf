@@ -67,6 +67,8 @@ export interface AuthEnv {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   RESEND_API_KEY?: string;
+  SSH_HOST?: string;
+  SSH_GATEWAY_SECRET?: string;
   sendEmail?: (msg: EmailMessage) => Promise<void>;
   fetchJwks?: typeof fetch;
   fetchGoogleToken?: typeof fetch;

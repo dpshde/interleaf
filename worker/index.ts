@@ -54,6 +54,10 @@ interface Env {
   ROUTE_BIBLE?: AssetsBinding;
   /** Optional inbound Email Routing domain (`INTERLEAF_CAPTURE_EMAIL_DOMAIN`, e.g. apex domain) for Email-to-.leaf address formatting. */
   EMAIL_INGEST_DOMAIN?: string;
+  /** Optional public SSH gateway hostname (`INTERLEAF_SSH_HOST`, e.g. `leaf.example.com`) for copyable `ssh` commands. */
+  SSH_HOST?: string;
+  /** Optional shared secret authenticating the stateless `interleaf ssh-serve` gateway against `/auth/handoff/redeem-ssh` & `/auth/ssh/lookup`. */
+  SSH_GATEWAY_SECRET?: string;
   APPLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -546,6 +550,8 @@ function asAuthEnv(env: Env): AuthEnv | null {
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET,
     RESEND_API_KEY: env.RESEND_API_KEY,
+    SSH_HOST: env.SSH_HOST,
+    SSH_GATEWAY_SECRET: env.SSH_GATEWAY_SECRET,
   };
 }
 
@@ -930,6 +936,7 @@ export default {
               googleClientId: env.GOOGLE_CLIENT_ID || null,
               googleConfigured: googleOAuthConfigured(env),
               emailConfigured: emailDeliveryConfigured(env),
+              sshHost: env.SSH_HOST?.trim() || null,
               interleafBackend: true,
               accountsConfigured: Boolean(env.DB && env.USER_LEAFS),
             }),
@@ -1235,6 +1242,15 @@ export default {
       }
       const authRes = await handleAuthAndOAuth(request, authEnv);
       if (authRes) return withApiSecurityHeaders(request, authRes);
+    }
+
+    // One-time browser sign-in handoff SPA entry (`/auth/handoff#<code>`) — serves `index.html` with `no-store`
+    if (isRead && (url.pathname === "/auth/handoff" || url.pathname === "/auth/handoff/")) {
+      const spaRes = await env.ASSETS.fetch(new Request(new URL("/", url.origin), request));
+      const headers = new Headers(spaRes.headers);
+      headers.set("Cache-Control", "no-store");
+      headers.set("X-Robots-Tag", "noindex, nofollow");
+      return withPageSecurityHeaders(request, new Response(spaRes.body, { status: spaRes.status, headers }));
     }
 
     // Legacy route.bible social paths (`/v2/circles*`, `/v2/profile*`, `/v2/profiles/*`, `/u/:handle/avatar`)

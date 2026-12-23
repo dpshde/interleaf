@@ -1740,6 +1740,7 @@ export class UserLeafEngine {
     if (url.pathname === "/_internal/revoke") {
       const secretHash = typeof body.secretHash === "string" && body.secretHash ? body.secretHash : null;
       const refreshHash = typeof body.refreshHash === "string" && body.refreshHash ? body.refreshHash : null;
+      const clientId = typeof body.clientId === "string" && body.clientId ? body.clientId : null;
       const ids: string[] = [];
       if (secretHash) {
         for (const r of this.sql.exec("SELECT id FROM tokens WHERE secret_hash = ?1", secretHash).toArray()) {
@@ -1753,8 +1754,14 @@ export class UserLeafEngine {
         }
         this.sql.exec("DELETE FROM tokens WHERE refresh_hash = ?1", refreshHash);
       }
+      if (clientId) {
+        for (const r of this.sql.exec("SELECT id FROM tokens WHERE client_id = ?1", clientId).toArray()) {
+          if (typeof r.id === "string") ids.push(r.id);
+        }
+        this.sql.exec("DELETE FROM tokens WHERE client_id = ?1", clientId);
+      }
       for (const id of ids) this.closeWsFn(id);
-      return jsonResp({ revoked: true });
+      return jsonResp({ revoked: true, count: ids.length });
     }
 
     return jsonResp({ error: "not found" }, 404);

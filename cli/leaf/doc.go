@@ -1678,3 +1678,74 @@ func ExtractSpansJSON(text string) (string, error) {
 func PlanCaptureJSON(inputJSON string) (string, error) {
 	return callWasm("wasm_plan_capture", inputJSON)
 }
+
+// CompleteTagCount supplies document tag counts to `wasm_complete_leaf`.
+type CompleteTagCount struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+// CompleteProvider supplies offline Scripture and workspace context to `wasm_complete_leaf`.
+type CompleteProvider struct {
+	ActiveTranslation string             `json:"activeTranslation,omitempty"`
+	VerseText         string             `json:"verseText,omitempty"`
+	VerseTexts        map[string]string  `json:"verseTexts,omitempty"`
+	LoadedChapters    []string           `json:"loadedChapters,omitempty"`
+	Tags              []CompleteTagCount `json:"tags,omitempty"`
+	Plans             []string           `json:"plans,omitempty"`
+}
+
+// CompleteRequest mirrors `IntelliSenseRequest` for single-source Rust `wasm_complete_leaf`.
+type CompleteRequest struct {
+	Mode           string            `json:"mode"`
+	Text           string            `json:"text"`
+	Cursor         int               `json:"cursor"`
+	Manual         bool              `json:"manual"`
+	Scope          string            `json:"scope,omitempty"`
+	CurrentChapter string            `json:"currentChapter,omitempty"`
+	TodayISO       string            `json:"todayIso,omitempty"`
+	ActiveActor    string            `json:"activeActor,omitempty"`
+	Provider       *CompleteProvider `json:"provider,omitempty"`
+}
+
+// CompleteItem is one suggestion returned by single-source Rust `wasm_complete_leaf`.
+type CompleteItem struct {
+	Label        string `json:"label"`
+	InsertText   string `json:"insertText"`
+	Detail       string `json:"detail"`
+	Kind         string `json:"kind"`
+	StyleName    string `json:"styleName,omitempty"`
+	ReplaceStart int    `json:"replaceStart"`
+	ReplaceEnd   int    `json:"replaceEnd"`
+	CaretOffset  int    `json:"caretOffset"`
+	Chain        bool   `json:"chain"`
+}
+
+// CompleteResult is returned by `CompleteLeaf` (`wasm_complete_leaf`).
+type CompleteResult struct {
+	Context string         `json:"context"`
+	Label   string         `json:"label"`
+	Items   []CompleteItem `json:"items"`
+}
+
+// CompleteLeaf runs Interleaf's single-source Rust `.leaf` IntelliSense engine (`wasm_complete_leaf`),
+// giving CLI and SSH editors 100% parity with the Web RAW script editor (including common rewrites,
+// prose-to-.leaf blocks, wikilink swaps, offline quote expansion, and verse phrase suggestions).
+func CompleteLeaf(req CompleteRequest) CompleteResult {
+	if req.Mode == "" {
+		req.Mode = "script"
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return CompleteResult{Context: "none"}
+	}
+	out, err := callWasm("wasm_complete_leaf", string(payload))
+	if err != nil || strings.TrimSpace(out) == "" {
+		return CompleteResult{Context: "none"}
+	}
+	var res CompleteResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return CompleteResult{Context: "none"}
+	}
+	return res
+}

@@ -47,6 +47,7 @@ function createBunD1(): D1DatabaseLike {
     "0003_passkey_name.sql",
     "0004_auth_indexes.sql",
     "0005_google_auth.sql",
+    "0007_ssh_keys.sql",
   ]) {
     db.exec(readFileSync(resolve(ROOT, "migrations", file), "utf8"));
   }
@@ -3441,6 +3442,215 @@ async function run() {
       liveWorkerEnv as never,
     );
     assert(resolveAfterDisable.status === 401, `disabled email token must return 401, got ${resolveAfterDisable.status}`);
+  }
+
+  // 20. Unified 10-min single-use Connect Handoff (browser #fragment sign-in + SSH key binding & revocation)
+  {
+    const db = createBunD1();
+    const { ns } = createUserLeafNamespace();
+    const now = 1_766_500_000_000;
+    const sshEnv: AuthEnv = {
+      DB: db,
+      USER_LEAFS: ns,
+      SSH_HOST: "leaf.example.test",
+      SSH_GATEWAY_SECRET: "gw_secret_test_value_123456",
+      now: () => now,
+      sendEmail: async () => {},
+    };
+    const workerEnv = {
+      ...sshEnv,
+      ASSETS: {
+        fetch: async () => new Response("<!doctype html><html><body>Reader</body></html>", { status: 200, headers: { "content-type": "text/html" } }),
+      },
+    };
+
+    // Create an owner user via email OTP
+    let otp = "";
+    sshEnv.sendEmail = async (m) => {
+      otp = m.code;
+    };
+    const sendRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/email/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "handoff@example.test" }),
+      }),
+      sshEnv,
+    );
+    assert(sendRes?.status === 200 && otp.length === 6, "handoff test OTP send failed");
+    const verRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/email/verify", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "handoff@example.test", code: otp }),
+      }),
+      sshEnv,
+    );
+    const { token: ownerToken } = (await verRes!.json()) as { token: string };
+
+    // Mint a 10-min connect handoff link + SSH command
+    const mintRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerToken}`, origin: "https://example.test" },
+      }),
+      sshEnv,
+    );
+    assert(mintRes?.status === 200, `handoff create failed: ${mintRes?.status}`);
+    const minted = (await mintRes!.json()) as {
+      code: string;
+      signInUrl: string;
+      sshHost: string;
+      sshCommand: string;
+    };
+    assert(minted.code.startsWith("h1_"), "handoff code prefix");
+    assert(minted.signInUrl === `https://example.test/auth/handoff#${minted.code}`, "signInUrl must place code in #fragment");
+    assert(minted.sshCommand === `ssh ${minted.code}@leaf.example.test`, "sshCommand matches configured SSH_HOST");
+
+    // GET /auth/handoff serves SPA HTML with Cache-Control: no-store
+    const spaRes = await workerDefault.fetch(
+      new Request("https://example.test/auth/handoff"),
+      workerEnv as never,
+    );
+    assert(spaRes.status === 200 && spaRes.headers.get("cache-control") === "no-store", "GET /auth/handoff serves no-store SPA");
+
+    // Browser redemption succeeds once, issues reader grant + refresh token, and blocks replay!
+    const redeemRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff/redeem", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: minted.code }),
+      }),
+      sshEnv,
+    );
+    assert(redeemRes?.status === 200, `browser redeem failed: ${redeemRes?.status}`);
+    const redeemed = (await redeemRes!.json()) as {
+      access_token: string;
+      refresh_token: string;
+      scope: string;
+      user: { id: string; name: string };
+    };
+    assert(redeemed.access_token.startsWith("sv2.") && redeemed.refresh_token.startsWith("svr2."), "redeem returns sv2 + svr2");
+    assert(redeemed.scope === "read leaf:write", "redeem returns reader scope");
+    const replayRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff/redeem", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: minted.code }),
+      }),
+      sshEnv,
+    );
+    assert(replayRes?.status === 401, "replayed handoff code MUST be rejected");
+
+    // Scope non-escalation: first-party `interleaf` reader grant can mint a handoff,
+    // and redeeming it MUST NOT set an owner `*` cookie!
+    const readerMintRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff", {
+        method: "POST",
+        headers: { authorization: `Bearer ${redeemed.access_token}`, origin: "https://example.test" },
+      }),
+      sshEnv,
+    );
+    assert(readerMintRes?.status === 200, "first-party interleaf grant can mint handoff");
+    const readerMinted = (await readerMintRes!.json()) as { code: string };
+    const readerRedeemRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff/redeem", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: readerMinted.code }),
+      }),
+      sshEnv,
+    );
+    assert(readerRedeemRes?.status === 200, "reader handoff redeem ok");
+    assert(!readerRedeemRes!.headers.get("set-cookie"), "reader-minted handoff MUST NOT escalate to owner cookie");
+
+    // SSH handoff redemption: rejects missing/wrong gateway secret, binds pubkey fingerprint when authorized
+    const sshMintRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff", {
+        method: "POST",
+        headers: { authorization: `Bearer ${redeemed.access_token}` },
+      }),
+      sshEnv,
+    );
+    const { code: sshCode } = (await sshMintRes!.json()) as { code: string };
+    const badGw = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff/redeem-ssh", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-interleaf-ssh-secret": "wrong" },
+        body: JSON.stringify({ code: sshCode }),
+      }),
+      sshEnv,
+    );
+    assert(badGw?.status === 401, "wrong gateway secret must be rejected");
+
+    const testFp = "SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdef0";
+    const sshRedeem = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/handoff/redeem-ssh", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-interleaf-ssh-secret": sshEnv.SSH_GATEWAY_SECRET! },
+        body: JSON.stringify({ code: sshCode, pubkey_fp: testFp, label: "MacBook Pro" }),
+      }),
+      sshEnv,
+    );
+    assert(sshRedeem?.status === 200, `ssh redeem failed: ${sshRedeem?.status}`);
+    const sshRedeemJson = (await sshRedeem!.json()) as { token: string; bound_key: boolean };
+    assert(sshRedeemJson.bound_key === true && sshRedeemJson.token.startsWith("sv2."), "ssh redeem binds key and returns token");
+
+    // Returning visit lookup by pubkey fingerprint works & mints a live `/v1/leaf` token
+    const sshLookup = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/ssh/lookup", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-interleaf-ssh-secret": sshEnv.SSH_GATEWAY_SECRET! },
+        body: JSON.stringify({ pubkey_fp: testFp }),
+      }),
+      sshEnv,
+    );
+    assert(sshLookup?.status === 200, `ssh lookup failed: ${sshLookup?.status}`);
+    const lookupJson = (await sshLookup!.json()) as { token: string };
+    const leafGet = await workerDefault.fetch(
+      new Request("https://example.test/v1/leaf", {
+        headers: { authorization: `Bearer ${lookupJson.token}`, accept: "text/plain" },
+      }),
+      workerEnv as never,
+    );
+    assert(leafGet.status === 200, `ssh-minted token can read /v1/leaf: ${leafGet.status}`);
+
+    // List & revoke SSH key -> immediately revokes D1 lookup AND active UserLeafDO session tokens!
+    const keysListRes = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/ssh/keys", {
+        headers: { authorization: `Bearer ${redeemed.access_token}` },
+      }),
+      sshEnv,
+    );
+    const keysList = (await keysListRes!.json()) as { keys: Array<{ fp: string; label: string }> };
+    assert(keysList.keys.length === 1 && keysList.keys[0]!.fp === testFp, "ssh key listed");
+
+    const revokeRes = await handleAuthAndOAuth(
+      new Request(`https://example.test/auth/ssh/keys/${encodeURIComponent(testFp)}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${redeemed.access_token}` },
+      }),
+      sshEnv,
+    );
+    assert(revokeRes?.status === 200, "ssh key revoke ok");
+
+    const lookupAfter = await handleAuthAndOAuth(
+      new Request("https://example.test/auth/ssh/lookup", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-interleaf-ssh-secret": sshEnv.SSH_GATEWAY_SECRET! },
+        body: JSON.stringify({ pubkey_fp: testFp }),
+      }),
+      sshEnv,
+    );
+    assert(lookupAfter?.status === 404, "revoked ssh key lookup must return 404");
+
+    const leafAfterRevoke = await workerDefault.fetch(
+      new Request("https://example.test/v1/leaf", {
+        headers: { authorization: `Bearer ${lookupJson.token}`, accept: "text/plain" },
+      }),
+      workerEnv as never,
+    );
+    assert(leafAfterRevoke.status === 401, "revoked ssh key must immediately invalidate active SSH tokens");
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);

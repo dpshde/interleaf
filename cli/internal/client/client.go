@@ -484,6 +484,133 @@ func (c *Client) WatchPokes(ctx context.Context, onPoke func(rev int), onStatus 
 	}
 }
 
+// LiveShare describes one read-only hosted Live Space (`GET /api/me/live-shares`).
+type LiveShare struct {
+	ID        string `json:"id"`
+	Token     string `json:"token"`
+	Title     string `json:"title"`
+	ScopeKind string `json:"scopeKind"`
+	ScopeRef  string `json:"scopeRef"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// ListLiveShares fetches the user's hosted Live Spaces (`GET /api/me/live-shares`).
+func (c *Client) ListLiveShares(ctx context.Context) ([]LiveShare, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/me/live-shares", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, ErrUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "GET /api/me/live-shares")
+	}
+	var out struct {
+		Shares []LiveShare `json:"shares"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Shares, nil
+}
+
+// FetchLiveSpace fetches a public read-only Live Space `.leaf` feed (`GET /live/<token>.leaf`).
+func FetchLiveSpace(ctx context.Context, origin, token string) (string, error) {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	cleanTok := strings.TrimSuffix(strings.TrimSpace(token), ".leaf")
+	if cleanOrigin == "" || cleanTok == "" {
+		return "", errors.New("missing origin or live space token")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanOrigin+"/live/"+url.PathEscape(cleanTok)+".leaf", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "text/plain")
+	hc := &http.Client{Timeout: 20 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", readAPIError(resp, "GET /live/"+cleanTok+".leaf")
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// SSHSessionAuth is returned by `/auth/handoff/redeem-ssh` and `/auth/ssh/lookup`.
+type SSHSessionAuth struct {
+	Token     string `json:"token"`
+	ExpiresIn int    `json:"expires_in"`
+	BoundKey  bool   `json:"bound_key,omitempty"`
+	Label     string `json:"label,omitempty"`
+	User      struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"user"`
+}
+
+// RedeemSSHHandoff exchanges a single-use 10-minute `h1_...` connect code (and optional verified
+// SSH public key fingerprint) via `POST /auth/handoff/redeem-ssh`.
+func RedeemSSHHandoff(ctx context.Context, origin, gatewaySecret, code, pubkeyFP, label string) (*SSHSessionAuth, error) {
+	body, _ := json.Marshal(map[string]string{
+		"code":      strings.TrimSpace(code),
+		"pubkey_fp": strings.TrimSpace(pubkeyFP),
+		"label":     strings.TrimSpace(label),
+	})
+	return postSSHGateway(ctx, origin, gatewaySecret, "/auth/handoff/redeem-ssh", body)
+}
+
+// LookupSSHKey resolves a returning SSH public key fingerprint via `POST /auth/ssh/lookup`.
+func LookupSSHKey(ctx context.Context, origin, gatewaySecret, pubkeyFP string) (*SSHSessionAuth, error) {
+	body, _ := json.Marshal(map[string]string{
+		"pubkey_fp": strings.TrimSpace(pubkeyFP),
+	})
+	return postSSHGateway(ctx, origin, gatewaySecret, "/auth/ssh/lookup", body)
+}
+
+func postSSHGateway(ctx context.Context, origin, gatewaySecret, path string, body []byte) (*SSHSessionAuth, error) {
+	cleanOrigin := strings.TrimRight(strings.TrimSpace(origin), "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cleanOrigin+path, strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Interleaf-SSH-Secret", strings.TrimSpace(gatewaySecret))
+	hc := &http.Client{Timeout: 15 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+		return nil, ErrUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "POST "+path)
+	}
+	var out SSHSessionAuth
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	if out.Token == "" {
+		return nil, ErrUnauthorized
+	}
+	return &out, nil
+}
+
 func readAPIError(resp *http.Response, op string) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	var e struct {

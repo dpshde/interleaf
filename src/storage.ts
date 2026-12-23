@@ -32,6 +32,7 @@ import {
   exchangeAccountOAuthCode,
   liveAccountClient,
   loadSavedAccountGrant,
+  redeemConnectHandoff,
   startAccountOAuthSignIn,
   type AccountEvent,
   type AccountGrant,
@@ -41,6 +42,7 @@ import {
   type ColdBackupStatus,
   type EmailIngestEventRecord,
   type LiveShareRecord,
+  type SshKeyRecord,
 } from "./core/account-sync";
 import {
   completeYouVersionImport,
@@ -600,6 +602,25 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
             redirectUri: yvAction.redirectUri,
             grantedPermissions: yvAction.grantedPermissions,
           };
+        }
+      } else if (
+        (window.location.pathname === "/auth/handoff" || window.location.pathname === "/auth/handoff/") &&
+        window.location.hash.length > 1
+      ) {
+        const handoffCode = window.location.hash.slice(1).trim();
+        try {
+          window.history.replaceState(null, "", "/");
+        } catch {
+          // Ignore restricted history APIs
+        }
+        if (handoffCode) {
+          const redeemed = await redeemConnectHandoff(handoffCode);
+          if (redeemed.ok && redeemed.grant) {
+            accountGrant = redeemed.grant;
+            accountJustSignedIn = true;
+          } else {
+            accountError = redeemed.error || "Sign-in link expired or already used.";
+          }
         }
       } else {
         const params = new URLSearchParams(window.location.search);
@@ -2420,6 +2441,42 @@ export const ManageEmailIngest = Command.make(
         configured: res.state?.configured ?? false,
         address: res.state?.address ?? null,
         recent: res.state?.recent ?? [],
+        error: res.error ?? null,
+      };
+    }),
+);
+
+export const ManageConnectHandoff = Command.make(
+  "ManageConnectHandoff",
+  {
+    args: {
+      action: Schema.Literals(["list", "create", "revoke"]),
+      fp: Schema.optional(Schema.String),
+    },
+  },
+  ({ action, fp }) =>
+    Effect.promise<{
+      action: "list" | "create" | "revoke";
+      ok: boolean;
+      signInUrl: string | null;
+      sshHost: string | null;
+      sshCommand: string | null;
+      keys: readonly SshKeyRecord[] | null;
+      error: string | null;
+    }>(async () => {
+      const res =
+        action === "create"
+          ? await liveAccountClient.createConnectHandoff()
+          : action === "revoke" && fp
+            ? await liveAccountClient.revokeSshKey(fp)
+            : await liveAccountClient.listSshKeys();
+      return {
+        action,
+        ok: res.ok,
+        signInUrl: res.signInUrl ?? null,
+        sshHost: res.sshHost ?? null,
+        sshCommand: res.sshCommand ?? null,
+        keys: res.keys ?? null,
         error: res.error ?? null,
       };
     }),

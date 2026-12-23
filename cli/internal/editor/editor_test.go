@@ -87,3 +87,116 @@ func TestEditorTypingToggleAndFormat(t *testing.T) {
 		t.Fatalf("expected Ctrl+Z undo to restore line, got %q", m.lines[5])
 	}
 }
+
+func TestEditorWebRawIntelliSenseCommonRewritesScrollThemePeekAndHeldDelete(t *testing.T) {
+	seed := "title \"Romans 8\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold \"no condemnation\"\n"
+	m := New(nil, seed, leaf.Parse(seed), Options{
+		Actor: "human:dylan",
+	})
+	m.today = "2026-12-23"
+	m.width = 120
+	m.height = 32
+
+	// 1. Common rewrite: free prose `Haggai 1 God calls them to rebuild #obedience` -> full `@HAG.1` block via Enter!
+	m.lines = append(m.lines, "")
+	m.row = len(m.lines) - 1
+	m.col = 0
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Haggai 1 God calls them to rebuild #obedience")})
+	m = nm.(Model)
+	if !m.compOpen || len(m.compItems) == 0 {
+		t.Fatalf("expected Rust wasm_complete_leaf IntelliSense to open for prose-to-.leaf rewrite")
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(Model)
+	if !strings.Contains(m.source(), "@HAG.1\n  note: #obedience [date 2026-12-23]\n    God calls them to rebuild") {
+		t.Fatalf("expected Enter to accept prose-to-.leaf rewrite, got:\n%s", m.source())
+	}
+
+	// 2. Scrollable IntelliSense via Ctrl+Space (> 7 items) + Down scrolling `compTop`
+	m.lines = append(m.lines, "")
+	m.row = len(m.lines) - 1
+	m.col = 0
+	m.refreshCompletions(true)
+	if !m.compOpen || len(m.compItems) <= compVisibleRows {
+		t.Fatalf("expected >%d items on manual Ctrl+Space, got %d", compVisibleRows, len(m.compItems))
+	}
+	for i := 0; i < 7; i++ {
+		nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = nm.(Model)
+	}
+	if m.compIdx != 7 || m.compTop != 1 {
+		t.Fatalf("expected IntelliSense list to scroll (idx=7, top=1), got idx=%d top=%d", m.compIdx, m.compTop)
+	}
+	viewWithPop := ansiRe.ReplaceAllString(m.View(), "")
+	if !strings.Contains(viewWithPop, "8/") {
+		t.Fatalf("expected scroll position counter in IntelliSense popover")
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = nm.(Model)
+
+	// 3. Inline prose ref + offline BSB quote expansion: `  note "Echoes Mat 6:33`
+	m.lines[m.row] = ""
+	m.col = 0
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(`  note "Echoes Mat 6:33`)})
+	m = nm.(Model)
+	if !m.compOpen {
+		t.Fatalf("expected IntelliSense on inline Mat 6:33")
+	}
+	sawWL, sawQuote := false, false
+	for _, it := range m.compItems {
+		if strings.Contains(it.InsertText, "[[MAT.6.33]]") {
+			sawWL = true
+		}
+		if it.Kind == "quote" && strings.Contains(strings.ToLower(it.InsertText), "kingdom") {
+			sawQuote = true
+		}
+	}
+	if !sawWL || !sawQuote {
+		t.Fatalf("expected both [[MAT.6.33]] rewrite and offline BSB quote expansion, got %+v", m.compItems)
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = nm.(Model)
+
+	// 4. Held Ctrl+U (Cmd+Backspace) clears line text then removes empty line upward
+	beforeLines := len(m.lines)
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m = nm.(Model)
+	if m.col != 0 || m.lines[m.row] != "" {
+		t.Fatalf("first Ctrl+U should clear to col 0, got col=%d line=%q", m.col, m.lines[m.row])
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m = nm.(Model)
+	if len(m.lines) != beforeLines-1 {
+		t.Fatalf("second Ctrl+U at col 0 should remove empty line, expected %d lines got %d", beforeLines-1, len(m.lines))
+	}
+
+	// 5. F12 BSB Scripture Peek on @ROM.8.1
+	m.row = 4
+	m.col = 2
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyF12})
+	m = nm.(Model)
+	if !m.peekOpen || m.peekPassage == nil {
+		t.Fatalf("expected F12 to open BSB Scripture peek on @ROM.8.1")
+	}
+	peekView := ansiRe.ReplaceAllString(m.View(), "")
+	if !strings.Contains(peekView, "condemnation") {
+		t.Fatalf("expected Romans 8:1 BSB text in floating peek card, got:\n%s", peekView)
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = nm.(Model)
+
+	// 6. Ctrl+T toggles Ink (dark) <-> Paper (light)
+	if m.paperTheme {
+		t.Fatalf("expected initial Ink dark theme")
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m = nm.(Model)
+	if !m.paperTheme {
+		t.Fatalf("expected Ctrl+T to switch to Paper light theme")
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m = nm.(Model)
+	if m.paperTheme {
+		t.Fatalf("expected second Ctrl+T to return to Ink dark theme")
+	}
+}
