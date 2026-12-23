@@ -348,7 +348,7 @@ export const App = AppDef.make({
       viewMode: "reader",
       chapterPickerBook: null,
       scriptTab: "source",
-      scriptScope: "chapter",
+      scriptScope: "all",
       savedViews: saved?.savedViews
         ? saved.savedViews
             .filter((v) => v && typeof v.id === "string" && typeof v.name === "string" && typeof v.query === "string" && v.query.trim().length > 0)
