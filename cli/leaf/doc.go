@@ -1723,14 +1723,16 @@ type CompleteItem struct {
 
 // CompleteResult is returned by `CompleteLeaf` (`wasm_complete_leaf`).
 type CompleteResult struct {
-	Context string         `json:"context"`
-	Label   string         `json:"label"`
-	Items   []CompleteItem `json:"items"`
+	Context     string         `json:"context"`
+	Label       string         `json:"label"`
+	SearchQuery string         `json:"searchQuery,omitempty"`
+	Items       []CompleteItem `json:"items"`
 }
 
 // CompleteLeaf runs Interleaf's single-source Rust `.leaf` IntelliSense engine (`wasm_complete_leaf`),
 // giving CLI and SSH editors 100% parity with the Web RAW script editor (including common rewrites,
-// prose-to-.leaf blocks, wikilink swaps, offline quote expansion, and verse phrase suggestions).
+// prose-to-.leaf blocks, wikilink swaps, offline BSB quote expansion, verse phrase suggestions,
+// and offline `v6-Det` Scripture search fallback inside `[[...`, `xref -> ...`, `chain`, and `@...`).
 func CompleteLeaf(req CompleteRequest) CompleteResult {
 	if req.Mode == "" {
 		req.Mode = "script"
@@ -1746,6 +1748,18 @@ func CompleteLeaf(req CompleteRequest) CompleteResult {
 	var res CompleteResult
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		return CompleteResult{Context: "none"}
+	}
+	// When the cursor sits in a searchable passage-ref slot (e.g. `[[no condemnation` or `xref -> valley of the shadow`),
+	// lazily hydrate the embedded offline 31k-verse corpus + `v6-Det` SearchPackV3 and re-run once.
+	if len(res.Items) == 0 && res.SearchQuery != "" {
+		ensureWasmCorpusLoaded()
+		ensureWasmSearchPackLoaded()
+		if out2, err2 := callWasm("wasm_complete_leaf", string(payload)); err2 == nil && strings.TrimSpace(out2) != "" {
+			var res2 CompleteResult
+			if json.Unmarshal([]byte(out2), &res2) == nil {
+				return res2
+			}
+		}
 	}
 	return res
 }

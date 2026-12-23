@@ -199,4 +199,26 @@ func TestEditorWebRawIntelliSenseCommonRewritesScrollThemePeekAndHeldDelete(t *t
 	if m.paperTheme {
 		t.Fatalf("expected second Ctrl+T to return to Ink dark theme")
 	}
+
+	// 7. Inline offline v6-Det Scripture search inside `[[...` + wider two-line verse preview + single-source [[REF]] insert!
+	m.lines = append(m.lines, "")
+	m.row = len(m.lines) - 1
+	m.col = 0
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(`  note "Grounded in [[no condemnation`)})
+	m = nm.(Model)
+	if !m.compOpen || m.compSearchQuery == "" || len(m.compItems) == 0 {
+		t.Fatalf("expected offline v6-Det Scripture search IntelliSense inside [[..., got open=%v sq=%q items=%d", m.compOpen, m.compSearchQuery, len(m.compItems))
+	}
+	if m.compItems[0].Label != "ROM.8.1" {
+		t.Fatalf("expected top v6-Det hit ROM.8.1, got %+v", m.compItems[0])
+	}
+	searchPopView := ansiRe.ReplaceAllString(m.View(), "")
+	if !strings.Contains(searchPopView, "§ ROM.8.1") || !strings.Contains(searchPopView, "Romans 8:1") || !strings.Contains(searchPopView, "no condemnation") {
+		t.Fatalf("expected wider two-line verse preview in search popover, got:\n%s", searchPopView)
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(Model)
+	if !strings.Contains(m.lines[m.row], "Grounded in [[ROM.8.1]] ") || strings.Contains(m.lines[m.row], "xref ->") {
+		t.Fatalf("expected Enter to insert single-source [[ROM.8.1]] link cleanly, got %q", m.lines[m.row])
+	}
 }

@@ -110,6 +110,7 @@ type Model struct {
 	// Caret-anchored single-source Rust IntelliSense (`wasm_complete_leaf`)
 	compOpen        bool
 	compTitle       string
+	compSearchQuery string
 	compItems       []leaf.CompleteItem
 	compIdx         int
 	compTop         int
@@ -690,6 +691,14 @@ func (m *Model) jumpToRef(query string) {
 
 // --- Single-Source Rust IntelliSense (`wasm_complete_leaf`) ---
 
+func (m *Model) compWindowSize() int {
+	if m.compSearchQuery != "" {
+		// Each search result renders 3 lines (ref header + up to 2 wrapped verse preview lines)
+		return 3
+	}
+	return compVisibleRows
+}
+
 func (m *Model) ensureCompVisible() {
 	total := len(m.compItems)
 	if total == 0 {
@@ -703,7 +712,7 @@ func (m *Model) ensureCompVisible() {
 	if m.compIdx < 0 {
 		m.compIdx = 0
 	}
-	win := minInt(total, compVisibleRows)
+	win := minInt(total, m.compWindowSize())
 	if m.compIdx < m.compTop {
 		m.compTop = m.compIdx
 	} else if m.compIdx >= m.compTop+win {
@@ -725,6 +734,7 @@ func (m *Model) refreshCompletions(manual bool) {
 	if len(res.Items) == 0 {
 		m.compOpen = false
 		m.compTitle = ""
+		m.compSearchQuery = ""
 		m.compItems = nil
 		m.compIdx = 0
 		m.compTop = 0
@@ -739,6 +749,7 @@ func (m *Model) refreshCompletions(manual bool) {
 	}
 	m.compOpen = true
 	m.compTitle = res.Label
+	m.compSearchQuery = res.SearchQuery
 	m.compItems = res.Items
 	m.compIdx = 0
 	m.compTop = 0
@@ -751,6 +762,7 @@ func (m *Model) acceptCompletion() {
 	item := m.compItems[m.compIdx]
 	m.compOpen = false
 	m.compTitle = ""
+	m.compSearchQuery = ""
 	m.pushUndo()
 
 	src := m.source()
@@ -2167,21 +2179,13 @@ func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, car
 	}
 	m.ensureCompVisible()
 	total := len(m.compItems)
-	itemN := minInt(total, compVisibleRows)
+	isSearch := m.compSearchQuery != ""
+	win := m.compWindowSize()
+	itemN := minInt(total, win)
 	popW := minInt(62, totalW-4)
-	popH := itemN + 3
-
-	px := maxInt(1, anchorCol-4)
-	if px+popW >= totalW {
-		px = maxInt(1, totalW-popW-1)
-	}
-	py := caretRow + 1
-	if py+popH > bodyH {
-		if caretRow >= popH {
-			py = caretRow - popH
-		} else {
-			py = 0
-		}
+	if isSearch {
+		// Wider search popover matching Web RAW `.intellisense-pop.is-search`
+		popW = minInt(74, totalW-4)
 	}
 
 	bSt := lipgloss.NewStyle().Foreground(m.syn.cardBorderFg).Background(m.syn.popBg)
@@ -2196,7 +2200,7 @@ func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, car
 		rem := maxInt(0, popW-2-lipgloss.Width(hdr)-1)
 		topInner = "─" + hdr + strings.Repeat("─", rem)
 	}
-	card := make([]string, 0, popH)
+	card := make([]string, 0, itemN*3+3)
 	card = append(card, bSt.Render("╭"+topInner+"╮"))
 
 	thumbRow := 0
@@ -2221,6 +2225,37 @@ func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, car
 			bgSt = selBg
 			ind = m.syn.anchor.Background(bg).Render("▸")
 		}
+		rb := bSt.Render("│")
+		if total > itemN && ci == thumbRow {
+			rb = m.syn.anchor.Background(m.syn.popBg).Render("┃")
+		}
+
+		// Two-line stacked verse preview card for inline `v6-Det` Scripture search results (Web RAW & iOS parity!)
+		if isSearch && it.Kind == "ref" {
+			innerW := popW - 4
+			humanRef := leaf.HumanRef(it.Label)
+			refHead := m.syn.anchor.Bold(true).Background(bg).Render("§ " + it.Label)
+			if humanRef != "" && humanRef != it.Label {
+				refHead += bgSt.Render("  ") + m.syn.muted.Background(bg).Render(humanRef)
+			}
+			headPad := padRightVisible(refHead, maxInt(4, innerW-2), bgSt)
+			card = append(card, bSt.Render("│")+bgSt.Render(" ")+ind+bgSt.Render(" ")+headPad+bgSt.Render(" ")+rb)
+
+			if it.Detail != "" && it.Detail != humanRef {
+				wrapped := wrapPlainText(it.Detail, maxInt(10, innerW-2))
+				maxPrev := minInt(2, len(wrapped))
+				for pi := 0; pi < maxPrev; pi++ {
+					pLine := wrapped[pi]
+					if pi == maxPrev-1 && len(wrapped) > maxPrev {
+						pLine = truncateStr(pLine, maxInt(4, innerW-3)) + "…"
+					}
+					prevRend := padRightVisible(m.syn.text.Background(bg).Render(truncateStr(pLine, maxInt(4, innerW-2))), maxInt(4, innerW-2), bgSt)
+					card = append(card, bSt.Render("│")+bgSt.Render("   ")+prevRend+bgSt.Render(" ")+bSt.Render("│"))
+				}
+			}
+			continue
+		}
+
 		lblSt := m.syn.text
 		if sw, ok := m.syn.swatches[strings.ToLower(it.StyleName)]; ok {
 			lblSt = sw
@@ -2236,10 +2271,6 @@ func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, car
 		}
 		lbl := padRightVisible(lblSt.Background(bg).Render(truncateStr(it.Label, lblW)), lblW, bgSt)
 		det := padRightVisible(m.syn.muted.Background(bg).Render(truncateStr(it.Detail, detW)), detW, bgSt)
-		rb := bSt.Render("│")
-		if total > itemN && ci == thumbRow {
-			rb = m.syn.anchor.Background(m.syn.popBg).Render("┃")
-		}
 		card = append(card, bSt.Render("│")+bgSt.Render(" ")+ind+bgSt.Render(" ")+lbl+bgSt.Render(" ")+det+bgSt.Render(" ")+rb)
 	}
 
@@ -2256,6 +2287,20 @@ func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, car
 		bSt.Render("│")
 	card = append(card, footLine)
 	card = append(card, bSt.Render("╰"+strings.Repeat("─", popW-2)+"╯"))
+
+	popH := len(card)
+	px := maxInt(1, anchorCol-4)
+	if px+popW >= totalW {
+		px = maxInt(1, totalW-popW-1)
+	}
+	py := caretRow + 1
+	if py+popH > bodyH {
+		if caretRow >= popH {
+			py = caretRow - popH
+		} else {
+			py = 0
+		}
+	}
 
 	stampCardOverlay(rows, card, px, py, popW, totalW, lipgloss.NewStyle().Background(m.syn.bg))
 }
