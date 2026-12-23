@@ -646,6 +646,7 @@ export interface IntelliSenseResult {
   readonly context: string;
   readonly label: string;
   readonly items: readonly IntelliSenseItem[];
+  readonly searchQuery?: string;
 }
 
 export type ImportFormat =

@@ -520,7 +520,13 @@ struct PassageSheetView: View {
                             }
 
                             ForEach(Array(details.incomingXrefs.enumerated()), id: \.element.id) { idx, x in
-                                let targetRole = x.rel != "see" ? "Incoming · \(x.rel)" : "Incoming"
+                                let isInlineBacklink = x.id.hasPrefix("inline:")
+                                let targetRole = isInlineBacklink
+                                    ? "Incoming · note"
+                                    : (x.rel != "see" ? "Incoming · \(x.rel)" : "Incoming")
+                                let rowTitle = isInlineBacklink
+                                    ? "\(BibleCanon.humanRefLabel(x.from)) · note"
+                                    : (x.rel != "see" ? "\(BibleCanon.humanRefLabel(x.from)) · \(x.rel)" : BibleCanon.humanRefLabel(x.from))
                                 let linkedNotes = Self.collectLinkedNotesForPair(
                                     artifacts: store.mergedDoc.artifacts,
                                     anchorRef: selection.canonical,
@@ -543,7 +549,7 @@ struct PassageSheetView: View {
                                                 .frame(width: 18)
                                                 .padding(.top, 3)
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(BibleCanon.humanRefLabel(x.from))
+                                                Text(rowTitle)
                                                     .font(InterleafFonts.ui(14.5, weight: .medium))
                                                     .foregroundStyle(p.inkSoft)
                                                 if !firstSnippet.isEmpty, let first = linkedNotes.first {
@@ -583,16 +589,18 @@ struct PassageSheetView: View {
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Note on link to \(BibleCanon.humanRefLabel(x.from))")
 
-                                    sendToLeafControl(
-                                        artifactKey: "inxref:\(x.id)",
-                                        targets: store.sendTargets(excludingSourceFile: x.sourceFile),
-                                        compact: true,
-                                        palette: p,
-                                        onSend: { targetId in
-                                            store.sendXref(x, toTargetId: targetId)
-                                            sentArtifactKeys.insert("inxref:\(x.id):\(targetId)")
-                                        }
-                                    )
+                                    if !isInlineBacklink {
+                                        sendToLeafControl(
+                                            artifactKey: "inxref:\(x.id)",
+                                            targets: store.sendTargets(excludingSourceFile: x.sourceFile),
+                                            compact: true,
+                                            palette: p,
+                                            onSend: { targetId in
+                                                store.sendXref(x, toTargetId: targetId)
+                                                sentArtifactKeys.insert("inxref:\(x.id):\(targetId)")
+                                            }
+                                        )
+                                    }
 
                                     BlamePillView(
                                         blame: x.blame,
@@ -1455,6 +1463,9 @@ struct PassageSheetView: View {
             if !verseTexts.isEmpty {
                 providerPayload["verseTexts"] = verseTexts
             }
+            if store.corpus.isSearchPackLoaded {
+                InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
+            }
             return InterleafFFI.completeLeaf(
                 mode: "inline",
                 text: inlineDraft,
@@ -1519,7 +1530,7 @@ struct PassageSheetView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(intelliSense.items.prefix(8)) { item in
-                            intelliSenseChip(item, palette: p)
+                            intelliSenseChip(item, isSearch: intelliSense.searchQuery != nil, palette: p)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -1551,10 +1562,15 @@ struct PassageSheetView: View {
                 .padding(.bottom, 10)
             }
         }
+        .onChange(of: intelliSense.searchQuery) { _, sq in
+            if sq != nil {
+                store.corpus.loadSearchPackIfNeeded()
+            }
+        }
     }
 
     @ViewBuilder
-    private func intelliSenseChip(_ item: LeafIntelliSenseItem, palette p: ThemePalette) -> some View {
+    private func intelliSenseChip(_ item: LeafIntelliSenseItem, isSearch: Bool = false, palette p: ThemePalette) -> some View {
         let styleSwatch: Color? = item.styleName.flatMap { MarkStyle(rawValue: $0) }.map { p.highlightColor(for: $0) }
         Button {
             InterleafHaptics.detent()
@@ -1573,10 +1589,21 @@ struct PassageSheetView: View {
                     Image(systemName: "text.quote")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(p.accentInk)
+                } else if isSearch {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
                 }
                 Text(item.label)
                     .font(InterleafFonts.mono(12, weight: .semibold))
                     .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
+                if isSearch && !item.detail.isEmpty {
+                    Text(item.detail)
+                        .font(InterleafFonts.ui(11.5))
+                        .foregroundStyle(p.inkSoft)
+                        .lineLimit(1)
+                        .frame(maxWidth: 190, alignment: .leading)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -2396,6 +2423,9 @@ struct PassageSheetView: View {
                     }
                 default: break
                 }
+            }
+            for x in store.inlineBacklinks where x.to == selection.canonical {
+                if seenInXrefs.insert(x.id).inserted { d.incomingXrefs.append(x) }
             }
         }
 

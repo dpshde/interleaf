@@ -53,8 +53,9 @@ pub use extract::{
 };
 #[cfg(feature = "full")]
 pub use intellisense::{
-    complete_leaf, complete_leaf_json, IntelliSenseItem, IntelliSenseMode, IntelliSenseProvider,
-    IntelliSenseRequest, IntelliSenseResult,
+    complete_leaf, complete_leaf_json, complete_leaf_with_search_json, IntelliSenseItem,
+    IntelliSenseMode, IntelliSenseProvider, IntelliSenseRequest, IntelliSenseResult,
+    ProviderSearchHit,
 };
 pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,

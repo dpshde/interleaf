@@ -66,6 +66,11 @@ impl SearchEngineCache {
         self.state = None;
     }
 
+    /// Returns `true` when a `SearchPackV3` payload is loaded in this cache.
+    pub fn has_pack(&self) -> bool {
+        self.pack.is_some()
+    }
+
     /// Returns the loaded tiny extraction model (`il-bert-q8-v1`), if any.
     pub fn extract_model(&self) -> Option<&ExtractModel> {
         self.extract.as_ref()

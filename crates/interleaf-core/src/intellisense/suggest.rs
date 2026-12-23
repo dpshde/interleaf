@@ -497,6 +497,7 @@ pub(super) fn suggest_metadata_bracket(
                     "Metadata [by]".to_string()
                 },
                 items,
+                search_query: None,
             };
         }
         return IntelliSenseResult {
@@ -506,6 +507,7 @@ pub(super) fn suggest_metadata_bracket(
                 IntelliSenseItem::new(",", ", ", "Another metadata field", "operator", cursor_u16, cursor_u16),
                 close_br_item(),
             ],
+            search_query: None,
         };
     }
 
@@ -518,6 +520,7 @@ pub(super) fn suggest_metadata_bracket(
                 context: "metadata",
                 label: "Metadata [rel]".to_string(),
                 items: suggest_rels(rest_trim, rep_start, cursor_u16, "", false),
+                search_query: None,
             };
         }
     }
@@ -530,6 +533,7 @@ pub(super) fn suggest_metadata_bracket(
             context: "metadata",
             label: "Metadata [plan]".to_string(),
             items: suggest_plans(rest_trim, rep_start, cursor_u16, doc_source, provider, false),
+            search_query: None,
         };
     }
 
@@ -550,6 +554,7 @@ pub(super) fn suggest_metadata_bracket(
                 context: "metadata",
                 label: "Metadata [tr]".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -571,6 +576,7 @@ pub(super) fn suggest_metadata_bracket(
                 context: "metadata",
                 label: "Metadata [status]".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -592,6 +598,7 @@ pub(super) fn suggest_metadata_bracket(
                     cursor_u16,
                 )
                 .with_chain(false)],
+                search_query: None,
             };
         }
     }
@@ -627,6 +634,7 @@ pub(super) fn suggest_metadata_bracket(
             context: "metadata",
             label: "Metadata […]".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -637,6 +645,7 @@ pub(super) fn suggest_metadata_bracket(
             IntelliSenseItem::new(",", ", ", "Add metadata field", "operator", cursor_u16, cursor_u16),
             close_br_item(),
         ],
+        search_query: None,
     }
 }
 

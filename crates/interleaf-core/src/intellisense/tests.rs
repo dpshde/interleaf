@@ -1061,3 +1061,222 @@ fn anchor_completion_ranks_exact_ref_first_and_chains_newline_indent_into_statem
     assert_eq!(mid_res.items[0].insert_text, "ROM.8.1");
     assert!(!mid_res.items[0].chain);
 }
+
+#[test]
+fn passage_slots_fall_back_to_scripture_search_and_format_hits() {
+    let apply = |src: &str, item: &IntelliSenseItem| -> (String, usize) {
+        let u16s: Vec<u16> = src.encode_utf16().collect();
+        let mut out = String::from_utf16(&u16s[..item.replace_start]).unwrap();
+        out.push_str(&item.insert_text);
+        out.push_str(&String::from_utf16(&u16s[item.replace_end..]).unwrap());
+        (out, item.caret_offset)
+    };
+
+    let sample_hits = vec![ProviderSearchHit {
+        ref_str: "PSA.23.4".into(),
+        text: "Even though I walk through the valley of the shadow of death, I will fear no evil."
+            .into(),
+    }];
+
+    // 1. Inside multi-line `note:` body: `[[valley of the shadow` asks for search and formats hits
+    let note_src = "@ROM.8.1\n  note:\n    He walks with us [[valley of the shadow";
+    let ask_wl = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: note_src.into(),
+        cursor_utf16: note_src.encode_utf16().count(),
+        ..Default::default()
+    });
+    assert_eq!(ask_wl.context, "wikilink");
+    assert_eq!(ask_wl.search_query.as_deref(), Some("valley of the shadow"));
+    assert!(ask_wl.items.is_empty());
+
+    let filled_wl = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: note_src.into(),
+        cursor_utf16: note_src.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(filled_wl.items.len(), 1);
+    assert_eq!(filled_wl.items[0].label, "PSA.23.4");
+    assert!(filled_wl.items[0].detail.contains("Psalms 23:4"));
+    assert!(filled_wl.items[0].detail.contains("Even though I walk"));
+    let (after_wl, caret_wl) = apply(note_src, &filled_wl.items[0]);
+    assert_eq!(after_wl, "@ROM.8.1\n  note:\n    He walks with us [[PSA.23.4]] ");
+    assert_eq!(caret_wl, after_wl.encode_utf16().count());
+
+    // 1b. Auto-closed `]]` right after cursor is cleanly consumed without doubling `]]]]`
+    let closed_src = "@ROM.8.1\n  note:\n    See [[valley of the shadow]]";
+    let closed_cursor = "@ROM.8.1\n  note:\n    See [[valley of the shadow"
+        .encode_utf16()
+        .count();
+    let closed_wl = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: closed_src.into(),
+        cursor_utf16: closed_cursor,
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let (after_closed, _) = apply(closed_src, &closed_wl.items[0]);
+    assert_eq!(after_closed, "@ROM.8.1\n  note:\n    See [[PSA.23.4]] ");
+
+    // 2. Book+chapter hinted prose (`[[romans 8 no condemnation`) triggers search,
+    //    while valid ref prefixes (`[[Rom 8`) and invalid numeric refs (`[[ROM.999`) do NOT.
+    let hinted_src = "@GAL.5.16\n  note:\n    [[romans 8 no condemnation";
+    let hinted = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: hinted_src.into(),
+        cursor_utf16: hinted_src.encode_utf16().count(),
+        ..Default::default()
+    });
+    assert_eq!(hinted.search_query.as_deref(), Some("romans 8 no condemnation"));
+
+    let valid_ref_src = "@GAL.5.16\n  note:\n    [[Rom 8";
+    let valid_ref = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: valid_ref_src.into(),
+        cursor_utf16: valid_ref_src.encode_utf16().count(),
+        ..Default::default()
+    });
+    assert_eq!(valid_ref.search_query, None);
+    assert!(!valid_ref.items.is_empty());
+
+    let oob_ref_src = "@GAL.5.16\n  note:\n    [[ROM.999";
+    let oob_ref = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: oob_ref_src.into(),
+        cursor_utf16: oob_ref_src.encode_utf16().count(),
+        ..Default::default()
+    });
+    assert_eq!(oob_ref.search_query, None);
+
+    // 3. `xref ->` supports multi-word (> 3 tokens) paraphrase search AND comma-separated targets,
+    //    while finished `xref -> ROM.8.1 ` does NOT trigger search.
+    let xref_src = "@ROM.8.1\n  xref -> even though I walk through the valley";
+    let xref_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: xref_src.into(),
+        cursor_utf16: xref_src.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(xref_res.context, "xref_target");
+    assert_eq!(
+        xref_res.search_query.as_deref(),
+        Some("even though I walk through the valley")
+    );
+    let (after_xref, _) = apply(xref_src, &xref_res.items[0]);
+    assert_eq!(after_xref, "@ROM.8.1\n  xref -> PSA.23.4");
+
+    let xref_comma = "@ROM.8.1\n  xref -> ROM.5.1, valley of the shadow";
+    let xref_comma_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: xref_comma.into(),
+        cursor_utf16: xref_comma.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let (after_comma, _) = apply(xref_comma, &xref_comma_res.items[0]);
+    assert_eq!(after_comma, "@ROM.8.1\n  xref -> ROM.5.1, PSA.23.4");
+
+    let xref_done = "@ROM.8.1\n  xref -> ROM.5.1 ";
+    let xref_done_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: xref_done.into(),
+        cursor_utf16: xref_done.encode_utf16().count(),
+        ..Default::default()
+    });
+    assert_eq!(xref_done_res.search_query, None);
+
+    // 4. `@anchor` and `chain` hops also fall back to Scripture search
+    let at_src = "@valley of the shadow";
+    let at_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: at_src.into(),
+        cursor_utf16: at_src.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(at_res.context, "anchor");
+    assert_eq!(at_res.search_query.as_deref(), Some("valley of the shadow"));
+    let (after_at, _) = apply(at_src, &at_res.items[0]);
+    assert_eq!(after_at, "@PSA.23.4\n  ");
+
+    let chain_src = "chain \"Shepherd\"\n  JHN.10.11 -> valley of the shadow";
+    let chain_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: chain_src.into(),
+        cursor_utf16: chain_src.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(chain_res.context, "chain_hop");
+    let (after_chain, _) = apply(chain_src, &chain_res.items[0]);
+    assert_eq!(after_chain, "chain \"Shepherd\"\n  JHN.10.11 -> PSA.23.4");
+
+    // 5. Inline composer (`mode: Inline`) gets `[[...` and `-> ...` search fallback too
+    let inline_wl = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Inline,
+        text: "See [[valley of the shadow".into(),
+        cursor_utf16: 26,
+        verse_ref: Some("ROM.8.1".into()),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(inline_wl.context, "wikilink");
+    assert_eq!(inline_wl.search_query.as_deref(), Some("valley of the shadow"));
+    assert_eq!(inline_wl.items[0].label, "PSA.23.4");
+
+    let inline_arrow = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Inline,
+        text: "-> valley of the shadow".into(),
+        cursor_utf16: 23,
+        verse_ref: Some("ROM.8.1".into()),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(inline_arrow.context, "xref_target");
+    assert_eq!(inline_arrow.search_query.as_deref(), Some("valley of the shadow"));
+    assert_eq!(inline_arrow.items[0].label, "PSA.23.4");
+
+    // 6. JSON codec round-trips `searchQuery` and `provider.searchHits`, and
+    //    `complete_leaf_with_search_json` skips cold packless builds when `has_pack()` is false.
+    let json_req = r#"{"mode":"script","text":"@ROM.8.1\n  note:\n    [[valley of the shadow","cursor":43}"#;
+    let json_out = complete_leaf_json(json_req);
+    assert!(json_out.contains("\"searchQuery\":\"valley of the shadow\""), "got {json_out}");
+
+    let corpus = crate::query::CorpusIndex::from_tsv("PSA.23.4\tBSB\tEven though I walk through the valley of the shadow of death.");
+    let mut cache = crate::bridge::SearchEngineCache::new();
+    assert!(!cache.has_pack());
+    let no_pack_out = complete_leaf_with_search_json(json_req, Some(&corpus), Some(&mut cache));
+    assert!(no_pack_out.contains("\"items\":[]"), "must not trigger cold packless search: {no_pack_out}");
+
+    let json_with_hits = r#"{"mode":"script","text":"@ROM.8.1\n  note:\n    [[valley of the shadow","cursor":43,"provider":{"searchHits":[{"ref":"PSA.23.4","text":"Even though I walk through the valley"}]}}"#;
+    let filled_json = complete_leaf_json(json_with_hits);
+    assert!(filled_json.contains("\"label\":\"PSA.23.4\""), "got {filled_json}");
+    assert!(filled_json.contains("\"insertText\":\"PSA.23.4]] \""), "got {filled_json}");
+}

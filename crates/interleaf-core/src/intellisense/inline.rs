@@ -130,6 +130,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
             context: "slash",
             label: "Commands /".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -152,6 +153,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                 context: "tag",
                 label: "Tag #".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -162,7 +164,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
         if !after_wl.contains("]]") {
             let wl_start_u16 = byte_to_utf16(before, wl_pos);
             let rep_start = byte_to_utf16(before, wl_pos + 2);
-            let mut items = suggest_refs(
+            let (mut items, search_query) = suggest_refs_or_search(
                 after_wl,
                 rep_start,
                 cursor_u16,
@@ -181,10 +183,16 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                 &req.provider,
                 false,
             );
+            let label = if search_query.is_some() {
+                "Search passage [[…]]"
+            } else {
+                "Inline link [[…]]"
+            };
             return IntelliSenseResult {
                 context: "wikilink",
-                label: "Inline link [[…]]".to_string(),
+                label: label.to_string(),
                 items,
+                search_query,
             };
         }
     }
@@ -221,6 +229,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                 context: "chain_name",
                 label: "Study chain".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -252,6 +261,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                     )
                     .with_style(style)
                     .with_chain(true)],
+                    search_query: None,
                 };
             }
         }
@@ -309,6 +319,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                         context: "grab_bcv_inline",
                         label: format!("Highlight · {}", human),
                         items,
+                        search_query: None,
                     };
                 }
                 let mut items = vec![
@@ -349,6 +360,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                     context: "grab_bcv_inline",
                     label: format!("Passage ref · {}", human),
                     items,
+                    search_query: None,
                 };
             }
             // Trailing ref inside prose sentence (e.g. `Echoes Mat 6:33`)
@@ -421,6 +433,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                 )
                 .with_chain(false),
             ],
+            search_query: None,
         };
     }
 

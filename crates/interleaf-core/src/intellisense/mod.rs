@@ -7,7 +7,7 @@ mod suggest;
 #[cfg(test)]
 mod tests;
 
-pub use codec::complete_leaf_json;
+pub use codec::{complete_leaf_json, complete_leaf_with_search_json};
 use inline::complete_inline_mode;
 use query::complete_query_mode;
 use script::complete_script_mode;
@@ -102,6 +102,7 @@ pub struct IntelliSenseResult {
     pub context: &'static str,
     pub label: String,
     pub items: Vec<IntelliSenseItem>,
+    pub search_query: Option<String>,
 }
 
 impl IntelliSenseResult {
@@ -110,6 +111,7 @@ impl IntelliSenseResult {
             context: "none",
             label: String::new(),
             items: Vec::new(),
+            search_query: None,
         }
     }
 
@@ -119,6 +121,10 @@ impl IntelliSenseResult {
         push_json_escaped(&mut out, self.context);
         out.push_str(",\"label\":");
         push_json_escaped(&mut out, &self.label);
+        if let Some(ref sq) = self.search_query {
+            out.push_str(",\"searchQuery\":");
+            push_json_escaped(&mut out, sq);
+        }
         out.push_str(",\"items\":[");
         for (i, item) in self.items.iter().enumerate() {
             if i > 0 {
@@ -186,6 +192,12 @@ pub struct ProviderTag {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct ProviderSearchHit {
+    pub ref_str: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct IntelliSenseProvider {
     pub active_translation: String,
     pub verse_text: Option<String>,
@@ -203,6 +215,7 @@ pub struct IntelliSenseProvider {
     pub actors: Vec<String>,
     pub chains: Vec<String>,
     pub dates: Vec<String>,
+    pub search_hits: Vec<ProviderSearchHit>,
 }
 
 #[derive(Debug, Clone)]

@@ -3867,4 +3867,85 @@ by human:dylan
         XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("PSA.51.1", v11n: .org), "v. 3")
         XCTAssertEqual(BibleCanon.noteVerseBadgeLabel("ISA.52.13-53.12", v11n: .eng), "Isaiah 52:13–53:12")
     }
+
+    @MainActor
+    func testRawScriptureSearchFallbackAndInlineNoteBacklinks() {
+        // 1. Raw IntelliSense emits `searchQuery` for remembered words in `[[...` and `xref -> ...`
+        //    and formats `provider.searchHits` into clean single-source replacements.
+        let wlSrc = "@ROM.8.28\n  note:\n    Walks with us [[valley of the shadow"
+        let wlAsk = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: wlSrc,
+            cursor: wlSrc.utf16.count,
+            manual: false
+        )
+        XCTAssertEqual(wlAsk.context, "wikilink")
+        XCTAssertEqual(wlAsk.searchQuery, "valley of the shadow")
+
+        let hits: [[String: Any]] = [[
+            "ref": "PSA.23.4",
+            "text": "Even though I walk through the valley of the shadow of death."
+        ]]
+        let wlFilled = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: wlSrc,
+            cursor: wlSrc.utf16.count,
+            manual: false,
+            provider: ["searchHits": hits]
+        )
+        XCTAssertEqual(wlFilled.items.first?.label, "PSA.23.4")
+        XCTAssertEqual(wlFilled.items.first?.insertText, "PSA.23.4]] ")
+        XCTAssertTrue(wlFilled.items.first?.detail.contains("Even though I walk") == true)
+
+        let xrefSrc = "@ROM.8.28\n  xref -> even though I walk through the valley"
+        let xrefFilled = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: xrefSrc,
+            cursor: xrefSrc.utf16.count,
+            manual: false,
+            provider: ["searchHits": hits]
+        )
+        XCTAssertEqual(xrefFilled.context, "xref_target")
+        XCTAssertEqual(xrefFilled.searchQuery, "even though I walk through the valley")
+        XCTAssertEqual(xrefFilled.items.first?.label, "PSA.23.4")
+        XCTAssertEqual(xrefFilled.items.first?.insertText, "PSA.23.4")
+
+        // 2. ReaderStore derives incoming backlinks from note `[[REF]]` links (deduped against explicit xrefs & self-links)
+        let store = ReaderStore()
+        store.source = """
+        title "Backlink Test"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.28
+          note:
+            Anchored in [[ROM.8.1]] and [[ROM.8.28]] and [[ROM.8]].
+
+        @ROM.8.2
+          xref -> ROM.8.1
+          note:
+            Explicit xref already covers [[ROM.8.1]].
+        """
+        let rom81In = store.incomingXrefsByVerse["ROM.8.1"] ?? []
+        XCTAssertTrue(
+            rom81In.contains(where: { $0.id.hasPrefix("inline:") && $0.from == "ROM.8.28" && $0.to == "ROM.8.1" }),
+            "Note [[ROM.8.1]] must appear as an incoming backlink on ROM.8.1"
+        )
+        XCTAssertFalse(
+            rom81In.contains(where: { $0.id.hasPrefix("inline:") && $0.from == "ROM.8.2" }),
+            "Inline backlink must deduplicate when an explicit xref already connects the same pair"
+        )
+        XCTAssertFalse(
+            (store.incomingXrefsByVerse["ROM.8.28"] ?? []).contains(where: { $0.id.hasPrefix("inline:") && $0.from == "ROM.8.28" }),
+            "Self-referential [[ROM.8.28]] must not emit a self-backlink"
+        )
+        XCTAssertTrue(
+            store.inlineBacklinks.contains(where: { $0.from == "ROM.8.28" && $0.to == "ROM.8" }),
+            "Chapter-level [[ROM.8]] stays available for chapter sheet without flooding every verse"
+        )
+        XCTAssertFalse(
+            (store.incomingXrefsByVerse["ROM.8.3"] ?? []).contains(where: { $0.to == "ROM.8" }),
+            "Chapter-level [[ROM.8]] must not flood unrelated verses in the chapter"
+        )
+    }
 }

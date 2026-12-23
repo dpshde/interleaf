@@ -317,6 +317,7 @@ pub(super) fn grab_bcv_wikilink_result(
         context: "grab_bcv_link",
         label: format!("Inline link · {}", human),
         items,
+        search_query: None,
     }
 }
 
@@ -451,6 +452,7 @@ pub(super) fn grab_bcv_anchor_result(
         context: "grab_bcv_anchor",
         label: format!("Passage anchor · {}", human),
         items,
+        search_query: None,
     }
 }
 
@@ -940,4 +942,108 @@ pub(super) fn suggest_refs(
 
     items.truncate(8);
     items
+}
+
+/// Returns `Some(cleaned_query)` when `raw_query` in a passage-ref slot (`[[...`,
+/// `xref -> ...`, `chain`, `@...`) didn't match any Bible book/ref prefix and looks
+/// like a Scripture word or paraphrase lookup (`>= 3` chars, contains letters, not a
+/// malformed numeric ref like `ROM.999` or a finished ref followed by whitespace).
+pub(super) fn extract_ref_search_query(raw_query: &str, mode: RefMode) -> Option<String> {
+    if mode == RefMode::Scope {
+        return None;
+    }
+    let trimmed = raw_query.trim();
+    let char_count = trimmed.chars().count();
+    if !(3..=140).contains(&char_count) {
+        return None;
+    }
+    let alpha_count = trimmed.bytes().filter(|b| b.is_ascii_alphabetic()).count();
+    if alpha_count < 2 {
+        return None;
+    }
+    if trimmed.contains('[')
+        || trimmed.contains(']')
+        || trimmed.contains('@')
+        || trimmed.contains('#')
+        || trimmed.contains('"')
+        || trimmed.contains("->")
+        || trimmed.contains(';')
+        || trimmed.contains("//")
+    {
+        return None;
+    }
+    // Don't fire Scripture search after an already-complete ref + trailing space (e.g. `xref -> ROM.8.1 `)
+    if raw_query.ends_with(' ') && parse_ref(trimmed).is_some() {
+        return None;
+    }
+    // Don't treat an out-of-bounds numeric ref typo (e.g. `ROM.999` or `GEN 1:999`) as prose search
+    if let Some((book_part, rest)) = split_progressive_ref(trimmed) {
+        if lookup_book(book_part).is_some()
+            && !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b':' | b'-' | b' '))
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+/// Resolves passage references via `suggest_refs`, falling back to `provider.search_hits`
+/// (and returning `Some(search_query)` for callers backed by off-thread search) when
+/// `raw_query` is remembered Scripture words/paraphrase instead of a BCV prefix.
+pub(super) fn suggest_refs_or_search(
+    raw_query: &str,
+    replace_start: usize,
+    cursor: usize,
+    mode: RefMode,
+    current_chapter: Option<&str>,
+    provider: &IntelliSenseProvider,
+    append_space: bool,
+    line_suffix: &str,
+) -> (Vec<IntelliSenseItem>, Option<String>) {
+    let items = suggest_refs(
+        raw_query,
+        replace_start,
+        cursor,
+        mode,
+        current_chapter,
+        provider,
+        append_space,
+        line_suffix,
+    );
+    if !items.is_empty() {
+        return (items, None);
+    }
+    let Some(search_q) = extract_ref_search_query(raw_query, mode) else {
+        return (Vec::new(), None);
+    };
+    let suffix = if append_space { " " } else { "" };
+    let mut search_items: Vec<IntelliSenseItem> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for hit in provider.search_hits.iter().take(6) {
+        let Some(parsed) = parse_ref(&hit.ref_str) else {
+            continue;
+        };
+        let human = human_ref_label(&parsed.canonical);
+        let detail = if !hit.text.trim().is_empty() {
+            format!("{} — \"{}\"", human, truncate_text(&hit.text, 48))
+        } else {
+            human
+        };
+        push_ref_item(
+            &mut search_items,
+            &mut seen,
+            mode,
+            replace_start,
+            cursor,
+            suffix,
+            line_suffix,
+            parsed.canonical,
+            detail,
+            Some(false),
+        );
+    }
+    (search_items, Some(search_q))
 }

@@ -438,6 +438,7 @@ export interface IntelliSenseResult {
   readonly context: string;
   readonly label: string;
   readonly items: readonly IntelliSenseItem[];
+  readonly searchQuery?: string;
 }
 
 export interface IntelliSenseProviderPayload {
@@ -466,6 +467,7 @@ export interface IntelliSenseProviderPayload {
   readonly actors?: readonly string[];
   readonly chains?: readonly string[];
   readonly dates?: readonly string[];
+  readonly searchHits?: readonly { readonly ref: string; readonly text?: string }[];
 }
 
 export interface IntelliSenseRequestPayload {

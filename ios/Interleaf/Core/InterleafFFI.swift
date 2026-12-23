@@ -868,6 +868,19 @@ struct LeafIntelliSenseResult: Codable, Sendable, Hashable {
     let context: String
     let label: String
     let items: [LeafIntelliSenseItem]
+    let searchQuery: String?
+
+    init(
+        context: String,
+        label: String,
+        items: [LeafIntelliSenseItem],
+        searchQuery: String? = nil
+    ) {
+        self.context = context
+        self.label = label
+        self.items = items
+        self.searchQuery = searchQuery
+    }
 }
 
 struct CoreScriptureSearchHit: Codable, Sendable, Hashable, Identifiable {

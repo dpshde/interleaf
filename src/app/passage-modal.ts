@@ -3,6 +3,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import {
   CaptureSelectedPhrase,
   LoadFullBsb,
+  LoadSearchPack,
   LoadStudyTools,
   ScrollActiveIntelliSenseItem,
 } from "../storage";
@@ -21,6 +22,7 @@ import {
   demoStudyProvider,
   isChapterHydrated,
   isFullBsbLoaded,
+  isSearchPackLoaded,
   STRONGS_BY_CODE,
   VERSE_BY_REF,
 } from "../demo-provider";
@@ -514,13 +516,16 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const res = sel
       ? computeInlineIntelliSense($.model, sel.canonical, value, cursor, false, todayIso, tools)
       : { context: "none", label: "", items: [] };
-    return $.evolve({
+    const step = $.evolve({
       inlineDraft: value,
       inlineCursor: cursor,
-      inlineCompleteOpen: res.items.length > 0 && value.trim().length > 0,
+      inlineCompleteOpen: (res.items.length > 0 || Boolean(res.searchQuery)) && value.trim().length > 0,
       inlineCompleteManual: false,
       inlineCompleteIndex: 0,
     });
+    return res.searchQuery && !isSearchPackLoaded()
+      ? step.run(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
   },
   InlineOpenSlash: ($) =>
     $.evolve({
@@ -547,11 +552,15 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       todayIso,
       tools,
     );
-    return $.evolve({
-      inlineCompleteOpen: res.items.length > 0,
-      inlineCompleteManual: res.items.length > 0,
+    const hasResults = res.items.length > 0 || Boolean(res.searchQuery);
+    const step = $.evolve({
+      inlineCompleteOpen: hasResults,
+      inlineCompleteManual: hasResults,
       inlineCompleteIndex: 0,
     });
+    return res.searchQuery && !isSearchPackLoaded()
+      ? step.run(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
   },
   InlineCompleteMove: ($, { delta }) => {
     const sel = activeSelection($.model);
@@ -1017,6 +1026,7 @@ export function renderPassageModal(
     doc,
     allMarks,
     allXrefs,
+    allInlineBacklinks,
     allNotes,
     marksByVerse,
     xrefsByVerse,
@@ -1058,6 +1068,11 @@ export function renderPassageModal(
           if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) {
             selXrefs.push(x);
           } else if (!x.bidirectional && x.to === sel.canonical) {
+            selIncomingXrefs.push(x);
+          }
+        }
+        for (const x of allInlineBacklinks) {
+          if (x.to === sel.canonical && !selIncomingXrefs.some((y) => y.id === x.id)) {
             selIncomingXrefs.push(x);
           }
         }
@@ -2293,8 +2308,17 @@ export function renderPassageModal(
                       );
                     }),
                     ...selIncomingXrefs.map((x) => {
-                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
-                      const targetRole = x.rel && x.rel !== "see" ? `Incoming · ${x.rel}` : "Incoming";
+                      const isInlineBacklink = x.id.startsWith("inline:");
+                      const relSuffix = isInlineBacklink
+                        ? " · note"
+                        : x.rel && x.rel !== "see"
+                          ? ` · ${x.rel}`
+                          : "";
+                      const targetRole = isInlineBacklink
+                        ? "Incoming · note"
+                        : x.rel && x.rel !== "see"
+                          ? `Incoming · ${x.rel}`
+                          : "Incoming";
                       const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, x.from);
                       const firstSnippet = linkedNotes[0]
                         ? summarizeNoteSnippet(linkedNotes[0].note.text)
@@ -2315,26 +2339,28 @@ export function renderPassageModal(
                             )
                             .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
                           h.div.class("d-xref-actions").children(
-                            renderSendToLeafControl(h, model, {
-                              artifactKey: `inxref:${x.id}`,
-                              sourceFile: x.sourceFile,
-                              compact: true,
-                              buildMsg: (targetId) =>
-                                Msg.SendArtifactToLeaf({
+                            isInlineBacklink
+                              ? null
+                              : renderSendToLeafControl(h, model, {
                                   artifactKey: `inxref:${x.id}`,
-                                  targetId,
-                                  kind: "xref",
-                                  ref: x.from,
-                                  to: x.to,
-                                  bidirectional: x.bidirectional,
-                                  rel: x.rel,
-                                  by: x.blame.by,
-                                  date: x.blame.date ?? null,
-                                  verifiedBy: x.blame.verifiedBy ?? null,
-                                  verifiedDate: x.blame.verifiedDate ?? null,
-                                  originFile: x.sourceFile ?? null,
+                                  sourceFile: x.sourceFile,
+                                  compact: true,
+                                  buildMsg: (targetId) =>
+                                    Msg.SendArtifactToLeaf({
+                                      artifactKey: `inxref:${x.id}`,
+                                      targetId,
+                                      kind: "xref",
+                                      ref: x.from,
+                                      to: x.to,
+                                      bidirectional: x.bidirectional,
+                                      rel: x.rel,
+                                      by: x.blame.by,
+                                      date: x.blame.date ?? null,
+                                      verifiedBy: x.blame.verifiedBy ?? null,
+                                      verifiedDate: x.blame.verifiedDate ?? null,
+                                      originFile: x.sourceFile ?? null,
+                                    }),
                                 }),
-                            }),
                             h.button
                               .class("xref-note-btn")
                               .attr("type", "button")
@@ -2352,7 +2378,7 @@ export function renderPassageModal(
                               h,
                               x.blame,
                               x.line,
-                              x.endLine,
+                              isInlineBacklink ? undefined : x.endLine,
                               x.sourceFile,
                               isEditableSourceFile(model.layers, x.sourceFile),
                             ),

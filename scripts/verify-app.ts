@@ -4398,4 +4398,90 @@ date 2026-12-18
   );
 }
 
+// Raw IntelliSense Scripture search fallback (`[[...` and `xref -> ...`) + Reader incoming `[[REF]]` backlinks
+{
+  const rawBase = step(
+    step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model,
+    { _tag: "SetScriptScope", scope: "all" },
+  ).model;
+  const noteSearchSrc = "v11n eng\nby human:dylan\n\n@ROM.8.28\n  note:\n    Grounded in [[no condemnation";
+  const noteSearchStep = step(rawBase, {
+    _tag: "EditorInput",
+    value: noteSearchSrc,
+    cursor: noteSearchSrc.length,
+  });
+  assert(
+    noteSearchStep.model.editorCompleteOpen,
+    "Typing remembered words inside `[[...` opens Raw Scripture search IntelliSense",
+  );
+  const noteAccepted = step(noteSearchStep.model, { _tag: "EditorCompleteAccept", index: 0 }).model;
+  assert(
+    noteAccepted.source.includes("Grounded in [[ROM.8.1]] ") && !noteAccepted.source.includes("xref ->"),
+    `Accepting [[... search inserts single-source [[ROM.8.1]] with no duplicate xref (got: ${noteAccepted.source})`,
+  );
+
+  const xrefSearchSrc = "v11n eng\nby human:dylan\n\n@ROM.8.28\n  xref -> no condemnation for those";
+  const xrefSearchStep = step(rawBase, {
+    _tag: "EditorInput",
+    value: xrefSearchSrc,
+    cursor: xrefSearchSrc.length,
+  });
+  assert(
+    xrefSearchStep.model.editorCompleteOpen,
+    "Typing multi-word Scripture search after `xref -> ` opens IntelliSense",
+  );
+  const xrefAccepted = step(xrefSearchStep.model, { _tag: "EditorCompleteAccept", index: 0 }).model;
+  assert(
+    xrefAccepted.source.includes("  xref -> ROM.8.1"),
+    `Accepting xref -> search inserts ROM.8.1 cleanly (got: ${xrefAccepted.source})`,
+  );
+
+  // Reader incoming `[[REF]]` backlinks: verse-level + chapter-level + explicit-xref dedupe + self-link skip
+  const backlinkLeaf = [
+    "v11n eng",
+    "by human:dylan",
+    "",
+    "@ROM.8.28",
+    "  note:",
+    "    All things work together because of [[ROM.8.1]] and [[ROM.8.28]] and [[ROM.8]].",
+    "",
+    "@ROM.8.2",
+    "  xref -> ROM.8.1",
+    "  note:",
+    "    Already has explicit xref to [[ROM.8.1]].",
+    "",
+  ].join("\n");
+  const ws = getDerivedWorkspace(backlinkLeaf, [], "BSB", true, ["ROM.8"]);
+  const rom81Incoming = ws.incomingXrefsByVerse.get("ROM.8.1") ?? [];
+  assert(
+    rom81Incoming.some((x) => x.id.startsWith("inline:") && x.from === "ROM.8.28" && x.to === "ROM.8.1"),
+    "Incoming `[[REF]]` note links derive into incomingXrefsByVerse on the target verse",
+  );
+  assert(
+    !rom81Incoming.some((x) => x.id.startsWith("inline:") && x.from === "ROM.8.2"),
+    "Inline backlink is deduplicated when an explicit xref already connects the same pair",
+  );
+  assert(
+    !(ws.incomingXrefsByVerse.get("ROM.8.28") ?? []).some((x) => x.id.startsWith("inline:") && x.from === "ROM.8.28"),
+    "Self-referential [[REF]] inside its own passage block does not create a self-backlink",
+  );
+  assert(
+    ws.allInlineBacklinks.some((x) => x.from === "ROM.8.28" && x.to === "ROM.8") &&
+      !(ws.incomingXrefsByVerse.get("ROM.8.3") ?? []).some((x) => x.to === "ROM.8"),
+    "Chapter-level [[ROM.8]] stays in allInlineBacklinks without flooding every verse dot in the chapter",
+  );
+
+  // Passage Modal on ROM.8.1 renders the incoming note backlink with `· note` + snippet and no delete button
+  const readerBacklinkModel = step(
+    { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8"] },
+    { _tag: "OpenVerseDock", ref: "ROM.8.1" },
+  ).model;
+  const backlinkModalJson = JSON.stringify(App.view(readerBacklinkModel, {}));
+  assert(
+    backlinkModalJson.includes("Romans 8:28 · note") &&
+      backlinkModalJson.includes("All things work together"),
+    "Passage Modal on target verse renders incoming [[REF]] note backlink with note snippet",
+  );
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);

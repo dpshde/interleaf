@@ -1,12 +1,13 @@
 import { expandRefToVerses, parseRef, resolveBookCode, type Translation } from "./bible";
 import { normalizeInlineInput } from "./guide";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
-import { searchStrongsLexicon } from "./query";
+import { searchStrongsLexicon, searchVersesDeterministic } from "./query";
 import {
   completeLeaf,
   type IntelliSenseItem,
   type IntelliSenseItemKind,
   type IntelliSenseProviderPayload,
+  type IntelliSenseRequestPayload,
   type IntelliSenseResult,
 } from "./wasm-bridge";
 
@@ -277,6 +278,24 @@ function buildQueryProviderPayload(
   };
 }
 
+function completeWithSearchFallback(
+  req: IntelliSenseRequestPayload,
+  activeTranslation: Translation,
+  provider: StudyProvider,
+): CompletionResult {
+  const res = completeLeaf(req);
+  if (res.items.length > 0 || !res.searchQuery) return res;
+  const det = searchVersesDeterministic(res.searchQuery, activeTranslation, provider, 6);
+  if (det.items.length === 0) return res;
+  return completeLeaf({
+    ...req,
+    provider: {
+      ...req.provider,
+      searchHits: det.items.map((item) => ({ ref: item.ref, text: item.snippet })),
+    },
+  });
+}
+
 export function completeScriptRich(
   source: string,
   cursor: number,
@@ -285,17 +304,21 @@ export function completeScriptRich(
   context: ScriptCompleteContext = {},
 ): CompletionResult {
   const providerPayload = buildScriptProviderPayload(source, cursor, activeTranslation, provider, context);
-  return completeLeaf({
-    mode: "script",
-    text: source,
-    cursor,
-    manual: context.manual ?? false,
-    scope: context.scope,
-    currentChapter: context.currentChapter,
-    todayIso: context.todayIso ?? defaultTodayIso(),
-    activeActor: context.activeActor ?? "human:reader",
-    provider: providerPayload,
-  });
+  return completeWithSearchFallback(
+    {
+      mode: "script",
+      text: source,
+      cursor,
+      manual: context.manual ?? false,
+      scope: context.scope,
+      currentChapter: context.currentChapter,
+      todayIso: context.todayIso ?? defaultTodayIso(),
+      activeActor: context.activeActor ?? "human:reader",
+      provider: providerPayload,
+    },
+    activeTranslation,
+    provider,
+  );
 }
 
 export function completeScript(
@@ -360,21 +383,25 @@ export function completeInlineVerseRich(
     },
     verseRef,
   );
-  return completeLeaf({
-    mode: "inline",
-    text: input,
-    cursor,
-    manual: context.manual ?? false,
-    verseRef,
-    currentChapter,
-    todayIso: context.todayIso ?? defaultTodayIso(),
-    activeActor: context.activeActor ?? "human:reader",
-    source: context.source,
-    provider: {
-      ...basePayload,
-      chains: context.chains ?? [],
+  return completeWithSearchFallback(
+    {
+      mode: "inline",
+      text: input,
+      cursor,
+      manual: context.manual ?? false,
+      verseRef,
+      currentChapter,
+      todayIso: context.todayIso ?? defaultTodayIso(),
+      activeActor: context.activeActor ?? "human:reader",
+      source: context.source,
+      provider: {
+        ...basePayload,
+        chains: context.chains ?? [],
+      },
     },
-  });
+    activeTranslation,
+    provider,
+  );
 }
 
 export function completeInlineVerseInput(

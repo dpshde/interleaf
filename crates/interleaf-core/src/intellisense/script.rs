@@ -251,6 +251,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 .with_caret_back(2)
                 .with_chain(false),
             ],
+            search_query: None,
         };
     }
 
@@ -262,7 +263,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 if !after_wl.contains("]]") {
                     let wl_start_u16 = line_start_u16 + byte_to_utf16(line_prefix, wl_pos);
                     let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
-                    let mut items = suggest_refs(
+                    let (mut items, search_query) = suggest_refs_or_search(
                         after_wl,
                         rep_start,
                         cursor_u16,
@@ -284,10 +285,16 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     if req.manual && items.len() < 8 {
                         items.push(close_wikilink_item(cursor_u16, line_suffix));
                     }
+                    let label = if search_query.is_some() {
+                        "Search passage [[…]]"
+                    } else {
+                        "Inline link [[…]]"
+                    };
                     return IntelliSenseResult {
                         context: "wikilink",
-                        label: "Inline link [[…]]".to_string(),
+                        label: label.to_string(),
                         items,
+                        search_query,
                     };
                 }
             }
@@ -321,6 +328,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 context: "note_body",
                 label: "Note body".to_string(),
                 items: note_items,
+                search_query: None,
             };
         }
     }
@@ -335,7 +343,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             if !after_wl.contains("]]") {
                 let wl_start_u16 = line_start_u16 + byte_to_utf16(line_prefix, wl_pos);
                 let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
-                let mut items = suggest_refs(
+                let (mut items, search_query) = suggest_refs_or_search(
                     after_wl,
                     rep_start,
                     cursor_u16,
@@ -357,10 +365,16 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 if req.manual && items.len() < 8 {
                     items.push(close_wikilink_item(cursor_u16, line_suffix));
                 }
+                let label = if search_query.is_some() {
+                    "Search passage [[…]]"
+                } else {
+                    "Inline link [[…]]"
+                };
                 return IntelliSenseResult {
                     context: "wikilink",
-                    label: "Inline link [[…]]".to_string(),
+                    label: label.to_string(),
                     items,
+                    search_query,
                 };
             }
         }
@@ -376,6 +390,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "metadata",
                     label: "Metadata [plan]".to_string(),
                     items: suggest_plans(rest_trim, rep_start, cursor_u16, doc_for_collect, &req.provider, false),
+                    search_query: None,
                 };
             }
         }
@@ -387,6 +402,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 context: "entity",
                 label: "Biblical entity".to_string(),
                 items: suggest_entities(ent_q, rep_start, cursor_u16, &req.provider, false),
+                search_query: None,
             };
         }
 
@@ -408,6 +424,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "mark_quote",
                         label: "Verse phrase".to_string(),
                         items: phrases,
+                        search_query: None,
                     };
                 }
             }
@@ -455,6 +472,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 .with_chain(true),
                 close_quote,
             ],
+            search_query: None,
         };
     }
 
@@ -486,6 +504,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             context: "strongs",
             label: "Strong's lexicon".to_string(),
             items: suggest_strongs(raw_q, rep_start, cursor_u16, &req.provider, false, false),
+            search_query: None,
         };
     }
 
@@ -496,6 +515,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             context: "entity",
             label: "Biblical entity".to_string(),
             items: suggest_entities(raw_q, rep_start, cursor_u16, &req.provider, false),
+            search_query: None,
         };
     }
 
@@ -524,6 +544,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "rule_action",
                     label: "Rule action".to_string(),
                     items,
+                    search_query: None,
                 };
             }
             if after_toks.first() == Some(&"mark")
@@ -535,6 +556,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "mark_style",
                     label: "Rule highlight style".to_string(),
                     items: suggest_styles(p, st, cursor_u16, true, false),
+                    search_query: None,
                 };
             }
             if after_toks.first() == Some(&"tag") {
@@ -544,6 +566,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "tag",
                     label: "Rule tag".to_string(),
                     items: suggest_tags(p, st, cursor_u16, None, doc_for_collect, &req.provider, true),
+                    search_query: None,
                 };
             }
         }
@@ -574,6 +597,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "where_has",
                         label: "Where has no".to_string(),
                         items,
+                        search_query: None,
                     };
                 }
             }
@@ -608,6 +632,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "where_has",
                         label: "Where has".to_string(),
                         items,
+                        search_query: None,
                     };
                 }
             }
@@ -632,6 +657,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             false,
                             line_suffix,
                         ),
+                        search_query: None,
                     };
                 }
             }
@@ -674,6 +700,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "rule_where",
                     label: "Rule where clause".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -697,6 +724,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 context: "tag",
                 label: "Tag #".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -705,8 +733,8 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     if !is_indented && trimmed.starts_with('@') {
         let after_at = &trimmed[1..];
         let rep_start = line_start_u16 + 1;
-        // Progressive refs & pericopes
-        let items = suggest_refs(
+        // Progressive refs, pericopes, or Scripture search fallback
+        let (items, search_query) = suggest_refs_or_search(
             after_at,
             rep_start,
             cursor_u16,
@@ -716,15 +744,25 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             false,
             line_suffix,
         );
-        if !items.is_empty() {
+        if !items.is_empty() || search_query.is_some() {
             // Avoid hijacking Enter on an already-complete `@BOOK.CH.V-V` range when manual is false and only exact echo matches
-            if !req.manual && items.len() == 1 && items[0].label.eq_ignore_ascii_case(after_at.trim()) {
+            if !req.manual
+                && search_query.is_none()
+                && items.len() == 1
+                && items[0].label.eq_ignore_ascii_case(after_at.trim())
+            {
                 return IntelliSenseResult::empty();
             }
+            let label = if search_query.is_some() {
+                "Search passage @"
+            } else {
+                "Passage anchor @"
+            };
             return IntelliSenseResult {
                 context: "anchor",
-                label: "Passage anchor @".to_string(),
+                label: label.to_string(),
                 items,
+                search_query,
             };
         }
         return IntelliSenseResult::empty();
@@ -739,7 +777,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         };
         let q = after_arrow.trim_start();
         let rep_start = cursor_u16 - q.encode_utf16().count();
-        let mut items = suggest_refs(
+        let (mut items, search_query) = suggest_refs_or_search(
             q,
             rep_start,
             cursor_u16,
@@ -755,11 +793,17 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 item.caret_offset = item.caret_offset.saturating_add(2);
             }
         }
-        if !items.is_empty() {
+        if !items.is_empty() || search_query.is_some() {
+            let label = if search_query.is_some() {
+                "Search chain passage"
+            } else {
+                "Chain passage"
+            };
             return IntelliSenseResult {
                 context: "chain_hop",
-                label: "Chain passage".to_string(),
+                label: label.to_string(),
                 items,
+                search_query,
             };
         }
     }
@@ -769,19 +813,26 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         let after_wl = &line_prefix[wl_pos + 2..];
         if !after_wl.contains("]]") {
             let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
+            let (items, search_query) = suggest_refs_or_search(
+                after_wl,
+                rep_start,
+                cursor_u16,
+                RefMode::Wikilink,
+                req.current_chapter.as_deref(),
+                &req.provider,
+                false,
+                line_suffix,
+            );
+            let label = if search_query.is_some() {
+                "Search passage [[…]]"
+            } else {
+                "Inline link [[…]]"
+            };
             return IntelliSenseResult {
                 context: "wikilink",
-                label: "Inline link [[…]]".to_string(),
-                items: suggest_refs(
-                    after_wl,
-                    rep_start,
-                    cursor_u16,
-                    RefMode::Wikilink,
-                    req.current_chapter.as_deref(),
-                    &req.provider,
-                    false,
-                    line_suffix,
-                ),
+                label: label.to_string(),
+                items,
+                search_query,
             };
         }
     }
@@ -812,10 +863,10 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         let after = &line_prefix[sp..];
         if after.starts_with(' ') || after.starts_with('\t') {
             let q = after.trim_start();
-            // Only complete if q looks like a ref query (<= 3 space-separated tokens, no brackets)
-            if !q.contains('[') && q.split_whitespace().count() <= 3 {
+            // Support progressive refs and multi-word Scripture searches after `->` / `<->` / `,`
+            if !q.contains('[') && !q.contains(']') && !q.contains("//") && q.len() <= 140 {
                 let rep_start = cursor_u16 - q.encode_utf16().count();
-                let items = suggest_refs(
+                let (items, search_query) = suggest_refs_or_search(
                     q,
                     rep_start,
                     cursor_u16,
@@ -825,11 +876,17 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     false,
                     line_suffix,
                 );
-                if !items.is_empty() {
+                if !items.is_empty() || search_query.is_some() {
+                    let label = if search_query.is_some() {
+                        "Search cross-ref"
+                    } else {
+                        "Cross-reference"
+                    };
                     return IntelliSenseResult {
                         context: "xref_target",
-                        label: "Cross-reference".to_string(),
+                        label: label.to_string(),
                         items,
+                        search_query,
                     };
                 }
             }
@@ -856,6 +913,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 false,
                 false,
             ),
+            search_query: None,
         };
     }
     if !is_indented && tokens.first() == Some(&"v11n") && (tokens.len() > 1 || ends_with_space) {
@@ -873,6 +931,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             context: "v11n",
             label: "Versification".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -902,6 +961,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             context: "rule_body",
             label: "Rule body".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -956,6 +1016,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "statement",
                         label,
                         items,
+                        search_query: None,
                     };
                 }
             }
@@ -970,6 +1031,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "mark_style",
                     label: "Mark style".to_string(),
                     items: suggest_styles(p, st, cursor_u16, true, false),
+                    search_query: None,
                 };
             }
             // Immediately after `mark <style> ` -> suggest real verse phrases!
@@ -987,6 +1049,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "mark_quote",
                         label: "Verse phrase".to_string(),
                         items: phrases,
+                        search_query: None,
                     };
                 }
             }
@@ -1021,6 +1084,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "mark_tail",
                     label: "Mark options".to_string(),
                     items,
+                    search_query: None,
                 };
             }
             return IntelliSenseResult::empty();
@@ -1058,6 +1122,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                     )
                                     .with_chain(false),
                                 ],
+                                search_query: None,
                             };
                         } else if after_xref.len() >= 3 {
                             if let Some(book) = lookup_book(&parsed.book) {
@@ -1084,6 +1149,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                         )
                                         .with_chain(true),
                                     ],
+                                    search_query: None,
                                 };
                             }
                         }
@@ -1107,6 +1173,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "xref_dir",
                     label: "Link direction".to_string(),
                     items,
+                    search_query: None,
                 };
             }
             if req.manual {
@@ -1137,6 +1204,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "xref_tail",
                     label: "Link options".to_string(),
                     items,
+                    search_query: None,
                 };
             }
             return IntelliSenseResult::empty();
@@ -1172,6 +1240,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                 )
                                 .with_chain(true),
                             ],
+                            search_query: None,
                         };
                     }
                 }
@@ -1200,6 +1269,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         )
                         .with_chain(true),
                     ],
+                    search_query: None,
                 };
             }
             if req.manual {
@@ -1226,6 +1296,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "read_tail",
                     label: "Read options".to_string(),
                     items,
+                    search_query: None,
                 };
             }
             return IntelliSenseResult::empty();
@@ -1249,6 +1320,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 context: "note_tail",
                 label: "Note options".to_string(),
                 items,
+                search_query: None,
             };
         }
 
@@ -1281,6 +1353,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             )
                             .with_style(style)
                             .with_chain(true)],
+                            search_query: None,
                         };
                     }
                 }
@@ -1325,6 +1398,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                         )
                                         .with_chain(false),
                                     ],
+                                    search_query: None,
                                 };
                             } else if ref_in_scope(&parsed.canonical, anchor) {
                                 return IntelliSenseResult {
@@ -1360,6 +1434,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                         )
                                         .with_chain(false),
                                     ],
+                                    search_query: None,
                                 };
                             } else {
                                 // External passage under `@` -> default to `xref ->`!
@@ -1395,6 +1470,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                         )
                                         .with_chain(true),
                                     ],
+                                    search_query: None,
                                 };
                             }
                         }
@@ -1429,6 +1505,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                 )
                                 .with_chain(false),
                             ],
+                            search_query: None,
                         };
                     }
                     if ref_in_scope(&parsed.canonical, anchor) {
@@ -1460,6 +1537,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                 )
                                 .with_style(style)
                                 .with_chain(true)],
+                                search_query: None,
                             };
                         }
                     }
@@ -1492,6 +1570,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         } else {
                             vec![linked_note, new_block_note]
                         },
+                        search_query: None,
                     };
                 }
 
@@ -1512,6 +1591,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                 cursor_u16,
                             )
                             .with_chain(false)],
+                            search_query: None,
                         };
                     }
                 }
@@ -1560,6 +1640,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         context: "prose_note",
                         label: format!("Note in @{}", anchor),
                         items,
+                        search_query: None,
                     };
                 }
             }
@@ -1585,6 +1666,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 context: "rule_head",
                 label: "Smart rule".to_string(),
                 items,
+                search_query: None,
             };
         }
     }
@@ -1646,6 +1728,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                 )
                                 .with_chain(true),
                             ],
+                            search_query: None,
                         };
                     }
                 }
@@ -1687,6 +1770,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                                     )
                                     .with_chain(false),
                                 ],
+                                search_query: None,
                             };
                         }
                     }
@@ -1707,6 +1791,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             cursor_u16,
                         )
                         .with_chain(false)],
+                        search_query: None,
                     };
                 }
 
@@ -1725,6 +1810,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         )
                         .with_style(style)
                         .with_chain(true)],
+                        search_query: None,
                     };
                 }
 
@@ -1756,6 +1842,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             )
                             .with_chain(false),
                         ],
+                        search_query: None,
                     };
                 }
             }
@@ -1778,6 +1865,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             cursor_u16,
                         )
                         .with_chain(false)],
+                        search_query: None,
                     };
                 }
             }
@@ -1967,6 +2055,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     context: "grab_bcv_anchor",
                     label: lbl,
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -1985,6 +2074,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             context: "top_level",
             label,
             items,
+            search_query: None,
         };
     }
 

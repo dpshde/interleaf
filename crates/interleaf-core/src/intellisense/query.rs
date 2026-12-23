@@ -182,6 +182,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
             context: "query_tag",
             label: "Tag #".to_string(),
             items: hits,
+            search_query: None,
         };
     }
 
@@ -209,6 +210,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 context: "query_anchor",
                 label: "Passage @".to_string(),
                 items,
+                search_query: None,
             };
         }
         let mut hits = suggest_refs(raw_ref, 1, cursor_u16, RefMode::Anchor, None, &req.provider, false, "");
@@ -219,6 +221,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
             context: "query_anchor",
             label: "Passage @".to_string(),
             items: hits,
+            search_query: None,
         };
     }
 
@@ -251,6 +254,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
             context: "query_target",
             label: "Query target".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -315,6 +319,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         cursor_u16,
                     )
                     .with_chain(false)],
+                    search_query: None,
                 };
             }
         }
@@ -340,6 +345,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
             context: "query_clause",
             label: "Query clause".to_string(),
             items,
+            search_query: None,
         };
     }
 
@@ -371,6 +377,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_group",
                     label: "Group by".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -388,6 +395,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 cursor_u16,
             )
             .with_chain(true)],
+            search_query: None,
         };
     }
     if let Some(pos) = before_low.rfind("order by ") {
@@ -414,6 +422,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_order",
                     label: "Order by".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -431,6 +440,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 cursor_u16,
             )
             .with_chain(true)],
+            search_query: None,
         };
     }
     if let Some(pos) = before_low.rfind("limit ") {
@@ -457,6 +467,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_limit",
                     label: "Limit".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -473,6 +484,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
             context: "strongs",
             label: "Strong's lexicon".to_string(),
             items: suggest_strongs(raw_val, rep_start, cursor_u16, &req.provider, !in_list, false),
+            search_query: None,
         };
     }
 
@@ -503,6 +515,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                             context: "query_has",
                             label: "Has list".to_string(),
                             items,
+                            search_query: None,
                         };
                     }
                 }
@@ -526,6 +539,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 context: "query_arrow",
                 label: "Target scope".to_string(),
                 items: suggest_scope_list(after, rep_start, cursor_u16, &req.provider, true),
+                search_query: None,
             };
         }
     }
@@ -595,6 +609,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         context: "query_op",
                         label: "Operator".to_string(),
                         items: ops,
+                        search_query: None,
                     };
                 }
             }
@@ -686,6 +701,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                             context: "query_scope",
                             label: "Passage scope".to_string(),
                             items,
+                            search_query: None,
                         };
                     }
                 }
@@ -844,6 +860,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_value",
                     label: format!("Value ({})", field),
                     items: res_items,
+                    search_query: None,
                 };
             }
         }
@@ -864,6 +881,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_has",
                     label: "Has no".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -888,6 +906,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_has",
                     label: "Has".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -916,6 +935,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         IntelliSenseItem::new("--", "-- ", "any link in either direction", "operator", cursor_u16, cursor_u16)
                             .with_chain(true),
                     ],
+                    search_query: None,
                 };
             }
 
@@ -962,6 +982,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                                 .with_chain(ch)
                         })
                         .collect(),
+                    search_query: None,
                 };
             }
         }
@@ -986,6 +1007,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 context: "query_tag",
                 label: "Tag filter".to_string(),
                 items,
+                search_query: None,
             };
         }
 
@@ -1025,6 +1047,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                         context: "query_shorthand",
                         label: format!("Filter ({})", f),
                         items: hits,
+                        search_query: None,
                     };
                 }
             }
@@ -1048,6 +1071,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_field",
                     label: format!("Filter {}", target),
                     items,
+                    search_query: None,
                 };
             }
         }
@@ -1089,6 +1113,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                     context: "query_combinator",
                     label: "Combinator".to_string(),
                     items,
+                    search_query: None,
                 };
             }
         }

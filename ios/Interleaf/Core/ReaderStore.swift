@@ -559,6 +559,7 @@ final class ReaderStore {
     private(set) var notesByVerse: [String: [NoteArtifact]] = [:]
     private(set) var xrefsByVerse: [String: [XrefArtifact]] = [:]
     private(set) var incomingXrefsByVerse: [String: [XrefArtifact]] = [:]
+    private(set) var inlineBacklinks: [XrefArtifact] = []
     private(set) var chainsByVerse: [String: [ChainDef]] = [:]
     private(set) var readsByVerse: [String: [ReadArtifact]] = [:]
     private(set) var chapterNotesByChapter: [String: [NoteArtifact]] = [:]
@@ -733,6 +734,8 @@ final class ReaderStore {
         var nMap: [String: [NoteArtifact]] = [:]
         var xMap: [String: [XrefArtifact]] = [:]
         var inXMap: [String: [XrefArtifact]] = [:]
+        var explicitXrefPairs: Set<String> = []
+        var allNotes: [NoteArtifact] = []
         var chapNotes: [String: [NoteArtifact]] = [:]
         var rMap: [String: [ReadArtifact]] = [:]
         var rvMap: [String: [ReadArtifact]] = [:]
@@ -747,6 +750,7 @@ final class ReaderStore {
                     mMap[vr, default: []].append(m)
                 }
             case .note(let n):
+                allNotes.append(n)
                 for t in n.tags { tagCounts[t, default: 0] += 1 }
                 if let p = BibleCanon.parseRef(n.ref), let ch = p.chapter {
                     if p.verseStart == nil {
@@ -758,6 +762,10 @@ final class ReaderStore {
                     }
                 }
             case .xref(let x):
+                explicitXrefPairs.insert("\(x.from)->\(x.to)")
+                if x.bidirectional {
+                    explicitXrefPairs.insert("\(x.to)->\(x.from)")
+                }
                 for vr in BibleCanon.expandRefToVerses(x.from) {
                     xMap[vr, default: []].append(x)
                 }
@@ -775,6 +783,41 @@ final class ReaderStore {
                 if let p = BibleCanon.parseRef(r.ref), p.verseStart != nil {
                     for vr in BibleCanon.expandRefToVerses(r.ref) {
                         rvMap[vr, default: []].append(r)
+                    }
+                }
+            }
+        }
+
+        // Derive incoming backlinks from note `[[REF]]` links (single-source in `.leaf`, deduped against explicit xrefs)
+        var derivedInlineBacklinks: [XrefArtifact] = []
+        var seenInlinePairs: Set<String> = []
+        for n in allNotes where !n.inlineRefs.isEmpty {
+            let anchorIsVerse = BibleCanon.parseRef(n.ref)?.verseStart != nil
+            for target in n.inlineRefs {
+                if target.isEmpty || target == n.ref { continue }
+                let targetIsVerse = BibleCanon.parseRef(target)?.verseStart != nil
+                if anchorIsVerse && targetIsVerse && BibleCanon.refInScope(target, scope: n.ref) { continue }
+                let pairKey = "\(n.ref)->\(target)"
+                if explicitXrefPairs.contains(pairKey) || !seenInlinePairs.insert(pairKey).inserted {
+                    continue
+                }
+                let derived = XrefArtifact(
+                    id: "inline:\(n.id):\(target)",
+                    line: n.line,
+                    endLine: n.endLine,
+                    from: n.ref,
+                    to: target,
+                    bidirectional: false,
+                    rel: "see",
+                    blame: n.blame,
+                    sourceFile: n.sourceFile
+                )
+                derivedInlineBacklinks.append(derived)
+                if targetIsVerse {
+                    for vr in BibleCanon.expandRefToVerses(target) {
+                        if !(inXMap[vr]?.contains(where: { $0.id == derived.id }) ?? false) {
+                            inXMap[vr, default: []].append(derived)
+                        }
                     }
                 }
             }
@@ -807,6 +850,7 @@ final class ReaderStore {
         self.notesByVerse = nMap
         self.xrefsByVerse = xMap
         self.incomingXrefsByVerse = inXMap
+        self.inlineBacklinks = derivedInlineBacklinks
         self.chainsByVerse = cMap
         self.readsByVerse = rvMap
         self.chapterNotesByChapter = chapNotes

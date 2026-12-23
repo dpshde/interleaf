@@ -8,10 +8,10 @@ use interleaf_core::bridge::{
     serialize_document_json, validate_proposal_json, validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
-    apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
-    eng_verse_counts_json, format_document, guide_query_json, human_ref_label, lift_query,
-    parse_document, parse_query_parts_json, safe_canonicalize_document, search_error_json,
-    CorpusIndex, LayerIndexStore,
+    apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document,
+    complete_leaf_with_search_json, eng_verse_counts_json, format_document, guide_query_json,
+    human_ref_label, lift_query, parse_document, parse_query_parts_json,
+    safe_canonicalize_document, search_error_json, CorpusIndex, LayerIndexStore,
 };
 use interleaf_import::bridge::{
     embed_leaf_container_json, export_html_json, export_markdown_json,
@@ -278,7 +278,15 @@ pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_complete_leaf(input_json: *const c_char) -> *mut c_char {
-    string_to_cptr(complete_leaf_json(cstr_to_str(input_json)))
+    let raw = cstr_to_str(input_json);
+    let corpus_guard = corpus_lock().read().ok();
+    let mut search_guard = search_lock().lock().ok();
+    let out = complete_leaf_with_search_json(
+        raw,
+        corpus_guard.as_deref().and_then(|c| c.as_ref()),
+        search_guard.as_deref_mut(),
+    );
+    string_to_cptr(out)
 }
 
 #[unsafe(no_mangle)]

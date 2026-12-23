@@ -8,10 +8,10 @@ use interleaf_core::bridge::{
     serialize_document_json, validate_proposal_json, validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
-    apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document, complete_leaf_json,
-    eng_verse_counts_json, format_document, guide_query_json, human_ref_label, lift_query,
-    parse_document, parse_query_parts_json, safe_canonicalize_document, CorpusIndex,
-    LayerIndexStore,
+    apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document,
+    complete_leaf_with_search_json, eng_verse_counts_json, format_document, guide_query_json,
+    human_ref_label, lift_query, parse_document, parse_query_parts_json,
+    safe_canonicalize_document, CorpusIndex, LayerIndexStore,
 };
 use interleaf_import::bridge::{
     detect_import_format_json, embed_leaf_container_json, export_html_json, export_markdown_json,
@@ -319,7 +319,15 @@ pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_complete_leaf(ptr: *const u8, len: usize) -> *mut u8 {
-    write_output_owned(complete_leaf_json(read_input(ptr, len)))
+    let raw = read_input(ptr, len);
+    let out = CORPUS.with(|c| {
+        let corpus_ref = c.borrow();
+        SEARCH.with(|s| {
+            let mut search_ref = s.borrow_mut();
+            complete_leaf_with_search_json(raw, corpus_ref.as_ref(), Some(&mut *search_ref))
+        })
+    });
+    write_output_owned(out)
 }
 
 #[unsafe(no_mangle)]

@@ -1,5 +1,7 @@
 use super::*;
+use crate::bridge::SearchEngineCache;
 use crate::json::{parse_json, JsonVal};
+use crate::query::CorpusIndex;
 
 fn parse_provider_json(v: &JsonVal) -> IntelliSenseProvider {
     let mut p = IntelliSenseProvider::default();
@@ -129,13 +131,27 @@ fn parse_provider_json(v: &JsonVal) -> IntelliSenseProvider {
     if let Some(arr) = v.get("dates").and_then(JsonVal::as_arr) {
         p.dates = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
     }
+    if let Some(arr) = v.get("searchHits").and_then(JsonVal::as_arr) {
+        p.search_hits = arr
+            .iter()
+            .filter_map(|x| {
+                let r = x.get("ref").and_then(JsonVal::as_str)?;
+                let text = x
+                    .get("text")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(ProviderSearchHit {
+                    ref_str: r.to_string(),
+                    text,
+                })
+            })
+            .collect();
+    }
     p
 }
 
-pub fn complete_leaf_json(input_json: &str) -> String {
-    let Ok(val) = parse_json(input_json) else {
-        return IntelliSenseResult::empty().to_json();
-    };
+fn parse_request_json(val: &JsonVal) -> IntelliSenseRequest {
     let mode = val
         .get("mode")
         .and_then(JsonVal::as_str)
@@ -177,7 +193,7 @@ pub fn complete_leaf_json(input_json: &str) -> String {
         .map(parse_provider_json)
         .unwrap_or_default();
 
-    let req = IntelliSenseRequest {
+    IntelliSenseRequest {
         mode,
         text,
         cursor_utf16,
@@ -189,6 +205,55 @@ pub fn complete_leaf_json(input_json: &str) -> String {
         active_actor,
         source,
         provider,
+    }
+}
+
+pub fn complete_leaf_json(input_json: &str) -> String {
+    let Ok(val) = parse_json(input_json) else {
+        return IntelliSenseResult::empty().to_json();
     };
+    let req = parse_request_json(&val);
     complete_leaf(&req).to_json()
+}
+
+/// Runs `.leaf` IntelliSense and, when the cursor sits in a searchable passage-ref slot
+/// (`[[...`, `xref -> ...`, `chain`, `@...`) with no pre-supplied `provider.searchHits`,
+/// automatically resolves top `v6-Det` Scripture matches directly from the loaded
+/// `CorpusIndex` + `SearchEngineCache` (when `SearchPackV3` is loaded).
+pub fn complete_leaf_with_search_json(
+    input_json: &str,
+    corpus: Option<&CorpusIndex>,
+    search: Option<&mut SearchEngineCache>,
+) -> String {
+    let Ok(val) = parse_json(input_json) else {
+        return IntelliSenseResult::empty().to_json();
+    };
+    let mut req = parse_request_json(&val);
+    let res = complete_leaf(&req);
+    if res.items.is_empty() && req.provider.search_hits.is_empty() {
+        if let (Some(sq), Some(corpus), Some(search)) =
+            (res.search_query.as_deref(), corpus, search)
+        {
+            if search.has_pack() {
+                let active_tr = if req.provider.active_translation.is_empty() {
+                    "BSB"
+                } else {
+                    req.provider.active_translation.as_str()
+                };
+                let sr = search.search_response(corpus, sq, active_tr, 6, false);
+                if !sr.results.is_empty() {
+                    req.provider.search_hits = sr
+                        .results
+                        .into_iter()
+                        .map(|h| ProviderSearchHit {
+                            ref_str: h.canonical_ref,
+                            text: h.text,
+                        })
+                        .collect();
+                    return complete_leaf(&req).to_json();
+                }
+            }
+        }
+    }
+    res.to_json()
 }

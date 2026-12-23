@@ -19,6 +19,7 @@ import {
   humanRefLabel,
   parseRef,
   readerHrefForRef,
+  refInScope,
   splitTextWithAtRefs,
   type Translation,
 } from "../core/bible";
@@ -1836,6 +1837,7 @@ export interface DerivedWorkspace {
   readonly computedMarks: readonly MarkArtifact[];
   readonly allMarks: readonly MarkArtifact[];
   readonly allXrefs: readonly XrefArtifact[];
+  readonly allInlineBacklinks: readonly XrefArtifact[];
   readonly allNotes: readonly NoteArtifact[];
   readonly allTags: readonly { readonly tag: string; readonly count: number }[];
   readonly allPlans: readonly string[];
@@ -2033,7 +2035,10 @@ export function getDerivedWorkspace(
 
   const xrefsByVerse = new Map<string, XrefArtifact[]>();
   const incomingXrefsByVerse = new Map<string, XrefArtifact[]>();
+  const explicitXrefPairs = new Set<string>();
   for (const x of allXrefs) {
+    explicitXrefPairs.add(`${x.from}->${x.to}`);
+    if (x.bidirectional) explicitXrefPairs.add(`${x.to}->${x.from}`);
     for (const vr of expandRefToVerses(x.from)) {
       const list = xrefsByVerse.get(vr) ?? [];
       if (!list.some((item) => item.id === x.id)) list.push(x);
@@ -2050,6 +2055,44 @@ export function getDerivedWorkspace(
         const list = incomingXrefsByVerse.get(vr) ?? [];
         if (!list.some((item) => item.id === x.id)) list.push(x);
         incomingXrefsByVerse.set(vr, list);
+      }
+    }
+  }
+
+  // Derive incoming backlinks from note `[[REF]]` links (single-source in `.leaf`, deduped against explicit xrefs)
+  const allInlineBacklinks: XrefArtifact[] = [];
+  const seenInlineBacklinkPairs = new Set<string>();
+  for (const n of allNotes) {
+    if (n.inlineRefs.length === 0) continue;
+    const anchorParsed = parseRef(n.ref);
+    const anchorIsVerse = anchorParsed !== null && anchorParsed.verseStart !== null;
+    for (const target of n.inlineRefs) {
+      if (!target || target === n.ref) continue;
+      const targetParsed = parseRef(target);
+      const targetIsVerse = targetParsed !== null && targetParsed.verseStart !== null;
+      if (anchorIsVerse && targetIsVerse && refInScope(target, n.ref)) continue;
+      const pairKey = `${n.ref}->${target}`;
+      if (explicitXrefPairs.has(pairKey) || seenInlineBacklinkPairs.has(pairKey)) continue;
+      seenInlineBacklinkPairs.add(pairKey);
+      const derived: XrefArtifact = {
+        id: `inline:${n.id}:${target}`,
+        kind: "xref",
+        line: n.line,
+        endLine: n.endLine,
+        from: n.ref,
+        to: target,
+        bidirectional: false,
+        rel: "see",
+        blame: n.blame,
+        sourceFile: n.sourceFile,
+      };
+      allInlineBacklinks.push(derived);
+      if (targetIsVerse) {
+        for (const vr of expandRefToVerses(target)) {
+          const list = incomingXrefsByVerse.get(vr) ?? [];
+          if (!list.some((item) => item.id === derived.id)) list.push(derived);
+          incomingXrefsByVerse.set(vr, list);
+        }
       }
     }
   }
@@ -2127,6 +2170,7 @@ export function getDerivedWorkspace(
     computedMarks,
     allMarks,
     allXrefs,
+    allInlineBacklinks,
     allNotes,
     allTags,
     allPlans,

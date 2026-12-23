@@ -775,6 +775,19 @@ public struct IntelliSenseResult: Codable, Sendable, Hashable {
     public let context: String
     public let label: String
     public let items: [IntelliSenseItem]
+    public let searchQuery: String?
+
+    public init(
+        context: String,
+        label: String,
+        items: [IntelliSenseItem],
+        searchQuery: String? = nil
+    ) {
+        self.context = context
+        self.label = label
+        self.items = items
+        self.searchQuery = searchQuery
+    }
 }
 
 public struct ContainerExtractResult: Codable, Sendable, Hashable {

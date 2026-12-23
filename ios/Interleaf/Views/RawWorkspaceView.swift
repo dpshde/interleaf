@@ -411,6 +411,9 @@ struct RawWorkspaceView: View {
                     providerPayload["verseTexts"] = verseTexts
                 }
                 let isBlankActiveLine = activeLineText.trimmingCharacters(in: .whitespaces).isEmpty
+                if store.corpus.isSearchPackLoaded {
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
+                }
                 return InterleafFFI.completeLeaf(
                     mode: "script",
                     text: activeText,
@@ -545,6 +548,11 @@ struct RawWorkspaceView: View {
             .clipped()
             .ignoresSafeArea(.container, edges: showEditorBottomBleed ? .bottom : [])
             .zIndex(0)
+            .onChange(of: intelliSense.searchQuery) { _, sq in
+                if sq != nil {
+                    store.corpus.loadSearchPackIfNeeded()
+                }
+            }
 
             // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
             if isEditing && activeFindField == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
@@ -2701,6 +2709,7 @@ private struct ScriptKeywordLegendBar: View {
                         let isToday = item.label == "today"
                         let isConvertBlock = item.label.hasPrefix(":::")
                         let isQuote = item.kind == "quote"
+                        let isSearchHit = result.searchQuery != nil && item.kind == "ref"
                         let wash = tokenHighlightFill(for: item)
                         let isUnderlineStyle = item.styleName == "underline" || (item.kind == "style" && item.label == "underline")
 
@@ -2713,31 +2722,51 @@ private struct ScriptKeywordLegendBar: View {
                         Button {
                             onTapItem(item)
                         } label: {
-                            HStack(spacing: 4) {
-                                if isConvertBlock {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                } else if isToday {
-                                    Image(systemName: "calendar")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                } else if isQuote {
-                                    Image(systemName: "text.quote")
-                                        .font(.system(size: 11.5, weight: .semibold))
+                            Group {
+                                if isSearchHit && !item.detail.isEmpty {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "magnifyingglass")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                            Text(item.label)
+                                                .font(InterleafFonts.mono(13, weight: .semibold))
+                                        }
+                                        .foregroundStyle(palette.accentInk)
+                                        Text(item.detail)
+                                            .font(InterleafFonts.ui(11.5))
+                                            .foregroundStyle(palette.inkSoft)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: 220, alignment: .leading)
+                                    .padding(.horizontal, 12)
+                                } else {
+                                    HStack(spacing: 4) {
+                                        if isConvertBlock {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                        } else if isToday {
+                                            Image(systemName: "calendar")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                        } else if isQuote {
+                                            Image(systemName: "text.quote")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                        }
+                                        Text(item.label)
+                                            .font(InterleafFonts.ui(14.5, weight: tokenWeight(for: item)))
+                                            .underline(isUnderlineStyle, color: palette.accent)
+                                    }
+                                    .foregroundStyle(chipTint(for: item))
+                                    .padding(.horizontal, wash != nil ? 8 : 0)
+                                    .padding(.vertical, wash != nil ? 3 : 0)
+                                    .background {
+                                        if let wash {
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(wash)
+                                        }
+                                    }
+                                    .padding(.horizontal, wash != nil ? 10 : 16)
                                 }
-                                Text(item.label)
-                                    .font(InterleafFonts.ui(14.5, weight: tokenWeight(for: item)))
-                                    .underline(isUnderlineStyle, color: palette.accent)
                             }
-                            .foregroundStyle(chipTint(for: item))
-                            .padding(.horizontal, wash != nil ? 8 : 0)
-                            .padding(.vertical, wash != nil ? 3 : 0)
-                            .background {
-                                if let wash {
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(wash)
-                                }
-                            }
-                            .padding(.horizontal, wash != nil ? 10 : 16)
                             .frame(minWidth: 48, minHeight: 46)
                             .contentShape(Rectangle())
                         }

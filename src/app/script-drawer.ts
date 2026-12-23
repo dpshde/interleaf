@@ -5,6 +5,7 @@ import {
   FetchColdBackupHistory,
   FlashRawFormatNotice,
   FormatWithWasm,
+  LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
   ManageEmailIngest,
@@ -22,7 +23,7 @@ import { formatDocument } from "../core/format";
 import { tokenizeScript } from "../core/highlight";
 import { completeLeaf, convertDraftBlocksWasm, isWasmReady } from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
-import { demoStudyProvider } from "../demo-provider";
+import { demoStudyProvider, isSearchPackLoaded } from "../demo-provider";
 import {
   deleteLinesFromSource,
   formatScopedScript,
@@ -1205,7 +1206,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       activeHumanActor(nextModel),
     );
     const todayIso = todayIsoDate();
-    const { items } = computeEditorIntelliSense(
+    const { items, searchQuery } = computeEditorIntelliSense(
       effectiveValue,
       effectiveCursor,
       $.model.translation,
@@ -1223,6 +1224,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           }),
         ]
       : [];
+    if (searchQuery && !isSearchPackLoaded()) {
+      extraCmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
     return $.evolve({
       ...targetPatch,
       chapterEditorDraft: isScoped
@@ -1237,7 +1241,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCursors: [],
       multiBatchNotice: null,
       editorFocused: true,
-      editorCompleteOpen: items.length > 0,
+      editorCompleteOpen: items.length > 0 || Boolean(searchQuery),
       editorCompleteManual: false,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
@@ -1336,7 +1340,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       activeHumanActor($.model),
     );
     const todayIso = todayIsoDate();
-    const { items } = computeEditorIntelliSense(
+    const { items, searchQuery } = computeEditorIntelliSense(
       activeText,
       $.model.editorCursor,
       $.model.translation,
@@ -1346,12 +1350,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       tools,
       true,
     );
-    return $.evolve({
+    const hasResults = items.length > 0 || Boolean(searchQuery);
+    const step = $.evolve({
       editorFocused: true,
-      editorCompleteOpen: items.length > 0,
-      editorCompleteManual: items.length > 0,
+      editorCompleteOpen: hasResults,
+      editorCompleteManual: hasResults,
       editorCompleteIndex: 0,
     });
+    return searchQuery && !isSearchPackLoaded()
+      ? step.run(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
   },
   EditorCompleteMove: ($, { delta }) => {
     const tools = getStudyTools();
