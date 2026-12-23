@@ -900,10 +900,25 @@ export const App = AppDef.make({
     const todayIso = new Date().toISOString().slice(0, 10);
     const readsByChapter = new Map<string, ReadArtifact[]>();
     for (const a of doc.artifacts) {
-      if (a.kind !== "read") continue;
-      const list = readsByChapter.get(a.ref) ?? [];
-      list.push(a);
-      readsByChapter.set(a.ref, list);
+      if (a.kind !== "read" || isUnverifiedAi(a.blame)) continue;
+      const p = parseRef(a.ref);
+      if (p && p.verseStart === null) {
+        const startCh = p.chapter ?? 1;
+        const endCh =
+          p.chapter === null
+            ? (BOOK_BY_CODE.get(p.book)?.chapters ?? 1)
+            : (p.endChapter ?? p.chapter);
+        for (let ch = startCh; ch <= endCh; ch++) {
+          const chapRef = `${p.book}.${ch}`;
+          const list = readsByChapter.get(chapRef) ?? [];
+          list.push(a);
+          readsByChapter.set(chapRef, list);
+        }
+      } else {
+        const list = readsByChapter.get(a.ref) ?? [];
+        list.push(a);
+        readsByChapter.set(a.ref, list);
+      }
     }
 
     const scriptState = computeScriptDrawerState(model, ws, todayIso, tools);

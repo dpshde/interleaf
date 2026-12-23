@@ -2021,6 +2021,13 @@ by human:dylan
         XCTAssertTrue(conv.preview.contains("@PRO.16.9"))
         XCTAssertTrue(conv.source.contains("via tool:convert"))
         XCTAssertTrue(conv.source.contains("xref -> ROM.8.28"))
+        let readConv = InterleafFFI.convertDraftBlocks(
+            source: "by human:dylan\n\n:::\nToday I read 1sam 18-21\n:::\n",
+            activeTranslation: "BSB",
+            today: "2026-12-20"
+        )
+        XCTAssertTrue(readConv.changed)
+        XCTAssertTrue(readConv.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"))
         let hintedConv = InterleafFFI.convertDraftBlocks(
             source: "by human:dylan\n\n@GEN.1.1\n  mark gold\n\n:::\nSermon takeaway on grace.\n:::\n",
             activeTranslation: "BSB",

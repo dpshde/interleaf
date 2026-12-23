@@ -779,10 +779,29 @@ final class ReaderStore {
                     }
                 }
             case .read(let r):
-                rMap[r.ref, default: []].append(r)
-                if let p = BibleCanon.parseRef(r.ref), p.verseStart != nil {
-                    for vr in BibleCanon.expandRefToVerses(r.ref) {
-                        rvMap[vr, default: []].append(r)
+                if let p = BibleCanon.parseRef(r.ref), p.verseStart == nil {
+                    if !r.blame.isUnverifiedAi {
+                        let startCh = p.chapter ?? 1
+                        let endCh: Int
+                        if let ch = p.chapter {
+                            endCh = p.endChapter ?? ch
+                        } else {
+                            endCh = BibleCanon.bookByCode[p.book]?.chapters ?? 1
+                        }
+                        if startCh <= endCh {
+                            for ch in startCh...endCh {
+                                rMap["\(p.book).\(ch)", default: []].append(r)
+                            }
+                        }
+                    }
+                } else {
+                    if !r.blame.isUnverifiedAi {
+                        rMap[r.ref, default: []].append(r)
+                    }
+                    if let p = BibleCanon.parseRef(r.ref), p.verseStart != nil {
+                        for vr in BibleCanon.expandRefToVerses(r.ref) {
+                            rvMap[vr, default: []].append(r)
+                        }
                     }
                 }
             }

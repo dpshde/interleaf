@@ -7,6 +7,9 @@
 //!   deterministically via `parse_ref`.
 //! - Explicit cross-references (`cf. Rom 5:1`, `see Isa 53:5`, `-> GAL.2.16`, `<-> JHN.3.18`)
 //!   emit `xref` lines anchored to the active passage.
+//! - Completed reading logs (`Today I read 1sam 18-21`, `Read Rom 8 yesterday`,
+//!   `Finished reading Gen 1-3 on Dec 14`, `1sam 18-21: read today`) emit `read YYYY-MM-DD`
+//!   touch logs without misclassifying future plans or study commentary.
 //! - Indented `  :::` blocks owned by `@REF` (or explicitly hinted blocks) use passage geometry:
 //!   clauses matching verses outside the active passage emit `xref ->` on `@REF`, while
 //!   same-passage matches and original commentary emit `note:` on `@REF` (with optional
@@ -652,6 +655,998 @@ fn parse_explicit_xref_line(line: &str, active_ctx: Option<&ParsedRef>) -> Optio
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReadDateCue {
+    EffectiveToday,
+    Raw(String),
+}
+
+#[derive(Debug, Clone)]
+struct ParsedReadLog {
+    refs: Vec<ParsedRef>,
+    date_cue: ReadDateCue,
+    plan: Option<String>,
+    tr: Option<String>,
+    has_completed_marker: bool,
+}
+
+#[inline]
+fn strip_ascii_prefix_ci<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    if s.len() >= pat.len()
+        && s.is_char_boundary(pat.len())
+        && s.as_bytes()[..pat.len()].eq_ignore_ascii_case(pat.as_bytes())
+    {
+        Some(&s[pat.len()..])
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn strip_ascii_word_prefix_ci<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let rest = strip_ascii_prefix_ci(s, pat)?;
+    match rest.chars().next() {
+        None => Some(rest),
+        Some(c) if c.is_whitespace() || matches!(c, ',' | ':' | ';') => Some(rest),
+        _ => None,
+    }
+}
+
+#[inline]
+fn strip_ascii_word_suffix_ci<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let idx = s.len().checked_sub(pat.len())?;
+    if !s.is_char_boundary(idx)
+        || !s.as_bytes()[idx..].eq_ignore_ascii_case(pat.as_bytes())
+    {
+        return None;
+    }
+    let before = &s[..idx];
+    match before.chars().next_back() {
+        None => Some(before),
+        Some(c) if c.is_whitespace() || matches!(c, ',' | ';' | '(') => Some(before),
+        _ => None,
+    }
+}
+
+fn trim_read_lead_sep(s: &str) -> &str {
+    let mut cur = s.trim_start_matches([' ', '\t', ',', ':', ';']);
+    for dash in ["— ", "– ", "- "] {
+        if let Some(r) = cur.strip_prefix(dash) {
+            cur = r.trim_start();
+            break;
+        }
+    }
+    cur.trim_start()
+}
+
+fn parse_known_bible_tr(tok: &str) -> Option<&'static str> {
+    let clean = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '.' | ','));
+    if clean.len() < 3 || clean.len() > 8 || !clean.is_ascii() {
+        return None;
+    }
+    match clean.to_ascii_uppercase().as_str() {
+        "BSB" => Some("BSB"),
+        "ESV" => Some("ESV"),
+        "KJV" => Some("KJV"),
+        "NKJV" => Some("NKJV"),
+        "NIV" => Some("NIV"),
+        "NLT" => Some("NLT"),
+        "NASB" => Some("NASB"),
+        "NASB95" => Some("NASB95"),
+        "CSB" => Some("CSB"),
+        "HCSB" => Some("HCSB"),
+        "LSB" => Some("LSB"),
+        "NET" => Some("NET"),
+        "WEB" => Some("WEB"),
+        "YLT" => Some("YLT"),
+        "ASV" => Some("ASV"),
+        "RSV" => Some("RSV"),
+        "NRSV" => Some("NRSV"),
+        "NRSVUE" => Some("NRSVUE"),
+        "MSG" => Some("MSG"),
+        "AMP" => Some("AMP"),
+        "CEB" => Some("CEB"),
+        "CEV" => Some("CEV"),
+        "GNT" => Some("GNT"),
+        "GNV" => Some("GNV"),
+        "LEB" => Some("LEB"),
+        "MEV" => Some("MEV"),
+        "NABRE" => Some("NABRE"),
+        "DRB" => Some("DRB"),
+        "LXX" => Some("LXX"),
+        "SBLGNT" => Some("SBLGNT"),
+        "WLC" => Some("WLC"),
+        _ => None,
+    }
+}
+
+fn resolve_read_date_cue(
+    cand: &str,
+    probe_today: &str,
+    has_ref_date: bool,
+) -> Option<ReadDateCue> {
+    let trimmed = cand.trim().trim_matches([',', ':', ';']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("today") || trimmed.eq_ignore_ascii_case("now") {
+        return has_ref_date.then_some(ReadDateCue::EffectiveToday);
+    }
+    let has_explicit_year = trimmed
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|d| d.len() == 4);
+    if !has_ref_date && !has_explicit_year {
+        return None;
+    }
+    let base = if is_valid_iso_date(probe_today) {
+        probe_today
+    } else {
+        "2026-01-01"
+    };
+    resolve_natural_date(trimmed, base).map(|_| ReadDateCue::Raw(trimmed.to_string()))
+}
+
+fn strip_weekday_prefix(s: &str) -> &str {
+    for wd in [
+        "wednesday", "thursday", "saturday", "tuesday", "monday", "friday", "sunday",
+        "thurs", "thur", "tues", "wed", "thu", "tue", "mon", "fri", "sat", "sun",
+    ] {
+        if let Some(r) = strip_ascii_word_prefix_ci(s, wd) {
+            return r.trim_start_matches([',', ' ', '\t']);
+        }
+    }
+    s
+}
+
+fn whitespace_token_spans(s: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(st) = start.take() {
+                spans.push((st, idx));
+            }
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(st) = start {
+        spans.push((st, s.len()));
+    }
+    spans
+}
+
+fn strip_leading_read_temporal<'a>(
+    s: &'a str,
+    probe_today: &str,
+    has_ref_date: bool,
+) -> Option<(ReadDateCue, &'a str)> {
+    let trimmed = s.trim_start();
+    if has_ref_date {
+        for phrase in [
+            "earlier today",
+            "this morning",
+            "this afternoon",
+            "this evening",
+            "just now",
+            "today",
+            "tonight",
+        ] {
+            if let Some(rest) = strip_ascii_word_prefix_ci(trimmed, phrase) {
+                let rem = trim_read_lead_sep(rest);
+                if !rem.is_empty() {
+                    return Some((ReadDateCue::EffectiveToday, rem));
+                }
+            }
+        }
+        for phrase in [
+            "yesterday morning",
+            "yesterday afternoon",
+            "yesterday evening",
+            "last night",
+            "yesterday",
+        ] {
+            if let Some(rest) = strip_ascii_word_prefix_ci(trimmed, phrase) {
+                let rem = trim_read_lead_sep(rest);
+                if !rem.is_empty() {
+                    return Some((ReadDateCue::Raw("yesterday".to_string()), rem));
+                }
+            }
+        }
+    }
+
+    let after_on = strip_ascii_word_prefix_ci(trimmed, "on")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let date_start = strip_weekday_prefix(after_on);
+    let spans = whitespace_token_spans(date_start);
+    for win in [3usize, 2, 1] {
+        if spans.len() > win {
+            let end_b = spans[win - 1].1;
+            let cand = &date_start[..end_b];
+            if let Some(cue) = resolve_read_date_cue(cand, probe_today, has_ref_date) {
+                let rem = trim_read_lead_sep(&date_start[end_b..]);
+                if !rem.is_empty() {
+                    return Some((cue, rem));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_trailing_read_bracket<'a>(
+    s: &'a str,
+    probe_today: &str,
+    has_ref_date: bool,
+) -> Option<(&'a str, Option<ReadDateCue>, Option<String>, Option<String>)> {
+    let trimmed = s.trim_end();
+    if !trimmed.ends_with(']') || trimmed.ends_with("]]") {
+        return None;
+    }
+    let open = trimmed.rfind('[')?;
+    if open > 0 && trimmed.as_bytes()[open - 1] == b'[' {
+        return None;
+    }
+    let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+    if inner.is_empty() {
+        return None;
+    }
+    if let Some(tr_only) = parse_known_bible_tr(inner) {
+        return Some((trimmed[..open].trim_end(), None, None, Some(tr_only.to_string())));
+    }
+
+    let mut segs: Vec<&str> = Vec::new();
+    let mut in_q = false;
+    let mut esc = false;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if ch == '\\' && in_q {
+            esc = true;
+            continue;
+        }
+        if ch == '"' {
+            in_q = !in_q;
+            continue;
+        }
+        if ch == ',' && !in_q {
+            segs.push(inner[start..idx].trim());
+            start = idx + 1;
+        }
+    }
+    if in_q {
+        return None;
+    }
+    segs.push(inner[start..].trim());
+
+    let mut date_cue: Option<ReadDateCue> = None;
+    let mut plan: Option<String> = None;
+    let mut tr: Option<String> = None;
+    let mut idx = 0usize;
+    while idx < segs.len() {
+        let seg = segs[idx];
+        if seg.is_empty() {
+            idx += 1;
+            continue;
+        }
+        if let Some(rest) = strip_ascii_word_prefix_ci(seg, "plan") {
+            let v = rest.trim();
+            let unq = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+                v[1..v.len() - 1].trim()
+            } else {
+                v
+            };
+            if unq.is_empty() {
+                return None;
+            }
+            plan = Some(unq.replace("\\\"", "\"").replace("\\\\", "\\"));
+            idx += 1;
+        } else if let Some(rest) = strip_ascii_word_prefix_ci(seg, "tr")
+            .or_else(|| strip_ascii_word_prefix_ci(seg, "translation"))
+        {
+            let code = rest.trim();
+            if code.len() < 2
+                || code.len() > 12
+                || !code
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return None;
+            }
+            tr = Some(code.to_ascii_uppercase());
+            idx += 1;
+        } else if let Some(rest) = strip_ascii_word_prefix_ci(seg, "date") {
+            let cand = rest.trim();
+            if idx + 1 < segs.len()
+                && segs[idx + 1].len() == 4
+                && segs[idx + 1].bytes().all(|b| b.is_ascii_digit())
+            {
+                let combined = format!("{cand}, {}", segs[idx + 1]);
+                if let Some(cue) = resolve_read_date_cue(&combined, probe_today, has_ref_date) {
+                    date_cue = Some(cue);
+                    idx += 2;
+                    continue;
+                }
+            }
+            date_cue = Some(resolve_read_date_cue(cand, probe_today, has_ref_date)?);
+            idx += 1;
+        } else if strip_ascii_word_prefix_ci(seg, "via").is_some() {
+            idx += 1;
+        } else {
+            return None;
+        }
+    }
+    Some((trimmed[..open].trim_end(), date_cue, plan, tr))
+}
+
+fn strip_trailing_read_modifiers<'a>(
+    mut rem: &'a str,
+    probe_today: &str,
+    has_ref_date: bool,
+    date_cue: &mut Option<ReadDateCue>,
+    plan: &mut Option<String>,
+    tr: &mut Option<String>,
+) -> (&'a str, bool) {
+    let mut saw_temporal = false;
+    for _ in 0..3 {
+        let cur = rem.trim_end().trim_end_matches([',', ';']).trim_end();
+        if cur.is_empty() {
+            break;
+        }
+
+        // 1. Trailing parenthesized translation: `1sam 18-21 (ESV)`
+        if tr.is_none() && cur.ends_with(')') {
+            if let Some(open) = cur.rfind('(') {
+                if open > 0 && cur.len() - open <= 12 {
+                    if let Some(code) = parse_known_bible_tr(&cur[open + 1..cur.len() - 1]) {
+                        *tr = Some(code.to_string());
+                        rem = cur[..open].trim_end();
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 2. Trailing `in [the] <TR>`: `1sam 18-21 in ESV`
+        if tr.is_none() {
+            let spans = whitespace_token_spans(cur);
+            if spans.len() >= 3 {
+                let last_sp = spans[spans.len() - 1];
+                if let Some(code) = parse_known_bible_tr(&cur[last_sp.0..last_sp.1]) {
+                    let prev_sp = spans[spans.len() - 2];
+                    let prev_tok = &cur[prev_sp.0..prev_sp.1];
+                    if prev_tok.eq_ignore_ascii_case("in") {
+                        *tr = Some(code.to_string());
+                        rem = cur[..prev_sp.0].trim_end();
+                        continue;
+                    }
+                    if prev_tok.eq_ignore_ascii_case("the") && spans.len() >= 4 {
+                        let prev2_sp = spans[spans.len() - 3];
+                        if cur[prev2_sp.0..prev2_sp.1].eq_ignore_ascii_case("in") {
+                            *tr = Some(code.to_string());
+                            rem = cur[..prev2_sp.0].trim_end();
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Trailing quoted plan: `for "Church 2026" plan` / `for plan "Church 2026"`
+        if plan.is_none() {
+            if let Some(before_plan) = strip_ascii_word_suffix_ci(cur, "plan") {
+                let bp = strip_ascii_word_suffix_ci(before_plan.trim_end(), "reading")
+                    .unwrap_or(before_plan)
+                    .trim_end();
+                if bp.ends_with('"') {
+                    if let Some(open_q) = bp[..bp.len() - 1].rfind('"') {
+                        let p_name = bp[open_q + 1..bp.len() - 1].trim();
+                        let head = bp[..open_q].trim_end();
+                        let head = strip_ascii_word_suffix_ci(head, "the")
+                            .or_else(|| strip_ascii_word_suffix_ci(head, "my"))
+                            .unwrap_or(head)
+                            .trim_end();
+                        if !p_name.is_empty() {
+                            if let Some(stripped) = strip_ascii_word_suffix_ci(head, "for")
+                                .or_else(|| strip_ascii_word_suffix_ci(head, "in"))
+                            {
+                                *plan = Some(p_name.to_string());
+                                rem = stripped.trim_end();
+                                continue;
+                            }
+                        }
+                    }
+                }
+            } else if cur.ends_with('"') {
+                if let Some(open_q) = cur[..cur.len() - 1].rfind('"') {
+                    let p_name = cur[open_q + 1..cur.len() - 1].trim();
+                    let head = cur[..open_q].trim_end();
+                    if !p_name.is_empty() {
+                        if let Some(before_kw) = strip_ascii_word_suffix_ci(head, "plan") {
+                            let before_prep = strip_ascii_word_suffix_ci(before_kw.trim_end(), "for")
+                                .or_else(|| strip_ascii_word_suffix_ci(before_kw.trim_end(), "in"))
+                                .unwrap_or(before_kw);
+                            *plan = Some(p_name.to_string());
+                            rem = before_prep.trim_end();
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Trailing relative temporal phrase (`today`, `yesterday`, `this morning`, `tonight`)
+        if date_cue.is_none() && has_ref_date {
+            let mut matched_rel = false;
+            for phrase in [
+                "earlier today",
+                "this morning",
+                "this afternoon",
+                "this evening",
+                "just now",
+                "today",
+                "tonight",
+            ] {
+                if let Some(before) = strip_ascii_word_suffix_ci(cur, phrase) {
+                    let b = before.trim_end();
+                    if !b.is_empty() {
+                        *date_cue = Some(ReadDateCue::EffectiveToday);
+                        saw_temporal = true;
+                        rem = b;
+                        matched_rel = true;
+                        break;
+                    }
+                }
+            }
+            if matched_rel {
+                continue;
+            }
+            for phrase in [
+                "yesterday morning",
+                "yesterday afternoon",
+                "yesterday evening",
+                "last night",
+                "yesterday",
+            ] {
+                if let Some(before) = strip_ascii_word_suffix_ci(cur, phrase) {
+                    let b = before.trim_end();
+                    if !b.is_empty() {
+                        *date_cue = Some(ReadDateCue::Raw("yesterday".to_string()));
+                        saw_temporal = true;
+                        rem = b;
+                        matched_rel = true;
+                        break;
+                    }
+                }
+            }
+            if matched_rel {
+                continue;
+            }
+        }
+
+        // 5. Trailing `on [Weekday,] <date>` or bare ISO / month-first date (`Dec 14[, 2026]`, `2026-12-14`)
+        if date_cue.is_none() {
+            let spans = whitespace_token_spans(cur);
+            let mut matched_dt = false;
+            for idx in (1..spans.len()).rev() {
+                let tok = &cur[spans[idx].0..spans[idx].1];
+                if tok.eq_ignore_ascii_case("on") && spans.len() - idx <= 5 {
+                    let after_on = strip_weekday_prefix(cur[spans[idx].1..].trim_start());
+                    if let Some(cue) = resolve_read_date_cue(after_on, probe_today, has_ref_date) {
+                        let before = cur[..spans[idx].0].trim_end();
+                        if !before.is_empty() {
+                            *date_cue = Some(cue);
+                            saw_temporal = true;
+                            rem = before;
+                            matched_dt = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched_dt {
+                continue;
+            }
+
+            // Bare trailing ISO date (`YYYY-M-D`) or month-first date (`Dec 14` / `Dec 14, 2026`)
+            for win in [3usize, 2, 1] {
+                if spans.len() > win {
+                    let first_sp = spans[spans.len() - win];
+                    let first_tok = &cur[first_sp.0..first_sp.1];
+                    let allow_bare = if win == 1 {
+                        first_tok.len() >= 8
+                            && first_tok.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+                    } else {
+                        first_tok
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphabetic)
+                    };
+                    if allow_bare {
+                        let cand = &cur[first_sp.0..];
+                        if let Some(cue) = resolve_read_date_cue(cand, probe_today, has_ref_date) {
+                            let before = cur[..first_sp.0].trim_end();
+                            if !before.is_empty() {
+                                *date_cue = Some(cue);
+                                saw_temporal = true;
+                                rem = before;
+                                matched_dt = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if matched_dt {
+                continue;
+            }
+        }
+
+        break;
+    }
+    (rem.trim(), saw_temporal)
+}
+
+fn normalize_read_range_connectors(raw: &str) -> String {
+    let dash_norm = raw.replace(['\u{2013}', '\u{2014}'], "-");
+    let toks: Vec<&str> = dash_norm.split_whitespace().collect();
+    if toks.len() < 3 {
+        return dash_norm;
+    }
+    let mut out: Vec<String> = Vec::with_capacity(toks.len());
+    let mut i = 0usize;
+    while i < toks.len() {
+        if i + 2 < toks.len()
+            && (toks[i + 1].eq_ignore_ascii_case("through")
+                || toks[i + 1].eq_ignore_ascii_case("thru")
+                || toks[i + 1].eq_ignore_ascii_case("to"))
+            && toks[i].as_bytes().last().is_some_and(u8::is_ascii_digit)
+            && toks[i + 2].as_bytes().first().is_some_and(u8::is_ascii_digit)
+        {
+            let next_is_numbered_book = i + 3 < toks.len()
+                && lookup_book(&format!(
+                    "{} {}",
+                    toks[i + 2],
+                    toks[i + 3].trim_matches(|c: char| !c.is_ascii_alphabetic())
+                ))
+                .is_some();
+            if !next_is_numbered_book {
+                out.push(format!("{}-{}", toks[i], toks[i + 2]));
+                i += 3;
+                continue;
+            }
+        }
+        out.push(toks[i].to_string());
+        i += 1;
+    }
+    out.join(" ")
+}
+
+fn split_on_and_amp(chunk: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let spans = whitespace_token_spans(chunk);
+    if spans.is_empty() {
+        return out;
+    }
+    let mut seg_start = spans[0].0;
+    for sp in &spans {
+        let tok = &chunk[sp.0..sp.1];
+        if tok.eq_ignore_ascii_case("and") || tok == "&" {
+            let left = chunk[seg_start..sp.0].trim();
+            if !left.is_empty() {
+                out.push(left);
+            }
+            seg_start = sp.1;
+        }
+    }
+    let tail = chunk[seg_start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn push_or_coalesce_read_ref(out: &mut Vec<ParsedRef>, next: ParsedRef) {
+    if let Some(prev) = out.last_mut() {
+        if prev.canonical == next.canonical {
+            return;
+        }
+        if prev.book == next.book && prev.verse_start.is_none() && next.verse_start.is_none() {
+            if let (Some(p_start), Some(n_start)) = (prev.chapter, next.chapter) {
+                let p_end = prev.end_chapter.unwrap_or(p_start);
+                let n_end = next.end_chapter.unwrap_or(n_start);
+                if p_end.saturating_add(1) == n_start {
+                    if let Some(merged) = parse_ref(&format!("{}.{p_start}-{n_end}", prev.book)) {
+                        *prev = merged;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    out.push(next);
+}
+
+fn parse_read_passage_list(
+    raw: &str,
+    scope_ctx: Option<&ParsedRef>,
+    allow_empty_in_scope: bool,
+) -> Option<Vec<ParsedRef>> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return if allow_empty_in_scope {
+            scope_ctx.cloned().map(|sc| vec![sc])
+        } else {
+            None
+        };
+    }
+    if let Some(sc) = scope_ctx {
+        let deictic = matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "this"
+                | "it"
+                | "this chapter"
+                | "these chapters"
+                | "this passage"
+                | "this book"
+                | "this psalm"
+        );
+        if deictic {
+            return Some(vec![sc.clone()]);
+        }
+    }
+
+    let norm = normalize_read_range_connectors(trimmed);
+    let mut out: Vec<ParsedRef> = Vec::new();
+
+    for comma_piece in norm.split([',', ';']) {
+        let mut piece = comma_piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if let Some(r) = strip_ascii_word_prefix_ci(piece, "and") {
+            piece = r.trim_start();
+        } else if let Some(r) = piece.strip_prefix('&') {
+            piece = r.trim_start();
+        }
+        if piece.is_empty() {
+            continue;
+        }
+
+        // Preserve books whose canonical name contains "and" (e.g. "Bel and the Dragon 1")
+        let sub_pieces: Vec<&str> = if parse_ref_or_relative(piece, scope_ctx).is_some() {
+            vec![piece]
+        } else {
+            split_on_and_amp(piece)
+        };
+        if sub_pieces.is_empty() {
+            return None;
+        }
+
+        for sub in sub_pieces {
+            let mut cand = sub.trim();
+            for lead in ["the book of", "book of", "all of"] {
+                if let Some(r) = strip_ascii_word_prefix_ci(cand, lead) {
+                    cand = r.trim_start();
+                    break;
+                }
+            }
+            if let Some(parsed) = parse_ref_or_relative(cand, scope_ctx) {
+                push_or_coalesce_read_ref(&mut out, parsed);
+                continue;
+            }
+            // Bare chapter continuation after a same-book chapter ref (`1 Sam 18 and 19`, `1 Sam 18, 19, 20-21`)
+            let mut bare_ch = cand;
+            for ch_kw in ["chapters", "chapter", "ch.", "ch"] {
+                if let Some(r) = strip_ascii_word_prefix_ci(bare_ch, ch_kw) {
+                    bare_ch = r.trim_start();
+                    break;
+                }
+            }
+            if !bare_ch.is_empty()
+                && bare_ch.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            {
+                if let Some(prev) = out.last() {
+                    if prev.verse_start.is_none() && prev.chapter.is_some() {
+                        if let Some(cont) = parse_ref(&format!("{}.{bare_ch}", prev.book)) {
+                            push_or_coalesce_read_ref(&mut out, cont);
+                            continue;
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Deterministically parses a completed reading-log statement inside a `::: ... :::` draft block
+/// using strict 100%-token consumption so future plans (`Tomorrow I will read ...`), negated lines
+/// (`I haven't read ...`), subordinate reflections (`When I read 1 Sam 18, I noticed ...`), and
+/// Scripture quotes (`Have you not read what David did ...`) never misfire as `read` logs.
+#[inline(never)]
+fn parse_read_log_line(
+    line: &str,
+    scope_ctx: Option<&ParsedRef>,
+    probe_today: &str,
+    has_ref_date: bool,
+) -> Option<ParsedReadLog> {
+    let mut s = line.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(r) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = r.trim_start();
+    }
+
+    let mut date_cue: Option<ReadDateCue> = None;
+    let mut plan: Option<String> = None;
+    let mut tr: Option<String> = None;
+    if let Some((before_br, br_date, br_plan, br_tr)) =
+        parse_trailing_read_bracket(s, probe_today, has_ref_date)
+    {
+        s = before_br;
+        date_cue = br_date;
+        plan = br_plan;
+        tr = br_tr;
+    }
+
+    s = s.trim_end_matches(['.', '!', ';']).trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    let finalize_cue = |cue: Option<ReadDateCue>| -> Option<ReadDateCue> {
+        match cue {
+            Some(c) => Some(c),
+            None if has_ref_date => Some(ReadDateCue::EffectiveToday),
+            None => None,
+        }
+    };
+
+    // 1. Scoped bare `.leaf` `read` / `read <date>` inside an owned or hinted `:::` block
+    if scope_ctx.is_some() {
+        if s.eq_ignore_ascii_case("read") {
+            let final_cue = finalize_cue(date_cue)?;
+            return Some(ParsedReadLog {
+                refs: vec![scope_ctx.unwrap().clone()],
+                date_cue: final_cue,
+                plan,
+                tr,
+                has_completed_marker: true,
+            });
+        }
+        if let Some(after_read) = strip_ascii_word_prefix_ci(s, "read") {
+            let dt_raw = after_read.trim();
+            if let Some(cue) = resolve_read_date_cue(dt_raw, probe_today, has_ref_date) {
+                return Some(ParsedReadLog {
+                    refs: vec![scope_ctx.unwrap().clone()],
+                    date_cue: date_cue.unwrap_or(cue),
+                    plan,
+                    tr,
+                    has_completed_marker: true,
+                });
+            }
+        }
+    }
+
+    // 2. Passage-first shorthand (`1sam 18-21: read today`, `Rom 8 - read yesterday`, `1sam 18-21 read`)
+    if let Some((pref_ref, tail)) = split_leading_ref_prefix(s, scope_ctx) {
+        let t = tail.trim();
+        if t.eq_ignore_ascii_case("read") {
+            let final_cue = finalize_cue(date_cue)?;
+            return Some(ParsedReadLog {
+                refs: vec![pref_ref],
+                date_cue: final_cue,
+                plan,
+                tr,
+                has_completed_marker: true,
+            });
+        }
+        if let Some(after_read) = strip_ascii_word_prefix_ci(t, "read") {
+            let mut rem_mod = after_read.trim();
+            if !rem_mod.is_empty() {
+                if let Some(cue) = resolve_read_date_cue(rem_mod, probe_today, has_ref_date) {
+                    return Some(ParsedReadLog {
+                        refs: vec![pref_ref],
+                        date_cue: Some(date_cue.unwrap_or(cue))?,
+                        plan,
+                        tr,
+                        has_completed_marker: true,
+                    });
+                }
+                let sentinel = format!("_ {rem_mod}");
+                let (leftover, _) = strip_trailing_read_modifiers(
+                    &sentinel,
+                    probe_today,
+                    has_ref_date,
+                    &mut date_cue,
+                    &mut plan,
+                    &mut tr,
+                );
+                rem_mod = leftover.strip_prefix('_').unwrap_or(leftover).trim();
+                if rem_mod.is_empty() {
+                    let final_cue = finalize_cue(date_cue)?;
+                    return Some(ParsedReadLog {
+                        refs: vec![pref_ref],
+                        date_cue: final_cue,
+                        plan,
+                        tr,
+                        has_completed_marker: true,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(before_read) = strip_ascii_word_suffix_ci(s, "read") {
+        if let Some(refs) = parse_read_passage_list(before_read, scope_ctx, false) {
+            let final_cue = finalize_cue(date_cue)?;
+            return Some(ParsedReadLog {
+                refs,
+                date_cue: final_cue,
+                plan,
+                tr,
+                has_completed_marker: true,
+            });
+        }
+    }
+
+    // 3. Optional leading temporal phrase (`Today`, `Yesterday`, `This morning`, `On Dec 14, 2026`)
+    let mut saw_leading_temporal = false;
+    let mut cur = s;
+    if let Some((lead_cue, after_temp)) = strip_leading_read_temporal(cur, probe_today, has_ref_date)
+    {
+        if date_cue.is_none() {
+            date_cue = Some(lead_cue);
+        }
+        saw_leading_temporal = true;
+        cur = after_temp;
+    }
+
+    // 3b. Journal heading form (`Reading: 1sam 18-21`, `Today's reading: 1sam 18-21`, `Morning reading: Ps 23`)
+    {
+        let mut h = cur;
+        let mut heading_cue: Option<ReadDateCue> = None;
+        if let Some(r) = strip_ascii_word_prefix_ci(h, "today's")
+            .or_else(|| strip_ascii_word_prefix_ci(h, "todays"))
+        {
+            if has_ref_date {
+                heading_cue = Some(ReadDateCue::EffectiveToday);
+                h = r.trim_start();
+            }
+        } else if let Some(r) = strip_ascii_word_prefix_ci(h, "yesterday's")
+            .or_else(|| strip_ascii_word_prefix_ci(h, "yesterdays"))
+        {
+            if has_ref_date {
+                heading_cue = Some(ReadDateCue::Raw("yesterday".to_string()));
+                h = r.trim_start();
+            }
+        }
+        for adj in ["morning", "evening", "daily", "bible"] {
+            if let Some(r) = strip_ascii_word_prefix_ci(h, adj) {
+                h = r.trim_start();
+                break;
+            }
+        }
+        if let Some(after_reading) = strip_ascii_prefix_ci(h, "reading") {
+            let trimmed_ar = after_reading.trim_start();
+            if let Some(body) = trimmed_ar
+                .strip_prefix(':')
+                .or_else(|| trimmed_ar.strip_prefix('-'))
+                .or_else(|| trimmed_ar.strip_prefix('\u{2014}'))
+                .or_else(|| trimmed_ar.strip_prefix('\u{2013}'))
+            {
+                if date_cue.is_none() {
+                    date_cue = heading_cue;
+                }
+                let (core, _) = strip_trailing_read_modifiers(
+                    body.trim(),
+                    probe_today,
+                    has_ref_date,
+                    &mut date_cue,
+                    &mut plan,
+                    &mut tr,
+                );
+                if let Some(refs) = parse_read_passage_list(core, scope_ctx, false) {
+                    let final_cue = finalize_cue(date_cue)?;
+                    return Some(ParsedReadLog {
+                        refs,
+                        date_cue: final_cue,
+                        plan,
+                        tr,
+                        has_completed_marker: true,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Natural clause: `[I|We] [have|'ve] [just] <read|read through|reread|finished [reading]|completed [reading]> <PassageList> [modifiers]`
+    let mut saw_subject_or_aux = false;
+    for subj in [
+        "i've just",
+        "ive just",
+        "i have just",
+        "we've just",
+        "weve just",
+        "we have just",
+        "i\u{2019}ve just",
+        "we\u{2019}ve just",
+        "i've",
+        "ive",
+        "i\u{2019}ve",
+        "i have",
+        "we've",
+        "weve",
+        "we\u{2019}ve",
+        "we have",
+        "i just",
+        "we just",
+        "just",
+        "i",
+        "we",
+    ] {
+        if let Some(r) = strip_ascii_word_prefix_ci(cur, subj) {
+            cur = r.trim_start();
+            saw_subject_or_aux = true;
+            break;
+        }
+    }
+
+    let mut verb_is_explicit_completion = false;
+    let mut after_verb: Option<&str> = None;
+    for (verb, is_comp) in [
+        ("finished reading", true),
+        ("completed reading", true),
+        ("read through", false),
+        ("read thru", false),
+        ("re-read", true),
+        ("reread", true),
+        ("finished", true),
+        ("completed", true),
+        ("read", false),
+    ] {
+        if let Some(r) = strip_ascii_word_prefix_ci(cur, verb) {
+            verb_is_explicit_completion = is_comp;
+            after_verb = Some(r.trim_start());
+            break;
+        }
+    }
+    let rem = after_verb?;
+    let (core, saw_trailing_temporal) = strip_trailing_read_modifiers(
+        rem,
+        probe_today,
+        has_ref_date,
+        &mut date_cue,
+        &mut plan,
+        &mut tr,
+    );
+    let refs = parse_read_passage_list(core, scope_ctx, false)?;
+    let final_cue = finalize_cue(date_cue)?;
+    let has_completed_marker = saw_leading_temporal
+        || saw_trailing_temporal
+        || saw_subject_or_aux
+        || verb_is_explicit_completion;
+
+    Some(ParsedReadLog {
+        refs,
+        date_cue: final_cue,
+        plan,
+        tr,
+        has_completed_marker,
+    })
+}
+
 fn split_inline_allusion(text: &str) -> Option<(&str, &str, &'static str)> {
     let low = text.to_ascii_lowercase();
     let markers: &[(&str, &'static str)] = &[
@@ -878,10 +1873,11 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
             items.push(DraftItem::Bullet(raw.trim_end().to_string()));
             continue;
         }
-        // Standalone ref header, explicit/relative ref-prefixed line, or explicit xref line stands alone
+        // Standalone ref header, explicit/relative ref-prefixed line, explicit xref, or read-log line stands alone
         let is_standalone_special = parse_standalone_ref_header(trimmed, Some(&dummy_ctx)).is_some()
             || split_leading_ref_prefix(trimmed, Some(&dummy_ctx)).is_some()
-            || parse_explicit_xref_line(trimmed, Some(&dummy_ctx)).is_some();
+            || parse_explicit_xref_line(trimmed, Some(&dummy_ctx)).is_some()
+            || parse_read_log_line(trimmed, Some(&dummy_ctx), "2026-01-01", true).is_some();
         if is_standalone_special {
             flush_para(&mut cur_para, &mut items);
             items.push(DraftItem::Paragraph(vec![raw.trim_end().to_string()]));
@@ -1399,6 +2395,12 @@ enum EmittedStmt {
         rel: &'static str,
         targets: Vec<String>,
     },
+    Read {
+        ref_str: String,
+        date_cue: ReadDateCue,
+        plan: Option<String>,
+        tr: Option<String>,
+    },
 }
 
 fn format_convert_meta(rel: Option<&str>, today_iso: &str, header_date: Option<&str>) -> String {
@@ -1493,6 +2495,50 @@ fn render_emitted_statements(
                 let arrow = if *bidirectional { "<->" } else { "->" };
                 let meta = format_convert_meta(Some(rel), today_iso, header_date);
                 out.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
+            }
+            EmittedStmt::Read {
+                ref_str,
+                date_cue,
+                plan,
+                tr,
+            } => {
+                let effective_base = if is_valid_iso_date(today_iso) {
+                    Some(today_iso)
+                } else {
+                    header_date.filter(|d| is_valid_iso_date(d))
+                };
+                let resolved_date = match date_cue {
+                    ReadDateCue::EffectiveToday => match effective_base {
+                        Some(d) => d.to_string(),
+                        None => continue,
+                    },
+                    ReadDateCue::Raw(raw_dt) => {
+                        let base = effective_base.unwrap_or("2026-01-01");
+                        match resolve_natural_date(raw_dt, base) {
+                            Some(iso) => iso,
+                            None => continue,
+                        }
+                    }
+                };
+                if current_ref != Some(ref_str.as_str()) {
+                    if !out.is_empty() {
+                        out.push(String::new());
+                    }
+                    out.push(format!("@{ref_str}"));
+                    current_ref = Some(ref_str.as_str());
+                }
+                let mut meta_parts: Vec<String> = Vec::with_capacity(3);
+                if let Some(p) = plan {
+                    meta_parts.push(format!(
+                        "plan \"{}\"",
+                        p.replace('\\', "\\\\").replace('"', "\\\"")
+                    ));
+                }
+                meta_parts.push("via tool:convert".to_string());
+                if let Some(t) = tr {
+                    meta_parts.push(format!("tr {t}"));
+                }
+                out.push(format!("  read {resolved_date} [{}]", meta_parts.join(", ")));
             }
         }
     }
@@ -1699,6 +2745,39 @@ pub fn convert_draft_blocks_with_options(
                     }
                 }
 
+                let has_ref_date = block_date_override.is_some()
+                    || is_valid_iso_date(today_iso)
+                    || header_date.is_some_and(is_valid_iso_date);
+                let probe_today = block_date_override
+                    .as_deref()
+                    .or_else(|| is_valid_iso_date(today_iso).then_some(today_iso))
+                    .or_else(|| header_date.filter(|d| is_valid_iso_date(d)))
+                    .unwrap_or("2026-01-01");
+
+                // 2b. Completed reading-log line (`Today I read 1sam 18-21`, `Read Rom 8 yesterday`,
+                //     `1sam 18-21: read today`, `- Read Ps 23`, or `read today` inside an `@REF` scope)
+                if item_lines.len() == 1 {
+                    let read_scope = section_ref.as_ref().or(effective_scope.as_ref());
+                    if let Some(read_log) =
+                        parse_read_log_line(first_trimmed, read_scope, probe_today, has_ref_date)
+                    {
+                        for r in &read_log.refs {
+                            emitted.push(EmittedStmt::Read {
+                                ref_str: r.canonical.clone(),
+                                date_cue: read_log.date_cue.clone(),
+                                plan: read_log.plan.clone(),
+                                tr: read_log.tr.clone(),
+                            });
+                        }
+                        if let Some(last_r) = read_log.refs.last().cloned() {
+                            section_ref = Some(last_r.clone());
+                            explicit_active_ref = Some(last_r.clone());
+                            active_ref = Some(last_r);
+                        }
+                        continue;
+                    }
+                }
+
                 // 3. Explicit leading ref prefix (`Rom 8:28 - ...`, `Proverbs 16:9: ...`, `v. 9 - ...`)
                 if let Some((parsed_ref, first_body)) =
                     split_leading_ref_prefix(first_trimmed, active_ref.as_ref())
@@ -1717,6 +2796,58 @@ pub fn convert_draft_blocks_with_options(
                     });
                     continue;
                 }
+
+                // 3a. Multi-sentence paragraph opening with completed reading-log sentence(s)
+                //     (e.g. `Today I read 1sam 18-21. Jonathan's covenant loyalty to David is striking.`)
+                let (item_lines, joined) = if !is_bullet {
+                    let flat = item_lines
+                        .iter()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let sents = split_sentences_quote_safe(&flat);
+                    if sents.len() >= 2 {
+                        let mut consumed = 0usize;
+                        for &sent in &sents {
+                            let read_scope = section_ref.as_ref().or(effective_scope.as_ref());
+                            let Some(read_log) =
+                                parse_read_log_line(sent, read_scope, probe_today, has_ref_date)
+                            else {
+                                break;
+                            };
+                            if !read_log.has_completed_marker {
+                                break;
+                            }
+                            for r in &read_log.refs {
+                                emitted.push(EmittedStmt::Read {
+                                    ref_str: r.canonical.clone(),
+                                    date_cue: read_log.date_cue.clone(),
+                                    plan: read_log.plan.clone(),
+                                    tr: read_log.tr.clone(),
+                                });
+                            }
+                            if let Some(last_r) = read_log.refs.last().cloned() {
+                                section_ref = Some(last_r.clone());
+                                explicit_active_ref = Some(last_r.clone());
+                                active_ref = Some(last_r);
+                            }
+                            consumed += 1;
+                        }
+                        if consumed == sents.len() {
+                            continue;
+                        } else if consumed > 0 {
+                            let rem = sents[consumed..].join(" ");
+                            (vec![rem.clone()], rem)
+                        } else {
+                            (item_lines, joined)
+                        }
+                    } else {
+                        (item_lines, joined)
+                    }
+                } else {
+                    (item_lines, joined)
+                };
 
                 // 3b. Tiny pure-Rust extraction model (`il-bert-q8-v1`) assist when loaded:
                 //     - Extracts standalone DateMeta dates without emitting note clutter
@@ -2721,9 +3852,9 @@ pub fn convert_draft_blocks_with_options(
                 out_lines.extend(out_rendered);
                 if let Some(last) = emitted.last() {
                     let last_ref = match last {
-                        EmittedStmt::Mark { ref_str, .. } | EmittedStmt::Note { ref_str, .. } => {
-                            ref_str
-                        }
+                        EmittedStmt::Mark { ref_str, .. }
+                        | EmittedStmt::Note { ref_str, .. }
+                        | EmittedStmt::Read { ref_str, .. } => ref_str,
                         EmittedStmt::Xref { from, .. } => from,
                     };
                     preceding_ref = parse_ref(last_ref);
@@ -4282,5 +5413,103 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
         assert!(is_same_or_overlapping_scope("PSA.23", "PSA.23.2"));
         assert!(is_same_or_overlapping_scope("PSA.23.5", "PSA.23"));
         assert!(!is_same_or_overlapping_scope("LUK.24", "LUK.19.10"));
+    }
+
+    #[test]
+    fn converts_reading_logs_and_rejects_future_or_commentary_traps() {
+        // 1. Exact user scenario: `:::\nToday I read 1sam 18-21\n:::`
+        let src = "by human:dylan\n\n:::\nToday I read 1sam 18-21\n:::\n";
+        let res = convert_draft_blocks(src, None, None, "BSB", "2026-12-20");
+        assert!(res.changed, "expected conversion:\n{}", res.source);
+        assert_eq!(res.converted_blocks, 1);
+        assert_eq!(res.converted_artifacts, 1);
+        assert_eq!(res.remaining_blocks, 0);
+        assert!(!res.has_elided_prose);
+        assert!(
+            res.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"),
+            "src:\n{}",
+            res.source
+        );
+        let parsed = parse_document(&res.source);
+        assert!(parsed.diagnostics.is_empty(), "diags: {:?}", parsed.diagnostics);
+        assert!(crate::parser::validate_proposal_fragment(&res.source).ok);
+        assert_eq!(parsed.artifacts.len(), 1);
+        match &parsed.artifacts[0] {
+            crate::parser::Artifact::Read { ref_str, date, blame, .. } => {
+                assert_eq!(ref_str, "1SA.18-21");
+                assert_eq!(date, "2026-12-20");
+                assert_eq!(blame.status, "proposed");
+                assert_eq!(blame.via.as_deref(), Some("tool:convert"));
+            }
+            other => panic!("expected Artifact::Read, got {other:?}"),
+        }
+        let verified = crate::mutations::verify_line(&res.source, 4, "human:dylan", "2026-12-20");
+        assert!(
+            verified.contains("read 2026-12-20 [via tool:convert, verified human:dylan 2026-12-20]"),
+            "verified:\n{verified}"
+        );
+        assert_eq!(format_document(&res.source), res.source);
+
+        // 2. Natural dates, ranges, multi-passage lists, translation/plan modifiers, and bullets
+        let journal = "\
+by human:dylan
+
+:::
+Yesterday I read Romans 8
+On Dec 14 I read Ps 23 in ESV
+2026-11-05 read John 1-4 [plan \"Gospels\"]
+Finished reading 1 Sam 13 and 14
+Today I read Gen 1 through 3, Matt 1, and Ps 1
+1sam 18-21: read today
+- Read Philemon
+:::
+";
+        let jres = convert_draft_blocks(journal, None, None, "BSB", "2026-12-20");
+        assert!(jres.changed);
+        assert_eq!(jres.remaining_blocks, 0, "src:\n{}", jres.source);
+        assert!(jres.source.contains("@ROM.8\n  read 2026-12-19 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@PSA.23\n  read 2026-12-14 [via tool:convert, tr ESV]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@JHN.1-4\n  read 2026-11-05 [plan \"Gospels\", via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@1SA.13-14\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@GEN.1-3\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@MAT.1\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@PSA.1\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(jres.source.contains("@PHM\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        assert!(parse_document(&jres.source).diagnostics.is_empty());
+
+        // 3. Indented `  :::` inside `@REF` supports deictic `Today I read this chapter` and bare `read yesterday`
+        let owned = "by human:dylan\n\n@1SA.18\n  mark gold\n  :::\n  Today I read this chapter\n  :::\n";
+        let ores = convert_draft_blocks(owned, None, None, "BSB", "2026-12-20");
+        assert!(ores.changed);
+        assert!(ores.source.contains("@1SA.18\n  mark gold\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", ores.source);
+
+        // 4. Read log followed by reflection scopes the reflection to the read passage
+        let corpus = mini_corpus();
+        let mut search = SearchEngineCache::new();
+        let combo = "by human:dylan\n\n:::\nToday I read Rom 8. All things work together for good.\n:::\n";
+        let cres = convert_draft_blocks(combo, Some(&corpus), Some(&mut search), "BSB", "2026-12-20");
+        assert!(cres.changed);
+        assert_eq!(cres.remaining_blocks, 0, "src:\n{}", cres.source);
+        assert!(cres.source.contains("@ROM.8\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", cres.source);
+        assert!(cres.source.contains("@ROM.8.28\n"), "src:\n{}", cres.source);
+
+        // 5. Strict non-read traps: future plans, modals, negations, and study commentary never emit `read`
+        for trap in [
+            "Tomorrow I will read 1sam 18-21",
+            "Need to read 1sam 18-21",
+            "I haven't read 1sam 18-21",
+            "When I read 1sam 18-21, I noticed Saul's jealousy.",
+            "Read Rom 8:28 alongside Gen 50:20 to see God's providence.",
+            "Have you not read what David did when he was hungry?",
+        ] {
+            let tsrc = format!("by human:dylan\n\n:::\n{trap}\n:::\n");
+            let tres = convert_draft_blocks(&tsrc, None, None, "BSB", "2026-12-20");
+            assert!(
+                !tres.source.contains("\n  read "),
+                "trap {trap:?} must NOT emit a read statement, got:\n{}",
+                tres.source
+            );
+        }
     }
 }

@@ -3879,7 +3879,10 @@ pub fn passage_touch_history(doc: &ParsedDocument, ref_str: &str) -> Vec<TouchEv
             continue;
         }
         match a {
-            Artifact::Read { date, plan, .. } => {
+            Artifact::Read { date, plan, blame, .. } => {
+                if blame.status != "verified" {
+                    continue;
+                }
                 let key = format!("read:{date}:{}", plan.as_deref().unwrap_or(""));
                 if seen.insert(key) {
                     touches.push(TouchEvent {
@@ -3908,7 +3911,7 @@ pub fn passage_touch_history(doc: &ParsedDocument, ref_str: &str) -> Vec<TouchEv
                         });
                     }
                 }
-                if blame.actor_kind == ActorKind::Human {
+                if blame.actor_kind == ActorKind::Human && blame.status == "verified" {
                     if let Some(ref d) = blame.date {
                         let key = format!("{kind_str}:{d}");
                         if seen.insert(key) {
