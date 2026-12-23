@@ -1099,3 +1099,54 @@ pub fn parsed_ref_to_json(p: &ParsedRef) -> String {
     out.push('}');
     out
 }
+
+/// Splits a parsed `read` reference along chapter boundaries so multi-chapter ranges
+/// (`1SA.18-21` -> `1SA.18`, `1SA.19`, `1SA.20`, `1SA.21`), whole-book reads
+/// (`PHM` -> `PHM.1`, `RUT` -> `RUT.1`..`RUT.4`), and cross-chapter pericopes
+/// (`ISA.52.13-53.12` -> `ISA.52.13-15`, `ISA.53.1-12`) emit one canonical `@REF` per chapter.
+#[cfg(feature = "full")]
+pub(crate) fn expand_read_ref_by_chapter(p: &ParsedRef) -> Vec<String> {
+    let Some(book) = lookup_book(&p.book) else {
+        return vec![p.canonical.clone()];
+    };
+    let Some(start_ch) = p.chapter else {
+        return (1..=book.chapters)
+            .map(|ch| format!("{}.{ch}", book.code))
+            .collect();
+    };
+    let end_ch = p.end_chapter.unwrap_or(start_ch);
+    if p.verse_start.is_none() {
+        return (start_ch..=end_ch)
+            .map(|ch| format!("{}.{ch}", book.code))
+            .collect();
+    }
+    if end_ch <= start_ch {
+        return vec![p.canonical.clone()];
+    }
+    let vs = p.verse_start.unwrap_or(1);
+    let ve = p.verse_end.unwrap_or(vs);
+    let mut out = Vec::with_capacity((end_ch - start_ch + 1) as usize);
+    for ch in start_ch..=end_ch {
+        let max_v = eng_max_verse_by_order(book.order, ch).unwrap_or(1);
+        if ch == start_ch {
+            if vs <= 1 {
+                out.push(format!("{}.{ch}", book.code));
+            } else if vs >= max_v {
+                out.push(format!("{}.{ch}.{vs}", book.code));
+            } else {
+                out.push(format!("{}.{ch}.{vs}-{max_v}", book.code));
+            }
+        } else if ch == end_ch {
+            if ve >= max_v {
+                out.push(format!("{}.{ch}", book.code));
+            } else if ve <= 1 {
+                out.push(format!("{}.{ch}.1", book.code));
+            } else {
+                out.push(format!("{}.{ch}.1-{ve}", book.code));
+            }
+        } else {
+            out.push(format!("{}.{ch}", book.code));
+        }
+    }
+    out
+}

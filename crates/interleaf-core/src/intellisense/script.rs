@@ -1,7 +1,77 @@
 use super::refs::*;
 use super::suggest::*;
 use super::*;
-use crate::refs::{human_ref_label, parse_ref, ref_in_scope};
+use crate::refs::{
+    expand_read_ref_by_chapter, human_ref_label, parse_ref, ref_in_scope, ParsedRef,
+};
+
+fn grab_bcv_read_result(
+    parsed: &ParsedRef,
+    today: &str,
+    line_start_u16: usize,
+    cursor_u16: usize,
+    include_plan_item: bool,
+) -> IntelliSenseResult {
+    let human = human_ref_label(&parsed.canonical);
+    let ch_refs = expand_read_ref_by_chapter(parsed);
+    if ch_refs.len() <= 1 {
+        let target = ch_refs.first().map(String::as_str).unwrap_or(&parsed.canonical);
+        let mut items = vec![
+            IntelliSenseItem::new(
+                format!("@{target} → read {today}"),
+                format!("@{target}\n  read {today} "),
+                format!("Log {human} as read today"),
+                "value",
+                line_start_u16,
+                cursor_u16,
+            )
+            .with_chain(false),
+        ];
+        if include_plan_item {
+            items.push(
+                IntelliSenseItem::new(
+                    format!("@{target} → read [plan]"),
+                    format!("@{target}\n  read {today} [plan \""),
+                    format!("Log {human} with a reading plan"),
+                    "meta",
+                    line_start_u16,
+                    cursor_u16,
+                )
+                .with_chain(true),
+            );
+        }
+        return IntelliSenseResult {
+            context: "grab_bcv_read",
+            label: format!("Read log · {human}"),
+            items,
+            search_query: None,
+        };
+    }
+
+    let first = &ch_refs[0];
+    let last = ch_refs.last().unwrap_or(first);
+    let insert_blocks = ch_refs
+        .iter()
+        .map(|r| format!("@{r}\n  read {today}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    IntelliSenseResult {
+        context: "grab_bcv_read",
+        label: format!("Read log · {human} ({} ch)", ch_refs.len()),
+        items: vec![
+            IntelliSenseItem::new(
+                format!("@{first}..@{last} → read {today}"),
+                format!("{insert_blocks} "),
+                format!("Log {} chapters ({human}) as read today", ch_refs.len()),
+                "value",
+                line_start_u16,
+                cursor_u16,
+            )
+            .with_chain(false),
+        ],
+        search_query: None,
+    }
+}
 
 /// Auto-indents accepted script completions when the current line sits at column 0
 /// (`current_indent == 0`) but belongs indented inside an active block (`@REF`, `rule`,
@@ -1215,34 +1285,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             let after_read = trimmed[4..].trim();
             if !after_read.is_empty() {
                 if let Some(parsed) = parse_ref(after_read) {
-                    if parsed.chapter.is_some() {
-                        let human = human_ref_label(&parsed.canonical);
-                        return IntelliSenseResult {
-                            context: "grab_bcv_read",
-                            label: format!("Read log · {}", human),
-                            items: vec![
-                                IntelliSenseItem::new(
-                                    format!("@{} → read {}", parsed.canonical, today),
-                                    format!("@{}\n  read {} ", parsed.canonical, today),
-                                    format!("Log {} as read today", human),
-                                    "value",
-                                    line_start_u16,
-                                    cursor_u16,
-                                )
-                                .with_chain(false),
-                                IntelliSenseItem::new(
-                                    format!("@{} → read [plan]", parsed.canonical),
-                                    format!("@{}\n  read {} [plan \"", parsed.canonical, today),
-                                    format!("Log {} with a reading plan", human),
-                                    "meta",
-                                    line_start_u16,
-                                    cursor_u16,
-                                )
-                                .with_chain(true),
-                            ],
-                            search_query: None,
-                        };
-                    }
+                    return grab_bcv_read_result(&parsed, today, line_start_u16, cursor_u16, true);
                 }
             }
             if tokens.len() == 1 && ends_with_space {
@@ -1696,41 +1739,14 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 }
             }
 
-            // 15a2. `read <ref>` (`read Haggai 1`, `read Rom 8`)
+            // 15a2. `read <ref>` (`read Haggai 1`, `read 1sam 18-21`)
             if trimmed.len() > 5
                 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"read")
                 && trimmed.as_bytes()[4].is_ascii_whitespace()
             {
                 let after_read = trimmed[4..].trim();
                 if let Some(parsed) = parse_ref(after_read) {
-                    if parsed.chapter.is_some() {
-                        let human = human_ref_label(&parsed.canonical);
-                        return IntelliSenseResult {
-                            context: "grab_bcv_read",
-                            label: format!("Read log · {}", human),
-                            items: vec![
-                                IntelliSenseItem::new(
-                                    format!("@{} → read {}", parsed.canonical, today),
-                                    format!("@{}\n  read {} ", parsed.canonical, today),
-                                    format!("Log {} as read today", human),
-                                    "value",
-                                    line_start_u16,
-                                    cursor_u16,
-                                )
-                                .with_chain(false),
-                                IntelliSenseItem::new(
-                                    format!("@{} → read [plan]", parsed.canonical),
-                                    format!("@{}\n  read {} [plan \"", parsed.canonical, today),
-                                    format!("Log {} with a reading plan", human),
-                                    "meta",
-                                    line_start_u16,
-                                    cursor_u16,
-                                )
-                                .with_chain(true),
-                            ],
-                            search_query: None,
-                        };
-                    }
+                    return grab_bcv_read_result(&parsed, today, line_start_u16, cursor_u16, true);
                 }
             }
 
@@ -1779,20 +1795,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 let rest_low = rest.trim().to_ascii_lowercase();
                 // `<ref> read`
                 if rest_low == "read" {
-                    return IntelliSenseResult {
-                        context: "grab_bcv_read",
-                        label: format!("Read log · {}", human),
-                        items: vec![IntelliSenseItem::new(
-                            format!("@{} → read {}", parsed.canonical, today),
-                            format!("@{}\n  read {} ", parsed.canonical, today),
-                            format!("Log {} as read today", human),
-                            "value",
-                            line_start_u16,
-                            cursor_u16,
-                        )
-                        .with_chain(false)],
-                        search_query: None,
-                    };
+                    return grab_bcv_read_result(&parsed, today, line_start_u16, cursor_u16, false);
                 }
 
                 // `<ref> <style>` (e.g. `Rom 8:1 gold`)

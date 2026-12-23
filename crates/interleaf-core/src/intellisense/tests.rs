@@ -765,6 +765,20 @@ fn accepting_intellisense_auto_indents_block_statements_when_needed() {
     });
     let (rr_after, _) = apply(col0_read_ref, &rr_res.items[0]);
     assert_eq!(rr_after, "@ROM.8.1\n@HAG.1\n  read 2026-12-18 ");
+
+    let multi_read_ref = "read 1sam 18-21";
+    let mr_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: multi_read_ref.into(),
+        cursor_utf16: multi_read_ref.encode_utf16().count(),
+        today_iso: "2026-12-18".into(),
+        ..Default::default()
+    });
+    let (mr_after, _) = apply(multi_read_ref, &mr_res.items[0]);
+    assert_eq!(
+        mr_after,
+        "@1SA.18\n  read 2026-12-18\n\n@1SA.19\n  read 2026-12-18\n\n@1SA.20\n  read 2026-12-18\n\n@1SA.21\n  read 2026-12-18 "
+    );
 }
 
 #[test]

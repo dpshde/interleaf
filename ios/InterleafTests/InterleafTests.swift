@@ -2027,7 +2027,10 @@ by human:dylan
             today: "2026-12-20"
         )
         XCTAssertTrue(readConv.changed)
-        XCTAssertTrue(readConv.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"))
+        XCTAssertEqual(readConv.convertedArtifacts, 4)
+        for ch in ["1SA.18", "1SA.19", "1SA.20", "1SA.21"] {
+            XCTAssertTrue(readConv.source.contains("@\(ch)\n  read 2026-12-20 [via tool:convert]"))
+        }
         let hintedConv = InterleafFFI.convertDraftBlocks(
             source: "by human:dylan\n\n@GEN.1.1\n  mark gold\n\n:::\nSermon takeaway on grace.\n:::\n",
             activeTranslation: "BSB",

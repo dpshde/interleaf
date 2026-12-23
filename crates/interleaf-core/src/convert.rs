@@ -28,7 +28,10 @@ use crate::parser::{
     draft_fence_open, format_document, is_draft_fence_close_with, parse_document,
 };
 use crate::query::CorpusIndex;
-use crate::refs::{extract_inline_refs, lookup_book, parse_ref, ref_in_scope, ParsedRef};
+use crate::refs::{
+    expand_read_ref_by_chapter, extract_inline_refs, lookup_book, parse_ref, ref_in_scope,
+    ParsedRef,
+};
 use crate::search::ScriptureSearchHit;
 use crate::workspace::normalize_tag;
 use std::collections::{BTreeSet, HashSet};
@@ -2761,13 +2764,19 @@ pub fn convert_draft_blocks_with_options(
                     if let Some(read_log) =
                         parse_read_log_line(first_trimmed, read_scope, probe_today, has_ref_date)
                     {
+                        let mut seen_ch: Vec<String> = Vec::new();
                         for r in &read_log.refs {
-                            emitted.push(EmittedStmt::Read {
-                                ref_str: r.canonical.clone(),
-                                date_cue: read_log.date_cue.clone(),
-                                plan: read_log.plan.clone(),
-                                tr: read_log.tr.clone(),
-                            });
+                            for ch_ref in expand_read_ref_by_chapter(r) {
+                                if !seen_ch.contains(&ch_ref) {
+                                    seen_ch.push(ch_ref.clone());
+                                    emitted.push(EmittedStmt::Read {
+                                        ref_str: ch_ref,
+                                        date_cue: read_log.date_cue.clone(),
+                                        plan: read_log.plan.clone(),
+                                        tr: read_log.tr.clone(),
+                                    });
+                                }
+                            }
                         }
                         if let Some(last_r) = read_log.refs.last().cloned() {
                             section_ref = Some(last_r.clone());
@@ -2819,13 +2828,19 @@ pub fn convert_draft_blocks_with_options(
                             if !read_log.has_completed_marker {
                                 break;
                             }
+                            let mut seen_ch: Vec<String> = Vec::new();
                             for r in &read_log.refs {
-                                emitted.push(EmittedStmt::Read {
-                                    ref_str: r.canonical.clone(),
-                                    date_cue: read_log.date_cue.clone(),
-                                    plan: read_log.plan.clone(),
-                                    tr: read_log.tr.clone(),
-                                });
+                                for ch_ref in expand_read_ref_by_chapter(r) {
+                                    if !seen_ch.contains(&ch_ref) {
+                                        seen_ch.push(ch_ref.clone());
+                                        emitted.push(EmittedStmt::Read {
+                                            ref_str: ch_ref,
+                                            date_cue: read_log.date_cue.clone(),
+                                            plan: read_log.plan.clone(),
+                                            tr: read_log.tr.clone(),
+                                        });
+                                    }
+                                }
                             }
                             if let Some(last_r) = read_log.refs.last().cloned() {
                                 section_ref = Some(last_r.clone());
@@ -5417,31 +5432,36 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
 
     #[test]
     fn converts_reading_logs_and_rejects_future_or_commentary_traps() {
-        // 1. Exact user scenario: `:::\nToday I read 1sam 18-21\n:::`
+        // 1. Exact user scenario: `:::\nToday I read 1sam 18-21\n:::` splits by chapter (@1SA.18..@1SA.21)
         let src = "by human:dylan\n\n:::\nToday I read 1sam 18-21\n:::\n";
         let res = convert_draft_blocks(src, None, None, "BSB", "2026-12-20");
         assert!(res.changed, "expected conversion:\n{}", res.source);
         assert_eq!(res.converted_blocks, 1);
-        assert_eq!(res.converted_artifacts, 1);
+        assert_eq!(res.converted_artifacts, 4);
         assert_eq!(res.remaining_blocks, 0);
         assert!(!res.has_elided_prose);
-        assert!(
-            res.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"),
-            "src:\n{}",
-            res.source
-        );
+        for ch in ["1SA.18", "1SA.19", "1SA.20", "1SA.21"] {
+            assert!(
+                res.source.contains(&format!("@{ch}\n  read 2026-12-20 [via tool:convert]")),
+                "missing @{ch} in:\n{}",
+                res.source
+            );
+        }
+        assert!(!res.source.contains("@1SA.18-21"), "must split by chapter:\n{}", res.source);
         let parsed = parse_document(&res.source);
         assert!(parsed.diagnostics.is_empty(), "diags: {:?}", parsed.diagnostics);
         assert!(crate::parser::validate_proposal_fragment(&res.source).ok);
-        assert_eq!(parsed.artifacts.len(), 1);
-        match &parsed.artifacts[0] {
-            crate::parser::Artifact::Read { ref_str, date, blame, .. } => {
-                assert_eq!(ref_str, "1SA.18-21");
-                assert_eq!(date, "2026-12-20");
-                assert_eq!(blame.status, "proposed");
-                assert_eq!(blame.via.as_deref(), Some("tool:convert"));
+        assert_eq!(parsed.artifacts.len(), 4);
+        for (idx, expected_ref) in ["1SA.18", "1SA.19", "1SA.20", "1SA.21"].iter().enumerate() {
+            match &parsed.artifacts[idx] {
+                crate::parser::Artifact::Read { ref_str, date, blame, .. } => {
+                    assert_eq!(ref_str, expected_ref);
+                    assert_eq!(date, "2026-12-20");
+                    assert_eq!(blame.status, "proposed");
+                    assert_eq!(blame.via.as_deref(), Some("tool:convert"));
+                }
+                other => panic!("expected Artifact::Read, got {other:?}"),
             }
-            other => panic!("expected Artifact::Read, got {other:?}"),
         }
         let verified = crate::mutations::verify_line(&res.source, 4, "human:dylan", "2026-12-20");
         assert!(
@@ -5450,7 +5470,7 @@ The LORD is my shepherd I shall not want and also for God so loved the world tha
         );
         assert_eq!(format_document(&res.source), res.source);
 
-        // 2. Natural dates, ranges, multi-passage lists, translation/plan modifiers, and bullets
+        // 2. Natural dates, ranges, multi-passage lists, cross-chapter pericopes, translation/plan modifiers, and bullets
         let journal = "\
 by human:dylan
 
@@ -5460,7 +5480,8 @@ On Dec 14 I read Ps 23 in ESV
 2026-11-05 read John 1-4 [plan \"Gospels\"]
 Finished reading 1 Sam 13 and 14
 Today I read Gen 1 through 3, Matt 1, and Ps 1
-1sam 18-21: read today
+Today I read Isa 52:13-53:12
+Today I read John 3:16-4:10
 - Read Philemon
 :::
 ";
@@ -5469,13 +5490,33 @@ Today I read Gen 1 through 3, Matt 1, and Ps 1
         assert_eq!(jres.remaining_blocks, 0, "src:\n{}", jres.source);
         assert!(jres.source.contains("@ROM.8\n  read 2026-12-19 [via tool:convert]"), "src:\n{}", jres.source);
         assert!(jres.source.contains("@PSA.23\n  read 2026-12-14 [via tool:convert, tr ESV]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@JHN.1-4\n  read 2026-11-05 [plan \"Gospels\", via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@1SA.13-14\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@GEN.1-3\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@MAT.1\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@PSA.1\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@1SA.18-21\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
-        assert!(jres.source.contains("@PHM\n  read 2026-12-20 [via tool:convert]"), "src:\n{}", jres.source);
+        for ch in ["JHN.1", "JHN.2", "JHN.3", "JHN.4"] {
+            assert!(
+                jres.source.contains(&format!("@{ch}\n  read 2026-11-05 [plan \"Gospels\", via tool:convert]")),
+                "missing @{ch} in:\n{}",
+                jres.source
+            );
+        }
+        for ch in [
+            "1SA.13",
+            "1SA.14",
+            "GEN.1",
+            "GEN.2",
+            "GEN.3",
+            "MAT.1",
+            "PSA.1",
+            "ISA.52.13-15",
+            "ISA.53",
+            "JHN.3.16-36",
+            "JHN.4.1-10",
+            "PHM.1",
+        ] {
+            assert!(
+                jres.source.contains(&format!("@{ch}\n  read 2026-12-20 [via tool:convert]")),
+                "missing @{ch} in:\n{}",
+                jres.source
+            );
+        }
         assert!(parse_document(&jres.source).diagnostics.is_empty());
 
         // 3. Indented `  :::` inside `@REF` supports deictic `Today I read this chapter` and bare `read yesterday`
