@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +19,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/pretty"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/leaf"
+	"github.com/mattn/go-runewidth"
 )
 
 type viewMode int
@@ -132,8 +135,19 @@ type Model struct {
 	spacesIdx   int
 	activeSpace string
 
-	// Optional writer for OSC 52 clipboard emission (works over both local TTY and SSH PTY!)
-	clipOut io.Writer
+	// Cached soft-wrap visual rows (invalidated only on buffer edit or resize)
+	bufGen     uint64
+	vrowsCache []visRow
+	vrowsW     int
+	vrowsGen   uint64
+
+	// Save-time escape-corruption detector (tracks whether loaded file already had any)
+	loadedHadEscGarbage bool
+
+	// Terminal stream guards & OSC 52 output
+	clipOut   io.Writer
+	frameOut  *syncFrameWriter
+	stopInput func()
 }
 
 // Run launches the interactive `.leaf` editor on local stdio.
@@ -157,12 +171,19 @@ func RunWithIO(st store.Store, opts Options, in io.Reader, out io.Writer, onProg
 		}
 	}
 	m := New(st, raw, doc, opts)
+
+	wrappedIn, stopIn := wrapTerminalInput(in)
+	defer stopIn()
+	wrappedOut, frameOut := wrapTerminalOutput(out, m.paperTheme)
+
 	m.clipOut = out
+	m.frameOut = frameOut
+	m.stopInput = stopIn
 
 	p := tea.NewProgram(
 		m,
-		tea.WithInput(in),
-		tea.WithOutput(out),
+		tea.WithInput(wrappedIn),
+		tea.WithOutput(wrappedOut),
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 	)
@@ -229,6 +250,7 @@ func New(st store.Store, raw string, doc *leaf.Document, opts Options) Model {
 		spacesOpen:  opts.OpenSpaces && len(opts.Spaces) > 0,
 	}
 	m.reparse()
+	m.loadedHadEscGarbage = containsMouseEscapeGarbage(m.source())
 	if opts.InitialRef != "" {
 		m.jumpToRef(opts.InitialRef)
 	}
@@ -249,6 +271,7 @@ func (m *Model) themeName() string {
 }
 
 func (m *Model) reparse() {
+	m.bufGen++
 	m.doc = leaf.Parse(m.source())
 	m.diagsByLine = make(map[int]leaf.Diagnostic, len(m.doc.Diagnostics))
 	m.errorCount = 0
@@ -395,6 +418,16 @@ func leadingIndentCols(line string, textW int) int {
 	return cols
 }
 
+func runeDisplayWidth(r rune) int {
+	if r == '\t' {
+		return 2
+	}
+	if r >= 0x20 && r < 0x7f {
+		return 1
+	}
+	return runewidth.RuneWidth(r)
+}
+
 func (m *Model) buildVisualRows(textW int) []visRow {
 	out := make([]visRow, 0, len(m.lines)+16)
 	for li, ln := range m.lines {
@@ -419,10 +452,7 @@ func (m *Model) buildVisualRows(textW int) []visRow {
 			i := pos
 			lastSpaceEnd := 0
 			for i < len(rs) {
-				w := 1
-				if rs[i] == '\t' {
-					w = 2
-				}
+				w := runeDisplayWidth(rs[i])
 				if cols+w > avail && i > pos {
 					break
 				}
@@ -459,11 +489,7 @@ func displayColsRunes(rs []rune, from, to int) int {
 	}
 	cols := 0
 	for i := from; i < to; i++ {
-		if rs[i] == '\t' {
-			cols += 2
-		} else {
-			cols++
-		}
+		cols += runeDisplayWidth(rs[i])
 	}
 	return cols
 }
@@ -474,10 +500,7 @@ func runeAtDisplayCol(rs []rune, from, to, target int) int {
 	}
 	cols := 0
 	for i := from; i < to; i++ {
-		w := 1
-		if rs[i] == '\t' {
-			w = 2
-		}
+		w := runeDisplayWidth(rs[i])
 		if cols+w > target {
 			return i
 		}
@@ -523,9 +546,19 @@ func (m *Model) clampCursor() {
 	}
 }
 
+func (m *Model) visualRows(textW int) []visRow {
+	if m.vrowsW == textW && m.vrowsGen == m.bufGen && len(m.vrowsCache) > 0 {
+		return m.vrowsCache
+	}
+	m.vrowsCache = m.buildVisualRows(textW)
+	m.vrowsW = textW
+	m.vrowsGen = m.bufGen
+	return m.vrowsCache
+}
+
 func (m *Model) ensureCursorVisible() {
 	_, _, textW, _, bodyH := m.layoutMetrics()
-	vrows := m.buildVisualRows(textW)
+	vrows := m.visualRows(textW)
 	cvis := findCaretVisRow(vrows, m.row, m.col)
 	if cvis < m.topVis {
 		m.topVis = cvis
@@ -886,6 +919,17 @@ func (m *Model) save() {
 		m.noticeErr = true
 		return
 	}
+	if m.errorCount > 0 {
+		m.notice = fmt.Sprintf("Cannot save: %d syntax error(s) — fix or Ctrl+Z to undo", m.errorCount)
+		m.noticeErr = true
+		return
+	}
+	src := m.source()
+	if !m.loadedHadEscGarbage && containsMouseEscapeGarbage(src) {
+		m.notice = "Blocked save: unexpected terminal escape text in buffer (Ctrl+Z to undo)"
+		m.noticeErr = true
+		return
+	}
 	if m.st == nil {
 		m.dirty = false
 		m.notice = "Saved"
@@ -894,12 +938,31 @@ func (m *Model) save() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := m.st.SaveRaw(ctx, m.source()); err != nil {
+	_, savedRaw, err := m.st.SaveRaw(ctx, src)
+	if err != nil {
 		m.notice = "Save failed: " + err.Error()
 		m.noticeErr = true
 		return
 	}
 	m.dirty = false
+	if savedRaw != "" && savedRaw != src {
+		normalized := strings.ReplaceAll(strings.ReplaceAll(savedRaw, "\r\n", "\n"), "\r", "\n")
+		lines := strings.Split(normalized, "\n")
+		if len(lines) > 1 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) == 0 {
+			lines = []string{""}
+		}
+		m.lines = lines
+		m.hasSel = false
+		m.reparse()
+		m.clampCursor()
+		m.ensureCursorVisible()
+		m.notice = "Saved & merged remote changes"
+		m.noticeErr = false
+		return
+	}
 	m.notice = "Saved " + m.label
 	m.noticeErr = false
 }
@@ -947,6 +1010,9 @@ func (m *Model) toggleMode() {
 func (m *Model) toggleTheme() {
 	m.paperTheme = !m.paperTheme
 	m.syn = newSyntaxStylesFor(m.paperTheme)
+	if m.frameOut != nil {
+		m.frameOut.SetPaper(m.paperTheme)
+	}
 	m.prettyDirty = true
 	if m.mode == modePretty {
 		m.ensurePretty()
@@ -996,12 +1062,53 @@ func (m *Model) switchToSpace(opt SpaceOption) {
 	m.peekOpen = false
 	m.spacesOpen = false
 	m.reparse()
+	m.loadedHadEscGarbage = containsMouseEscapeGarbage(m.source())
 	if opt.ReadOnly {
 		m.notice = "Opened " + opt.Label + " (read-only)"
 	} else {
 		m.notice = "Opened " + opt.Label
 	}
 	m.noticeErr = false
+}
+
+func (m *Model) quitCmd() tea.Cmd {
+	if m.stopInput != nil {
+		m.stopInput()
+	}
+	return tea.Quit
+}
+
+func (m *Model) scrollViewport(delta int) {
+	if delta < 0 {
+		if m.compOpen && len(m.compItems) > 0 {
+			m.compIdx = (m.compIdx - 1 + len(m.compItems)) % len(m.compItems)
+			m.ensureCompVisible()
+			return
+		}
+		if m.mode == modePretty {
+			m.prettyTop += delta
+			m.clampPrettyScroll()
+		} else {
+			m.topVis = maxInt(0, m.topVis+delta)
+		}
+		return
+	}
+	if delta > 0 {
+		if m.compOpen && len(m.compItems) > 0 {
+			m.compIdx = (m.compIdx + 1) % len(m.compItems)
+			m.ensureCompVisible()
+			return
+		}
+		if m.mode == modePretty {
+			m.prettyTop += delta
+			m.clampPrettyScroll()
+		} else {
+			_, _, textW, _, bodyH := m.layoutMetrics()
+			vrows := m.visualRows(textW)
+			maxTop := maxInt(0, len(vrows)-bodyH)
+			m.topVis = minInt(maxTop, m.topVis+delta)
+		}
+	}
 }
 
 // --- Bubble Tea Update ---
@@ -1023,37 +1130,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Action == tea.MouseActionPress {
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
-				if m.compOpen && len(m.compItems) > 0 {
-					m.compIdx = (m.compIdx - 1 + len(m.compItems)) % len(m.compItems)
-					m.ensureCompVisible()
-					return m, nil
-				}
-				if m.mode == modePretty {
-					m.prettyTop -= 3
-					m.clampPrettyScroll()
-				} else {
-					m.topVis = maxInt(0, m.topVis-3)
-				}
+				m.scrollViewport(-3)
 			case tea.MouseButtonWheelDown:
-				if m.compOpen && len(m.compItems) > 0 {
-					m.compIdx = (m.compIdx + 1) % len(m.compItems)
-					m.ensureCompVisible()
-					return m, nil
-				}
-				if m.mode == modePretty {
-					m.prettyTop += 3
-					m.clampPrettyScroll()
-				} else {
-					_, _, textW, _, bodyH := m.layoutMetrics()
-					vrows := m.buildVisualRows(textW)
-					maxTop := maxInt(0, len(vrows)-bodyH)
-					m.topVis = minInt(maxTop, m.topVis+3)
-				}
+				m.scrollViewport(3)
+			case tea.MouseButtonWheelLeft, tea.MouseButtonWheelRight:
+				// Trackpad horizontal scroll: intentionally ignored so it never leaks or jumps.
 			case tea.MouseButtonLeft:
 				if m.mode == modeRaw {
 					leftM, gutterW, textW, bodyTop, bodyH := m.layoutMetrics()
 					if msg.Y >= bodyTop && msg.Y < bodyTop+bodyH {
-						vrows := m.buildVisualRows(textW)
+						vrows := m.visualRows(textW)
 						vi := m.topVis + (msg.Y - bodyTop)
 						if vi >= 0 && vi < len(vrows) {
 							vr := vrows[vi]
@@ -1075,14 +1161,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.confirmQuit {
 			switch strings.ToLower(msg.String()) {
-			case "y", "enter":
+			case "y":
 				m.save()
 				if !m.noticeErr {
-					return m, tea.Quit
+					return m, m.quitCmd()
 				}
 				m.confirmQuit = false
 			case "n":
-				return m, tea.Quit
+				return m, m.quitCmd()
 			case "esc", "ctrl+c":
 				m.confirmQuit = false
 				m.notice = ""
@@ -1143,11 +1229,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+q":
 			if m.dirty {
 				m.confirmQuit = true
-				m.notice = "Unsaved changes — save before quit? (y/n/Esc)"
+				m.notice = "Unsaved changes — save? (y save · n discard · Esc cancel)"
 				m.noticeErr = false
 				return m, nil
 			}
-			return m, tea.Quit
+			return m, m.quitCmd()
 		}
 
 		if m.mode == modePretty {
@@ -1185,10 +1271,10 @@ func (m Model) updatePrettyKey(key string) (tea.Model, tea.Cmd) {
 	case "q":
 		if m.dirty {
 			m.confirmQuit = true
-			m.notice = "Unsaved changes — save before quit? (y/n/Esc)"
+			m.notice = "Unsaved changes — save? (y save · n discard · Esc cancel)"
 			return m, nil
 		}
-		return m, tea.Quit
+		return m, m.quitCmd()
 	}
 	return m, nil
 }
@@ -1224,15 +1310,21 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		default:
-			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+			if !msg.Alt && (msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace) {
 				txt := string(msg.Runes)
 				if msg.Type == tea.KeySpace {
 					txt = " "
 				}
-				m.findQuery += txt
-				m.findIdx = 0
-				m.recomputeFind()
-				m.jumpToFindHit()
+				if !msg.Paste && m.consumeLeakedMouseFragment(txt) {
+					return m, nil
+				}
+				txt = sanitizeInsertedText(txt, false)
+				if txt != "" {
+					m.findQuery += txt
+					m.findIdx = 0
+					m.recomputeFind()
+					m.jumpToFindHit()
+				}
 			}
 			return m, nil
 		}
@@ -1372,7 +1464,7 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.peekOpen = false
 		shift := key == "shift+up"
 		_, _, textW, _, _ := m.layoutMetrics()
-		vrows := m.buildVisualRows(textW)
+		vrows := m.visualRows(textW)
 		vi := findCaretVisRow(vrows, m.row, m.col)
 		if vi > 0 {
 			curVR := vrows[vi]
@@ -1386,7 +1478,7 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.peekOpen = false
 		shift := key == "shift+down"
 		_, _, textW, _, _ := m.layoutMetrics()
-		vrows := m.buildVisualRows(textW)
+		vrows := m.visualRows(textW)
 		vi := findCaretVisRow(vrows, m.row, m.col)
 		if vi+1 < len(vrows) {
 			curVR := vrows[vi]
@@ -1496,17 +1588,81 @@ func (m Model) updateRawKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		m.unindentLine()
 	default:
-		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-			m.peekOpen = false
+		// Never insert Alt-modified runes (e.g. split escape `alt+[`) or leaked SGR mouse sequences!
+		if !msg.Alt && (msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace) {
 			txt := string(msg.Runes)
 			if msg.Type == tea.KeySpace {
 				txt = " "
 			}
-			m.insertText(txt)
-			m.refreshCompletions(false)
+			if !msg.Paste && m.consumeLeakedMouseFragment(txt) {
+				return m, nil
+			}
+			txt = sanitizeInsertedText(txt, msg.Paste)
+			if txt != "" {
+				m.peekOpen = false
+				m.insertText(txt)
+				m.refreshCompletions(false)
+			}
 		}
 	}
 	return m, nil
+}
+
+var (
+	// Matches full or split SGR 1006 mouse sequences (`[<65;61;20M`, `<65;61;20M`, chains thereof).
+	sgrMouseTokenRe = regexp.MustCompile(`(?:\x1b)?\[?<(\d+);(\d+);(\d+)([Mm])`)
+	sgrMouseOnlyRe  = regexp.MustCompile(`^(?:(?:\x1b)?\[?<\d+;\d+;\d+[Mm])+$`)
+	sgrInDocRe      = regexp.MustCompile(`(?:\x1b\[<|\[<\d+;\d+;\d+[Mm])`)
+)
+
+func containsMouseEscapeGarbage(s string) bool {
+	return sgrInDocRe.MatchString(s)
+}
+
+func (m *Model) consumeLeakedMouseFragment(txt string) bool {
+	if txt == "" {
+		return false
+	}
+	if strings.ContainsRune(txt, '\x1b') {
+		return true
+	}
+	if !sgrMouseOnlyRe.MatchString(txt) {
+		return false
+	}
+	matches := sgrMouseTokenRe.FindAllStringSubmatch(txt, -1)
+	for _, sm := range matches {
+		if len(sm) < 5 {
+			continue
+		}
+		btn, err := strconv.Atoi(sm[1])
+		if err != nil {
+			continue
+		}
+		switch btn &^ 0x1c { // ignore Shift/Alt/Ctrl modifier bits
+		case 64:
+			m.scrollViewport(-3)
+		case 65:
+			m.scrollViewport(3)
+		}
+	}
+	return true
+}
+
+func sanitizeInsertedText(txt string, allowNewlines bool) string {
+	var b strings.Builder
+	b.Grow(len(txt))
+	for _, r := range txt {
+		if r == '\r' || r == '\n' {
+			if allowNewlines {
+				b.WriteRune(r)
+			}
+			continue
+		}
+		if r == '\t' || (r >= 0x20 && r != 0x7f) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // --- Text Mutations ---
@@ -1521,6 +1677,7 @@ func (m *Model) guardWritable() bool {
 }
 
 func (m *Model) insertText(txt string) {
+	txt = sanitizeInsertedText(txt, true)
 	if txt == "" || !m.guardWritable() {
 		return
 	}
@@ -1957,16 +2114,31 @@ func (m Model) View() string {
 			title += m.syn.anchor.Background(m.syn.barBg).Render("  ·  " + eLbl)
 		}
 		topLeft = title
+		lw := lipgloss.Width(topLeft)
+		var hints []string
 		if m.mode == modePretty {
-			topRight = m.syn.faint.Background(m.syn.barBg).Render("^P raw  ^T theme  ^S save  q quit")
-		} else if barSpan >= 92 {
-			hint := "^F find  F12 peek  ^T theme  ^L fmt  ^S save  ^Q quit"
-			if len(m.spaces) > 0 {
-				hint = "^O spaces  ^F find  F12 peek  ^T theme  ^S save  ^Q quit"
+			hints = []string{
+				"^P raw  ^T theme  ^S save  q quit",
+				"^P raw  ^S save  q quit",
+				"q quit",
 			}
-			topRight = m.syn.faint.Background(m.syn.barBg).Render(hint)
 		} else {
-			topRight = m.syn.faint.Background(m.syn.barBg).Render("^T theme  ^S save  ^Q quit")
+			if len(m.spaces) > 0 {
+				hints = append(hints, "^O spaces  ^F find  F12 peek  ^T theme  ^S save  ^Q quit")
+				hints = append(hints, "^O spaces  ^F find  ^T theme  ^S save  ^Q quit")
+			}
+			hints = append(hints,
+				"^F find  F12 peek  ^T theme  ^L fmt  ^S save  ^Q quit",
+				"^F find  ^T theme  ^S save  ^Q quit",
+				"^T theme  ^S save  ^Q quit",
+				"^S save  ^Q quit",
+			)
+		}
+		for _, h := range hints {
+			if lw+len(h)+2 <= barSpan {
+				topRight = m.syn.faint.Background(m.syn.barBg).Render(h)
+				break
+			}
 		}
 	}
 	topBar := renderBarLine(topLeft, topRight, barX, barSpan, totalW, barStyle)
@@ -1987,57 +2159,80 @@ func (m Model) View() string {
 			bodyRows[i] = padLineBg(txt, totalW, canvasStyle)
 		}
 	} else {
-		vrows := m.buildVisualRows(textW)
+		var vrows []visRow
+		if m.vrowsW == textW && m.vrowsGen == m.bufGen && len(m.vrowsCache) > 0 {
+			vrows = m.vrowsCache
+		} else {
+			vrows = m.buildVisualRows(textW)
+		}
 		cvis := findCaretVisRow(vrows, m.row, m.col)
 		numW := gutterW - 5
-		vbarQuiet := lipgloss.NewStyle().Foreground(m.syn.gutterRuleFg).Background(m.syn.bg).Render("│")
-		vbarEmpty := lipgloss.NewStyle().Foreground(m.syn.hairlineFg).Background(m.syn.bg).Render("│")
+
+		bgRGB := parseHexColor(m.syn.bg)
+		actBgRGB := parseHexColor(m.syn.activeBg)
+		faintRGB := parseHexColor(m.syn.faint.GetForeground())
+		anchorRGB := parseHexColor(m.syn.anchor.GetForeground())
+		strongsRGB := parseHexColor(m.syn.strongs.GetForeground())
+		gutterRGB := parseHexColor(m.syn.gutterRuleFg)
+		gutterActRGB := parseHexColor(m.syn.gutterRuleActFg)
+		hairRGB := parseHexColor(m.syn.hairlineFg)
+
+		emptyRow := buildEmptyBodyRow(leftM, gutterW, totalW, bgRGB, hairRGB)
 
 		for sy := 0; sy < bodyH; sy++ {
 			vi := m.topVis + sy
 			if vi < 0 || vi >= len(vrows) {
-				padL := canvasStyle.Render(strings.Repeat(" ", leftM+gutterW-2))
-				padR := canvasStyle.Render(strings.Repeat(" ", maxInt(0, totalW-(leftM+gutterW-1))))
-				bodyRows[sy] = padL + vbarEmpty + padR
+				bodyRows[sy] = emptyRow
 				continue
 			}
 			vr := vrows[vi]
 			isActive := vr.docLine == m.row
 			rowBg := m.syn.bg
+			rowBgRGB := bgRGB
 			if isActive {
 				rowBg = m.syn.activeBg
+				rowBgRGB = actBgRGB
 			}
-			rowBgSt := lipgloss.NewStyle().Background(rowBg)
 
 			var lb strings.Builder
-			lb.WriteString(rowBgSt.Render(strings.Repeat(" ", leftM)))
+			lb.Grow(totalW + 160)
+			writeBgRGB(&lb, rowBgRGB)
+			if leftM > 0 {
+				lb.WriteString(strings.Repeat(" ", leftM))
+			}
 			if vr.isFirst {
 				ln1 := vr.docLine + 1
-				dg := rowBgSt.Render(" ")
 				if d, ok := m.diagsByLine[ln1]; ok {
 					if d.Severity == "error" {
-						dg = m.syn.anchor.Background(rowBg).Render("!")
+						writeFgBoldRGB(&lb, anchorRGB, true)
+						lb.WriteByte('!')
 					} else {
-						dg = m.syn.strongs.Background(rowBg).Render("·")
+						writeFgBoldRGB(&lb, strongsRGB, false)
+						lb.WriteString("·")
 					}
+				} else {
+					lb.WriteByte(' ')
 				}
+				lb.WriteByte(' ')
 				numStr := fmt.Sprintf("%*d", numW, ln1)
 				if isActive {
-					lb.WriteString(dg + rowBgSt.Render(" ") + m.syn.anchor.Background(rowBg).Render(numStr) + rowBgSt.Render(" "))
+					writeFgBoldRGB(&lb, anchorRGB, true)
 				} else {
-					lb.WriteString(dg + rowBgSt.Render(" ") + m.syn.faint.Background(rowBg).Render(numStr) + rowBgSt.Render(" "))
+					writeFgBoldRGB(&lb, faintRGB, false)
 				}
+				lb.WriteString(numStr)
+				lb.WriteByte(' ')
 			} else {
-				lb.WriteString(rowBgSt.Render(strings.Repeat(" ", gutterW-2)))
+				lb.WriteString(strings.Repeat(" ", gutterW-2))
 			}
 			if isActive {
-				lb.WriteString(lipgloss.NewStyle().Foreground(m.syn.gutterRuleActFg).Background(rowBg).Render("│"))
+				writeFgBoldRGB(&lb, gutterActRGB, false)
 			} else {
-				lb.WriteString(vbarQuiet)
+				writeFgBoldRGB(&lb, gutterRGB, false)
 			}
-			lb.WriteString(rowBgSt.Render(" "))
+			lb.WriteString("│ ")
 			if vr.hang > 0 {
-				lb.WriteString(rowBgSt.Render(strings.Repeat(" ", vr.hang)))
+				lb.WriteString(strings.Repeat(" ", vr.hang))
 			}
 
 			cursorAt := -1
@@ -2053,15 +2248,17 @@ func (m Model) View() string {
 				}
 			}
 			inNote := vr.docLine < len(m.noteBodies) && m.noteBodies[vr.docLine]
-			segText := m.renderSegment(vr, inNote, rowBg, cursorAt)
+			segText, segCols := m.renderSegment(vr, inNote, rowBg, cursorAt)
 			lb.WriteString(segText)
 
-			rowRendered := lb.String()
-			visW := lipgloss.Width(rowRendered)
+			visW := leftM + gutterW + vr.hang + segCols
 			if visW < totalW {
-				rowRendered += rowBgSt.Render(strings.Repeat(" ", totalW-visW))
+				lb.WriteString("\x1b[0m")
+				writeBgRGB(&lb, rowBgRGB)
+				lb.WriteString(strings.Repeat(" ", totalW-visW))
 			}
-			bodyRows[sy] = rowRendered
+			lb.WriteString("\x1b[0m")
+			bodyRows[sy] = lb.String()
 		}
 
 		// Overlay floating cards cleanly onto bodyRows
@@ -2074,13 +2271,19 @@ func (m Model) View() string {
 		}
 	}
 
-	// 3. Bottom status bar
+	// 3. Bottom status bar (always reserve space for right cursor position so long diagnostics never clip it!)
+	pos := fmt.Sprintf("L%d:%d", m.row+1, m.col+1)
+	if m.mode == modePretty {
+		pos = fmt.Sprintf("%d/%d", minInt(m.prettyTop+1, maxInt(1, len(m.prettyLines))), maxInt(1, len(m.prettyLines)))
+	}
+	maxStatusLeft := maxInt(8, barSpan-len(pos)-2)
 	statusLeft := ""
 	if m.notice != "" {
+		txt := truncateStr(m.notice, maxStatusLeft)
 		if m.noticeErr {
-			statusLeft = m.syn.anchor.Background(m.syn.barBg).Render(m.notice)
+			statusLeft = m.syn.anchor.Background(m.syn.barBg).Render(txt)
 		} else {
-			statusLeft = m.syn.ok.Background(m.syn.barBg).Render(m.notice)
+			statusLeft = m.syn.ok.Background(m.syn.barBg).Render(txt)
 		}
 	} else if m.mode == modeRaw {
 		if d, ok := m.diagsByLine[m.row+1]; ok {
@@ -2088,20 +2291,18 @@ func (m Model) View() string {
 			if d.Severity == "error" {
 				tag = m.syn.anchor.Background(m.syn.barBg).Render(d.Code)
 			}
-			statusLeft = tag + barStyle.Render(" ") + m.syn.muted.Background(m.syn.barBg).Render(d.Message)
+			msgBudget := maxInt(4, maxStatusLeft-len(d.Code)-1)
+			statusLeft = tag + barStyle.Render(" ") + m.syn.muted.Background(m.syn.barBg).Render(truncateStr(d.Message, msgBudget))
 		} else if m.errorCount > 0 || m.warnCount > 0 {
-			statusLeft = m.syn.strongs.Background(m.syn.barBg).Render(fmt.Sprintf("%d error(s), %d warning(s)", m.errorCount, m.warnCount))
+			txt := truncateStr(fmt.Sprintf("%d error(s), %d warning(s)", m.errorCount, m.warnCount), maxStatusLeft)
+			statusLeft = m.syn.strongs.Background(m.syn.barBg).Render(txt)
 		} else {
 			meta := "v11n eng · valid"
 			if m.sshTag != "" {
 				meta += " · " + m.sshTag
 			}
-			statusLeft = m.syn.faint.Background(m.syn.barBg).Render(meta)
+			statusLeft = m.syn.faint.Background(m.syn.barBg).Render(truncateStr(meta, maxStatusLeft))
 		}
-	}
-	pos := fmt.Sprintf("L%d:%d", m.row+1, m.col+1)
-	if m.mode == modePretty {
-		pos = fmt.Sprintf("%d/%d", minInt(m.prettyTop+1, maxInt(1, len(m.prettyLines))), maxInt(1, len(m.prettyLines)))
 	}
 	footBar := renderBarLine(statusLeft, m.syn.faint.Background(m.syn.barBg).Render(pos), barX, barSpan, totalW, barStyle)
 
@@ -2124,53 +2325,200 @@ func (m Model) View() string {
 	return out.String()
 }
 
-func (m *Model) renderSegment(vr visRow, inNote bool, rowBg lipgloss.Color, cursorCol int) string {
+type rgbColor struct {
+	r, g, b uint8
+	valid   bool
+}
+
+type cellAttr struct {
+	fg        rgbColor
+	bg        rgbColor
+	bold      bool
+	italic    bool
+	underline bool
+}
+
+func parseHexColor(tc lipgloss.TerminalColor) rgbColor {
+	c, ok := tc.(lipgloss.Color)
+	if !ok {
+		return rgbColor{}
+	}
+	s := strings.TrimPrefix(string(c), "#")
+	if len(s) != 6 {
+		return rgbColor{}
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return rgbColor{}
+	}
+	return rgbColor{
+		r:     uint8(v >> 16),
+		g:     uint8((v >> 8) & 0xff),
+		b:     uint8(v & 0xff),
+		valid: true,
+	}
+}
+
+func writeBgRGB(b *strings.Builder, c rgbColor) {
+	if !c.valid {
+		return
+	}
+	b.WriteString("\x1b[48;2;")
+	b.WriteString(strconv.Itoa(int(c.r)))
+	b.WriteByte(';')
+	b.WriteString(strconv.Itoa(int(c.g)))
+	b.WriteByte(';')
+	b.WriteString(strconv.Itoa(int(c.b)))
+	b.WriteByte('m')
+}
+
+func writeFgBoldRGB(b *strings.Builder, c rgbColor, bold bool) {
+	b.WriteString("\x1b[")
+	if bold {
+		b.WriteString("1;")
+	} else {
+		b.WriteString("22;")
+	}
+	if c.valid {
+		b.WriteString("38;2;")
+		b.WriteString(strconv.Itoa(int(c.r)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(c.g)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(c.b)))
+	}
+	b.WriteByte('m')
+}
+
+func writeCellAttr(b *strings.Builder, a cellAttr) {
+	b.WriteString("\x1b[0")
+	if a.bold {
+		b.WriteString(";1")
+	}
+	if a.italic {
+		b.WriteString(";3")
+	}
+	if a.underline {
+		b.WriteString(";4")
+	}
+	if a.fg.valid {
+		b.WriteString(";38;2;")
+		b.WriteString(strconv.Itoa(int(a.fg.r)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(a.fg.g)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(a.fg.b)))
+	}
+	if a.bg.valid {
+		b.WriteString(";48;2;")
+		b.WriteString(strconv.Itoa(int(a.bg.r)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(a.bg.g)))
+		b.WriteByte(';')
+		b.WriteString(strconv.Itoa(int(a.bg.b)))
+	}
+	b.WriteByte('m')
+}
+
+func buildEmptyBodyRow(leftM, gutterW, totalW int, bgRGB, hairRGB rgbColor) string {
+	var lb strings.Builder
+	lb.Grow(totalW + 48)
+	writeBgRGB(&lb, bgRGB)
+	padL := maxInt(0, leftM+gutterW-2)
+	if padL > 0 {
+		lb.WriteString(strings.Repeat(" ", padL))
+	}
+	writeFgBoldRGB(&lb, hairRGB, false)
+	lb.WriteString("│")
+	padR := maxInt(0, totalW-padL-1)
+	if padR > 0 {
+		lb.WriteString(strings.Repeat(" ", padR))
+	}
+	lb.WriteString("\x1b[0m")
+	return lb.String()
+}
+
+// renderSegment emits run-length-coalesced 24-bit ANSI SGR spans for one visual
+// row segment and returns both the rendered string and its exact display width.
+func (m *Model) renderSegment(vr visRow, inNote bool, rowBg lipgloss.Color, cursorCol int) (string, int) {
 	line := m.lines[vr.docLine]
 	toks := tokenizeLeafLineCtx(line, inNote, m.syn)
 	type cell struct {
-		r     rune
-		style lipgloss.Style
-		hasBg bool
+		r    rune
+		attr cellAttr
 	}
+	rowBgRGB := parseHexColor(rowBg)
 	cells := make([]cell, 0, len(line))
 	for _, tk := range toks {
+		bg := rowBgRGB
+		if tk.hasBg {
+			bg = parseHexColor(tk.style.GetBackground())
+		}
+		attr := cellAttr{
+			fg:        parseHexColor(tk.style.GetForeground()),
+			bg:        bg,
+			bold:      tk.style.GetBold(),
+			italic:    tk.style.GetItalic(),
+			underline: tk.style.GetUnderline(),
+		}
 		for _, r := range tk.text {
-			cells = append(cells, cell{r: r, style: tk.style, hasBg: tk.hasBg})
+			cells = append(cells, cell{r: r, attr: attr})
 		}
 	}
 
-	curStyle := lipgloss.NewStyle().Background(m.syn.cursorBg).Foreground(m.syn.cursorFg)
-	selStyleBg := m.syn.selBg
-	matchStyle := lipgloss.NewStyle().Background(m.syn.matchBg).Foreground(m.syn.text.GetForeground())
-	actMatchStyle := lipgloss.NewStyle().Bold(true).Background(m.syn.activeMatchBg).Foreground(m.syn.activeMatchFg)
+	curAttr := cellAttr{
+		fg: parseHexColor(m.syn.cursorFg),
+		bg: parseHexColor(m.syn.cursorBg),
+	}
+	selBgRGB := parseHexColor(m.syn.selBg)
+	matchAttr := cellAttr{
+		fg: parseHexColor(m.syn.text.GetForeground()),
+		bg: parseHexColor(m.syn.matchBg),
+	}
+	actMatchAttr := cellAttr{
+		fg:   parseHexColor(m.syn.activeMatchFg),
+		bg:   parseHexColor(m.syn.activeMatchBg),
+		bold: true,
+	}
 
 	var b strings.Builder
+	var lastAttr cellAttr
+	hasAttr := false
+	cols := 0
+
+	emit := func(attr cellAttr, text string, w int) {
+		if !hasAttr || attr != lastAttr {
+			writeCellAttr(&b, attr)
+			lastAttr = attr
+			hasAttr = true
+		}
+		b.WriteString(text)
+		cols += w
+	}
+
 	for rIdx := vr.runeStart; rIdx < vr.runeEnd && rIdx < len(cells); rIdx++ {
 		c := cells[rIdx]
 		ch := string(c.r)
+		w := runeDisplayWidth(c.r)
 		if c.r == '\t' {
 			ch = "  "
 		}
+		attr := c.attr
 		if rIdx == cursorCol {
-			b.WriteString(curStyle.Render(ch))
-			continue
-		}
-		if fm := m.findMatchKind(vr.docLine, rIdx); fm == 2 {
-			b.WriteString(actMatchStyle.Render(ch))
+			attr = curAttr
+		} else if fm := m.findMatchKind(vr.docLine, rIdx); fm == 2 {
+			attr = actMatchAttr
 		} else if fm == 1 {
-			b.WriteString(matchStyle.Render(ch))
+			attr = matchAttr
 		} else if m.isRuneSelected(vr.docLine, rIdx) {
-			b.WriteString(c.style.Background(selStyleBg).Render(ch))
-		} else if c.hasBg {
-			b.WriteString(c.style.Render(ch))
-		} else {
-			b.WriteString(c.style.Background(rowBg).Render(ch))
+			attr.bg = selBgRGB
 		}
+		emit(attr, ch, w)
 	}
 	if cursorCol == vr.runeEnd {
-		b.WriteString(curStyle.Render(" "))
+		emit(curAttr, " ", 1)
 	}
-	return b.String()
+	return b.String(), cols
 }
 
 func (m *Model) overlayCompleteCard(rows []string, totalW, bodyH, anchorCol, caretRow int) {

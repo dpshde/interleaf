@@ -3516,7 +3516,12 @@ async function run() {
     const shRes = await workerDefault.fetch(new Request("https://example.test/sh"), workerEnv as never);
     assert(shRes.status === 200 && (shRes.headers.get("content-type") ?? "").includes("text/x-shellscript"), "GET /sh serves shellscript");
     const shBody = await shRes.text();
-    assert(shBody.includes('ORIGIN="${INTERLEAF_ORIGIN:-https://example.test}"') && shBody.includes("connect \"$@\""), "/sh embeds origin and invokes connect");
+    assert(
+      shBody.includes('ORIGIN="${INTERLEAF_ORIGIN:-https://example.test}"') &&
+        shBody.includes('MIN_VER="') &&
+        shBody.includes("connect \"$@\""),
+      "/sh embeds origin, MIN_VER self-upgrade gate, and invokes connect",
+    );
     const shSyntax = Bun.spawnSync(["sh", "-n"], { stdin: new TextEncoder().encode(shBody) });
     assert(shSyntax.exitCode === 0, `/sh must pass sh -n syntax check: ${shSyntax.stderr.toString()}`);
 

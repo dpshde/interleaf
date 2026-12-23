@@ -1,3 +1,4 @@
+import rootPkg from "../package.json";
 import {
   emailDeliveryConfigured,
   googleOAuthConfigured,
@@ -873,6 +874,7 @@ async function handleEmailIngestRoute(request: Request, env: Env): Promise<Respo
 
 function buildTerminalConnectScript(origin: string): string {
   const cleanOrigin = origin.replace(/\/+$/, "");
+  const minCliVersion = String(rootPkg.version || "0.13.1");
   return `#!/usr/bin/env sh
 # Interleaf one-command terminal entry (0ms local TTY, zero sudo, SHA-256 verified).
 # Usage:
@@ -882,24 +884,40 @@ set -eu
 
 ORIGIN="\${INTERLEAF_ORIGIN:-${cleanOrigin}}"
 REPO="\${INTERLEAF_REPO:-dpshde/interleaf}"
+MIN_VER="${minCliVersion}"
 CACHE_DIR="\${XDG_CACHE_HOME:-$HOME/.cache}/interleaf/bin"
 CACHED_BIN="$CACHE_DIR/interleaf"
 
-has_connect() {
-  [ -x "$1" ] && "$1" connect --help >/dev/null 2>&1
+bin_ok() {
+  [ -x "$1" ] || return 1
+  "$1" connect --help >/dev/null 2>&1 || return 1
+  if [ -n "\${INTERLEAF_NO_UPDATE:-}" ]; then
+    return 0
+  fi
+  VER="$("$1" --version 2>/dev/null | awk '{ print $2; exit }')"
+  [ "$VER" = "dev" ] && return 0
+  awk -v a="$VER" -v b="$MIN_VER" 'BEGIN {
+    na = split(a, va, "."); nb = split(b, vb, ".");
+    if (na < 3 || nb < 3) exit 1;
+    for (i = 1; i <= 3; i++) {
+      if (va[i]+0 > vb[i]+0) exit 0;
+      if (va[i]+0 < vb[i]+0) exit 1;
+    }
+    exit 0;
+  }'
 }
 
 BIN=""
 if command -v interleaf >/dev/null 2>&1; then
   FOUND="$(command -v interleaf)"
-  if has_connect "$FOUND"; then
+  if bin_ok "$FOUND"; then
     BIN="$FOUND"
   fi
 fi
-if [ -z "$BIN" ] && has_connect "$HOME/.local/bin/interleaf"; then
+if [ -z "$BIN" ] && bin_ok "$HOME/.local/bin/interleaf"; then
   BIN="$HOME/.local/bin/interleaf"
 fi
-if [ -z "$BIN" ] && has_connect "$CACHED_BIN"; then
+if [ -z "$BIN" ] && bin_ok "$CACHED_BIN"; then
   BIN="$CACHED_BIN"
 fi
 

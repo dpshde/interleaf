@@ -1,11 +1,17 @@
 package editor
 
 import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/leaf"
 )
 
@@ -220,5 +226,209 @@ func TestEditorWebRawIntelliSenseCommonRewritesScrollThemePeekAndHeldDelete(t *t
 	m = nm.(Model)
 	if !strings.Contains(m.lines[m.row], "Grounded in [[ROM.8.1]] ") || strings.Contains(m.lines[m.row], "xref ->") {
 		t.Fatalf("expected Enter to insert single-source [[ROM.8.1]] link cleanly, got %q", m.lines[m.row])
+	}
+}
+
+func TestAnsiInputReaderNeverSplitsFastSGRMouseBursts(t *testing.T) {
+	pr, pw := io.Pipe()
+	ar := newAnsiInputReaderWithTimeout(pr, 30*time.Millisecond)
+	defer ar.Close()
+
+	// Write 40 rapid SGR mouse events (> 256B Bubbletea read buffer) PLUS split sequences across writes!
+	go func() {
+		defer pw.Close()
+		burst := strings.Repeat("\x1b[<65;140;44M", 40) // 520 bytes!
+		_, _ = pw.Write([]byte(burst))
+		time.Sleep(5 * time.Millisecond)
+		// Split a single SGR sequence across 3 separate writes (\x1b | [<65;61; | 20M)
+		_, _ = pw.Write([]byte("\x1b"))
+		time.Sleep(3 * time.Millisecond)
+		_, _ = pw.Write([]byte("[<65;61;"))
+		time.Sleep(3 * time.Millisecond)
+		_, _ = pw.Write([]byte("20M"))
+		time.Sleep(3 * time.Millisecond)
+		// Horizontal trackpad scroll (button 66)
+		_, _ = pw.Write([]byte("\x1b[<66;80;11M"))
+	}()
+
+	var chunks [][]byte
+	buf := make([]byte, 256)
+	for {
+		n, err := ar.Read(buf)
+		if n > 0 {
+			cp := make([]byte, n)
+			copy(cp, buf[:n])
+			chunks = append(chunks, cp)
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	if len(chunks) == 0 {
+		t.Fatal("expected framed chunks from ansiInputReader")
+	}
+	var reassembled bytes.Buffer
+	for i, ch := range chunks {
+		if len(ch) >= 256 {
+			t.Fatalf("chunk %d exceeded Bubbletea safe frame cap: len=%d", i, len(ch))
+		}
+		// Every chunk MUST start with \x1b and end with M (zero torn SGR sequences!)
+		if ch[0] != 0x1b || ch[len(ch)-1] != 'M' {
+			t.Fatalf("chunk %d split an SGR mouse sequence! chunk=%q", i, string(ch))
+		}
+		reassembled.Write(ch)
+	}
+	if strings.Count(reassembled.String(), "\x1b[<65;140;44M") != 40 ||
+		!strings.Contains(reassembled.String(), "\x1b[<65;61;20M") ||
+		!strings.Contains(reassembled.String(), "\x1b[<66;80;11M") {
+		t.Fatalf("unexpected reassembled stream: %q", reassembled.String())
+	}
+}
+
+func TestRunWithIOFastTrackpadBurstZeroBufferCorruption(t *testing.T) {
+	var seed strings.Builder
+	seed.WriteString("title \"Personal\"\nv11n eng\nby human:dylan\n\n")
+	for i := 1; i <= 40; i++ {
+		seed.WriteString("@PSA.58.1\n  note: #route-bible\n    Line of study content number.\n\n")
+	}
+	orig := seed.String()
+	leafPath := filepath.Join(t.TempDir(), "personal.leaf")
+	if err := os.WriteFile(leafPath, []byte(orig), 0o644); err != nil {
+		t.Fatalf("write seed: %v", err)
+	}
+	st := store.NewLocalStore(leafPath)
+
+	pr, pw := io.Pipe()
+	var out bytes.Buffer
+
+	done := make(chan error, 1)
+	go func() {
+		// Launch real Bubbletea program with RunWithIO (wrapped input + syncFrameWriter)
+		done <- RunWithIO(st, Options{}, pr, &out, func(p *tea.Program) {
+			go func() {
+				time.Sleep(30 * time.Millisecond)
+				p.Send(tea.WindowSizeMsg{Width: 120, Height: 42})
+				time.Sleep(15 * time.Millisecond)
+				// Blast 30 rapid SGR scroll events + split scroll + horizontal scroll, then Ctrl+Q!
+				_, _ = pw.Write([]byte(strings.Repeat("\x1b[<65;140;44M", 30)))
+				_, _ = pw.Write([]byte("\x1b"))
+				time.Sleep(3 * time.Millisecond)
+				_, _ = pw.Write([]byte("[<64;140;44M\x1b[<66;80;11M"))
+				time.Sleep(25 * time.Millisecond)
+				// Because buffer is CLEAN (zero corruption, !dirty), a single Ctrl+Q exits cleanly!
+				_, _ = pw.Write([]byte{0x11}) // Ctrl+Q
+				_ = pw.Close()
+			}()
+		})
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunWithIO failed: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		_ = pw.Close()
+		t.Fatal("RunWithIO did not quit cleanly on single Ctrl+Q — buffer may have been dirtied by SGR mouse leak!")
+	}
+
+	rendered := out.String()
+	if strings.Contains(rendered, "[<65;") || strings.Contains(rendered, "[<64;") || strings.Contains(rendered, "[<66;") {
+		t.Fatalf("raw SGR mouse escape text leaked into rendered buffer!")
+	}
+	if !strings.Contains(rendered, "\x1b[?2026h") || !strings.Contains(rendered, "\x1b[?2026l") {
+		t.Fatalf("expected DEC Mode 2026 synchronized frame output")
+	}
+	if strings.Contains(rendered, "\x1b[2K") && !strings.Contains(rendered, "\x1b[48;2;27;26;24m\x1b[2K") {
+		t.Fatalf("expected Ink-colored EraseEntireLine to prevent white half-screen flashes")
+	}
+	after, err := os.ReadFile(leafPath)
+	if err != nil || string(after) != orig {
+		t.Fatalf("seed file on disk was modified!")
+	}
+}
+
+func TestDefenseInDepthInputSaveAndCompactRender(t *testing.T) {
+	var seed strings.Builder
+	seed.WriteString("title \"Personal\"\nv11n eng\nby human:dylan\n\n")
+	for i := 0; i < 60; i++ {
+		seed.WriteString("@PSA.58.1\n  note: #route-bible [date 2026-08-27]\n    What is a Miktam?\n\n")
+	}
+	m := New(nil, seed.String(), leaf.Parse(seed.String()), Options{})
+	m.width = 140
+	m.height = 50
+	m.ensureCursorVisible()
+
+	// 1. Alt-modified '[' (split escape artifact) + raw SGR mouse fragments MUST NOT mutate buffer
+	nm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("["), Alt: true})
+	m = nm.(Model)
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("[<65;61;20M[<65;61;20M[<66;80;11M")})
+	m = nm.(Model)
+	if m.dirty || m.lines[0] != `title "Personal"` {
+		t.Fatalf("leaked mouse/alt input mutated line 1! dirty=%v line0=%q", m.dirty, m.lines[0])
+	}
+	if m.topVis == 0 {
+		t.Fatalf("expected leaked wheel-down SGR fragment to scroll viewport cleanly instead of mutating text")
+	}
+
+	// 2. Render payload must be compact (run-length SGR, NOT per-rune lipgloss ~150KB bloat!)
+	frame := m.View()
+	if len(frame) > 25_000 {
+		t.Fatalf("frame output too large (%d bytes) — expected compact run-length SGR (<25KB)", len(frame))
+	}
+
+	// 3. Top bar hints and bottom L-position must remain visible even on long E009 diagnostic
+	m.lines[0] = strings.Repeat("badtoken ", 25)
+	m.dirty = true
+	m.reparse()
+	m.row = 0
+	m.col = 0
+	plain := ansiRe.ReplaceAllString(m.View(), "")
+	viewLines := strings.Split(plain, "\n")
+	if !strings.Contains(viewLines[0], "^Q quit") {
+		t.Fatalf("expected top bar shortcut hint to stay visible, got %q", viewLines[0])
+	}
+	lastLine := viewLines[len(viewLines)-1]
+	if !strings.Contains(lastLine, "L1:1") {
+		t.Fatalf("expected bottom cursor position L1:1 to stay visible even with long E009, got %q", lastLine)
+	}
+
+	// 4. Save MUST refuse documents with syntax errors, and confirmQuit MUST NOT save on Enter
+	m.save()
+	if !m.noticeErr || !strings.Contains(m.notice, "Cannot save") {
+		t.Fatalf("expected save() to refuse document with syntax errors, got notice=%q err=%v", m.notice, m.noticeErr)
+	}
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	m = nm.(Model)
+	if !m.confirmQuit {
+		t.Fatalf("expected confirmQuit prompt on dirty Ctrl+Q")
+	}
+	nm, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(Model)
+	if cmd != nil || !m.confirmQuit {
+		t.Fatalf("Enter on confirmQuit must NOT save or quit (only explicit y/n/Esc)")
+	}
+}
+
+func TestSyncFrameWriterThemeSwitch(t *testing.T) {
+	var raw bytes.Buffer
+	sw := newSyncFrameWriter(&raw, false)
+	_, err := sw.Write([]byte("line1\r\n\x1b[2Kline2"))
+	if err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	if !strings.Contains(raw.String(), "\x1b[?2026h") || !strings.Contains(raw.String(), "\x1b[48;2;27;26;24m\x1b[2K") {
+		t.Fatalf("expected Ink-colored synchronized frame, got %q", raw.String())
+	}
+
+	raw.Reset()
+	sw.SetPaper(true)
+	_, err = sw.Write([]byte("line1\r\n\x1b[2Kline2"))
+	if err != nil {
+		t.Fatalf("Write paper failed: %v", err)
+	}
+	if !strings.Contains(raw.String(), "\x1b[48;2;247;244;234m\x1b[2K") {
+		t.Fatalf("expected Paper-colored synchronized frame after SetPaper(true), got %q", raw.String())
 	}
 }

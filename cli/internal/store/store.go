@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -330,15 +331,28 @@ func (s *LocalStore) Watch(ctx context.Context, onChange func(), onStatus func(s
 // --- RemoteStore ---
 
 // RemoteStore speaks `/v1/leaf` with automatic ETag/304 caching, 1-RTT PATCH,
-// If-Match PUT (with 412 retry), and live `interleaf-poke-v1` WS notifications.
+// If-Match PUT (with single-source Rust 3-way merge on 412), and live
+// `interleaf-poke-v1` WS notifications.
 type RemoteStore struct {
-	cli    *client.Client
-	mu     sync.Mutex
-	etag   string
-	rev    int
-	doc    *leaf.Document
-	raw    string
-	status string
+	cli     *client.Client
+	mu      sync.Mutex
+	etag    string
+	rev     int
+	doc     *leaf.Document
+	raw     string
+	baseRaw string
+	status  string
+}
+
+func parseEtagRev(etag string) int {
+	s := strings.TrimSpace(etag)
+	s = strings.TrimPrefix(s, "W/")
+	s = strings.Trim(s, `"`)
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // NewRemoteStore wraps a `/v1/leaf` Client.
@@ -364,16 +378,17 @@ func (s *RemoteStore) Info() Info {
 }
 
 func (s *RemoteStore) Load(ctx context.Context) (*leaf.Document, string, error) {
-	doc, etag, _, err := s.cli.GetDocument(ctx, "")
+	raw, etag, _, err := s.cli.GetText(ctx, false, "")
 	if err != nil {
 		return nil, "", err
 	}
-	raw := leaf.Format(doc)
 	parsed := leaf.Parse(raw)
-	parsed.Rev = doc.Rev
+	parsed.Raw = raw
+	parsed.Rev = parseEtagRev(etag)
 	s.mu.Lock()
 	s.doc = parsed
 	s.raw = raw
+	s.baseRaw = raw
 	s.etag = etag
 	s.rev = parsed.Rev
 	s.mu.Unlock()
@@ -385,19 +400,20 @@ func (s *RemoteStore) Refresh(ctx context.Context) (*leaf.Document, string, bool
 	curEtag := s.etag
 	s.mu.Unlock()
 
-	doc, etag, mod, err := s.cli.GetDocument(ctx, curEtag)
+	raw, etag, mod, err := s.cli.GetText(ctx, false, curEtag)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if !mod {
 		return nil, "", false, nil
 	}
-	raw := leaf.Format(doc)
 	parsed := leaf.Parse(raw)
-	parsed.Rev = doc.Rev
+	parsed.Raw = raw
+	parsed.Rev = parseEtagRev(etag)
 	s.mu.Lock()
 	s.doc = parsed
 	s.raw = raw
+	s.baseRaw = raw
 	s.etag = etag
 	s.rev = parsed.Rev
 	s.mu.Unlock()
@@ -433,10 +449,12 @@ func (s *RemoteStore) AppendFragment(ctx context.Context, fragment string) (*lea
 		return nil, "", err
 	}
 	doc := leaf.Parse(raw)
+	doc.Raw = raw
 	doc.Rev = rev
 	s.mu.Lock()
 	s.doc = doc
 	s.raw = raw
+	s.baseRaw = raw
 	s.etag = etag
 	s.rev = rev
 	s.mu.Unlock()
@@ -452,9 +470,19 @@ func (s *RemoteStore) SaveRaw(ctx context.Context, raw string) (*leaf.Document, 
 }
 
 func (s *RemoteStore) SaveRawWithShrink(ctx context.Context, raw string, allowShrink bool) (*leaf.Document, string, error) {
+	// Always validate locally via single-source Rust parser before any network write.
+	parsedLocal := leaf.Parse(raw)
+	for _, d := range parsedLocal.Diagnostics {
+		if d.Severity == "error" {
+			return nil, "", fmt.Errorf("line %d (%s): %s", d.Line, d.Code, d.Message)
+		}
+	}
+
+	candidate := raw
 	for attempt := 0; attempt < 2; attempt++ {
 		s.mu.Lock()
 		ifMatch := s.etag
+		baseRaw := s.baseRaw
 		s.mu.Unlock()
 		if ifMatch == "" {
 			if _, _, err := s.Load(ctx); err != nil {
@@ -462,14 +490,28 @@ func (s *RemoteStore) SaveRawWithShrink(ctx context.Context, raw string, allowSh
 			}
 			s.mu.Lock()
 			ifMatch = s.etag
+			baseRaw = s.baseRaw
 			s.mu.Unlock()
 		}
-		res, err := s.cli.PutWithShrink(ctx, raw, ifMatch, "", allowShrink)
+		res, err := s.cli.PutWithShrink(ctx, candidate, ifMatch, "", allowShrink)
 		if errors.Is(err, client.ErrPreconditionFailed) && attempt == 0 {
-			// Refresh ETag and retry cleanly once
-			if _, _, lerr := s.Load(ctx); lerr != nil {
+			// Remote moved ahead beyond server revision window: fetch latest verbatim
+			// text and run single-source Rust 3-way semantic merge (NEVER clobber!).
+			_, latestRaw, lerr := s.Load(ctx)
+			if lerr != nil {
 				return nil, "", lerr
 			}
+			merged, merr := leaf.MergeLeafForSync(candidate, latestRaw, baseRaw)
+			if merr != nil {
+				return nil, "", fmt.Errorf("remote document changed; 3-way merge failed: %w", merr)
+			}
+			parsedMerged := leaf.Parse(merged.Merged)
+			for _, d := range parsedMerged.Diagnostics {
+				if d.Severity == "error" {
+					return nil, "", fmt.Errorf("remote conflict merge validation error line %d (%s): %s", d.Line, d.Code, d.Message)
+				}
+			}
+			candidate = merged.Merged
 			continue
 		}
 		if err != nil {
@@ -478,10 +520,12 @@ func (s *RemoteStore) SaveRawWithShrink(ctx context.Context, raw string, allowSh
 		if res.Merged {
 			if strings.TrimSpace(res.Source) != "" {
 				doc := leaf.Parse(res.Source)
+				doc.Raw = res.Source
 				doc.Rev = res.Rev
 				s.mu.Lock()
 				s.doc = doc
 				s.raw = res.Source
+				s.baseRaw = res.Source
 				s.etag = res.ETag
 				s.rev = res.Rev
 				s.mu.Unlock()
@@ -489,15 +533,17 @@ func (s *RemoteStore) SaveRawWithShrink(ctx context.Context, raw string, allowSh
 			}
 			return s.Load(ctx)
 		}
-		doc := leaf.Parse(raw)
+		doc := leaf.Parse(candidate)
+		doc.Raw = candidate
 		doc.Rev = res.Rev
 		s.mu.Lock()
 		s.doc = doc
-		s.raw = raw
+		s.raw = candidate
+		s.baseRaw = candidate
 		s.etag = res.ETag
 		s.rev = res.Rev
 		s.mu.Unlock()
-		return doc, raw, nil
+		return doc, candidate, nil
 	}
 	return nil, "", client.ErrPreconditionFailed
 }

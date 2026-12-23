@@ -127,3 +127,86 @@ func TestRemoteStorePatchAndAppendSingleRTT(t *testing.T) {
 		t.Fatalf("unexpected doc/raw from AppendFragment: summary=%+v rev=%d raw=%q", doc.Summary(), doc.Rev, raw)
 	}
 }
+
+func TestRemoteStoreLoadVerbatimAndSafeMergeOn412(t *testing.T) {
+	baseText := "title \"Personal\"\nv11n eng\nby human:dylan\n\n# Personal study comment\n@ROM.8.1\n  note \"Initial note\"\n"
+	remoteText := "title \"Personal\"\nv11n eng\nby human:dylan\n\n# Personal study comment\n@ROM.8.1\n  note \"Initial note\"\n\n@JHN.3.16\n  mark gold \"so loved\"\n"
+	localEdit := baseText + "\n@PSA.23.1\n  note \"The LORD is my shepherd\"\n"
+
+	var serverRaw string = baseText
+	serverRev := 1
+	putCount := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/leaf" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodGet {
+			if !strings.Contains(r.Header.Get("Accept"), "text/plain") {
+				t.Errorf("expected RemoteStore.Load to request verbatim text/plain, got Accept=%q", r.Header.Get("Accept"))
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("ETag", `"`+string(rune('0'+serverRev))+`"`)
+			_, _ = w.Write([]byte(serverRaw))
+			return
+		}
+		if r.Method == http.MethodPut {
+			putCount++
+			body, _ := io.ReadAll(r.Body)
+			ifMatch := r.Header.Get("If-Match")
+			if ifMatch != `"`+string(rune('0'+serverRev))+`"` {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(serverRaw))
+				return
+			}
+			serverRaw = string(body)
+			serverRev++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"`+string(rune('0'+serverRev))+`"`)
+			_, _ = w.Write([]byte(`{"ok":true,"rev":3,"changed":true,"merged":false}`))
+			return
+		}
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+	}))
+	defer srv.Close()
+
+	rs := NewRemoteStore(client.New(srv.URL, "tok_test"))
+	ctx := context.Background()
+
+	// 1. Load must preserve comments & verbatim source byte-for-byte
+	doc, raw, err := rs.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if raw != baseText || doc.Source() != baseText {
+		t.Fatalf("Load altered verbatim text:\nwant:\n%s\ngot:\n%s", baseText, raw)
+	}
+
+	// 2. SaveRaw must refuse syntax-corrupted text BEFORE hitting network
+	if _, _, err := rs.SaveRaw(ctx, "[<65;61;20Mtitle \"Personal\"\n"); err == nil {
+		t.Fatalf("expected SaveRaw to reject syntax error before network PUT")
+	}
+	if putCount != 0 {
+		t.Fatalf("expected 0 PUT requests on syntax error, got %d", putCount)
+	}
+
+	// 3. Simulate concurrent remote edit on Web/iOS moving server to rev 2
+	serverRaw = remoteText
+	serverRev = 2
+
+	// SaveRaw must hit 412, run single-source Rust 3-way merge, and preserve BOTH edits!
+	_, mergedRaw, err := rs.SaveRaw(ctx, localEdit)
+	if err != nil {
+		t.Fatalf("SaveRaw 412 3-way merge failed: %v", err)
+	}
+	if putCount != 2 {
+		t.Fatalf("expected 2 PUT attempts (412 + merged retry), got %d", putCount)
+	}
+	if !strings.Contains(mergedRaw, "so loved") || !strings.Contains(mergedRaw, "The LORD is my shepherd") {
+		t.Fatalf("expected 3-way merge to preserve both remote and local edits, got:\n%s", mergedRaw)
+	}
+	if !strings.Contains(serverRaw, "so loved") || !strings.Contains(serverRaw, "The LORD is my shepherd") {
+		t.Fatalf("server did not receive merged document:\n%s", serverRaw)
+	}
+}
