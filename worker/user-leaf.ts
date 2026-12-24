@@ -595,6 +595,9 @@ export class UserLeafEngine {
     reason: string;
   }): void {
     if (!isCatastrophicShrink(input.prevEntryCount, input.nextEntryCount)) return;
+    // Preserve high-water-mark pre-shrink backup so cascading shrinks never erase a larger snapshot.
+    const existing = this.getPreShrinkBackup();
+    if (existing && existing.entryCount > input.prevEntryCount) return;
     this.setMeta(PRE_SHRINK_BACKUP_SOURCE_KEY, input.prevSource);
     this.setMeta(
       PRE_SHRINK_BACKUP_META_KEY,
@@ -1077,7 +1080,8 @@ export class UserLeafEngine {
 
   /**
    * Applies a full `.leaf` source sync via Rust WASM 3-way semantic merge,
-   * enforces strict blame (`E003`/`E005`), persists to SQLite, and broadcasts live.
+   * enforces strict blame (`E003`/`E005`), parse validation, and catastrophic-shrink
+   * protection, persists to SQLite, and broadcasts live.
    */
   public applyLeafSourceSync(input: {
     userId: string;
@@ -1086,10 +1090,16 @@ export class UserLeafEngine {
     baseSource: string | null;
     kind?: string;
     originClientId?: string | null;
+    allowShrink?: boolean;
   }): {
     ok: boolean;
     duplicate?: boolean;
+    code?: string;
+    status?: number;
     error?: string;
+    previousCount?: number;
+    incomingCount?: number;
+    droppedCount?: number;
     rev: number;
     source: string;
     strategy: string;
@@ -1115,13 +1125,61 @@ export class UserLeafEngine {
       };
     }
 
+    if (!input.source.trim()) {
+      const snap = this.buildSnapshot(input.userId);
+      return {
+        ok: false,
+        code: "EMPTY_SOURCE",
+        status: 400,
+        error: "Empty .leaf document.",
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "rejected",
+        entryCount: 0,
+        snapshot: snap,
+      };
+    }
+
+    if (new TextEncoder().encode(input.source).length > MAX_LEAF_BYTES) {
+      const snap = this.buildSnapshot(input.userId);
+      return {
+        ok: false,
+        code: "PAYLOAD_TOO_LARGE",
+        status: 413,
+        error: "Payload exceeds 8 MB limit.",
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "rejected",
+        entryCount: 0,
+        snapshot: snap,
+      };
+    }
+
     const parsedIncoming = parseDocumentWasm(input.source);
     const illegalAi = parsedIncoming.diagnostics.find((d) => d.code === "E003" || d.code === "E005");
     if (illegalAi) {
       const snap = this.buildSnapshot(input.userId);
       return {
         ok: false,
+        code: "STRICT_BLAME",
+        status: 400,
         error: `Rejected by strict blame (${illegalAi.code}): ${illegalAi.message}`,
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "rejected",
+        entryCount: 0,
+        snapshot: snap,
+      };
+    }
+
+    const syntaxError = parsedIncoming.diagnostics.find((d) => d.severity === "error");
+    if (syntaxError) {
+      const snap = this.buildSnapshot(input.userId);
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        status: 422,
+        error: `Validation failed (${syntaxError.code}): ${syntaxError.message}`,
         rev: snap.rev,
         source: snap.leafSource,
         strategy: "rejected",
@@ -1193,6 +1251,29 @@ export class UserLeafEngine {
       };
     }
 
+    const prevLeafRev = this.currentLeafRev();
+    const prevEntryCount = countParsedEntries(prevDoc);
+    const entryCount = countParsedEntries(parsedNext);
+    if (isCatastrophicShrink(prevEntryCount, entryCount) && !input.allowShrink) {
+      const droppedCount = prevEntryCount - entryCount;
+      const pct = Math.round((droppedCount / prevEntryCount) * 100);
+      const snap = this.buildSnapshot(input.userId, prevDoc);
+      return {
+        ok: false,
+        code: "SHRINK_GUARD",
+        status: 409,
+        error: `Blocked catastrophic shrink: this sync would drop ${droppedCount} of ${prevEntryCount} study entries (${pct}%). Re-send with allowShrink=true if this large deletion is intentional.`,
+        previousCount: prevEntryCount,
+        incomingCount: entryCount,
+        droppedCount,
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "rejected",
+        entryCount: prevEntryCount,
+        snapshot: snap,
+      };
+    }
+
     if (parsedNext.header.title?.trim()) {
       this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
     }
@@ -1200,9 +1281,6 @@ export class UserLeafEngine {
       this.setMeta("actor", parsedNext.header.by.trim());
     }
 
-    const prevLeafRev = this.currentLeafRev();
-    const prevEntryCount = countParsedEntries(prevDoc);
-    const entryCount = countParsedEntries(parsedNext);
     this.maybePinPreShrinkBackup({
       prevRev: prevLeafRev,
       prevSource: currentSource,
@@ -2741,18 +2819,23 @@ export class UserLeafEngine {
         source?: string;
         baseSource?: string | null;
         clientId?: string;
+        allowShrink?: boolean;
       } | null;
       if (!body || typeof body.source !== "string") {
         return jsonResp({ error: "Missing 'source' string." }, 400);
       }
+      const allowShrink =
+        body.allowShrink === true ||
+        /^(?:1|true|yes)$/i.test((request.headers.get("x-leaf-allow-shrink") ?? "").trim());
       const res = this.applyLeafSourceSync({
         userId,
         opId: typeof body.opId === "string" ? body.opId : `http-${this.now()}`,
         source: body.source,
         baseSource: typeof body.baseSource === "string" ? body.baseSource : null,
         originClientId: typeof body.clientId === "string" ? body.clientId : null,
+        allowShrink,
       });
-      return jsonResp(res, res.ok ? 200 : 400);
+      return jsonResp(res, res.ok ? 200 : (res.status ?? 400));
     }
 
     // 6. Structured `.leaf` mutations + thin sidecar events (`POST /api/me/mutate`)
@@ -3369,9 +3452,17 @@ export class UserLeafDO {
         source: msg.source,
         baseSource: typeof msg.baseSource === "string" ? msg.baseSource : null,
         originClientId: att.clientId,
+        allowShrink: msg.allowShrink === true,
       });
       if (!res.ok) {
-        ws.send(JSON.stringify({ type: "error", opId: msg.opId, error: res.error }));
+        ws.send(
+          JSON.stringify({
+            type: "error",
+            opId: msg.opId,
+            ...(res.code ? { code: res.code } : {}),
+            error: res.error,
+          }),
+        );
         return;
       }
       const ackMsg = JSON.stringify({ type: "ack", opId: msg.opId, rev: res.rev, snapshot: res.snapshot });

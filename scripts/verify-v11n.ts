@@ -1202,6 +1202,106 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
       isRouteBibleHosted("localhost") === false,
     "resolveAccountOrigin must resolve to localhost origin in local dev",
   );
+
+  // 5f-7. Production user-data durability & schema/binding immutability invariants.
+  // Renaming UserLeafDO, dropping storage: "sqlite", mutating applied migrations, or
+  // dropping DO SQLite tables can orphan or destroy live production user archives.
+  assert(
+    /UserLeafDO\s*:\s*exports\.durableObject\(\s*\{\s*storage\s*:\s*["']sqlite["']\s*\}\s*\)/.test(cfConfig),
+    "cloudflare.config.ts must preserve `UserLeafDO: exports.durableObject({ storage: \"sqlite\" })`",
+  );
+  assert(
+    /USER_LEAFS\s*:\s*bindings\.durableObject\(\s*\{\s*worker\s*:\s*WORKER_NAME\s*,\s*exportName\s*:\s*["']UserLeafDO["']\s*\}\s*\)/.test(
+      cfConfig,
+    ),
+    "cloudflare.config.ts must preserve `USER_LEAFS` Durable Object binding targeting `UserLeafDO`",
+  );
+  assert(
+    /DB\s*:\s*bindings\.d1\(\s*\{/.test(cfConfig),
+    "cloudflare.config.ts must preserve the `DB` D1 auth directory binding",
+  );
+
+  const appliedMigrations: Record<string, string> = {
+    "0001_auth.sql": "12f75763d44a50e0dcf04c018f7df0eff9c170358e68b93fa47ce0adc4217611",
+    "0002_rate_limits.sql": "311a36bdba07f527207503322e9625eb62912b8a3cf2e55b26c8ed51cec543b0",
+    "0003_passkey_name.sql": "6b15654ffdc613b05f2ce4135d1fad857f1fc8cfec4c087b5585e0dbf768e9a1",
+    "0004_auth_indexes.sql": "fa3d7c9c50106a8f5545f197698743f38c7c1422718d5c90c69cdd3ba0269af4",
+    "0005_google_auth.sql": "6a0379b97ca6b21a1c6ae7d5513681f75629e42851ecf0fc803bcd83dad42ffb",
+    "0006_reading_circles.sql": "8f25871d5a2dc2b2d3546fee7f9e033e98f996b0807e8d236e649fb9a344def5",
+    "0007_ssh_keys.sql": "ec6735bd03179c23a13c70788c8ecc46af4c11442b0e6ac68cd077160961b684",
+  };
+  const migrationsDir = path.join(ROOT, "migrations");
+  assert(fs.existsSync(migrationsDir), "Missing migrations/ directory");
+  const migrationFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const [name, expectedSha] of Object.entries(appliedMigrations)) {
+    const migPath = path.join(migrationsDir, name);
+    assert(fs.existsSync(migPath), `Already-applied D1 migration deleted: migrations/${name}`);
+    const actualSha = crypto.createHash("sha256").update(fs.readFileSync(migPath)).digest("hex");
+    assert(
+      actualSha === expectedSha,
+      `Already-applied D1 migration modified: migrations/${name} (expected ${expectedSha.slice(0, 12)}, got ${actualSha.slice(0, 12)}). Add a new numbered migration instead.`,
+    );
+  }
+  const destructiveSqlPatterns: Array<{ label: string; re: RegExp }> = [
+    { label: "DROP TABLE", re: /\bDROP\s+TABLE\b/i },
+    { label: "DROP COLUMN", re: /\bDROP\s+COLUMN\b/i },
+    { label: "TRUNCATE", re: /\bTRUNCATE\b/i },
+    { label: "ALTER TABLE ... RENAME", re: /\bALTER\s+TABLE\b[\s\S]*?\bRENAME\b/i },
+    { label: "DELETE FROM users/passkeys/ssh_keys", re: /\bDELETE\s+FROM\s+(?:users|passkeys|ssh_keys)\b/i },
+  ];
+  for (const name of migrationFiles) {
+    const rawSql = fs.readFileSync(path.join(migrationsDir, name), "utf8");
+    if (/--\s*allow-destructive-migration:\s*ADR-\d+/i.test(rawSql)) continue;
+    const strippedSql = rawSql.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const rule of destructiveSqlPatterns) {
+      assert(
+        !rule.re.test(strippedSql),
+        `Destructive SQL (${rule.label}) forbidden in migrations/${name} without explicit '-- allow-destructive-migration: ADR-NNNN' justification`,
+      );
+    }
+  }
+
+  const userLeafSrc = readRepoFile("worker/user-leaf.ts");
+  for (const table of [
+    "leaf_meta",
+    "tokens",
+    "leaf_revs",
+    "leaf_ops",
+    "sidecar_events",
+    "compat_v2_events",
+    "cold_backup_diffs",
+    "live_shares",
+  ]) {
+    assert(
+      new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${table}\\b`).test(userLeafSrc),
+      `worker/user-leaf.ts must preserve durable SQLite table '${table}' in ensureSchema()`,
+    );
+  }
+  assert(
+    !/\bDROP\s+TABLE\b/i.test(userLeafSrc),
+    "worker/user-leaf.ts must never execute DROP TABLE on live UserLeafDO SQLite storage",
+  );
+  for (const metaKey of [
+    '"source"',
+    '"rev"',
+    '"leaf_rev"',
+    '"user_id"',
+    '"pre_shrink_backup_source"',
+    '"pre_shrink_backup_meta"',
+  ]) {
+    assert(
+      userLeafSrc.includes(metaKey),
+      `worker/user-leaf.ts must preserve persistent leaf_meta key ${metaKey}`,
+    );
+  }
+  const coldBackupSrc = readRepoFile("worker/cold-backup.ts");
+  assert(
+    coldBackupSrc.includes('"cold_backup_v1"'),
+    "worker/cold-backup.ts must preserve persistent leaf_meta key \"cold_backup_v1\"",
+  );
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.

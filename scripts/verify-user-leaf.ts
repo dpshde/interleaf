@@ -6,11 +6,11 @@
  * thin sidecar, and `/v2/*` transition compatibility.
  */
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import zlib from "node:zlib";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
-import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
+import { makeLiveShareToken, makeToken, newUserId, sha256B64u, sha256Hex, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
 import {
   decodeUtf8Base64,
@@ -21,7 +21,7 @@ import {
   fetchColdBackupCommitDiff,
 } from "../worker/cold-backup";
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
-import { UserLeafEngine } from "../worker/user-leaf";
+import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
 import { describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
 
@@ -3758,6 +3758,370 @@ async function run() {
       workerEnv as never,
     );
     assert(leafAfterRevoke.status === 401, "revoked ssh key must immediately invalidate active SSH tokens");
+  }
+
+  // 18. Data-safety hardening: live-sync shrink/validation parity, high-water-mark pre-shrink backup,
+  //     full D1 migration replay, and frozen legacy UserLeafDO SQLite upgrade compatibility.
+  {
+    // 18a. Every SQL file in migrations/ must apply cleanly in order on fresh SQLite
+    const migDb = new Database(":memory:");
+    const migFiles = readdirSync(resolve(ROOT, "migrations"))
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    assert(migFiles.length >= 7, `expected at least 7 D1 migrations, got ${migFiles.length}`);
+    for (const file of migFiles) {
+      migDb.exec(readFileSync(resolve(ROOT, "migrations", file), "utf8"));
+    }
+    const migTables = new Set(
+      (migDb.query("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(
+        (r) => r.name,
+      ),
+    );
+    for (const reqTable of ["users", "passkeys", "auth_challenges", "oauth_codes", "rate_limits", "ssh_keys"]) {
+      assert(migTables.has(reqTable), `all-migrations replay missing table '${reqTable}'`);
+    }
+
+    // 18b. Live sync (`POST /api/me/sync` + WebSocket `sync`) must enforce empty, validation, and shrink guards
+    //      and preserve high-water-mark pre-shrink snapshots across cascading shrinks.
+    const guardSql = createBunSqlAdapter();
+    const guardEngine = new UserLeafEngine({ sql: guardSql });
+    const guardUser = newUserId();
+    const guardTok = makeToken(guardUser);
+    const guardToken = guardTok.raw;
+    const guardHash = await sha256Hex(guardTok.secret);
+    guardEngine.ensureSchema();
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    guardSql.exec(
+      "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+      "tok_guard_owner",
+      guardHash,
+      "*",
+      futureExp - 3600,
+      futureExp,
+    );
+
+    const buildEntriesDoc = (count: number, tag = "#guard"): string => {
+      const lines = ['title "Guard Study"', "by human:tester", ""];
+      for (let i = 1; i <= count; i++) {
+        lines.push(`@PSA.119.${i}`, `  mark gold ${tag}`);
+      }
+      return `${lines.join("\n")}\n`;
+    };
+
+    const seed60 = buildEntriesDoc(60);
+    const seedRes = guardEngine.applyLeafSourceSync({
+      userId: guardUser,
+      opId: "guard-seed-60",
+      source: seed60,
+      baseSource: null,
+    });
+    assert(seedRes.ok && seedRes.entryCount === 60, `seed60 sync must succeed (got ${JSON.stringify(seedRes)})`);
+
+    // Empty body rejected via HTTP /api/me/sync
+    const emptySyncRes = await guardEngine.fetch(
+      new Request("https://account.route.bible/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ opId: "guard-empty", source: "   \n  ", baseSource: seedRes.source }),
+      }),
+    );
+    assert(emptySyncRes.status === 400, `empty POST /api/me/sync must fail with 400 (got ${emptySyncRes.status})`);
+    const emptySyncJson = (await emptySyncRes.json()) as { ok: boolean; code?: string };
+    assert(emptySyncJson.ok === false && emptySyncJson.code === "EMPTY_SOURCE", "empty sync must return EMPTY_SOURCE");
+
+    // Syntax error rejected via HTTP /api/me/sync without clobbering stored archive
+    const badSyntaxRes = await guardEngine.fetch(
+      new Request("https://account.route.bible/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          opId: "guard-syntax-err",
+          source: 'by human:tester\n@NOTABOOK.999.999\n  mark gold\n',
+          baseSource: seedRes.source,
+        }),
+      }),
+    );
+    assert(badSyntaxRes.status === 422, `invalid .leaf on POST /api/me/sync must return 422 (got ${badSyntaxRes.status})`);
+    const badSyntaxJson = (await badSyntaxRes.json()) as { ok: boolean; code?: string };
+    assert(
+      badSyntaxJson.ok === false && badSyntaxJson.code === "VALIDATION_ERROR",
+      "invalid syntax sync must return VALIDATION_ERROR",
+    );
+    assert(guardEngine.getLeafSource(guardUser).includes("@PSA.119.60"), "invalid sync must leave archive untouched");
+
+    // Catastrophic shrink blocked on POST /api/me/sync without allowShrink
+    const shrink30 = buildEntriesDoc(30);
+    const blockedSyncRes = await guardEngine.fetch(
+      new Request("https://account.route.bible/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ opId: "guard-shrink-block", source: shrink30, baseSource: seedRes.source }),
+      }),
+    );
+    assert(
+      blockedSyncRes.status === 409,
+      `catastrophic shrink on POST /api/me/sync must return 409 (got ${blockedSyncRes.status})`,
+    );
+    const blockedSyncJson = (await blockedSyncRes.json()) as { ok: boolean; code?: string; droppedCount?: number };
+    assert(
+      blockedSyncJson.ok === false && blockedSyncJson.code === "SHRINK_GUARD" && blockedSyncJson.droppedCount === 30,
+      `blocked /api/me/sync must return SHRINK_GUARD (got ${JSON.stringify(blockedSyncJson)})`,
+    );
+    assert(guardEngine.getLeafSource(guardUser).includes("@PSA.119.60"), "blocked sync must leave 60 entries intact");
+
+    // Catastrophic shrink ALSO blocked over WebSocket `sync` frame
+    const wsSent: string[] = [];
+    const fakeWs = {
+      send(payload: string) {
+        wsSent.push(payload);
+      },
+      deserializeAttachment() {
+        return { userId: guardUser, clientId: "ws-guard-client", scopes: ["*"], mode: "full" };
+      },
+      close() {},
+    };
+    const guardDo = new UserLeafDO({ storage: { sql: guardSql } });
+    await guardDo.webSocketMessage(
+      fakeWs as unknown as WebSocket,
+      JSON.stringify({ type: "sync", opId: "guard-ws-shrink", source: shrink30, baseSource: seedRes.source }),
+    );
+    assert(wsSent.length === 1, "WS shrink guard must send error frame");
+    const wsErr = JSON.parse(wsSent[0]!) as { type: string; code?: string; opId?: string };
+    assert(
+      wsErr.type === "error" && wsErr.code === "SHRINK_GUARD" && wsErr.opId === "guard-ws-shrink",
+      `WS shrink must return SHRINK_GUARD error (got ${wsSent[0]})`,
+    );
+
+    // Cascading explicit shrinks (60 -> 30 -> 5) must preserve the 60-entry high-water-mark backup
+    const allow1 = await guardEngine.fetch(
+      new Request("https://account.route.bible/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          opId: "guard-shrink-30",
+          source: shrink30,
+          baseSource: seedRes.source,
+          allowShrink: true,
+        }),
+      }),
+    );
+    assert(allow1.status === 200, "explicit allowShrink=true (60->30) must succeed");
+    const after30Source = guardEngine.getLeafSource(guardUser);
+    const shrink5 = buildEntriesDoc(5);
+    const allow2 = await guardEngine.fetch(
+      new Request("https://account.route.bible/api/me/sync", {
+        method: "POST",
+        headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          opId: "guard-shrink-5",
+          source: shrink5,
+          baseSource: after30Source,
+          allowShrink: true,
+        }),
+      }),
+    );
+    assert(allow2.status === 200, "explicit allowShrink=true (30->5) must succeed");
+    const hwmBackup = guardEngine.getPreShrinkBackup();
+    assert(
+      hwmBackup !== null && hwmBackup.entryCount === 60 && hwmBackup.source.includes("@PSA.119.60"),
+      `cascading shrink must keep 60-entry high-water-mark backup (got entryCount=${hwmBackup?.entryCount})`,
+    );
+
+    // 18c. Frozen legacy UserLeafDO SQLite upgrade fixture:
+    //      Pre-populate raw SQLite rows mimicking an older deployed UserLeafDO (without newer optional
+    //      meta keys) and prove current UserLeafEngine boots, authenticates, reads, merges, and mutates losslessly.
+    const legacyRawDb = new Database(":memory:");
+    legacyRawDb.exec(`
+      CREATE TABLE leaf_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE tokens (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT UNIQUE NOT NULL,
+        scopes TEXT NOT NULL,
+        client_id TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        refresh_hash TEXT UNIQUE,
+        refresh_expires_at INTEGER
+      );
+      CREATE TABLE leaf_revs (rev INTEGER PRIMARY KEY, source TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE leaf_ops (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op_id TEXT UNIQUE NOT NULL,
+        actor TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE sidecar_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT UNIQUE NOT NULL,
+        ts INTEGER NOT NULL,
+        app TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref TEXT,
+        tags_json TEXT NOT NULL,
+        data_json TEXT NOT NULL
+      );
+      CREATE TABLE compat_v2_events (
+        seq INTEGER PRIMARY KEY,
+        id TEXT UNIQUE NOT NULL,
+        ts INTEGER NOT NULL,
+        app TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref TEXT,
+        tags_json TEXT NOT NULL,
+        data_json TEXT NOT NULL
+      );
+      CREATE TABLE cold_backup_diffs (sha TEXT PRIMARY KEY, diff_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE live_shares (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT UNIQUE NOT NULL,
+        token TEXT NOT NULL,
+        title TEXT NOT NULL,
+        scope_kind TEXT NOT NULL,
+        scope_ref TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
+    const legacyUserId = newUserId();
+    const legacyTok = makeToken(legacyUserId);
+    const legacyBearer = legacyTok.raw;
+    const legacyTokenHash = await sha256Hex(legacyTok.secret);
+    const legacyShareTok = makeLiveShareToken(legacyUserId);
+    const legacyShareHash = await sha256Hex(legacyShareTok.secret);
+    const legacyLeaf = [
+      'title "Legacy Archive"',
+      "by human:Legacy",
+      "",
+      "@ROM.8.1",
+      "  mark gold #grace [date 2026-11-12]",
+      "  note: [date 2026-11-12]",
+      "    No condemnation in Christ Jesus.",
+      "  xref -> GAL.5.1 [date 2026-11-12]",
+      "",
+      "@GEN.1",
+      "  read [date 2026-11-12]",
+      "",
+    ].join("\n");
+    const legacyTs = 1794528000000;
+    const legacyExp = Math.floor(Date.now() / 1000) + 86400;
+    const insMeta = legacyRawDb.query("INSERT INTO leaf_meta (key, value) VALUES (?1, ?2)");
+    insMeta.run("user_id", legacyUserId);
+    insMeta.run("library_name", "Legacy Archive");
+    insMeta.run("actor", "human:Legacy");
+    insMeta.run("rev", "7");
+    insMeta.run("leaf_rev", "4");
+    insMeta.run("source", legacyLeaf);
+    legacyRawDb
+      .query("INSERT INTO leaf_revs (rev, source, created_at) VALUES (?1, ?2, ?3)")
+      .run(4, legacyLeaf, legacyTs);
+    legacyRawDb
+      .query(
+        "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+      )
+      .run("tok_legacy_1", legacyTokenHash, "*", legacyExp - 86400, legacyExp);
+    legacyRawDb
+      .query(
+        "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      )
+      .run(
+        "ev_legacy_srs_1",
+        legacyTs,
+        "proofs",
+        "srs.reviewed",
+        "ROM.8.1",
+        "[]",
+        JSON.stringify({ cardKey: "ROM.8.1#ref", rating: 3, rung: "S1" }),
+      );
+    legacyRawDb
+      .query(
+        "INSERT INTO live_shares (id, secret_hash, token, title, scope_kind, scope_ref, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      )
+      .run(
+        "ls_legacy_1",
+        legacyShareHash,
+        legacyShareTok.raw,
+        "Romans 8 Live",
+        "chapter",
+        "ROM.8",
+        legacyTs,
+      );
+
+    const legacySqlAdapter: SqlStorageLike = {
+      exec(query: string, ...bindings: unknown[]) {
+        const stmt = legacyRawDb.query(query);
+        const trimmed = query.trim().toUpperCase();
+        if (trimmed.startsWith("SELECT") || trimmed.includes("RETURNING")) {
+          return { toArray: () => stmt.all(...(bindings as never[])) as Record<string, unknown>[] };
+        }
+        stmt.run(...(bindings as never[]));
+        return { toArray: () => [] };
+      },
+    };
+    const upgradedEngine = new UserLeafEngine({ sql: legacySqlAdapter });
+    const legacyGet = await upgradedEngine.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        headers: { authorization: `Bearer ${legacyBearer}`, accept: "text/plain" },
+      }),
+    );
+    assert(legacyGet.status === 200, `upgraded engine must serve legacy DO GET /v1/leaf (got ${legacyGet.status})`);
+    const legacyEtag = legacyGet.headers.get("etag");
+    assert(legacyEtag === '"4"', `legacy DO must preserve leaf_rev ETag "4" (got ${legacyEtag})`);
+    const legacyBody = await legacyGet.text();
+    assert(
+      legacyBody.includes("@ROM.8.1") &&
+        legacyBody.includes("No condemnation in Christ Jesus.") &&
+        legacyBody.includes("xref -> GAL.5.1") &&
+        legacyBody.includes("@GEN.1"),
+      "upgraded engine must losslessly preserve legacy .leaf entries",
+    );
+
+    const legacySnapRes = await upgradedEngine.fetch(
+      new Request("https://account.route.bible/api/me/snapshot", {
+        headers: { authorization: `Bearer ${legacyBearer}` },
+      }),
+    );
+    assert(legacySnapRes.status === 200, "legacy DO snapshot must succeed");
+    const legacySnap = (await legacySnapRes.json()) as {
+      rev: number;
+      srs: { cards: Array<{ cardKey: string }> };
+      highlights: Array<{ ref: string }>;
+    };
+    assert(
+      legacySnap.rev === 7 &&
+        legacySnap.srs.cards.some((c) => c.cardKey === "ROM.8.1#ref") &&
+        legacySnap.highlights.some((h) => h.ref === "ROM.8.1"),
+      "upgraded engine must preserve legacy rev, SRS sidecar, and projected highlights",
+    );
+
+    // Mutate upgraded legacy DO and verify monotonic rev + untouched live share + untouched legacy entries
+    const legacyMutRes = await upgradedEngine.fetch(
+      new Request("https://account.route.bible/api/me/mutate", {
+        method: "POST",
+        headers: { authorization: `Bearer ${legacyBearer}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          opId: "legacy-upgrade-mut-1",
+          ops: [{ op: "mark.set", refs: ["JHN.3.16"], style: "blue", date: "2026-12-24" }],
+        }),
+      }),
+    );
+    assert(legacyMutRes.status === 200, "mutating upgraded legacy DO must succeed");
+    assert(upgradedEngine.currentRev() === 8 && upgradedEngine.currentLeafRev() === 5, "revs must advance monotonically");
+    assert(
+      upgradedEngine.getLeafSource(legacyUserId).includes("No condemnation in Christ Jesus.") &&
+        upgradedEngine.getLeafSource(legacyUserId).includes("@JHN.3.16"),
+      "post-upgrade mutation must preserve legacy notes alongside new marks",
+    );
+    const legacySharesRes = await upgradedEngine.fetch(
+      new Request("https://account.route.bible/api/me/live-shares", {
+        headers: { authorization: `Bearer ${legacyBearer}` },
+      }),
+    );
+    const legacySharesJson = (await legacySharesRes.json()) as { shares: Array<{ id: string }> };
+    assert(
+      legacySharesJson.shares.some((s) => s.id === "ls_legacy_1"),
+      "post-upgrade DO must preserve legacy live_shares rows",
+    );
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
