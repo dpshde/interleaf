@@ -28,6 +28,16 @@ copyFile("vectors/v0.1.json", "vectors/v0.1.json");
 copyFile("editors/interleaf.tmLanguage.json", "editors/interleaf.tmLanguage.json");
 copyFile("examples/romans-8-study.leaf", "examples/romans-8-study.leaf");
 copyFile("examples/strongs-chesed.leaf", "examples/strongs-chesed.leaf");
+// Copy canonical curated Study Lenses into public/lenses/ for direct static downloads (/lenses/*.leaf)
+const LENSES_SRC_DIR = path.join(ROOT, "library/lenses");
+const LENSES_OUT_DIR = path.join(PUBLIC, "lenses");
+fs.rmSync(LENSES_OUT_DIR, { recursive: true, force: true });
+if (fs.existsSync(LENSES_SRC_DIR)) {
+  for (const name of fs.readdirSync(LENSES_SRC_DIR).sort()) {
+    if (!name.endsWith(".leaf")) continue;
+    copyFile(`library/lenses/${name}`, `lenses/${name}`);
+  }
+}
 const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL.md");
 
 // 1b. Emit deterministic build version manifest (`/version.json`) derived from package.json + git

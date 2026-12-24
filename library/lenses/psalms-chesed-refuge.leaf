@@ -1,0 +1,16 @@
+# Trace steadfast love / chesed (H2617), taking refuge (H2620, H4268), and faithfulness (H530) across the Psalms.
+title "Psalms: Steadfast Love & Refuge"
+v11n eng
+by source:interleaf
+
+rule "Steadfast Love — Chesed (H2617)"
+  where ref in PSA and strongs = H2617
+  mark pink #chesed
+
+rule "Refuge (H2620 / H4268)"
+  where ref in PSA and strongs in (H2620, H4268)
+  mark blue #refuge
+
+rule "Faithfulness — Emunah (H530)"
+  where ref in PSA and strongs = H530
+  mark gold #faithfulness

@@ -766,9 +766,12 @@ export const Msg = UiSchema.TaggedEnum({
   SendArtifactToLeaf: {
     artifactKey: Schema.String,
     targetId: Schema.String,
-    kind: Schema.Literals(["note", "xref", "mark"]),
+    kind: Schema.Literals(["note", "xref", "mark", "rule"]),
     ref: Schema.String,
     text: Schema.optional(Schema.String),
+    ruleName: Schema.optional(Schema.String),
+    whereExpr: Schema.optional(Schema.String),
+    applyTags: Schema.optional(Schema.Array(Schema.String)),
     to: Schema.optional(Schema.String),
     bidirectional: Schema.optional(Schema.Boolean),
     rel: Schema.optional(Schema.String),

@@ -1,0 +1,16 @@
+# Trace covenant (H1285), offspring / seed (H2233), and blessing (H1288) across Genesis.
+title "Genesis: Covenant, Seed & Blessing"
+v11n eng
+by source:interleaf
+
+rule "Covenant (H1285)"
+  where ref in GEN and strongs = H1285
+  mark purple #covenant
+
+rule "Offspring / Seed (H2233)"
+  where ref in GEN and strongs = H2233
+  mark green #seed
+
+rule "Blessing (H1288)"
+  where ref in GEN and strongs = H1288
+  mark gold #blessing

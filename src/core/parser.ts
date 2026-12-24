@@ -328,9 +328,12 @@ export function updateNoteLinesInSource(
 }
 
 export interface SendArtifactParams {
-  readonly kind: "note" | "xref" | "mark";
+  readonly kind: "note" | "xref" | "mark" | "rule";
   readonly ref: string;
   readonly text?: string;
+  readonly ruleName?: string;
+  readonly whereExpr?: string;
+  readonly applyTags?: readonly string[];
   readonly to?: string;
   readonly bidirectional?: boolean;
   readonly rel?: string;
@@ -355,6 +358,9 @@ export function sendArtifactToLeaf(
     kind: params.kind,
     ref: params.ref,
     text: params.text ?? null,
+    ruleName: params.ruleName ?? null,
+    whereExpr: params.whereExpr ?? null,
+    applyTags: params.applyTags ? [...params.applyTags] : [],
     to: params.to ?? null,
     bidirectional: Boolean(params.bidirectional),
     rel: params.rel ?? null,

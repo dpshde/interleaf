@@ -8,6 +8,7 @@ import Foundation
 
 enum LeafLibraryCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     case all = "all"
+    case lenses = "lenses"
     case studyNotes = "study-notes"
     case commentaries = "commentaries"
     case churchFathers = "church-fathers"
@@ -19,6 +20,7 @@ enum LeafLibraryCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     var label: String {
         switch self {
         case .all: return "All"
+        case .lenses: return "Study Lenses"
         case .studyNotes: return "Study Notes"
         case .commentaries: return "Commentaries"
         case .churchFathers: return "Church Fathers"
@@ -33,10 +35,33 @@ struct LeafLibraryBookShard: Codable, Equatable, Sendable {
     let notes: Int
     let xrefs: Int
     let chains: Int
+    let rules: Int?
     let rawBytes: Int
     let brBytes: Int
     let gzBytes: Int
     let sha256: String
+
+    init(
+        path: String,
+        notes: Int,
+        xrefs: Int,
+        chains: Int,
+        rules: Int? = nil,
+        rawBytes: Int,
+        brBytes: Int,
+        gzBytes: Int,
+        sha256: String
+    ) {
+        self.path = path
+        self.notes = notes
+        self.xrefs = xrefs
+        self.chains = chains
+        self.rules = rules
+        self.rawBytes = rawBytes
+        self.brBytes = brBytes
+        self.gzBytes = gzBytes
+        self.sha256 = sha256
+    }
 }
 
 struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
@@ -54,12 +79,59 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
     let notes: Int
     let xrefs: Int
     let chains: Int
+    let rules: Int?
     let rawBytes: Int
     let brBytes: Int
     let gzBytes: Int
     let path: String?
     let sha256: String?
     let books: [String: LeafLibraryBookShard]?
+
+    init(
+        id: String,
+        category: String,
+        title: String,
+        shortTitle: String,
+        author: String,
+        by: String,
+        description: String,
+        license: String,
+        licenseUrl: String?,
+        upstreamUrl: String,
+        kind: String,
+        notes: Int,
+        xrefs: Int,
+        chains: Int,
+        rules: Int? = nil,
+        rawBytes: Int,
+        brBytes: Int,
+        gzBytes: Int,
+        path: String?,
+        sha256: String?,
+        books: [String: LeafLibraryBookShard]?
+    ) {
+        self.id = id
+        self.category = category
+        self.title = title
+        self.shortTitle = shortTitle
+        self.author = author
+        self.by = by
+        self.description = description
+        self.license = license
+        self.licenseUrl = licenseUrl
+        self.upstreamUrl = upstreamUrl
+        self.kind = kind
+        self.notes = notes
+        self.xrefs = xrefs
+        self.chains = chains
+        self.rules = rules
+        self.rawBytes = rawBytes
+        self.brBytes = brBytes
+        self.gzBytes = gzBytes
+        self.path = path
+        self.sha256 = sha256
+        self.books = books
+    }
 
     static let fullPackCode = "ALL"
 
@@ -117,6 +189,7 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
                 notes: notes,
                 xrefs: xrefs,
                 chains: chains,
+                rules: rules ?? 0,
                 rawBytes: rawBytes,
                 brBytes: brBytes,
                 isFull: true
@@ -138,6 +211,7 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
             notes: shard.notes,
             xrefs: shard.xrefs,
             chains: shard.chains,
+            rules: shard.rules ?? 0,
             rawBytes: shard.rawBytes,
             brBytes: shard.brBytes,
             isFull: false
@@ -152,12 +226,16 @@ struct LeafLibrarySelection: Equatable, Sendable {
     let notes: Int
     let xrefs: Int
     let chains: Int
+    let rules: Int
     let rawBytes: Int
     let brBytes: Int
     let isFull: Bool
 
     var summaryLine: String {
         var parts: [String] = []
+        if rules > 0 {
+            parts.append("\(rules.formatted()) \(rules == 1 ? "rule" : "rules")")
+        }
         if notes > 0 {
             parts.append("\(notes.formatted()) \(notes == 1 ? "note" : "notes")")
         }
@@ -178,9 +256,32 @@ struct LeafLibraryTotals: Codable, Equatable, Sendable {
     let notes: Int
     let xrefs: Int
     let chains: Int
+    let rules: Int?
     let rawBytes: Int
     let brBytes: Int
     let gzBytes: Int
+
+    init(
+        packs: Int,
+        files: Int,
+        notes: Int,
+        xrefs: Int,
+        chains: Int,
+        rules: Int? = nil,
+        rawBytes: Int,
+        brBytes: Int,
+        gzBytes: Int
+    ) {
+        self.packs = packs
+        self.files = files
+        self.notes = notes
+        self.xrefs = xrefs
+        self.chains = chains
+        self.rules = rules
+        self.rawBytes = rawBytes
+        self.brBytes = brBytes
+        self.gzBytes = gzBytes
+    }
 }
 
 struct LeafLibraryCatalog: Codable, Equatable, Sendable {
@@ -226,26 +327,82 @@ final class LeafLibraryClient {
 
     private var cachedCatalog: LeafLibraryCatalog?
 
+    nonisolated static func mergeBuiltInLenses(_ catalog: LeafLibraryCatalog?) -> LeafLibraryCatalog {
+        let existingIds = Set((catalog?.packs ?? []).map { $0.id.lowercased() })
+        let extra = CuratedLenses.packs.filter { !existingIds.contains($0.id.lowercased()) }
+        let extraRules = extra.reduce(0) { $0 + ($1.rules ?? 0) }
+        let extraRaw = extra.reduce(0) { $0 + $1.rawBytes }
+        let extraBr = extra.reduce(0) { $0 + $1.brBytes }
+        let extraGz = extra.reduce(0) { $0 + $1.gzBytes }
+        guard let catalog else {
+            return LeafLibraryCatalog(
+                version: 1,
+                bucket: "interleaf-library",
+                updatedAt: "",
+                totals: LeafLibraryTotals(
+                    packs: extra.count,
+                    files: extra.count,
+                    notes: 0,
+                    xrefs: 0,
+                    chains: 0,
+                    rules: extraRules,
+                    rawBytes: extraRaw,
+                    brBytes: extraBr,
+                    gzBytes: extraGz
+                ),
+                packs: extra
+            )
+        }
+        guard !extra.isEmpty else { return catalog }
+        return LeafLibraryCatalog(
+            version: catalog.version,
+            bucket: catalog.bucket,
+            updatedAt: catalog.updatedAt,
+            totals: LeafLibraryTotals(
+                packs: catalog.totals.packs + extra.count,
+                files: catalog.totals.files + extra.count,
+                notes: catalog.totals.notes,
+                xrefs: catalog.totals.xrefs,
+                chains: catalog.totals.chains,
+                rules: (catalog.totals.rules ?? 0) + extraRules,
+                rawBytes: catalog.totals.rawBytes + extraRaw,
+                brBytes: catalog.totals.brBytes + extraBr,
+                gzBytes: catalog.totals.gzBytes + extraGz
+            ),
+            packs: extra + catalog.packs
+        )
+    }
+
     func loadCatalog(forceRefresh: Bool = false) async throws -> LeafLibraryCatalog {
         if !forceRefresh, let cachedCatalog {
             return cachedCatalog
         }
         guard let url = URL(string: "\(Self.baseOrigin)/library/catalog.json") else {
-            throw LeafLibraryClientError.invalidURL
+            return Self.mergeBuiltInLenses(nil)
         }
-        var req = URLRequest(url: url, cachePolicy: forceRefresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy, timeoutInterval: 20)
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw LeafLibraryClientError.httpStatus(http.statusCode)
+        do {
+            var req = URLRequest(url: url, cachePolicy: forceRefresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy, timeoutInterval: 20)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw LeafLibraryClientError.httpStatus(http.statusCode)
+            }
+            let decoded = try JSONDecoder().decode(LeafLibraryCatalog.self, from: data)
+            let merged = Self.mergeBuiltInLenses(decoded)
+            cachedCatalog = merged
+            return merged
+        } catch {
+            let offline = Self.mergeBuiltInLenses(nil)
+            cachedCatalog = offline
+            return offline
         }
-        let decoded = try JSONDecoder().decode(LeafLibraryCatalog.self, from: data)
-        cachedCatalog = decoded
-        return decoded
     }
 
     func downloadLeaf(relPath: String) async throws -> String {
         let cleaned = relPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let builtIn = CuratedLenses.sourcesByPath[cleaned] {
+            return builtIn
+        }
         guard let url = URL(string: "\(Self.baseOrigin)/library/\(cleaned)") else {
             throw LeafLibraryClientError.invalidURL
         }
@@ -330,6 +487,7 @@ final class LeafLibraryClient {
 enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
     case custom = "custom"
     case following = "following"
+    case lenses = "lenses"
     case local = "local"
     case studyNotes = "study-notes"
     case commentaries = "commentaries"
@@ -343,6 +501,7 @@ enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
         switch self {
         case .custom: return "My Spaces"
         case .following: return "Following"
+        case .lenses: return "Study Lenses"
         case .local: return "Local & Imported"
         case .studyNotes: return "Study Notes"
         case .commentaries: return "Commentaries"
@@ -453,7 +612,10 @@ enum SpaceGrouping {
             bookIndexByCode[meta.code.uppercased()] = idx
         }
 
-        let packMatchers: [(pack: LeafLibraryPack, normId: String)] = (catalog?.packs ?? []).map { pack in
+        let catalogPacks = catalog?.packs ?? []
+        let seenPackIds = Set(catalogPacks.map { $0.id.lowercased() })
+        let allPacks = CuratedLenses.packs.filter { !seenPackIds.contains($0.id.lowercased()) } + catalogPacks
+        let packMatchers: [(pack: LeafLibraryPack, normId: String)] = allPacks.map { pack in
             (pack, pack.id.replacingOccurrences(of: "_", with: "-").lowercased())
         }
 

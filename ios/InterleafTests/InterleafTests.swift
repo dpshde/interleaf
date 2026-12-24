@@ -4201,4 +4201,53 @@ by human:dylan
             .top
         )
     }
+
+    @MainActor
+    func testCuratedStudyLensesOfflineAndSendRuleToMyNotes() {
+        XCTAssertEqual(CuratedLenses.packs.count, 6)
+        let offline = LeafLibraryClient.mergeBuiltInLenses(nil)
+        XCTAssertEqual(offline.packs.count, 6)
+        XCTAssertEqual(offline.totals.rules, 18)
+
+        for pack in CuratedLenses.packs {
+            XCTAssertEqual(pack.category, LeafLibraryCategory.lenses.rawValue)
+            guard let relPath = pack.path, let source = CuratedLenses.sourcesByPath[relPath] else {
+                XCTFail("Missing bundled source for lens \(pack.id)")
+                continue
+            }
+            let doc = InterleafFFI.parseDocument(source)
+            XCTAssertTrue(doc.diagnostics.isEmpty, "Lens \(pack.id) must parse with zero diagnostics")
+            XCTAssertEqual(doc.rules.count, pack.rules ?? 0)
+            let sel = pack.resolveSelection(bookCode: nil)
+            XCTAssertTrue(sel?.summaryLine.contains("3 rules") == true)
+        }
+
+        // Rule-only lenses resolve firstChapterInSource cleanly via Rust core
+        let isaSrc = CuratedLenses.sourcesByPath["lenses/isaiah-servant-comfort.leaf"]!
+        XCTAssertEqual(LeafMutations.firstChapterInSource(source: isaSrc, currentBook: "GEN"), "ISA.40")
+        XCTAssertNil(LeafMutations.firstChapterInSource(source: isaSrc, currentBook: "ISA"))
+
+        // Spaces auto-grouping places opened Study Lenses into .lenses offline
+        let romSrc = CuratedLenses.sourcesByPath["lenses/romans-spirit-flesh.leaf"]!
+        let layer = OverlayLayer(id: "layer:romans-spirit-flesh.leaf", name: "romans-spirit-flesh.leaf", source: romSrc, enabled: true)
+        let groups = SpaceGrouping.group(layers: [layer], catalog: nil)
+        XCTAssertEqual(groups.first?.id, .lenses)
+        XCTAssertEqual(groups.first?.works.first?.title, "Romans: Spirit, Flesh & Grace")
+
+        // Sending a curated rule from a Study Lens copies it cleanly into My notes and deduplicates idempotently
+        let store = ReaderStore()
+        store.source = "title \"My Study\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n"
+        store.recomputeWorkspace()
+        let parsedRom = InterleafFFI.parseDocument(romSrc)
+        let spiritRule = parsedRom.rules[0]
+        XCTAssertTrue(store.sendRule(spiritRule, originFile: "romans-spirit-flesh.leaf", toTargetId: ReaderStore.primaryLeafID))
+        let afterFirst = InterleafFFI.parseDocument(store.source)
+        XCTAssertTrue(afterFirst.diagnostics.isEmpty)
+        XCTAssertEqual(afterFirst.rules.count, 1)
+        XCTAssertEqual(afterFirst.rules[0].name, "Spirit (G4151)")
+        XCTAssertEqual(afterFirst.rules[0].blame.by, "source:interleaf")
+        let snapshot = store.source
+        XCTAssertFalse(store.sendRule(spiritRule, originFile: "romans-spirit-flesh.leaf", toTargetId: ReaderStore.primaryLeafID))
+        XCTAssertEqual(store.source, snapshot)
+    }
 }

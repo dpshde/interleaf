@@ -36,15 +36,19 @@ import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
   findLibraryPackById,
+  formatLibraryCounts,
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
   groupLoadedSpaces,
+  LIBRARY_CATEGORIES,
+  mergeBuiltInLenses,
   parseIncomingLibraryLink,
   pickDefaultBookForPack,
   resolvePackSelection,
   type LibraryCatalog,
   type LibraryPack,
 } from "../src/core/leaf-library";
+import { CURATED_LENS_PACKS, CURATED_LENS_SOURCES } from "../src/core/curated-lenses.generated";
 import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -4979,6 +4983,137 @@ date 2026-12-18
   assert(
     pickStaleSearchResult(fakeCache, fakeLast, scope, "shepherd", 25_000) === null,
     "Unrelated search after >4s does not flash stale results from an earlier session",
+  );
+
+  // Curated Study Lenses: offline built-in catalog, Spaces grouping, jump-to-chapter, and Send rule to My Notes
+  assert(
+    LIBRARY_CATEGORIES.some((c) => c.id === "lenses" && c.label === "Study Lenses") &&
+      CURATED_LENS_PACKS.length === 6,
+    `Expected 6 built-in Study Lenses under "lenses" category (got ${CURATED_LENS_PACKS.length})`,
+  );
+  const offlineCatalog = mergeBuiltInLenses(null);
+  assert(
+    offlineCatalog.packs.length === CURATED_LENS_PACKS.length &&
+      offlineCatalog.totals.rules === 18 &&
+      formatLibraryCounts(0, 0, 0, 3) === "3 rules",
+    "Offline built-in Study Lenses catalog aggregates packs, rules count, and formats rule counts cleanly",
+  );
+  const romansLensPack = CURATED_LENS_PACKS.find((p) => p.id === "romans-spirit-flesh")!;
+  const romansLensSrc = CURATED_LENS_SOURCES[romansLensPack.path!]!;
+  const isaiahLensPack = CURATED_LENS_PACKS.find((p) => p.id === "isaiah-servant-comfort")!;
+  const isaiahLensSrc = CURATED_LENS_SOURCES[isaiahLensPack.path!]!;
+  assert(
+    parseDocument(romansLensSrc).diagnostics.length === 0 &&
+      parseDocument(isaiahLensSrc).diagnostics.length === 0,
+    "Built-in Study Lens .leaf sources parse cleanly with zero diagnostics",
+  );
+  const lensGroups = groupLoadedSpaces(
+    [{ id: "layer:romans-spirit-flesh.leaf", name: "romans-spirit-flesh.leaf", source: romansLensSrc, enabled: true }],
+    null,
+  );
+  assert(
+    lensGroups.length === 1 &&
+      lensGroups[0]!.id === "lenses" &&
+      lensGroups[0]!.label === "Study Lenses" &&
+      lensGroups[0]!.works[0]!.title === "Romans: Spirit, Flesh & Grace",
+    "Loaded Curated Study Lens automatically groups under Study Lenses even without R2 catalog",
+  );
+  // Opening Isaiah 40-66 lens from Genesis jumps straight to ISA.40 via single-source Rust firstChapterInSource
+  const baseLensModel = {
+    ...App.init({}).model,
+    currentChapter: "GEN.1",
+    streamAnchorChapter: "GEN.1",
+    visibleChapters: ["GEN.1", "GEN.2", "GEN.3"],
+    source: "title \"My Study\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n",
+  };
+  const openedIsaiahLens = step(baseLensModel, {
+    _tag: "LibraryPackDownloaded",
+    ok: true,
+    packId: isaiahLensPack.id,
+    filename: "isaiah-servant-comfort.leaf",
+    label: isaiahLensPack.shortTitle,
+    source: isaiahLensSrc,
+    mode: "solo",
+    error: null,
+  }).model;
+  assert(
+    openedIsaiahLens.currentChapter === "ISA.40" &&
+      !openedIsaiahLens.primaryEnabled &&
+      openedIsaiahLens.layers.some((l) => l.name === "isaiah-servant-comfort.leaf" && l.enabled),
+    `Opening Isaiah 40-66 Study Lens from GEN.1 must jump to ISA.40 (got ${openedIsaiahLens.currentChapter})`,
+  );
+  // Opening Romans lens while reading ROM.8 stays in ROM.8, evaluates rule marks, and lets user Send rule to My Notes
+  const openedRomansLens = step(
+    { ...baseLensModel, currentChapter: "ROM.8", streamAnchorChapter: "ROM.8", visibleChapters: ["ROM.8"] },
+    {
+      _tag: "LibraryPackDownloaded",
+      ok: true,
+      packId: romansLensPack.id,
+      filename: "romans-spirit-flesh.leaf",
+      label: romansLensPack.shortTitle,
+      source: romansLensSrc,
+      mode: "solo",
+      error: null,
+    },
+  ).model;
+  assert(
+    openedRomansLens.currentChapter === "ROM.8",
+    `Opening Romans Study Lens while reading ROM.8 must stay in ROM.8 (got ${openedRomansLens.currentChapter})`,
+  );
+  const romLensDock = step(openedRomansLens, { _tag: "OpenVerseDock", ref: "ROM.8.4" }).model;
+  const romLensDockJson = JSON.stringify(App.view(romLensDock, {}));
+  assert(
+    romLensDockJson.includes("Spirit (G4151)") &&
+      romLensDockJson.includes("Flesh (G4561)") &&
+      romLensDockJson.includes("Send to study.leaf"),
+    "Passage Modal on a verse matched by a Curated Study Lens shows matched rules with Send to study.leaf",
+  );
+  const sentRuleModel = step(romLensDock, {
+    _tag: "SendArtifactToLeaf",
+    artifactKey: "rule:romans-spirit-flesh.leaf:6:Spirit (G4151)",
+    targetId: "__primary__",
+    kind: "rule",
+    ref: "",
+    ruleName: "Spirit (G4151)",
+    whereExpr: "ref in ROM and strongs = G4151",
+    style: "blue",
+    tags: ["#spirit"],
+    applyTags: [],
+    by: "source:interleaf",
+    date: null,
+    verifiedBy: null,
+    verifiedDate: null,
+    originFile: "romans-spirit-flesh.leaf",
+  }).model;
+  const sentRuleDoc = parseDocument(sentRuleModel.source);
+  assert(
+    sentRuleDoc.diagnostics.length === 0 &&
+      sentRuleDoc.rules.length === 1 &&
+      sentRuleDoc.rules[0]!.name === "Spirit (G4151)" &&
+      sentRuleDoc.rules[0]!.blame.by === "source:interleaf" &&
+      sentRuleModel.primaryEnabled === false,
+    "Sending a curated rule copies it cleanly into study.leaf with source:interleaf provenance while keeping current space view",
+  );
+  const dupSentRuleModel = step(sentRuleModel, {
+    _tag: "SendArtifactToLeaf",
+    artifactKey: "rule:romans-spirit-flesh.leaf:6:Spirit (G4151)",
+    targetId: "__primary__",
+    kind: "rule",
+    ref: "",
+    ruleName: "Spirit (G4151)",
+    whereExpr: "ref in ROM and strongs = G4151",
+    style: "blue",
+    tags: ["#spirit"],
+    applyTags: [],
+    by: "source:interleaf",
+    date: null,
+    verifiedBy: null,
+    verifiedDate: null,
+    originFile: "romans-spirit-flesh.leaf",
+  }).model;
+  assert(
+    dupSentRuleModel.source === sentRuleModel.source,
+    "Sending the same curated rule a second time is idempotent",
   );
 }
 

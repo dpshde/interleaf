@@ -165,6 +165,9 @@ enum LeafMutations {
         kind: String,
         ref: String,
         text: String? = nil,
+        ruleName: String? = nil,
+        whereExpr: String? = nil,
+        applyTags: [String] = [],
         to: String? = nil,
         bidirectional: Bool = false,
         rel: String? = nil,
@@ -185,8 +188,11 @@ enum LeafMutations {
             "ref": ref,
             "bidirectional": bidirectional,
             "tags": tags,
+            "applyTags": applyTags,
         ]
         if let text { payload["text"] = text }
+        if let ruleName { payload["ruleName"] = ruleName }
+        if let whereExpr { payload["whereExpr"] = whereExpr }
         if let to { payload["to"] = to }
         if let rel { payload["rel"] = rel }
         if let style { payload["style"] = style }

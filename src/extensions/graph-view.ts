@@ -1880,7 +1880,7 @@ export function mountGraphView(root: HTMLElement): void {
       const isViewing =
         Boolean(existing && activeData.layer?.id === existing.id) ||
         Boolean(sel.isFull && state.ephemeralPack?.packId === pack.id && !state.ephemeralPack.shard);
-      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains, sel.rules);
       const wireSize = formatLibraryBytes(sel.brBytes);
 
       const row = el("div", "gp-lib-row");

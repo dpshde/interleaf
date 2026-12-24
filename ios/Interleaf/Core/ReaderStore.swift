@@ -2038,6 +2038,28 @@ final class ReaderStore {
         }
     }
 
+    @discardableResult
+    func sendRule(_ rule: RuleDef, originFile: String?, toTargetId targetId: String) -> Bool {
+        let srcFile = originFile ?? rule.sourceFile
+        return commitSentArtifact(toTargetId: targetId, originFile: srcFile, kind: "rule") { targetSrc in
+            LeafMutations.sendArtifactToLeaf(
+                targetSource: targetSrc,
+                kind: "rule",
+                ref: "",
+                ruleName: rule.name,
+                whereExpr: rule.whereExpr,
+                applyTags: rule.applyTags,
+                style: rule.style?.rawValue,
+                tags: rule.tags,
+                by: rule.blame.by,
+                date: rule.blame.date,
+                verifiedBy: rule.blame.verifiedBy,
+                verifiedDate: rule.blame.verifiedDate,
+                originFile: srcFile
+            )
+        }
+    }
+
     func applyQuickRule(style: MarkStyle) {
         guard let sel = selection, let draft = quickRule,
               let info = StudyQueryEngine.describeQuickRule(draft, anchorRef: sel.canonical, translation: translation, corpus: corpus, doc: mergedDoc)

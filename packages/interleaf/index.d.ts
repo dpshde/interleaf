@@ -603,9 +603,12 @@ export type MutationPayload =
   | {
       readonly op: "sendArtifactToLeaf";
       readonly source: string;
-      readonly kind: "note" | "mark" | "xref";
+      readonly kind: "note" | "mark" | "xref" | "rule";
       readonly ref: string;
       readonly text?: string | null;
+      readonly ruleName?: string | null;
+      readonly whereExpr?: string | null;
+      readonly applyTags?: readonly string[];
       readonly to?: string | null;
       readonly bidirectional?: boolean;
       readonly rel?: XrefRel | null;

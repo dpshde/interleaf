@@ -1321,7 +1321,7 @@ function renderLibraryPackRow(
   const isViewingSolo = Boolean(
     existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
   );
-  const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+  const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains, sel.rules);
   const wireSize = formatLibraryBytes(sel.brBytes);
   const license = formatCompactLicense(pack.license);
   return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(

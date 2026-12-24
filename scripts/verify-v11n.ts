@@ -1435,6 +1435,19 @@ assert(
   `wasm_convert_draft_blocks hint override failed (got ${JSON.stringify(hintedDraft)})`,
 );
 
+// Curated Study Lenses single-source-of-truth parity (`library/lenses/*.leaf` <-> Web TS <-> iOS Swift)
+{
+  const lensCheck = Bun.spawnSync(["bun", "run", "scripts/sync-lenses.ts", "--check"], {
+    cwd: ROOT,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  assert(
+    lensCheck.exitCode === 0,
+    `Curated Study Lenses drift check failed: ${lensCheck.stderr.toString("utf8").trim() || lensCheck.stdout.toString("utf8").trim()}`,
+  );
+}
+
 console.log(
   `ALL SINGLE-SOURCE CORE CHECKS PASSED (${checks} assertions, 85 books, MAT 12 = ${mat12}, zero TS/Swift engine drift, WASM SHA-256 synced).`,
 );

@@ -43,6 +43,7 @@ APP_SOURCES = [
     ("Interleaf/Core/PngLeafMeta.swift", "PngLeafMeta.swift"),
     ("Interleaf/Core/OfflineVisionOCR.swift", "OfflineVisionOCR.swift"),
     ("Interleaf/Core/NoteEngraver.swift", "NoteEngraver.swift"),
+    ("Interleaf/Core/CuratedLenses.generated.swift", "CuratedLenses.generated.swift"),
     ("Interleaf/Core/LeafLibrary.swift", "LeafLibrary.swift"),
     ("Interleaf/Core/ReaderStore.swift", "ReaderStore.swift"),
     ("Interleaf/Views/FlowingParagraphView.swift", "FlowingParagraphView.swift"),

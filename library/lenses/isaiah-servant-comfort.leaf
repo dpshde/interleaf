@@ -1,0 +1,16 @@
+# Trace servant (H5650), comfort (H5162), and salvation (H3444, H8668) across Isaiah 40–66.
+title "Isaiah 40–66: Servant, Comfort & Salvation"
+v11n eng
+by source:interleaf
+
+rule "Servant (H5650)"
+  where ref in ISA.40-66 and strongs = H5650
+  mark blue #servant
+
+rule "Comfort (H5162)"
+  where ref in ISA.40-66 and strongs = H5162
+  mark pink #comfort
+
+rule "Salvation (H3444 / H8668)"
+  where ref in ISA.40-66 and strongs in (H3444, H8668)
+  mark gold #salvation

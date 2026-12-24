@@ -8,9 +8,11 @@
 
 import type { LeafAtlas } from "./parser";
 import { parseRef } from "./bible";
+import { CURATED_LENS_PACKS, CURATED_LENS_SOURCES } from "./curated-lenses.generated";
 import { getBooksCatalog } from "./wasm-bridge";
 
 export type LibraryCategory =
+  | "lenses"
   | "study-notes"
   | "commentaries"
   | "church-fathers"
@@ -22,6 +24,7 @@ export interface LibraryBookShard {
   readonly notes: number;
   readonly xrefs: number;
   readonly chains: number;
+  readonly rules?: number;
   readonly rawBytes: number;
   readonly brBytes: number;
   readonly gzBytes: number;
@@ -43,6 +46,7 @@ export interface LibraryPack {
   readonly notes: number;
   readonly xrefs: number;
   readonly chains: number;
+  readonly rules?: number;
   readonly rawBytes: number;
   readonly brBytes: number;
   readonly gzBytes: number;
@@ -66,6 +70,7 @@ export interface LibraryCatalog {
     readonly notes: number;
     readonly xrefs: number;
     readonly chains: number;
+    readonly rules?: number;
     readonly rawBytes: number;
     readonly brBytes: number;
     readonly gzBytes: number;
@@ -75,6 +80,7 @@ export interface LibraryCatalog {
 
 export const LIBRARY_CATEGORIES: readonly { readonly id: "all" | LibraryCategory; readonly label: string }[] = [
   { id: "all", label: "All" },
+  { id: "lenses", label: "Study Lenses" },
   { id: "study-notes", label: "Study Notes" },
   { id: "commentaries", label: "Commentaries" },
   { id: "church-fathers", label: "Church Fathers" },
@@ -96,9 +102,13 @@ function libraryBaseOrigin(): string {
 }
 
 export function resolveLibraryUrl(relPath: string, download = false): string {
+  const cleaned = relPath.replace(/^\/+/, "");
+  if (cleaned in CURATED_LENS_SOURCES) {
+    return `${libraryBaseOrigin()}/${cleaned}`;
+  }
   const origin = cachedCatalogOrigin || libraryBaseOrigin();
   const suffix = download ? "?download=1" : "";
-  return `${origin}/library/${relPath.replace(/^\/+/, "")}${suffix}`;
+  return `${origin}/library/${cleaned}${suffix}`;
 }
 
 export function formatLibraryBytes(bytes: number): string {
@@ -110,8 +120,14 @@ export function formatLibraryBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function formatLibraryCounts(notes: number, xrefs: number, chains: number): string {
+export function formatLibraryCounts(
+  notes: number,
+  xrefs: number,
+  chains: number,
+  rules = 0,
+): string {
   const parts: string[] = [];
+  if (rules > 0) parts.push(`${rules.toLocaleString()} ${rules === 1 ? "rule" : "rules"}`);
   if (notes > 0) parts.push(`${notes.toLocaleString()} ${notes === 1 ? "note" : "notes"}`);
   if (xrefs > 0 && chains === 0) parts.push(`${xrefs.toLocaleString()} ${xrefs === 1 ? "xref" : "xrefs"}`);
   if (chains > 0) parts.push(`${chains.toLocaleString()} ${chains === 1 ? "chain" : "chains"}`);
@@ -183,6 +199,7 @@ export function resolvePackSelection(
   readonly notes: number;
   readonly xrefs: number;
   readonly chains: number;
+  readonly rules: number;
   readonly rawBytes: number;
   readonly brBytes: number;
   readonly isFull: boolean;
@@ -198,6 +215,7 @@ export function resolvePackSelection(
       notes: pack.notes,
       xrefs: pack.xrefs,
       chains: pack.chains,
+      rules: pack.rules ?? 0,
       rawBytes: pack.rawBytes,
       brBytes: pack.brBytes,
       isFull: true,
@@ -216,9 +234,53 @@ export function resolvePackSelection(
     notes: shard.notes,
     xrefs: shard.xrefs,
     chains: shard.chains,
+    rules: shard.rules ?? 0,
     rawBytes: shard.rawBytes,
     brBytes: shard.brBytes,
     isFull: false,
+  };
+}
+
+/**
+ * Merges Interleaf's built-in offline Study Lenses (`library/lenses/*.leaf`) into an
+ * R2 Open `.leaf` Library catalog (or builds a standalone offline catalog when R2 is
+ * unreachable), avoiding duplicate IDs if a lens is already listed upstream.
+ */
+export function mergeBuiltInLenses(catalog: LibraryCatalog | null): LibraryCatalog {
+  const existingIds = new Set((catalog?.packs ?? []).map((p) => p.id.toLowerCase()));
+  const extraLenses = CURATED_LENS_PACKS.filter((p) => !existingIds.has(p.id.toLowerCase()));
+  if (!catalog) {
+    return {
+      version: 1,
+      bucket: "interleaf-library",
+      updatedAt: new Date().toISOString(),
+      totals: {
+        packs: extraLenses.length,
+        files: extraLenses.length,
+        notes: 0,
+        xrefs: 0,
+        chains: 0,
+        rules: extraLenses.reduce((s, p) => s + (p.rules ?? 0), 0),
+        rawBytes: extraLenses.reduce((s, p) => s + p.rawBytes, 0),
+        brBytes: extraLenses.reduce((s, p) => s + p.brBytes, 0),
+        gzBytes: extraLenses.reduce((s, p) => s + p.gzBytes, 0),
+      },
+      packs: extraLenses,
+    };
+  }
+  if (extraLenses.length === 0) return catalog;
+  return {
+    ...catalog,
+    totals: {
+      ...catalog.totals,
+      packs: catalog.totals.packs + extraLenses.length,
+      files: catalog.totals.files + extraLenses.length,
+      rules: (catalog.totals.rules ?? 0) + extraLenses.reduce((s, p) => s + (p.rules ?? 0), 0),
+      rawBytes: catalog.totals.rawBytes + extraLenses.reduce((s, p) => s + p.rawBytes, 0),
+      brBytes: catalog.totals.brBytes + extraLenses.reduce((s, p) => s + p.brBytes, 0),
+      gzBytes: catalog.totals.gzBytes + extraLenses.reduce((s, p) => s + p.gzBytes, 0),
+    },
+    packs: [...extraLenses, ...catalog.packs],
   };
 }
 
@@ -237,29 +299,29 @@ export async function fetchLibraryCatalog(force = false): Promise<LibraryCatalog
         ? [localOrigin]
         : [localOrigin, DEFAULT_LIBRARY_ORIGIN];
 
-    let lastErr: unknown = new Error("Open .leaf library unavailable.");
     for (const origin of origins) {
       try {
         const res = await fetch(`${origin}/library/catalog.json`, {
           headers: { Accept: "application/json" },
         });
         if (!res.ok) {
-          lastErr = new Error(`Library catalog returned HTTP ${res.status}`);
           continue;
         }
         const data = (await res.json()) as LibraryCatalog;
         if (!data || !Array.isArray(data.packs)) {
-          lastErr = new Error("Malformed library catalog payload.");
           continue;
         }
-        cachedCatalog = data;
+        const merged = mergeBuiltInLenses(data);
+        cachedCatalog = merged;
         cachedCatalogOrigin = origin;
-        return data;
-      } catch (err) {
-        lastErr = err;
+        return merged;
+      } catch {
+        // Fall through to next origin or built-in offline lenses
       }
     }
-    throw lastErr;
+    const offline = mergeBuiltInLenses(null);
+    cachedCatalog = offline;
+    return offline;
   })();
 
   inflightCatalog = task;
@@ -271,7 +333,10 @@ export async function fetchLibraryCatalog(force = false): Promise<LibraryCatalog
 }
 
 export async function fetchLibraryLeafSource(relPath: string): Promise<string> {
-  const url = resolveLibraryUrl(relPath, false);
+  const cleaned = relPath.replace(/^\/+/, "");
+  const builtIn = CURATED_LENS_SOURCES[cleaned];
+  if (builtIn !== undefined) return builtIn;
+  const url = resolveLibraryUrl(cleaned, false);
   const res = await fetch(url, { headers: { Accept: "text/plain" } });
   if (!res.ok) {
     throw new Error(`Could not download ${relPath} (HTTP ${res.status}).`);
@@ -317,6 +382,7 @@ export type SpaceCategoryId = "custom" | "following" | "local" | LibraryCategory
 const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
   { id: "custom", label: "My Spaces" },
   { id: "following", label: "Following" },
+  { id: "lenses", label: "Study Lenses" },
   { id: "local", label: "Local & Imported" },
   { id: "study-notes", label: "Study Notes" },
   { id: "commentaries", label: "Commentaries" },
@@ -463,7 +529,12 @@ export function groupLoadedSpaces(
   if (layers.length === 0) return [];
   const q = query.trim().toLowerCase();
   const booksMap = canonicalBookIndexMap();
-  const packs = catalog?.packs ?? [];
+  const catalogPacks = catalog?.packs ?? [];
+  const seenIds = new Set(catalogPacks.map((p) => p.id.toLowerCase()));
+  const packs: readonly LibraryPack[] = [
+    ...CURATED_LENS_PACKS.filter((p) => !seenIds.has(p.id.toLowerCase())),
+    ...catalogPacks,
+  ];
   const packMatchers = packs.map((pack) => ({
     pack,
     normId: pack.id.replace(/_/g, "-").toLowerCase(),

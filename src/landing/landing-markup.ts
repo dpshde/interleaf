@@ -561,7 +561,7 @@ export function buildLibraryListHtml(
               </select>`
           : "";
       const isBusy = busyPackId === pack.id;
-      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains, sel.rules);
       const wireLbl = formatLibraryBytes(sel.brBytes);
       const rawLbl = formatLibraryBytes(sel.rawBytes);
       const downloadHref = resolveLibraryUrl(sel.path, true);

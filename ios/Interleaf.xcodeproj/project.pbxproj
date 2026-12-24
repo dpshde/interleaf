@@ -22,6 +22,7 @@
 		903A30A317025FE461CA6B74 /* PngLeafMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */; };
 		CE156980328AE58EDFF4C08C /* OfflineVisionOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47295DFC54715122E853155E /* OfflineVisionOCR.swift */; };
 		33E296E0AEAD834026EBD68B /* NoteEngraver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86FDC8F14D95968350419E15 /* NoteEngraver.swift */; };
+		CB8AC31EF2ABCAEFE503994D /* CuratedLenses.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */; };
 		987F3E1121D8719802D12AA9 /* LeafLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */; };
 		4651DF68664B220C73F33886 /* ReaderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E02F967D28F2FDA445C5E212 /* ReaderStore.swift */; };
 		95549116E61FF0DF6797E26B /* FlowingParagraphView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */; };
@@ -79,6 +80,7 @@
 		682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PngLeafMeta.swift"; path = "Interleaf/Core/PngLeafMeta.swift"; sourceTree = "<group>"; };
 		47295DFC54715122E853155E /* OfflineVisionOCR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OfflineVisionOCR.swift"; path = "Interleaf/Core/OfflineVisionOCR.swift"; sourceTree = "<group>"; };
 		86FDC8F14D95968350419E15 /* NoteEngraver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NoteEngraver.swift"; path = "Interleaf/Core/NoteEngraver.swift"; sourceTree = "<group>"; };
+		5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CuratedLenses.generated.swift"; path = "Interleaf/Core/CuratedLenses.generated.swift"; sourceTree = "<group>"; };
 		3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafLibrary.swift"; path = "Interleaf/Core/LeafLibrary.swift"; sourceTree = "<group>"; };
 		E02F967D28F2FDA445C5E212 /* ReaderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReaderStore.swift"; path = "Interleaf/Core/ReaderStore.swift"; sourceTree = "<group>"; };
 		A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FlowingParagraphView.swift"; path = "Interleaf/Views/FlowingParagraphView.swift"; sourceTree = "<group>"; };
@@ -160,6 +162,7 @@
 				682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */,
 				47295DFC54715122E853155E /* OfflineVisionOCR.swift */,
 				86FDC8F14D95968350419E15 /* NoteEngraver.swift */,
+				5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */,
 				3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */,
 				E02F967D28F2FDA445C5E212 /* ReaderStore.swift */,
 				A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */,
@@ -350,6 +353,7 @@
 				903A30A317025FE461CA6B74 /* PngLeafMeta.swift */,
 				CE156980328AE58EDFF4C08C /* OfflineVisionOCR.swift */,
 				33E296E0AEAD834026EBD68B /* NoteEngraver.swift */,
+				CB8AC31EF2ABCAEFE503994D /* CuratedLenses.generated.swift */,
 				987F3E1121D8719802D12AA9 /* LeafLibrary.swift */,
 				4651DF68664B220C73F33886 /* ReaderStore.swift */,
 				95549116E61FF0DF6797E26B /* FlowingParagraphView.swift */,

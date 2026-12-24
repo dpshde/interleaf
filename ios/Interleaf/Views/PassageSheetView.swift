@@ -667,27 +667,7 @@ struct PassageSheetView: View {
                         sectionEyebrow("RULES", count: details.rules.count, palette: p)
                         VStack(spacing: 0) {
                             ForEach(Array(details.rules.enumerated()), id: \.element.id) { idx, rm in
-                                HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(p.swatchFill(for: rm.style))
-                                        .frame(width: 10, height: 10)
-                                    Text(rm.ruleName ?? "")
-                                        .font(InterleafFonts.ui(14, weight: .medium))
-                                        .foregroundStyle(p.ink)
-                                    Spacer()
-                                    BlamePillView(
-                                        blame: rm.blame,
-                                        line: rm.line,
-                                        endLine: rm.endLine,
-                                        sourceFile: rm.sourceFile,
-                                        canMutate: store.isEditableSourceFile(rm.sourceFile),
-                                        palette: p,
-                                        onVerify: { store.verifyLine(rm.line, sourceFile: rm.sourceFile) },
-                                        onDelete: { store.deleteLines(startLine: rm.line, endLine: rm.endLine, sourceFile: rm.sourceFile) }
-                                    )
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 11)
+                                ruleRow(rm, palette: p)
                                 if idx + 1 < details.rules.count {
                                     Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5).padding(.leading, 34)
                                 }
@@ -2217,6 +2197,58 @@ struct PassageSheetView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(p.cardBorder, lineWidth: 1)
         )
+    }
+
+    private func matchingRuleDef(for rm: MarkArtifact) -> RuleDef? {
+        if let exact = store.mergedDoc.rules.first(where: { r in
+            r.line == rm.line && r.sourceFile == rm.sourceFile && r.name == rm.ruleName
+        }) {
+            return exact
+        }
+        return store.mergedDoc.rules.first(where: { r in r.name == rm.ruleName })
+    }
+
+    @ViewBuilder
+    private func ruleRow(_ rm: MarkArtifact, palette p: ThemePalette) -> some View {
+        let canMutate = store.isEditableSourceFile(rm.sourceFile)
+        let ruleDef = matchingRuleDef(for: rm)
+        let sendTargets: [ReaderStore.SendTargetSpace] = (!canMutate && ruleDef != nil)
+            ? store.sendTargets(excludingSourceFile: rm.sourceFile)
+            : []
+        HStack(spacing: 10) {
+            Circle()
+                .fill(p.swatchFill(for: rm.style))
+                .frame(width: 10, height: 10)
+            Text(rm.ruleName ?? "")
+                .font(InterleafFonts.ui(14, weight: .medium))
+                .foregroundStyle(p.ink)
+            Spacer()
+            if !sendTargets.isEmpty, let ruleDef {
+                let rKey = "rule:\(rm.sourceFile ?? ""):\(ruleDef.line):\(ruleDef.name)"
+                sendToLeafControl(
+                    artifactKey: rKey,
+                    targets: sendTargets,
+                    compact: true,
+                    palette: p,
+                    onSend: { targetId in
+                        store.sendRule(ruleDef, originFile: rm.sourceFile, toTargetId: targetId)
+                        sentArtifactKeys.insert("\(rKey):\(targetId)")
+                    }
+                )
+            }
+            BlamePillView(
+                blame: rm.blame,
+                line: rm.line,
+                endLine: rm.endLine,
+                sourceFile: rm.sourceFile,
+                canMutate: canMutate,
+                palette: p,
+                onVerify: { store.verifyLine(rm.line, sourceFile: rm.sourceFile) },
+                onDelete: { store.deleteLines(startLine: rm.line, endLine: rm.endLine, sourceFile: rm.sourceFile) }
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
     }
 
     @ViewBuilder

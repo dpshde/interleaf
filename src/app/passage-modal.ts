@@ -1101,6 +1101,9 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       kind: msg.kind,
       ref: msg.ref,
       text: msg.text,
+      ruleName: msg.ruleName,
+      whereExpr: msg.whereExpr,
+      applyTags: msg.applyTags,
       to: msg.to,
       bidirectional: msg.bidirectional,
       rel: msg.rel,
@@ -2928,6 +2931,13 @@ export function renderPassageModal(
                           ...selRules.map((rm) => {
                             const pendingAi = isUnverifiedAi(rm.blame);
                             const canMutate = isEditableSourceFile(model.layers, rm.sourceFile);
+                            const ruleDef =
+                              doc.rules.find(
+                                (r) =>
+                                  r.line === rm.line &&
+                                  (r.sourceFile ?? undefined) === (rm.sourceFile ?? undefined) &&
+                                  r.name === rm.ruleName,
+                              ) ?? doc.rules.find((r) => r.name === rm.ruleName);
                             const viaActor = rm.blame.via
                               ? formatActorDisplay(rm.blame.via, { compactAi: true })
                               : formatActorDisplay(rm.blame.by, { compactAi: true });
@@ -2937,6 +2947,30 @@ export function renderPassageModal(
                               .children(
                                 h.span.class(`dot dot-xs dot-${rm.style}`),
                                 h.span.class("rule-label").children(rm.ruleName ?? "Rule"),
+                                !canMutate && ruleDef
+                                  ? renderSendToLeafControl(h, model, {
+                                      artifactKey: `rule:${rm.sourceFile ?? ""}:${ruleDef.line}:${ruleDef.name}`,
+                                      sourceFile: rm.sourceFile,
+                                      compact: true,
+                                      buildMsg: (targetId) =>
+                                        Msg.SendArtifactToLeaf({
+                                          artifactKey: `rule:${rm.sourceFile ?? ""}:${ruleDef.line}:${ruleDef.name}`,
+                                          targetId,
+                                          kind: "rule",
+                                          ref: "",
+                                          ruleName: ruleDef.name,
+                                          whereExpr: ruleDef.whereExpr,
+                                          style: ruleDef.style ?? rm.style,
+                                          tags: [...ruleDef.tags],
+                                          applyTags: [...ruleDef.applyTags],
+                                          by: ruleDef.blame.by,
+                                          date: ruleDef.blame.date ?? null,
+                                          verifiedBy: ruleDef.blame.verifiedBy ?? null,
+                                          verifiedDate: ruleDef.blame.verifiedDate ?? null,
+                                          originFile: rm.sourceFile ?? null,
+                                        }),
+                                    })
+                                  : null,
                                 pendingAi
                                   ? h.span
                                       .class("study-chip-ai")

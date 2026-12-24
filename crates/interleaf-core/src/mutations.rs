@@ -10,10 +10,13 @@ use crate::parser::{
     parsed_document_from_json, ActorKind, Artifact, Blame, DocHeader, ParsedDocument,
 };
 use crate::query::{
-    evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CorpusIndex,
-    WhereAst,
+    evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CompareOp,
+    CorpusIndex, RhsValue, WhereAst,
 };
-use crate::refs::{expand_ref_to_verses, human_ref_label, parse_ref, ref_overlaps, ParsedRef, BOOKS};
+use crate::refs::{
+    book_matches_section, expand_ref_to_verses, human_ref_label, lookup_book, parse_ref,
+    ref_overlaps, ParsedRef, BOOKS,
+};
 use crate::workspace::{
     combine_documents_to_source, normalize_tag, order_document, serialize_document,
     tag_from_filename, CombineOptions, LeafSourceFile, OrderMode,
@@ -1480,6 +1483,9 @@ pub struct SendArtifactRequest<'a> {
     pub kind: &'a str,
     pub ref_str: &'a str,
     pub text: Option<&'a str>,
+    pub rule_name: Option<&'a str>,
+    pub where_expr: Option<&'a str>,
+    pub apply_tags: Vec<String>,
     pub to: Option<&'a str>,
     pub bidirectional: bool,
     pub rel: Option<&'a str>,
@@ -1526,29 +1532,23 @@ fn is_external_origin_file(origin_file: Option<&str>) -> Option<&str> {
     Some(f)
 }
 
-/// Copies a single artifact (`note`, `xref`, or `mark`) into `target_source` with full
-/// canonical provenance (`by`, `verified`, `date`, `rel`, `tr`, and merged `#tags` including
-/// a canonical source tag from `origin_file`), deduplicating idempotently without disturbing
-/// existing comments or block order in `target_source`.
+/// Copies a single artifact (`note`, `xref`, `mark`, or top-level `rule`) into `target_source`
+/// with full canonical provenance (`by`, `verified`, `date`, `rel`, `tr`, and merged `#tags`
+/// including a canonical source tag from `origin_file` for passage artifacts), deduplicating
+/// idempotently without disturbing existing comments or block order in `target_source`.
 pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>) -> SendArtifactResult {
-    let canon_ref = parse_ref(req.ref_str)
-        .map(|p| p.canonical)
-        .unwrap_or_else(|| req.ref_str.trim().to_string());
-    if canon_ref.is_empty() {
-        return SendArtifactResult {
-            source: target_source.to_string(),
-            added: false,
-        };
-    }
-
     let target_doc = parse_document(target_source);
     let target_header_by = target_doc.header.by.as_deref().unwrap_or("");
     let target_header_date = target_doc.header.date.as_deref();
     let external_origin = is_external_origin_file(req.origin_file);
 
     // Resolve authoritative `by` attribution: preserve original author/source, never silently
-    // attributing an external commentary's artifact to the target file's personal human author.
+    // attributing an external commentary's artifact to the target file's personal human author
+    // and never emitting non-authorable `rule:*` actors.
     let mut effective_by = req.by.unwrap_or("").trim().to_string();
+    if effective_by.to_ascii_lowercase().starts_with("rule:") {
+        effective_by.clear();
+    }
     if let Some(ext_file) = external_origin {
         if effective_by.is_empty() || effective_by == "human:reader" {
             if let Some(tag) = tag_from_filename(ext_file) {
@@ -1560,26 +1560,6 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
         }
     }
 
-    // Merge and canonicalize tags (original artifact tags + source tag from external origin file).
-    let mut merged_tags: Vec<String> = Vec::new();
-    let mut seen_tags: HashSet<String> = HashSet::new();
-    for raw_tag in &req.tags {
-        if let Some(t) = normalize_tag(raw_tag) {
-            if seen_tags.insert(t.clone()) {
-                merged_tags.push(t);
-            }
-        }
-    }
-    if let Some(ext_file) = external_origin {
-        if let Some(src_tag) = tag_from_filename(ext_file) {
-            if seen_tags.insert(src_tag.clone()) {
-                merged_tags.push(src_tag);
-            }
-        }
-    }
-    merged_tags.sort();
-
-    let mut meta_parts: Vec<String> = Vec::new();
     let emit_by = !effective_by.is_empty()
         && (effective_by != target_header_by
             || effective_by.starts_with("source:")
@@ -1615,6 +1595,124 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
             }
         }
     };
+
+    if req.kind == "rule" {
+        let clean_where = req.where_expr.or(req.text).unwrap_or("").trim();
+        let clean_style = req.style.map(str::trim).filter(|s| !s.is_empty());
+        let mut mark_tags: Vec<String> = Vec::new();
+        let mut seen_mt: HashSet<String> = HashSet::new();
+        for raw_tag in &req.tags {
+            if let Some(t) = normalize_tag(raw_tag) {
+                if seen_mt.insert(t.clone()) {
+                    mark_tags.push(t);
+                }
+            }
+        }
+        mark_tags.sort();
+        let mut apply_tags: Vec<String> = Vec::new();
+        let mut seen_at: HashSet<String> = HashSet::new();
+        for raw_tag in &req.apply_tags {
+            if let Some(t) = normalize_tag(raw_tag) {
+                if seen_at.insert(t.clone()) {
+                    apply_tags.push(t);
+                }
+            }
+        }
+        apply_tags.sort();
+
+        if clean_where.is_empty() || (clean_style.is_none() && apply_tags.is_empty()) {
+            return SendArtifactResult {
+                source: target_source.to_string(),
+                added: false,
+            };
+        }
+        let norm_where = normalize_ws_lower(clean_where);
+        let dup = target_doc.rules.iter().any(|r| {
+            let mut r_apply = r.apply_tags.clone();
+            r_apply.sort();
+            normalize_ws_lower(&r.where_expr) == norm_where
+                && r.style.as_deref() == clean_style
+                && r_apply == apply_tags
+        });
+        if dup {
+            return SendArtifactResult {
+                source: target_source.to_string(),
+                added: false,
+            };
+        }
+
+        let clean_name = req
+            .rule_name
+            .or(req.quote)
+            .unwrap_or("")
+            .trim()
+            .replace('"', "'");
+        let final_name = if clean_name.is_empty() {
+            "Study Rule"
+        } else {
+            clean_name.as_str()
+        };
+        let mut meta_parts: Vec<String> = Vec::new();
+        push_common_provenance(&mut meta_parts);
+        let meta_str = if meta_parts.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", meta_parts.join(", "))
+        };
+        let mut block = format!("rule \"{final_name}\"{meta_str}\n  where {clean_where}");
+        if let Some(st) = clean_style {
+            let tag_str = if mark_tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", mark_tags.join(" "))
+            };
+            block.push_str(&format!("\n  mark {st}{tag_str}"));
+        }
+        if !apply_tags.is_empty() {
+            block.push_str(&format!("\n  tag {}", apply_tags.join(" ")));
+        }
+        let trimmed = target_source.trim_end();
+        let next_source = if trimmed.is_empty() {
+            format!("{block}\n")
+        } else {
+            format!("{trimmed}\n\n{block}\n")
+        };
+        return SendArtifactResult {
+            source: next_source,
+            added: true,
+        };
+    }
+
+    let canon_ref = parse_ref(req.ref_str)
+        .map(|p| p.canonical)
+        .unwrap_or_else(|| req.ref_str.trim().to_string());
+    if canon_ref.is_empty() {
+        return SendArtifactResult {
+            source: target_source.to_string(),
+            added: false,
+        };
+    }
+
+    // Merge and canonicalize tags (original artifact tags + source tag from external origin file).
+    let mut merged_tags: Vec<String> = Vec::new();
+    let mut seen_tags: HashSet<String> = HashSet::new();
+    for raw_tag in &req.tags {
+        if let Some(t) = normalize_tag(raw_tag) {
+            if seen_tags.insert(t.clone()) {
+                merged_tags.push(t);
+            }
+        }
+    }
+    if let Some(ext_file) = external_origin {
+        if let Some(src_tag) = tag_from_filename(ext_file) {
+            if seen_tags.insert(src_tag.clone()) {
+                merged_tags.push(src_tag);
+            }
+        }
+    }
+    merged_tags.sort();
+
+    let mut meta_parts: Vec<String> = Vec::new();
 
     let stmt = match req.kind {
         "note" => {
@@ -2388,11 +2486,79 @@ fn anchor_matches_parsed_ref(raw_anchor: &str, target: &ParsedRef) -> bool {
     ref_overlaps(&parsed.canonical, &target.canonical)
 }
 
+fn collect_rule_scope_first_chapter(
+    ast: &WhereAst,
+    target_book: &str,
+    first_chap: &mut Option<String>,
+) -> bool {
+    let check_scope = |val: &str, first_chap: &mut Option<String>| -> bool {
+        let s = val.trim();
+        if s.is_empty() {
+            return false;
+        }
+        if s.eq_ignore_ascii_case("OT") || s.eq_ignore_ascii_case("NT") || s.eq_ignore_ascii_case("DC") {
+            if !target_book.is_empty()
+                && lookup_book(target_book).is_some_and(|b| b.testament.eq_ignore_ascii_case(s))
+            {
+                return true;
+            }
+            if first_chap.is_none() {
+                if let Some(b) = BOOKS.iter().find(|b| b.testament.eq_ignore_ascii_case(s)) {
+                    *first_chap = Some(format!("{}.1", b.code));
+                }
+            }
+            return false;
+        }
+        if let Some(parsed) = parse_ref(s) {
+            if !target_book.is_empty() && parsed.book == target_book {
+                return true;
+            }
+            if first_chap.is_none() {
+                *first_chap = Some(format!("{}.{}", parsed.book, parsed.chapter.unwrap_or(1)));
+            }
+            return false;
+        }
+        if !target_book.is_empty()
+            && lookup_book(target_book).is_some_and(|b| book_matches_section(b, s))
+        {
+            return true;
+        }
+        if first_chap.is_none() {
+            if let Some(b) = BOOKS.iter().find(|b| book_matches_section(b, s)) {
+                *first_chap = Some(format!("{}.1", b.code));
+            }
+        }
+        false
+    };
+
+    match ast {
+        WhereAst::And(l, r) | WhereAst::Or(l, r) => {
+            collect_rule_scope_first_chapter(l, target_book, first_chap)
+                || collect_rule_scope_first_chapter(r, target_book, first_chap)
+        }
+        WhereAst::Cmp { field, op, rhs }
+            if matches!(op, CompareOp::Eq | CompareOp::In)
+                && matches!(
+                    field.to_ascii_lowercase().as_str(),
+                    "ref" | "book" | "testament" | "section"
+                ) =>
+        {
+            match rhs {
+                RhsValue::Scalar(s) => check_scope(s, first_chap),
+                RhsValue::List(vs) => vs.iter().any(|v| check_scope(v, first_chap)),
+                RhsValue::Regex { .. } => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Zero-copy fast scan returning the first valid chapter (`BOOK.CH`) in `source` when
 /// `current_book` has no matching blocks in `source`, or `""` when `current_book` already has entries.
 pub fn first_chapter_in_source(source: &str, current_book: &str) -> String {
     let target_book = current_book.trim().to_ascii_uppercase();
     let mut first_chap: Option<String> = None;
+    let mut has_rules = false;
     for raw_line in source.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let bytes = line.as_bytes();
@@ -2430,6 +2596,36 @@ pub fn first_chapter_in_source(source: &str, current_book: &str) -> String {
                             first_chap = Some(format!("{}.{}", parsed.book, parsed.chapter.unwrap_or(1)));
                         }
                     }
+                }
+            }
+        } else if line.starts_with("rule ") {
+            has_rules = true;
+        }
+    }
+    if first_chap.is_some() || !has_rules {
+        return first_chap.unwrap_or_default();
+    }
+
+    // Rule-only documents (e.g. Curated Study Lenses): derive jump target from rule `where` scopes.
+    let mut in_rule = false;
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented {
+            in_rule = line.starts_with("rule ");
+            continue;
+        }
+        if !in_rule {
+            continue;
+        }
+        if let Some(expr) = trimmed.strip_prefix("where ") {
+            if let Ok(ast) = parse_where_ast(expr.trim()) {
+                if collect_rule_scope_first_chapter(&ast, &target_book, &mut first_chap) {
+                    return String::new();
                 }
             }
         }
@@ -6495,10 +6691,22 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                         .collect()
                 })
                 .unwrap_or_default();
+            let apply_tags: Vec<String> = val
+                .get("applyTags")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             let req = SendArtifactRequest {
                 kind: val.get("kind").and_then(JsonVal::as_str).unwrap_or("note"),
                 ref_str: val.get("ref").and_then(JsonVal::as_str).unwrap_or(""),
                 text: val.get("text").and_then(JsonVal::as_str),
+                rule_name: val.get("ruleName").and_then(JsonVal::as_str),
+                where_expr: val.get("whereExpr").and_then(JsonVal::as_str),
+                apply_tags,
                 to: val.get("to").and_then(JsonVal::as_str),
                 bidirectional: val.get("bidirectional").and_then(JsonVal::as_bool).unwrap_or(false),
                 rel: val.get("rel").and_then(JsonVal::as_str),

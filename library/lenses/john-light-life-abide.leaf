@@ -1,0 +1,16 @@
+# Trace light (G5457), life (G2222), and abide / remain (G3306) across the Gospel of John.
+title "John: Light, Life & Abide"
+v11n eng
+by source:interleaf
+
+rule "Light (G5457)"
+  where ref in JHN and strongs = G5457
+  mark gold #light
+
+rule "Life (G2222)"
+  where ref in JHN and strongs = G2222
+  mark green #life
+
+rule "Abide / Remain (G3306)"
+  where ref in JHN and strongs = G3306
+  mark purple #abide

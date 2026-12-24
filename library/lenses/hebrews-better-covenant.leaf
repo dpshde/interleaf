@@ -1,0 +1,16 @@
+# Trace better (G2909), covenant (G1242), and faith (G4102) across the Epistle to the Hebrews.
+title "Hebrews: Better, Covenant & Faith"
+v11n eng
+by source:interleaf
+
+rule "Better (G2909)"
+  where ref in HEB and strongs = G2909
+  mark gold #better
+
+rule "Covenant (G1242)"
+  where ref in HEB and strongs = G1242
+  mark purple #covenant
+
+rule "Faith (G4102)"
+  where ref in HEB and strongs = G4102
+  mark blue #faith

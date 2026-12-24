@@ -2,7 +2,7 @@ import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { tokenizeScript } from "../core/highlight";
 import { importToLeaf } from "../core/importers";
-import { DEFAULT_LIBRARY_ORIGIN, type LibraryCatalog } from "../core/leaf-library";
+import { DEFAULT_LIBRARY_ORIGIN, mergeBuiltInLenses, type LibraryCatalog } from "../core/leaf-library";
 import { parseDocument, type Artifact } from "../core/parser";
 import { evaluateQuery } from "../core/query";
 import { engMaxVerse, findPhraseSpan, initInterleafWasm } from "../core/wasm-bridge";
@@ -193,13 +193,13 @@ async function loadBuildTimeLibraryCatalog(): Promise<LibraryCatalog> {
     if (res.ok) {
       const data = (await res.json()) as LibraryCatalog;
       if (data && Array.isArray(data.packs) && data.packs.length > 0) {
-        return data;
+        return mergeBuiltInLenses(data);
       }
     }
   } catch {
     // Offline build fallback
   }
-  return OFFLINE_LIBRARY_FALLBACK;
+  return mergeBuiltInLenses(OFFLINE_LIBRARY_FALLBACK);
 }
 
 /**

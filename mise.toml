@@ -29,15 +29,20 @@ description = "Sync WASM binary, MIT LICENSE, CLI search-pack.json.gz, and locks
 depends = ["wasm"]
 run = "node scripts/sync-packages.mjs"
 
+[tasks."sync:lenses"]
+description = "Validate canonical curated Study Lenses (library/lenses/*.leaf) via Rust WASM and sync generated Web & iOS modules"
+depends = ["wasm"]
+run = "bun run scripts/sync-lenses.ts"
+
 [tasks."sync:agentic"]
 description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS/TS wrapper"
-depends = ["wasm"]
+depends = ["wasm", "sync:lenses"]
 run = "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs"
 
 [tasks.sync]
-description = "Zero-drift sync across all packages, editors, WASM/SearchPack mirrors, LICENSE, lockstep versions, /docs, /openapi.json, and PWA assets"
-depends = ["sync:packages", "sync:agentic"]
-run = 'echo "Interleaf packages, editors, WASM/SearchPack mirrors, and agentic/docs assets are in sync."'
+description = "Zero-drift sync across all packages, lenses, editors, WASM/SearchPack mirrors, LICENSE, lockstep versions, /docs, /openapi.json, and PWA assets"
+depends = ["sync:packages", "sync:lenses", "sync:agentic"]
+run = 'echo "Interleaf packages, lenses, editors, WASM/SearchPack mirrors, and agentic/docs assets are in sync."'
 
 [tasks."pkg:version"]
 description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, Python, Android POM, Package.swift, Go CLI, editors (VS Code + Obsidian), root package.json, and iOS Xcode project"

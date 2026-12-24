@@ -1,0 +1,16 @@
+# Trace Spirit (G4151), flesh (G4561), and grace (G5485) across Romans in any translation.
+title "Romans: Spirit, Flesh & Grace"
+v11n eng
+by source:interleaf
+
+rule "Spirit (G4151)"
+  where ref in ROM and strongs = G4151
+  mark blue #spirit
+
+rule "Flesh (G4561)"
+  where ref in ROM and strongs = G4561
+  mark orange #flesh
+
+rule "Grace (G5485)"
+  where ref in ROM and strongs = G5485
+  mark gold #grace

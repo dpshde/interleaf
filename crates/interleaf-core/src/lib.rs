@@ -2167,6 +2167,12 @@ rule "Tag Romans 8 marks"
         // 4. Zero-copy first_chapter_in_source & chapters-list extraction
         assert_eq!(mutations::first_chapter_in_source(geneva, "ROM"), "");
         assert_eq!(mutations::first_chapter_in_source(geneva, "GEN"), "ROM.8");
+        let lens = "title \"Isaiah 40–66: Servant, Comfort & Salvation\"\nv11n eng\nby source:interleaf\n\nrule \"Servant (H5650)\"\n  where ref in ISA.40-66 and strongs = H5650\n  mark blue #servant\n";
+        assert_eq!(mutations::first_chapter_in_source(lens, "GEN"), "ISA.40");
+        assert_eq!(mutations::first_chapter_in_source(lens, "ISA"), "");
+        let rom_lens = "title \"Romans: Spirit, Flesh & Grace\"\nv11n eng\nby source:interleaf\n\nrule \"Spirit (G4151)\"\n  where ref in ROM and strongs = G4151\n  mark blue #spirit\n";
+        assert_eq!(mutations::first_chapter_in_source(rom_lens, "PSA"), "ROM.1");
+        assert_eq!(mutations::first_chapter_in_source(rom_lens, "ROM"), "");
         let multi_chap = mutations::extract_scoped_script(personal, "chapters", "ROM.8,PSA.23");
         assert_eq!(multi_chap.block_count, 2);
         assert!(multi_chap.text.contains("@ROM.8.1"));
@@ -2383,6 +2389,50 @@ chain gospel: ROM.8.1 -> ROM.8.28
             },
         );
         assert!(send_xref.added);
+
+        // Sending a curated rule copies it cleanly with source attribution and deduplicates idempotently
+        let send_rule = mutations::send_artifact_to_leaf(
+            personal,
+            &SendArtifactRequest {
+                kind: "rule",
+                ref_str: "",
+                rule_name: Some("Spirit (G4151)"),
+                where_expr: Some("ref in ROM and strongs = G4151"),
+                style: Some("blue"),
+                tags: vec!["#spirit".into()],
+                by: Some("source:interleaf"),
+                origin_file: Some("romans-spirit-flesh.leaf"),
+                ..SendArtifactRequest::default()
+            },
+        );
+        assert!(send_rule.added);
+        let reparsed_rule = parse_document(&send_rule.source);
+        assert!(
+            reparsed_rule.diagnostics.is_empty(),
+            "send_artifact_to_leaf(rule) must emit zero-diagnostic canonical .leaf: {:?}",
+            reparsed_rule.diagnostics
+        );
+        assert_eq!(reparsed_rule.rules.len(), 1);
+        assert_eq!(reparsed_rule.rules[0].name, "Spirit (G4151)");
+        assert_eq!(reparsed_rule.rules[0].blame.by, "source:interleaf");
+        assert_eq!(reparsed_rule.rules[0].style.as_deref(), Some("blue"));
+        assert_eq!(reparsed_rule.rules[0].tags, vec!["#spirit".to_string()]);
+        let dup_rule = mutations::send_artifact_to_leaf(
+            &send_rule.source,
+            &SendArtifactRequest {
+                kind: "rule",
+                ref_str: "",
+                rule_name: Some("Spirit (G4151)"),
+                where_expr: Some("ref in ROM and strongs = G4151"),
+                style: Some("blue"),
+                tags: vec!["#spirit".into()],
+                by: Some("rule:spirit-g4151"),
+                origin_file: Some("romans-spirit-flesh.leaf"),
+                ..SendArtifactRequest::default()
+            },
+        );
+        assert!(!dup_rule.added);
+        assert_eq!(dup_rule.source, send_rule.source);
         let reparsed_xref = parse_document(&send_xref.source);
         assert!(reparsed_xref.diagnostics.is_empty());
         assert!(send_xref.source.contains("xref <-> GAL.5.1 [rel parallel, by source:tsk]"));
