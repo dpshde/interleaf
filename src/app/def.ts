@@ -34,7 +34,6 @@ import {
   isChapterHydrated,
   LOADED_CHAPTER_SET,
   nextLoadedChapter,
-  prevLoadedChapter,
   VERSE_BY_REF,
 } from "../demo-provider";
 import {
@@ -1587,13 +1586,10 @@ export const MAX_INITIAL_SPAN_CHAPTERS = 5;
 export const MAX_STREAM_CHAPTERS = 10;
 
 export function initialStreamFor(chapter: string, endChapter?: string | null): string[] {
-  const out: string[] = [];
-  const prev = prevLoadedChapter(chapter);
-  if (prev) out.push(prev);
-  out.push(chapter);
+  const out: string[] = [chapter];
   if (endChapter && endChapter !== chapter) {
     let cur: string | null = chapter;
-    while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS + 1) {
+    while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS) {
       cur = nextLoadedChapter(cur);
       if (cur && !out.includes(cur)) out.push(cur);
     }
@@ -1832,6 +1828,18 @@ export const RestoreScrollAnchor = Command.make(
   ({ chapter, prevTop }) =>
     Effect.sync(() => {
       if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) {
+        return Component.noop;
+      }
+      // When scrolled past y = 0, native CSS scroll anchoring (`overflow-anchor: auto`)
+      // keeps the active chapter pinned with zero CLS in Chromium/Firefox. Running manual
+      // `window.scrollBy` alongside it would double-scroll; fall back only at y === 0 or
+      // on engines without native scroll anchoring (e.g., WebKit).
+      if (
+        window.scrollY > 0 &&
+        typeof CSS !== "undefined" &&
+        typeof CSS.supports === "function" &&
+        CSS.supports("overflow-anchor", "auto")
+      ) {
         return Component.noop;
       }
       const myGen = activeScrollGen;

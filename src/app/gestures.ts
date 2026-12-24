@@ -355,7 +355,7 @@ export function checkScrollPosition(
 
   let edge: "prev" | "next" | undefined;
   if (now - lastScrollEdgeCheckMs >= 140) {
-    if (hasPrev && scrollDy < 0 && y < 700) {
+    if (hasPrev && scrollDy < 0 && y > 0 && y < 700) {
       lastScrollEdgeCheckMs = now;
       edge = "prev";
     } else if (hasNext && remaining < 900 && (scrollDy > 0 || remaining < 450)) {

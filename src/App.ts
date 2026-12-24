@@ -21,7 +21,7 @@ import {
   type ShortcutId,
 } from "./core/shortcuts";
 import { formatActorDisplay } from "./core/actor-display";
-import { accountProviderLabel, isRouteBibleHosted } from "./core/account-sync";
+import { accountProviderLabel, isRouteBibleHosted, loadSavedAccountGrant } from "./core/account-sync";
 import { sanitizeStudyCommits } from "./core/workspace";
 import { PRESETS } from "./core/presets";
 import type { ShareScopeKind } from "./core/share";
@@ -215,6 +215,7 @@ export const App = AppDef.make({
     const startEndChapter = layerJumpChap ? layerJumpChap : (urlTarget?.endChap ?? startChapter);
     const startTranslation = urlTranslation ?? saved?.translation ?? "BSB";
     const startFont = saved?.font ?? "newsreader";
+    const savedAccount = loadSavedAccountGrant();
     const savedEngrave = loadSavedEngraveOptions();
     const startCommits =
       saved?.commits && saved.commits.length > 0
@@ -422,8 +423,8 @@ export const App = AppDef.make({
       copiedItem: null,
       welcomeDismissed: false,
       fileDropActive: false,
-      accountUserId: null,
-      accountUserName: null,
+      accountUserId: savedAccount?.userId ?? null,
+      accountUserName: savedAccount?.userName ?? null,
       accountStatus: "disconnected",
       accountJustSignedIn: false,
       accountRev: 0,
@@ -1575,7 +1576,7 @@ export const App = AppDef.make({
         .children(
         prevChap
           ? h.div
-              .key(`edge-top:${firstVisible}`)
+              .key("edge-top")
               .class("chapter-edge-bar is-top")
               .children(
                 h.button
@@ -1591,7 +1592,10 @@ export const App = AppDef.make({
               )
           : null,
 
-        ...model.visibleChapters.map((chapKey, chapIdx) => {
+        ...(firstVisible && layoutForChapter(firstVisible).length === 0 && !isChapterHydrated(firstVisible)
+          ? model.visibleChapters.slice(0, 1)
+          : model.visibleChapters
+        ).map((chapKey, chapIdx) => {
           const blocks = layoutForChapter(chapKey);
           const chapBookCode = chapKey.split(".")[0];
           const prevChapBookCode = chapIdx > 0 ? model.visibleChapters[chapIdx - 1].split(".")[0] : null;
@@ -1609,10 +1613,11 @@ export const App = AppDef.make({
             return p !== null && p.chapter !== null && `${p.book}.${p.chapter}` === chapKey;
           }).length;
           const hostTopBanners = chapKey === bannerHostChapter;
+          const isLoadingChap = blocks.length === 0 && !isChapterHydrated(chapKey);
 
           return h.section
             .key(`sec:${chapKey}`)
-            .class("chapter-section", isNewBookBreak && "is-new-book")
+            .class("chapter-section", isNewBookBreak && "is-new-book", isLoadingChap && "is-loading")
             .attr("data-chapter", chapKey)
             .children(
               h.div
@@ -1974,7 +1979,7 @@ export const App = AppDef.make({
                     })()
                   : null,
 
-              blocks.length === 0 && !isChapterHydrated(chapKey)
+              isLoadingChap
                 ? h.p.class("chapter-loading").children(`Loading ${humanRefLabel(chapKey)}…`)
                 : null,
 
@@ -2360,39 +2365,41 @@ export const App = AppDef.make({
                     );
                 });
               })(),
-              (() => {
-                const chapPrev = prevLoadedChapter(chapKey);
-                const chapNext = nextLoadedChapter(chapKey);
-                return h.nav
-                  .class("chapter-foot-nav")
-                  .attr("aria-label", `${humanRefLabel(chapKey)} chapter navigation`)
-                  .children(
-                    chapPrev
-                      ? h.button
-                          .class("chapter-foot-btn is-prev")
-                          .attr("type", "button")
-                          .attr("aria-label", `Previous chapter: ${humanRefLabel(chapPrev)}`)
-                          .attr("title", `Go to ${humanRefLabel(chapPrev)} ([)`)
-                          .on("click", Msg.SelectChapter({ chapter: chapPrev, recordHistory: false, slide: -1 }))
-                          .children(
-                            icon(h, I.chevLeft, 13),
-                            h.span.children(humanRefLabel(chapPrev)),
-                          )
-                      : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
-                    chapNext
-                      ? h.button
-                          .class("chapter-foot-btn is-next")
-                          .attr("type", "button")
-                          .attr("aria-label", `Next chapter: ${humanRefLabel(chapNext)}`)
-                          .attr("title", `Go to ${humanRefLabel(chapNext)} (])`)
-                          .on("click", Msg.SelectChapter({ chapter: chapNext, recordHistory: false, slide: 1 }))
-                          .children(
-                            h.span.children(humanRefLabel(chapNext)),
-                            icon(h, I.chevRight, 13),
-                          )
-                      : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
-                  );
-              })(),
+              !isLoadingChap
+                ? (() => {
+                    const chapPrev = prevLoadedChapter(chapKey);
+                    const chapNext = nextLoadedChapter(chapKey);
+                    return h.nav
+                      .class("chapter-foot-nav")
+                      .attr("aria-label", `${humanRefLabel(chapKey)} chapter navigation`)
+                      .children(
+                        chapPrev
+                          ? h.button
+                              .class("chapter-foot-btn is-prev")
+                              .attr("type", "button")
+                              .attr("aria-label", `Previous chapter: ${humanRefLabel(chapPrev)}`)
+                              .attr("title", `Go to ${humanRefLabel(chapPrev)} ([)`)
+                              .on("click", Msg.SelectChapter({ chapter: chapPrev, recordHistory: false, slide: -1 }))
+                              .children(
+                                icon(h, I.chevLeft, 13),
+                                h.span.children(humanRefLabel(chapPrev)),
+                              )
+                          : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
+                        chapNext
+                          ? h.button
+                              .class("chapter-foot-btn is-next")
+                              .attr("type", "button")
+                              .attr("aria-label", `Next chapter: ${humanRefLabel(chapNext)}`)
+                              .attr("title", `Go to ${humanRefLabel(chapNext)} (])`)
+                              .on("click", Msg.SelectChapter({ chapter: chapNext, recordHistory: false, slide: 1 }))
+                              .children(
+                                h.span.children(humanRefLabel(chapNext)),
+                                icon(h, I.chevRight, 13),
+                              )
+                          : h.span.class("chapter-foot-spacer").attr("aria-hidden", "true"),
+                      );
+                  })()
+                : null,
             );
         }),
 

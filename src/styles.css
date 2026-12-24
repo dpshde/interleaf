@@ -290,6 +290,7 @@ select:focus-visible,
 
 html {
   overscroll-behavior-y: contain;
+  overflow-x: clip;
 }
 
 html,
@@ -313,7 +314,6 @@ body,
   color: var(--ink);
   display: flex;
   flex-direction: column;
-  overflow-x: clip;
 }
 
 .page.is-dragging {
@@ -1678,7 +1678,6 @@ body.is-dock-dragging * {
   max-width: 728px;
   margin: 0 auto;
   padding: calc(40px + env(safe-area-inset-top)) 24px 180px;
-  overflow-anchor: none;
 }
 
 .chapter-scroll-anchor {
@@ -1793,16 +1792,20 @@ body.is-dock-dragging * {
   margin-bottom: 0;
 }
 
-.chapter-section + .chapter-section {
-  margin-top: clamp(44px, 6.5vh, 68px);
-  padding-top: clamp(44px, 6.5vh, 72px);
-  border-top: 1px solid var(--border);
+.chapter-section.is-loading {
+  min-height: 100dvh;
 }
 
-.chapter-section.is-new-book {
-  margin-top: clamp(56px, 8vh, 88px);
-  padding-top: clamp(52px, 7.5vh, 84px);
-  border-top: 1px solid var(--border-strong);
+.chapter-section:has(+ .chapter-section) {
+  padding-bottom: clamp(44px, 6.5vh, 68px);
+  margin-bottom: clamp(44px, 6.5vh, 72px);
+  border-bottom: 1px solid var(--border);
+}
+
+.chapter-section:has(+ .chapter-section.is-new-book) {
+  padding-bottom: clamp(56px, 8vh, 88px);
+  margin-bottom: clamp(52px, 7.5vh, 84px);
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .chapter-head-row {

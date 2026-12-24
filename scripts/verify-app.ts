@@ -1060,14 +1060,14 @@ assert(
   "GEN.1 initial stream pre-buffers next chapter without a nonexistent prev chapter",
 );
 
-// Verify normal Prev/Next chapter stepping (StepChapter) & bidirectional infinite scroll
+// Verify normal Prev/Next chapter stepping (StepChapter) & zero-CLS initial chapter stream
 const rom8Base = step(booted.model, { _tag: "SelectChapter", chapter: "ROM.8" }).model;
 assert(
-  rom8Base.visibleChapters[0] === "ROM.7" &&
-    rom8Base.visibleChapters[1] === "ROM.8" &&
-    rom8Base.visibleChapters[2] === "ROM.9" &&
+  rom8Base.visibleChapters.length === 2 &&
+    rom8Base.visibleChapters[0] === "ROM.8" &&
+    rom8Base.visibleChapters[1] === "ROM.9" &&
     rom8Base.streamAnchorChapter === "ROM.8",
-  "ROM.8 initial stream pre-buffers prev & next chapters around ROM.8",
+  "ROM.8 initial stream starts at ROM.8 (zero unhydrated prev chapter above viewport) and pre-buffers ROM.9",
 );
 const backDepthBeforeStep = rom8Base.navBackStack.length;
 const chapSteppedNextRes = step({ ...rom8Base, pillHidden: true }, { _tag: "StepChapter", delta: 1 });
@@ -1083,9 +1083,9 @@ assert(
 assert(
   chapSteppedNext.currentChapter === "ROM.9" &&
     chapSteppedNext.streamAnchorChapter === "ROM.9" &&
-    chapSteppedNext.visibleChapters[0] === "ROM.8" &&
-    chapSteppedNext.visibleChapters[1] === "ROM.9" &&
-    chapSteppedNext.visibleChapters[2] === "ROM.10" &&
+    chapSteppedNext.visibleChapters.length === 2 &&
+    chapSteppedNext.visibleChapters[0] === "ROM.9" &&
+    chapSteppedNext.visibleChapters[1] === "ROM.10" &&
     chapSteppedNext.pillHidden === false &&
     chapSteppedNext.navBackStack.length === backDepthBeforeStep,
   "StepChapter(+1) turns directly to ROM.9, reveals pill, and does not spam navBackStack",
@@ -1106,9 +1106,9 @@ assert(
 );
 assert(
   chapSteppedPrev.currentChapter === "ROM.8" &&
-    chapSteppedPrev.visibleChapters[0] === "ROM.7" &&
-    chapSteppedPrev.visibleChapters[1] === "ROM.8" &&
-    chapSteppedPrev.visibleChapters[2] === "ROM.9",
+    chapSteppedPrev.visibleChapters.length === 2 &&
+    chapSteppedPrev.visibleChapters[0] === "ROM.8" &&
+    chapSteppedPrev.visibleChapters[1] === "ROM.9",
   "StepChapter(-1) turns cleanly back to ROM.8",
 );
 const clampedGen1 = step(selectChapReveals, { _tag: "StepChapter", delta: -1 }).model;
@@ -1116,10 +1116,9 @@ assert(clampedGen1.currentChapter === "GEN.1", "StepChapter(-1) clamps cleanly a
 const rev22Base = step(booted.model, { _tag: "SelectChapter", chapter: "REV.22", recordHistory: false }).model;
 assert(
   rev22Base.currentChapter === "REV.22" &&
-    rev22Base.visibleChapters.length === 2 &&
-    rev22Base.visibleChapters[0] === "REV.21" &&
-    rev22Base.visibleChapters[1] === "REV.22",
-  "REV.22 initial stream pre-buffers REV.21 without a nonexistent next chapter",
+    rev22Base.visibleChapters.length === 1 &&
+    rev22Base.visibleChapters[0] === "REV.22",
+  "REV.22 initial stream starts cleanly at REV.22 without a nonexistent next chapter",
 );
 assert(
   step(rev22Base, { _tag: "StepChapter", delta: 1 }).model.currentChapter === "REV.22",
@@ -1135,10 +1134,10 @@ assert(
 );
 const prepended = step(rom8Base, { _tag: "PrependPrevChapter" }).model;
 assert(
-  prepended.visibleChapters[0] === "ROM.6" &&
-    prepended.visibleChapters[1] === "ROM.7" &&
+  prepended.visibleChapters[0] === "ROM.7" &&
+    prepended.visibleChapters[1] === "ROM.8" &&
     prepended.currentChapter === "ROM.8",
-  "PrependPrevChapter silently prepends ROM.6 above ROM.7 without hijacking currentChapter",
+  "PrependPrevChapter silently prepends ROM.7 above ROM.8 without hijacking currentChapter",
 );
 const appended = step(prepended, { _tag: "AppendNextChapter" }).model;
 assert(
@@ -1150,7 +1149,8 @@ const activatedReader = step({ ...rom8Base, pillHidden: true }, { _tag: "ReaderA
 assert(
   activatedReader.model.pillHidden === false &&
     JSON.stringify(activatedReader.commands).includes('"chapter":"ROM.8"') &&
-    JSON.stringify(activatedReader.commands).includes('"firstChapter":"ROM.7"'),
+    JSON.stringify(activatedReader.commands).includes('"firstChapter":"ROM.8"') &&
+    JSON.stringify(activatedReader.commands).includes('"toTop":true'),
   "ReaderActivated reveals the dock and aligns scroll to currentChapter on handoff from /docs or /landing",
 );
 const activatedRaw = step(
