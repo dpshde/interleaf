@@ -4335,7 +4335,7 @@ date 2026-12-18
     am.pendingConvert?.artifactIndex === 2 && am.pendingConvert?.skippedArtifactIndices?.includes(1),
     "SkipConvertArtifact must mark #2 skipped and advance to 3/3",
   );
-  // Apply artifact 3/3 (PRO.16.9 note) -> closes modal with #1 + #3 applied and skipped #2 preserved with ROM.8.1 context
+  // Selective per-artifact Apply/Skip must emit #1 and #3 while preserving skipped #2 with context
   am = step(am, { _tag: "ApplyPendingConvert" }).model;
   assert(
     am.pendingConvert === null &&
@@ -4343,6 +4343,38 @@ date 2026-12-18
       am.source.includes("@PRO.16.9") &&
       am.source.includes("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"),
     `Selective per-artifact Apply/Skip must emit #1 and #3 while preserving skipped #2 with context:\n${am.source}`,
+  );
+
+  // Omnibox UI regression checks for `drafts` query: target select has `drafts`, full ::: preview block renders, Share hidden
+  const omniDraftSrc =
+    "by human:dylan\n\n:::1 sam 18-21\nSauls quick transition from loving and admiring David to envying him.\n:::\n\n::: #Compassion #prayer\nCompassion exclusively follows prayer for them.\n- Prayer is an act of submission\n- Complaining about someone is a sign you aren't praying for them.\n:::\n";
+  const omniModel: AppModel = {
+    ...baseScoped,
+    source: omniDraftSrc,
+    layers: [],
+    openPanel: "omni",
+    omniInput: "drafts",
+    omniCursor: 6,
+    omniIndex: 0,
+  };
+  await ensureStudyTools();
+  const omniTree0 = JSON.stringify(App.view(omniModel, {}));
+  assert(
+    omniTree0.includes('"qt:drafts"') && omniTree0.includes('"tok-anchor"'),
+    "Omnibox drafts query must populate `drafts` in target <select> and highlight target keyword",
+  );
+  assert(
+    omniTree0.includes("Sauls quick transition from loving and admiring David to envying him.") &&
+      omniTree0.includes("Enter to convert") &&
+      !omniTree0.includes("qb-share-btn"),
+    "Passage-hinted draft preview must render the full draft block (not hide user prose), show Enter to convert, and hide Share",
+  );
+  const omniTree1 = JSON.stringify(App.view({ ...omniModel, omniIndex: 1 }, {}));
+  assert(
+    omniTree1.includes("- Prayer is an act of submission") &&
+      omniTree1.includes("- Complaining about someone is a sign you aren") &&
+      !omniTree1.includes("omni-preview-note"),
+    "Unanchored multi-bullet draft preview must render full ::: block with preserved lines and without duplicated flat note text",
   );
 }
 

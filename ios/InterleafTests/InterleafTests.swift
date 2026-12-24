@@ -4129,6 +4129,8 @@ by human:dylan
         XCTAssertTrue(artStore.source.contains("@ROM.8.1"))
         XCTAssertTrue(artStore.source.contains("@PRO.16.9"))
         XCTAssertTrue(artStore.source.contains("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"), "Skipped #2 must keep ROM.8.1 context:\n\(artStore.source)")
+        XCTAssertEqual(ReaderStore.resolveSaveableQuery("drafts"), "drafts")
+        XCTAssertEqual(ReaderStore.suggestSavedViewName(for: "drafts where tag = #prayer"), "#prayer")
     }
 
     @MainActor

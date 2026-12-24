@@ -303,7 +303,7 @@ export function tokenizeScript(
   }) as ReadonlyArray<readonly HighlightToken[]>;
 }
 
-const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters"]);
+const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters", "drafts"]);
 const QL_KWS = new Set(["where", "group", "order", "limit", "asc", "desc"]);
 const QL_OPS = new Set(["and", "or", "not", "in", "contains"]);
 const QL_FIELDS = new Set([

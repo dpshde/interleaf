@@ -5195,6 +5195,7 @@ body.is-dock-dragging * {
 .omni-modal {
   width: 820px;
   max-width: 100%;
+  height: min(560px, 82dvh);
   max-height: min(620px, 86dvh);
   background: var(--bg);
   border: none;
@@ -5204,7 +5205,6 @@ body.is-dock-dragging * {
   display: flex;
   flex-direction: column;
   contain: layout style paint;
-  transform: translateZ(0);
 }
 
 .theme-ink .omni-modal {
@@ -5432,11 +5432,12 @@ body.is-dock-dragging * {
 
 .filter-picker {
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 1;
+  min-height: 0;
 }
 
 .filter-search-input {
@@ -5450,6 +5451,7 @@ body.is-dock-dragging * {
   font-family: var(--font-ui);
   font-size: 12.5px;
   outline: none;
+  flex-shrink: 0;
 }
 
 .filter-search-input:focus {
@@ -5458,7 +5460,8 @@ body.is-dock-dragging * {
 }
 
 .filter-opts {
-  max-height: 200px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -6011,6 +6014,7 @@ body.is-dock-dragging * {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink-soft);
+  white-space: pre-wrap;
 }
 
 .omni-preview-muted {

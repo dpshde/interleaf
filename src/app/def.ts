@@ -2997,12 +2997,12 @@ export function persistCmd(m: {
 export function suggestSavedViewName(query: string): string {
   const q = query.trim();
   if (!q) return "Saved view";
-  const tagOnly = q.match(/^(?:(?:artifacts|notes|marks|xrefs)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$/i);
+  const tagOnly = q.match(/^(?:(?:artifacts|notes|marks|xrefs|drafts)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$/i);
   if (tagOnly) return tagOnly[1];
   if (/by\s*=\s*ai:\*/i.test(q) && /verified\s*=\s*none/i.test(q)) return "Unverified AI";
   const strongs = q.match(/strongs\s*=\s*([GH]\d{1,5})/i) ?? q.match(/^([GH]\d{1,5})$/i);
   if (strongs) return strongs[1].toUpperCase();
-  const targetMatch = q.match(/^(notes|marks|xrefs|reads|chains|verses|chapters|artifacts)\s+where\s+(.+)$/i);
+  const targetMatch = q.match(/^(notes|marks|xrefs|reads|chains|verses|chapters|artifacts|drafts)\s+where\s+(.+)$/i);
   if (targetMatch) {
     const tgt = targetMatch[1].charAt(0).toUpperCase() + targetMatch[1].slice(1).toLowerCase();
     const body = targetMatch[2].replace(/\btag\s*=\s*/gi, "").trim();

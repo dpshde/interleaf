@@ -21,6 +21,7 @@ export const QUERY_TARGETS = [
   "artifacts",
   "chapters",
   "chains",
+  "drafts",
 ] as const;
 
 export const GROUP_BY_FIELDS = ["book", "chapter", "by", "via", "rel", "tag", "style", "plan", "date", "file"] as const;
@@ -30,6 +31,7 @@ const QUERY_HAS_VALUES = [
   "mark",
   "xref",
   "read",
+  "draft",
   "ai",
   "unverified",
   "backlink",

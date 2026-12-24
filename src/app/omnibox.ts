@@ -1830,6 +1830,32 @@ function extractOmniLeafBlock(
   const rawLines = source.split(/\r?\n/);
   if (targetLine && targetLine >= 1 && targetLine <= rawLines.length) {
     const idx = targetLine - 1;
+    const fenceMatch = /^(\s*)(:{3,})/.exec(rawLines[idx]);
+    if (fenceMatch) {
+      const openIndent = fenceMatch[1].length;
+      const fenceLen = fenceMatch[2].length;
+      let anchorIdx = -1;
+      if (openIndent > 0) {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (rawLines[i].trimStart().startsWith("@")) {
+            anchorIdx = i;
+            break;
+          }
+          if (rawLines[i].trim() === "") break;
+        }
+      }
+      const picked: number[] = [];
+      if (anchorIdx !== -1 && anchorIdx !== idx) picked.push(anchorIdx);
+      picked.push(idx);
+      for (let j = idx + 1; j < rawLines.length && picked.length < maxLines; j++) {
+        picked.push(j);
+        const closeMatch = /^(\s*)(:{3,})\s*$/.exec(rawLines[j]);
+        if (closeMatch && closeMatch[1].length <= openIndent && closeMatch[2].length >= fenceLen) {
+          break;
+        }
+      }
+      return picked.map((ln) => ({ lineNo: ln + 1, tokens: allTokens[ln] ?? [] }));
+    }
     let anchorIdx = -1;
     for (let i = idx; i >= 0; i--) {
       if (rawLines[i].trimStart().startsWith("@")) {
@@ -1892,8 +1918,14 @@ function renderOmniPreviewPane(
   hasCompletions: boolean,
 ) {
   const active = omniData.entries[model.omniIndex] ?? omniData.entries[0] ?? null;
+  const enterHint =
+    active?.action._tag === "OpenDraftConvert"
+      ? "Enter to convert"
+      : active?.action._tag === "StageDraftFromOmni"
+        ? "Enter to stage"
+        : "Enter to open";
   const foot = h.div.class("omni-preview-foot").children(
-    h.span.children("Enter to open"),
+    h.span.children(enterHint),
     h.span.class("omni-preview-sep").children("·"),
     h.span.children("Up/Down Navigate"),
     ...(hasCompletions
@@ -2065,13 +2097,22 @@ function renderOmniPreviewPane(
       });
     }
   } else if (active.sourceLine) {
+    const isDraftPreview =
+      active.section === "Drafts" ||
+      active.id === "q:drafts" ||
+      active.action._tag === "OpenDraftConvert";
     kicker = `PREVIEW · LINE ${active.sourceLine}${active.section ? ` · ${active.section.toUpperCase()}` : ""}`;
-    codeLines = extractOmniLeafBlock(sourceForFile(active.sourceFile), active.sourceLine, tools, 4);
+    codeLines = extractOmniLeafBlock(
+      sourceForFile(active.sourceFile),
+      active.sourceLine,
+      tools,
+      isDraftPreview ? 10 : 4,
+    );
     const parsed = active.previewRef ? parseRef(active.previewRef) : parseRef(active.title);
     if (parsed && parsed.chapter !== null) {
       verseRef = firstVerseOfRef(parsed.canonical);
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
-    } else if (active.subtitle) {
+    } else if (active.subtitle && (!isDraftPreview || codeLines.length <= 1)) {
       noteText = active.subtitle;
     }
   } else if (active.id.startsWith("tag:")) {
@@ -2089,8 +2130,8 @@ function renderOmniPreviewPane(
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else if (sampleDraft) {
-      codeLines = extractOmniLeafBlock(sourceForFile(sampleDraft.sourceFile), sampleDraft.line, tools, 4);
-      noteText = sampleDraft.text;
+      codeLines = extractOmniLeafBlock(sourceForFile(sampleDraft.sourceFile), sampleDraft.line, tools, 8);
+      if (codeLines.length <= 1) noteText = sampleDraft.text;
     } else {
       secondaryText = `Filter study artifacts tagged ${active.title}.`;
     }
@@ -3047,7 +3088,7 @@ export function renderOmniboxModal(
                                 .on("click", Msg.OmniToggleSaveView({ query: saveableQuery }))
                                 .children(icon(h, I.bookmark, 13))
                         : null,
-                      model.omniInput.trim().length > 0 && omniData.resultCount > 0
+                      model.omniInput.trim().length > 0 && omniData.resultCount > 0 && parts?.target !== "drafts"
                         ? h.button
                             .class("qb-share-btn is-ico")
                             .attr("type", "button")

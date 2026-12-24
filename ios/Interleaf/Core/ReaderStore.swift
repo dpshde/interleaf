@@ -4618,7 +4618,7 @@ final class ReaderStore {
            upper.dropFirst().allSatisfy(\.isNumber) {
             return "verses where strongs = \(upper)"
         }
-        let targets = ["verses", "chapters", "marks", "xrefs", "notes", "reads", "artifacts", "chains"]
+        let targets = ["verses", "chapters", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "drafts"]
         if let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
            targets.contains(String(first).lowercased()) {
             return trimmed
@@ -4633,7 +4633,7 @@ final class ReaderStore {
         if low.contains("by = ai:*") && low.contains("verified = none") {
             return "Unverified AI"
         }
-        if let range = q.range(of: #"^(?:(?:artifacts|notes|marks|xrefs)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$"#, options: [.regularExpression, .caseInsensitive]) {
+        if let range = q.range(of: #"^(?:(?:artifacts|notes|marks|xrefs|drafts)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$"#, options: [.regularExpression, .caseInsensitive]) {
             let matched = String(q[range])
             if let hashIdx = matched.lastIndex(of: "#") {
                 return String(matched[hashIdx...])
