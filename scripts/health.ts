@@ -494,21 +494,6 @@ interface CfDeployment {
   versions?: Array<{ version_id: string; percentage: number }>;
 }
 
-interface CfWorkerBinding {
-  name?: string;
-  type?: string;
-  database_id?: string;
-  id?: string;
-  namespace_id?: string;
-  class_name?: string;
-}
-
-interface CfWorkerVersion {
-  id?: string;
-  exports?: Record<string, { type?: string; storage?: string }>;
-  bindings?: CfWorkerBinding[];
-}
-
 interface CfTelemetryAggregate {
   groupKey?: string;
   groups?: Array<{ key: string; value: string | number }>;
@@ -571,9 +556,8 @@ async function checkCloudflare(hours: number): Promise<CheckItem[]> {
     },
   });
 
-  const [deployRes, versionRes, outcomesRes, statusesRes, fiveXxRes] = await Promise.all([
+  const [deployRes, outcomesRes, statusesRes, fiveXxRes] = await Promise.all([
     runCmd(cfBin, ["-q", "workers", "deployments", "list", "--worker", WORKER_NAME, "--per-page", "1"]),
-    runCmd(cfBin, ["-q", "workers", "versions", "list", "--worker", WORKER_NAME, "--per-page", "1"]),
     runCmd(cfBin, ["-q", "o11y", "telemetry", "query", "--body", outcomesBody]),
     runCmd(cfBin, ["-q", "o11y", "telemetry", "query", "--body", statusesBody]),
     runCmd(cfBin, ["-q", "o11y", "telemetry", "query", "--body", fiveXxBody]),
@@ -614,83 +598,6 @@ async function checkCloudflare(hours: number): Promise<CheckItem[]> {
       status: "warn",
       ms: deployRes.ms,
       detail: "could not read latest deployment",
-    });
-  }
-
-  // Live data-safety bindings (UserLeafDO SQLite, USER_LEAFS namespace, DB UUID continuity, backup key, D1 Time Travel)
-  const versions = versionRes.ok ? extractJson<CfWorkerVersion[]>(versionRes.stdout) : null;
-  const liveVer = versions?.[0];
-  if (liveVer) {
-    const bindings = liveVer.bindings ?? [];
-    const doExport = liveVer.exports?.UserLeafDO;
-    const doBinding = bindings.find((b) => b.name === "USER_LEAFS" && b.type === "durable_object_namespace");
-    const dbBinding = bindings.find((b) => b.name === "DB" && b.type === "d1");
-    const hasBackupKey = bindings.some((b) => b.name === "BACKUP_ENCRYPTION_KEY" && b.type === "secret_text");
-    const liveDbId = dbBinding?.database_id ?? dbBinding?.id ?? null;
-    const expectedDbId = process.env.INTERLEAF_AUTH_D1_ID?.trim() || null;
-
-    const failures: string[] = [];
-    const warnings: string[] = [];
-    if (!doExport || doExport.type !== "durable-object" || doExport.storage !== "sqlite") {
-      failures.push("UserLeafDO sqlite export missing");
-    }
-    if (!doBinding || doBinding.class_name !== "UserLeafDO" || !doBinding.namespace_id) {
-      failures.push("USER_LEAFS binding missing/mismatched");
-    }
-    if (!liveDbId) {
-      failures.push("DB D1 binding missing");
-    } else if (expectedDbId && liveDbId !== expectedDbId) {
-      failures.push(`DB UUID drift (live=${liveDbId.slice(0, 8)} != env=${expectedDbId.slice(0, 8)})`);
-    }
-    if (!hasBackupKey) {
-      warnings.push("BACKUP_ENCRYPTION_KEY unset");
-    }
-
-    const bindStatus: Status = failures.length > 0 ? "fail" : warnings.length > 0 ? "warn" : "ok";
-    const bindSummary = [
-      `DO=${doBinding?.namespace_id ? `sqlite:${doBinding.namespace_id.slice(0, 8)}` : "missing"}`,
-      `DB=${liveDbId ? liveDbId.slice(0, 8) : "missing"}${expectedDbId && liveDbId === expectedDbId ? " (matches env)" : ""}`,
-      `backupKey=${hasBackupKey ? "set" : "missing"}`,
-      ...failures,
-      ...warnings,
-    ].join("  ");
-    items.push({
-      section: "cloudflare",
-      name: "data-safety",
-      status: bindStatus,
-      ms: versionRes.ms,
-      detail: bindSummary,
-      data: {
-        doStorage: doExport?.storage ?? null,
-        doNamespaceId: doBinding?.namespace_id ?? null,
-        dbId: liveDbId,
-        matchesEnvDbId: expectedDbId ? liveDbId === expectedDbId : null,
-        hasBackupKey,
-        failures,
-        warnings,
-      },
-    });
-
-    if (liveDbId && /^[a-f0-9-]{8,64}$/i.test(liveDbId)) {
-      const ttRes = await runCmd(cfBin, ["-q", "d1", "time-travel", "get-bookmark", liveDbId]);
-      const ttJson = ttRes.ok ? extractJson<{ bookmark?: string }>(ttRes.stdout) : null;
-      const bookmark = ttJson?.bookmark?.trim() || null;
-      items.push({
-        section: "cloudflare",
-        name: "d1 time-travel",
-        status: bookmark ? "ok" : "warn",
-        ms: ttRes.ms,
-        detail: bookmark ? `ok (bookmark ${bookmark.slice(0, 26)}...)` : "could not read D1 Time Travel bookmark",
-        data: { dbId: liveDbId, bookmark },
-      });
-    }
-  } else {
-    items.push({
-      section: "cloudflare",
-      name: "data-safety",
-      status: "warn",
-      ms: versionRes.ms,
-      detail: "could not inspect live Worker bindings",
     });
   }
 

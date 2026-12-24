@@ -67,19 +67,9 @@ description = "Refuse to deploy unless working tree is clean and HEAD === origin
 run = "node scripts/check-deploy-safe.mjs"
 
 [tasks.health]
-description = "Print a read-only Interleaf health snapshot (edge, Cloudflare data-safety/telemetry, CI, trunk; supports --json, --hours N)"
+description = "Print a read-only Interleaf health snapshot (edge, Cloudflare telemetry, CI, trunk; supports --json, --hours N)"
 quiet = true
 run = "bun run scripts/health.ts"
-
-[tasks.usage]
-description = "Print a read-only Cloudflare prod usage snapshot (D1 accounts, UserLeafDO activity, RUM & edge traffic; supports --days N, --daily, --only users|do|traffic, --json)"
-quiet = true
-run = "bun run scripts/usage.ts"
-
-[tasks."usage:do"]
-description = "Print a focused UserLeafDO usage & daily trend report (supports --days N, --json)"
-quiet = true
-run = "bun run scripts/usage.ts --only do --daily"
 
 [tasks."deploy:manual"]
 description = "Emergency manual Cloudflare Workers deploy (standard deploys run automatically via Cloudflare Workers Builds on push to main)"
