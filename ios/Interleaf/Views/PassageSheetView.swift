@@ -849,25 +849,37 @@ struct PassageSheetView: View {
                     }
                 }
                 if !selection.isChapterOrBook {
-                    if selection.verses.count > 1 {
+                    if !showRaw {
+                        if selection.verses.count > 1 {
+                            Button {
+                                InterleafHaptics.select()
+                                store.extendSelection(by: -1)
+                            } label: {
+                                Image(systemName: "minus")
+                            }
+                            .accessibilityLabel("Shrink selection by one verse")
+                        }
                         Button {
                             InterleafHaptics.select()
-                            store.extendSelection(by: -1)
+                            store.extendSelection(by: 1)
                         } label: {
-                            Image(systemName: "minus")
+                            Image(systemName: "plus")
                         }
-                        .accessibilityLabel("Shrink selection by one verse")
+                        .accessibilityLabel("Extend selection by one verse")
                     }
-                    Button {
-                        InterleafHaptics.select()
-                        store.extendSelection(by: 1)
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityLabel("Extend selection by one verse")
                 } else {
                     scopeToolbarButton(palette: p)
                 }
+            }
+
+            ToolbarItem(placement: .principal) {
+                Text(BibleCanon.humanRefLabel(selection.canonical))
+                    .font(InterleafFonts.ui(16.5, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                    .accessibilityAddTraits(.isHeader)
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -899,41 +911,44 @@ struct PassageSheetView: View {
                     .accessibilityLabel(showRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf" : "View raw .leaf")
                 }
 
-                if !touches.isEmpty && store.selectedPhrase == nil && !showRaw {
+                Menu {
+                    if !touches.isEmpty && store.selectedPhrase == nil && !showRaw {
+                        Button {
+                            InterleafHaptics.soft()
+                            withAnimation(InterleafMotion.snap) {
+                                store.touchHistoryOpen.toggle()
+                            }
+                        } label: {
+                            Label(
+                                store.touchHistoryOpen ? "Hide history" : "History (\(touches.count))",
+                                systemImage: "clock.arrow.circlepath"
+                            )
+                        }
+                    }
+
                     Button {
-                        InterleafHaptics.soft()
-                        withAnimation(InterleafMotion.snap) {
-                            store.touchHistoryOpen.toggle()
+                        InterleafHaptics.tap()
+                        let ref = selection.canonical
+                        let isScope = selection.isChapterOrBook
+                        if isScope {
+                            store.openEngraver(chapter: ref)
+                        } else {
+                            store.openEngraver(passageRef: ref)
                         }
                     } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(store.touchHistoryOpen ? p.accent : p.inkSoft)
+                        Label("Engrave card", systemImage: "square.and.arrow.up")
                     }
-                    .accessibilityLabel("Passage history (\(touches.count))")
-                }
 
-                if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
-                    Link(destination: rbURL) {
-                        RouteBibleIcon(size: 19.5)
-                            .foregroundStyle(p.inkSoft)
-                    }
-                    .accessibilityLabel("Open \(BibleCanon.humanRefLabel(selection.canonical)) in route.bible")
-                }
-
-                Button {
-                    InterleafHaptics.tap()
-                    let ref = selection.canonical
-                    let isScope = selection.isChapterOrBook
-                    if isScope {
-                        store.openEngraver(chapter: ref)
-                    } else {
-                        store.openEngraver(passageRef: ref)
+                    if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
+                        Link(destination: rbURL) {
+                            Label("Open in route.bible", systemImage: "arrow.up.right")
+                        }
                     }
                 } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundStyle(p.inkSoft)
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(store.touchHistoryOpen && !showRaw ? p.accent : p.inkSoft)
                 }
-                .accessibilityLabel("Engrave \(BibleCanon.humanRefLabel(selection.canonical))")
+                .accessibilityLabel("More actions for \(BibleCanon.humanRefLabel(selection.canonical))")
 
                 if isDesktopSheet {
                     Button {
@@ -994,60 +1009,64 @@ struct PassageSheetView: View {
                 Text(quoteAttr)
                     .lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
                     .padding(.bottom, 14)
+                    .background(p.sheetBg)
                     .accessibilityLabel(
                         previewVerses.map { "\($0.verse) \($0.text(for: store.translation))" }.joined(separator: " ")
                     )
             }
 
             Rectangle()
-                .fill(ThemePalette.sumiBorder)
-                .frame(height: 0.75)
+                .fill(p.border)
+                .frame(height: 1)
 
-            ZStack(alignment: .topTrailing) {
-                if isRawEditable {
-                    InlineLeafCodeEditor(
-                        text: Binding(
-                            get: { rawDraft },
-                            set: { next in
-                                rawDraft = next
-                                copiedRawLeaf = false
-                                savedRawLeaf = false
-                            }
-                        )
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView([.vertical, .horizontal], showsIndicators: true) {
-                        Text(
-                            LeafHighlighter.attributedScript(
-                                rawSlice.text,
-                                palette: .ink,
-                                fontSize: 13,
-                                lineSpacing: 5
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    if isRawEditable {
+                        InlineLeafCodeEditor(
+                            text: Binding(
+                                get: { rawDraft },
+                                set: { next in
+                                    rawDraft = next
+                                    copiedRawLeaf = false
+                                    savedRawLeaf = false
+                                }
                             )
                         )
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-                        .padding(.bottom, 28)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                            Text(
+                                LeafHighlighter.attributedScript(
+                                    rawSlice.text,
+                                    palette: .ink,
+                                    fontSize: 13,
+                                    lineSpacing: 5
+                                )
+                            )
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 16)
+                            .padding(.bottom, 28)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    studyRawTopActions(activeRawText: activeRawText)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                studyRawTopActions(activeRawText: activeRawText)
+                if isRawEditable && (isRawDirty || savedRawLeaf) {
+                    studyRawFooterBar(isRawDirty: isRawDirty, rawCheck: rawCheck)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ThemePalette.sumiSurface)
-
-            if isRawEditable && (isRawDirty || savedRawLeaf) {
-                studyRawFooterBar(isRawDirty: isRawDirty, rawCheck: rawCheck)
-            }
+            .background(ThemePalette.sumiSurface.ignoresSafeArea(edges: .bottom))
         }
-        .background(ThemePalette.sumiSurface.ignoresSafeArea(edges: .bottom))
+        .background(p.sheetBg)
     }
 
     @ViewBuilder
@@ -1061,7 +1080,7 @@ struct PassageSheetView: View {
                 Image(systemName: copiedRawLeaf ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(copiedRawLeaf ? Color(hex: 0x6CD09A) : ThemePalette.sumiMuted)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1074,18 +1093,19 @@ struct PassageSheetView: View {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(ThemePalette.sumiMuted)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open in Script")
         }
-        .padding(3)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
         .background(
-            ThemePalette.sumiSurface.opacity(0.9),
+            ThemePalette.sumiSurface.opacity(0.92),
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
-        .padding(.top, 10)
+        .padding(.top, 9)
         .padding(.trailing, 12)
     }
 
@@ -1381,6 +1401,16 @@ struct PassageSheetView: View {
                     Image(systemName: "chevron.left")
                 }
                 .accessibilityLabel("Back to passage")
+            }
+
+            ToolbarItem(placement: .principal) {
+                Text(BibleCanon.humanRefLabel(selection.canonical))
+                    .font(InterleafFonts.ui(16.5, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                    .accessibilityAddTraits(.isHeader)
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
