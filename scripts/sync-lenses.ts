@@ -16,7 +16,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import { formatDocument } from "../src/core/format";
 import { parseDocument } from "../src/core/parser";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
@@ -73,27 +72,6 @@ function extractDescriptionComment(raw: string, filename: string): string {
     }
   }
   throw new Error(`${filename}: missing leading '# <description>' comment line.`);
-}
-
-function compressBrotli11(raw: Buffer): Buffer {
-  return zlib.brotliCompressSync(raw, {
-    params: {
-      [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
-      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-      [zlib.constants.BROTLI_PARAM_LGWIN]: 24,
-      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
-    },
-  });
-}
-
-function compressGzip9Deterministic(raw: Buffer): Buffer {
-  const gz = zlib.gzipSync(raw, { level: 9 });
-  gz[4] = 0;
-  gz[5] = 0;
-  gz[6] = 0;
-  gz[7] = 0;
-  gz[9] = 255;
-  return gz;
 }
 
 function swiftEscape(s: string): string {
@@ -247,8 +225,6 @@ async function main(): Promise<void> {
     const relPath = `lenses/${file}`;
     const description = extractDescriptionComment(raw, file);
     const rawBuf = Buffer.from(raw, "utf8");
-    const brBuf = compressBrotli11(rawBuf);
-    const gzBuf = compressGzip9Deterministic(rawBuf);
     const sha256 = crypto.createHash("sha256").update(rawBuf).digest("hex");
 
     let notes = 0;
@@ -274,8 +250,8 @@ async function main(): Promise<void> {
       chains: doc.chains.length,
       rules: doc.rules.length,
       rawBytes: rawBuf.length,
-      brBytes: brBuf.length,
-      gzBytes: gzBuf.length,
+      brBytes: rawBuf.length,
+      gzBytes: rawBuf.length,
       sha256,
       source: raw,
     });
