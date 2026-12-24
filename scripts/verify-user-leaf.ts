@@ -3346,24 +3346,106 @@ async function run() {
     assert(feedAfterRevoke.status === 404, `revoked live share must return 404, got ${feedAfterRevoke.status}`);
 
     // 12. Capability-token Email-to-.leaf ingest lifecycle & strict leaf:propose enforcement
+    // Cross-origin Bearer requests from https://interleaf.bible -> https://account.route.bible
+    // MUST include Access-Control-Allow-Origin: * (and never Access-Control-Allow-Credentials)
+    // across OPTIONS, unauthenticated 401, and 200/201 JSON responses wrapped by worker/index.ts.
+    const emailPreflight = await workerDefault.fetch(
+      new Request("https://account.route.bible/api/me/email-ingest", {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://interleaf.bible",
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "authorization, content-type",
+        },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(emailPreflight.status === 204, `email-ingest OPTIONS failed: ${emailPreflight.status}`);
+    assert(
+      emailPreflight.headers.get("access-control-allow-origin") === "*",
+      "cross-origin OPTIONS from interleaf.bible must return Access-Control-Allow-Origin: *",
+    );
+    assert(
+      emailPreflight.headers.get("access-control-allow-credentials") === null,
+      "non-first-party origin must not receive Access-Control-Allow-Credentials",
+    );
+
+    const emailUnauthCors = await workerDefault.fetch(
+      new Request("https://account.route.bible/api/me/email-ingest", {
+        headers: { origin: "https://interleaf.bible" },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(emailUnauthCors.status === 401, `expected 401 on unauthenticated email-ingest, got ${emailUnauthCors.status}`);
+    assert(
+      emailUnauthCors.headers.get("access-control-allow-origin") === "*",
+      "401 response on /api/me/email-ingest must include Access-Control-Allow-Origin: * for Bearer clients",
+    );
+    assert(
+      emailUnauthCors.headers.get("access-control-allow-credentials") === null,
+      "401 response for non-first-party origin must not include Access-Control-Allow-Credentials",
+    );
+
+    const configCrossOrigin = await workerDefault.fetch(
+      new Request("https://account.route.bible/config.json", {
+        headers: { origin: "https://interleaf.bible" },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(configCrossOrigin.status === 200, `config.json GET failed: ${configCrossOrigin.status}`);
+    assert(
+      configCrossOrigin.headers.get("access-control-allow-origin") === "*",
+      "config.json cross-origin response must include Access-Control-Allow-Origin: *",
+    );
+
+    const configFirstParty = await workerDefault.fetch(
+      new Request("https://account.route.bible/config.json", {
+        headers: { origin: "https://route.bible" },
+      }),
+      liveWorkerEnv as never,
+    );
+    assert(
+      configFirstParty.headers.get("access-control-allow-origin") === "https://route.bible" &&
+        configFirstParty.headers.get("access-control-allow-credentials") === "true",
+      "first-party route.bible origin must still receive credentialed CORS headers",
+    );
+
     const emailInitGet = await workerDefault.fetch(
-      new Request("https://example.test/api/me/email-ingest", {
-        headers: { authorization: `Bearer ${liveBearer}` },
+      new Request("https://account.route.bible/api/me/email-ingest", {
+        headers: {
+          origin: "https://interleaf.bible",
+          authorization: `Bearer ${liveBearer}`,
+        },
       }),
       liveWorkerEnv as never,
     );
     assert(emailInitGet.status === 200, `email-ingest GET failed: ${emailInitGet.status}`);
+    assert(
+      emailInitGet.headers.get("access-control-allow-origin") === "*",
+      "email-ingest GET from interleaf.bible must include Access-Control-Allow-Origin: *",
+    );
+    assert(
+      emailInitGet.headers.get("access-control-allow-credentials") === null,
+      "email-ingest GET from interleaf.bible must not include Access-Control-Allow-Credentials",
+    );
     const emailInitJson = (await emailInitGet.json()) as { enabled: boolean; token: string | null };
     assert(emailInitJson.enabled === false && emailInitJson.token === null, "email-ingest must default disabled");
 
     const emailEnableRes = await workerDefault.fetch(
-      new Request("https://example.test/api/me/email-ingest", {
+      new Request("https://account.route.bible/api/me/email-ingest", {
         method: "POST",
-        headers: { authorization: `Bearer ${liveBearer}` },
+        headers: {
+          origin: "https://interleaf.bible",
+          authorization: `Bearer ${liveBearer}`,
+        },
       }),
       liveWorkerEnv as never,
     );
     assert(emailEnableRes.status === 201, `email-ingest enable failed: ${emailEnableRes.status}`);
+    assert(
+      emailEnableRes.headers.get("access-control-allow-origin") === "*",
+      "email-ingest POST from interleaf.bible must include Access-Control-Allow-Origin: *",
+    );
     const emailEnabled = (await emailEnableRes.json()) as { enabled: boolean; token: string };
     assert(emailEnabled.enabled === true && emailEnabled.token.startsWith("in1."), "expected in1.* base32 capability token");
     assert(emailEnabled.token.length === 56, `expected 56-char RFC 5321 token, got ${emailEnabled.token.length}`);
@@ -3428,13 +3510,20 @@ async function run() {
 
     // Disable immediately revokes capability token
     const emailDisableRes = await workerDefault.fetch(
-      new Request("https://example.test/api/me/email-ingest", {
+      new Request("https://account.route.bible/api/me/email-ingest", {
         method: "DELETE",
-        headers: { authorization: `Bearer ${liveBearer}` },
+        headers: {
+          origin: "https://interleaf.bible",
+          authorization: `Bearer ${liveBearer}`,
+        },
       }),
       liveWorkerEnv as never,
     );
     assert(emailDisableRes.status === 200, `email-ingest disable failed: ${emailDisableRes.status}`);
+    assert(
+      emailDisableRes.headers.get("access-control-allow-origin") === "*",
+      "email-ingest DELETE from interleaf.bible must include Access-Control-Allow-Origin: *",
+    );
     const resolveAfterDisable = await workerDefault.fetch(
       new Request("https://example.test/v1/ingest/email/resolve", {
         headers: { "x-interleaf-ingest-token": emailEnabled.token },

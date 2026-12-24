@@ -862,14 +862,20 @@ async function handleEmailIngestRoute(request: Request, env: Env): Promise<Respo
     return new Response(null, { status: 204, headers: corsHeadersFor(request) });
   }
   if (!env.USER_LEAFS) {
-    return noStoreJson({ ok: false, error: "Accounts are not configured on this server." }, 503);
+    return withRequestCors(
+      noStoreJson({ ok: false, error: "Accounts are not configured on this server." }, 503),
+      request,
+    );
   }
   const parsed = parseEmailIngestToken(request.headers.get("x-interleaf-ingest-token"));
   if (!parsed) {
-    return noStoreJson({ ok: false, error: "Invalid or missing email ingest token." }, 401);
+    return withRequestCors(
+      noStoreJson({ ok: false, error: "Invalid or missing email ingest token." }, 401),
+      request,
+    );
   }
   const stub = env.USER_LEAFS.get(env.USER_LEAFS.idFromName(parsed.userId));
-  return stub.fetch(request);
+  return withRequestCors(await stub.fetch(request), request);
 }
 
 function buildTerminalConnectScript(origin: string): string {

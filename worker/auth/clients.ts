@@ -472,13 +472,20 @@ export function withRequestCors(response: Response, request: Request): Response 
   } catch {
     reqUrl = undefined;
   }
-  if (!isCredentialedOriginAllowed(origin, reqUrl)) return response;
   const headers = new Headers(response.headers);
-  headers.set("access-control-allow-origin", origin);
-  headers.set("access-control-allow-credentials", "true");
-  const prevVary = headers.get("vary");
-  if (!prevVary) headers.set("vary", "Origin");
-  else if (!prevVary.toLowerCase().includes("origin")) headers.set("vary", `${prevVary}, Origin`);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  if (isCredentialedOriginAllowed(origin, reqUrl)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-credentials", "true");
+    const prevVary = headers.get("vary");
+    if (!prevVary) headers.set("vary", "Origin");
+    else if (!prevVary.toLowerCase().includes("origin")) headers.set("vary", `${prevVary}, Origin`);
+  } else {
+    headers.set("access-control-allow-origin", "*");
+    headers.delete("access-control-allow-credentials");
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

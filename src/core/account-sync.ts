@@ -1195,6 +1195,7 @@ class LiveAccountClient {
     try {
       const res = await fetch(`${active.origin}/api/me/email-ingest`, {
         method,
+        cache: "no-store",
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${active.accessToken}`,
