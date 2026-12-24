@@ -13,7 +13,7 @@ use crate::query::{
     evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CorpusIndex,
     WhereAst,
 };
-use crate::refs::{expand_ref_to_verses, human_ref_label, parse_ref, ref_overlaps, BOOKS};
+use crate::refs::{expand_ref_to_verses, human_ref_label, parse_ref, ref_overlaps, ParsedRef, BOOKS};
 use crate::workspace::{
     combine_documents_to_source, normalize_tag, order_document, serialize_document,
     tag_from_filename, CombineOptions, LeafSourceFile, OrderMode,
@@ -2362,6 +2362,32 @@ fn anchor_matches_chapters_list(raw_anchor: &str, targets: &[(&str, u16)]) -> bo
         .any(|(b, ch)| *b == parsed.book && *ch >= start_ch && *ch <= end_ch)
 }
 
+fn is_single_chapter_or_book_ref(p: &ParsedRef) -> bool {
+    p.chapter.is_none()
+        || (p.verse_start.is_none() && p.end_chapter.unwrap_or(p.chapter.unwrap_or(0)) == p.chapter.unwrap_or(0))
+}
+
+fn anchor_matches_parsed_ref(raw_anchor: &str, target: &ParsedRef) -> bool {
+    if let Some(fast_book) = fast_canonical_book_code(raw_anchor) {
+        if fast_book != target.book {
+            return false;
+        }
+    }
+    let Some(parsed) = parse_ref(raw_anchor) else {
+        return false;
+    };
+    if parsed.book != target.book {
+        return false;
+    }
+    if is_single_chapter_or_book_ref(target) {
+        return parsed.canonical == target.canonical;
+    }
+    if is_single_chapter_or_book_ref(&parsed) {
+        return false;
+    }
+    ref_overlaps(&parsed.canonical, &target.canonical)
+}
+
 /// Zero-copy fast scan returning the first valid chapter (`BOOK.CH`) in `source` when
 /// `current_book` has no matching blocks in `source`, or `""` when `current_book` already has entries.
 pub fn first_chapter_in_source(source: &str, current_book: &str) -> String {
@@ -2434,6 +2460,8 @@ fn extract_scoped_fast(
 
     let is_book = scope_kind.eq_ignore_ascii_case("book");
     let is_chapters = scope_kind.eq_ignore_ascii_case("chapters");
+    let is_ref = scope_kind.eq_ignore_ascii_case("ref");
+    let target_ref = if is_ref { parse_ref(scope_ref) } else { None };
     let chapter_targets: Vec<(&str, u16)> = if is_chapters {
         scope_ref
             .split(',')
@@ -2542,6 +2570,10 @@ fn extract_scoped_fast(
                 anchor_matches_chapters_list(raw_anchor, &chapter_targets)
             } else if is_book {
                 anchor_matches_book(raw_anchor, scope_ref)
+            } else if is_ref {
+                target_ref
+                    .as_ref()
+                    .is_some_and(|t| anchor_matches_parsed_ref(raw_anchor, t))
             } else {
                 anchor_matches_chapter(raw_anchor, scope_ref)
             }
@@ -2551,6 +2583,10 @@ fn extract_scoped_fast(
                     anchor_matches_chapters_list(&hint_anchor, &chapter_targets)
                 } else if is_book {
                     anchor_matches_book(&hint_anchor, scope_ref)
+                } else if is_ref {
+                    target_ref
+                        .as_ref()
+                        .is_some_and(|t| anchor_matches_parsed_ref(&hint_anchor, t))
                 } else {
                     anchor_matches_chapter(&hint_anchor, scope_ref)
                 }
@@ -2558,7 +2594,7 @@ fn extract_scoped_fast(
                 false
             }
         } else {
-            include_chains_and_rules && is_chain_or_rule
+            !is_ref && include_chains_and_rules && is_chain_or_rule
         };
 
         if matches {
@@ -2847,6 +2883,13 @@ fn partition_segments_for_scope(
         segments
     } else if scope_kind.eq_ignore_ascii_case("book") {
         partition_top_level_segments(lines, |raw| anchor_matches_book(raw, scope_ref))
+    } else if scope_kind.eq_ignore_ascii_case("ref") {
+        let target = parse_ref(scope_ref);
+        partition_top_level_segments(lines, |raw| {
+            target
+                .as_ref()
+                .is_some_and(|t| anchor_matches_parsed_ref(raw, t))
+        })
     } else {
         partition_top_level_segments(lines, |raw| anchor_matches_chapter(raw, scope_ref))
     }
@@ -3469,6 +3512,17 @@ impl LeafSpanIndex {
         }
     }
 
+    fn block_raw_anchor<'a>(source: &'a str, blk: &IndexedAnchorBlock) -> Option<&'a str> {
+        let slice = &source[blk.byte_start..blk.byte_end];
+        for raw_line in slice.split('\n') {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if let Some(after_at) = line.strip_prefix('@') {
+                return Some(after_at.split(" #").next().unwrap_or(after_at).trim());
+            }
+        }
+        None
+    }
+
     pub fn extract_scoped(
         &self,
         scope_kind: &str,
@@ -3476,6 +3530,7 @@ impl LeafSpanIndex {
         include_header: bool,
         include_chains_and_rules: bool,
     ) -> ScopedScriptSlice {
+        let is_ref = scope_kind.eq_ignore_ascii_case("ref");
         let mut matched_ids: Vec<usize> = Vec::new();
         if scope_kind.eq_ignore_ascii_case("chapters") {
             let mut seen_books: Vec<String> = Vec::new();
@@ -3511,6 +3566,29 @@ impl LeafSpanIndex {
                     matched_ids.extend_from_slice(ids);
                 }
             }
+        } else if is_ref {
+            if let Some(target) = parse_ref(scope_ref) {
+                let mut candidates: Vec<usize> = Vec::new();
+                if let Some(ch_s) = target.chapter {
+                    let ch_e = target.end_chapter.unwrap_or(ch_s).max(ch_s).min(ch_s + 150);
+                    for c in ch_s..=ch_e {
+                        if let Some(ids) = self.chapter_index.get(&(target.book.clone(), c)) {
+                            candidates.extend_from_slice(ids);
+                        }
+                    }
+                } else if let Some(ids) = self.book_intro_index.get(&target.book) {
+                    candidates.extend_from_slice(ids);
+                }
+                candidates.sort_unstable();
+                candidates.dedup();
+                for id in candidates {
+                    if let Some(raw_anchor) = Self::block_raw_anchor(&self.source, &self.blocks[id]) {
+                        if anchor_matches_parsed_ref(raw_anchor, &target) {
+                            matched_ids.push(id);
+                        }
+                    }
+                }
+            }
         } else if let Some((book, Some((ch_s, _)))) = parse_anchor_book_chapters(scope_ref) {
             if let Some(ids) = self.chapter_index.get(&(book, ch_s)) {
                 matched_ids.extend_from_slice(ids);
@@ -3520,7 +3598,7 @@ impl LeafSpanIndex {
         matched_ids.sort_unstable();
         matched_ids.dedup();
 
-        let include_extras = include_chains_and_rules && !self.extra_spans.is_empty();
+        let include_extras = !is_ref && include_chains_and_rules && !self.extra_spans.is_empty();
         if matched_ids.is_empty() && !include_extras {
             return ScopedScriptSlice {
                 text: String::new(),
@@ -3703,6 +3781,7 @@ impl LayerIndexStore {
                     }
                 }
                 if !is_all && !is_query {
+                    let include_extras = !scope_kind.eq_ignore_ascii_case("ref");
                     let mut scoped_files: Vec<LeafSourceFile> = Vec::new();
                     for item in arr {
                         let name = item
@@ -3712,7 +3791,7 @@ impl LayerIndexStore {
                             .to_string();
                         if let Some(lk) = item.get("layerKey").and_then(JsonVal::as_str) {
                             if let Some(idx) = self.get(lk) {
-                                let slice = idx.extract_scoped(scope_kind, scope_ref, true, true);
+                                let slice = idx.extract_scoped(scope_kind, scope_ref, true, include_extras);
                                 if !slice.text.trim().is_empty() {
                                     scoped_files.push(LeafSourceFile { name, source: slice.text });
                                 }
@@ -3720,7 +3799,7 @@ impl LayerIndexStore {
                             }
                         }
                         let src = item.get("source").and_then(JsonVal::as_str).unwrap_or("");
-                        let slice = extract_scoped_fast(src, scope_kind, scope_ref, true, true);
+                        let slice = extract_scoped_fast(src, scope_kind, scope_ref, true, include_extras);
                         if !slice.text.trim().is_empty() {
                             scoped_files.push(LeafSourceFile { name, source: slice.text });
                         }

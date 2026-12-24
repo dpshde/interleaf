@@ -368,6 +368,14 @@ enum LeafMutations {
         extractScopedScriptSlice(source: source, scopeKind: "chapter", scopeRef: chapterRef)
     }
 
+    static func extractRefScriptSlice(source: String, ref canonicalRef: String) -> InterleafFFI.ScopedSliceResponse {
+        let trimmed = canonicalRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return InterleafFFI.ScopedSliceResponse(text: "", lineMap: [], blockCount: 0)
+        }
+        return extractScopedScriptSlice(source: source, scopeKind: "ref", scopeRef: trimmed)
+    }
+
     private static let largeIndexThreshold = 200_000
 
     private static func layerFingerprintKey(_ source: String) -> String {
@@ -532,6 +540,12 @@ enum LeafMutations {
 
     static func spliceChapterScript(fullSource: String, chapterRef: String, editedChapterText: String) -> String {
         spliceScopedScript(fullSource: fullSource, scopeKind: "chapter", scopeRef: chapterRef, editedText: editedChapterText)
+    }
+
+    static func spliceRefScript(fullSource: String, ref canonicalRef: String, editedText: String) -> String {
+        let trimmed = canonicalRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fullSource }
+        return spliceScopedScript(fullSource: fullSource, scopeKind: "ref", scopeRef: trimmed, editedText: editedText)
     }
 
     static func spliceScopedScript(

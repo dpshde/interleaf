@@ -2,11 +2,15 @@ import { Command } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   CaptureSelectedPhrase,
+  CopyToClipboard,
   LoadFullBsb,
   LoadSearchPack,
   LoadStudyTools,
   ScrollActiveIntelliSenseItem,
+  ScrollRawToLine,
 } from "../storage";
+import { formatActorDisplay } from "../core/actor-display";
+import { tokenizeScript } from "../core/highlight";
 import { ClearEngraveDeckCache } from "../engrave/commands";
 import {
   BOOK_BY_CODE,
@@ -32,12 +36,15 @@ import {
   applyGuiReadToSource,
   applyRuleToSource,
   chainsContainingVerse,
+  extractRefScript,
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
+  parseDocument,
   passageTouchHistory,
   sendArtifactToLeaf,
   setGuiXrefDirectionInSource,
+  spliceRefScript,
   updateNoteLinesInSource,
   type XrefArtifact,
   type XrefDirection,
@@ -65,6 +72,7 @@ import {
   loadBooksForChapters,
   type Model,
   Msg,
+  PassageRawEditorRef,
   persistCmd,
   persistSourceCmds,
   renderIntelliSensePopover,
@@ -72,11 +80,18 @@ import {
   SWATCHES,
 } from "./def";
 import {
+  activeSavedView,
   commitSourceChange,
   enabledEditableSpaces,
+  extractPassageRawSlice,
+  extractScopedScript,
+  getActiveEditorText,
+  lineStartOffset,
   patchForTargetSource,
   resolveArtifactEditTarget,
+  resolveChapterSliceLineMap,
   resolveGuiWriteTarget,
+  resolveRawEditTarget,
 } from "./script-scope";
 import { formatNoteVerseBadge, renderNoteRichLines } from "./reader-inline";
 
@@ -95,6 +110,70 @@ function refsOverlap(a: string, b: string): boolean {
   const setA = new Set(va);
   return vb.some((v) => setA.has(v));
 }
+
+function inspectPassageRawDraft(
+  draft: string,
+  base: string,
+  canonicalRef: string,
+  isChapterOrBook: boolean,
+): {
+  readonly diagnostic: {
+    readonly line: number;
+    readonly severity: "error" | "warning";
+    readonly message: string;
+  } | null;
+  readonly refNotice: string | null;
+} {
+  const trimmed = draft.trim();
+  if (trimmed.length === 0) {
+    return {
+      diagnostic: null,
+      refNotice: base.trim().length > 0 ? "Removes block on save" : null,
+    };
+  }
+  const parsed = parseDocument(`by human:preview\n\n${draft}`);
+  const firstDiag =
+    parsed.diagnostics.find((d) => d.severity === "error") ??
+    parsed.diagnostics.find((d) => d.severity === "warning") ??
+    null;
+  const diagnostic = firstDiag
+    ? {
+        line: Math.max(1, firstDiag.line - 2),
+        severity: firstDiag.severity,
+        message: firstDiag.message,
+      }
+    : null;
+  if (diagnostic?.severity === "error") {
+    return { diagnostic, refNotice: null };
+  }
+  const refs = new Set<string>();
+  for (const a of parsed.artifacts) {
+    if (a.kind === "xref") refs.add(a.from);
+    else if ("ref" in a && typeof a.ref === "string") refs.add(a.ref);
+  }
+  if (refs.size > 0) {
+    const coversTarget = [...refs].some((r) =>
+      isChapterOrBook ? r === canonicalRef : refsOverlap(r, canonicalRef),
+    );
+    if (!coversTarget) {
+      const targetRefs = [...refs];
+      const refNotice =
+        targetRefs.length === 1
+          ? `Moves block to ${humanRefLabel(targetRefs[0])}`
+          : `Moves outside ${humanRefLabel(canonicalRef)}`;
+      return { diagnostic, refNotice };
+    }
+  }
+  return { diagnostic, refNotice: null };
+}
+
+const resetPassageRawPatch = {
+  passageRawOpen: false,
+  passageRawDraft: "",
+  passageRawBase: "",
+  passageRawCopied: false,
+  passageRawSaved: false,
+};
 
 export function xrefLinkNotePrefill(targetRef: string): string {
   return `[[${targetRef}]] `;
@@ -297,7 +376,7 @@ export function strongsAnchorWordForSelection(
   return null;
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "SendArtifactToLeaf" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "TogglePassageRaw" | "PassageRawInput" | "PassageRawTab" | "SavePassageRaw" | "ResetPassageRaw" | "CopyPassageRaw" | "OpenPassageInScript" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "SendArtifactToLeaf" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -309,6 +388,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
             arrivalSpotlightVerses: [],
             selectedPhrase: null,
             editingNoteStart: null,
+            ...resetPassageRawPatch,
             quickRule: null,
             xrefPreview: null,
             openPanel: "none",
@@ -320,6 +400,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
             arrivalSpotlightVerses: [],
             selectedPhrase: null,
             editingNoteStart: null,
+            ...resetPassageRawPatch,
             quickRule: null,
             xrefPreview: null,
             openPanel: "none",
@@ -343,6 +424,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       arrivalSpotlightVerses: [],
       selectedPhrase: null,
       editingNoteStart: null,
+      ...resetPassageRawPatch,
       quickRule: null,
       xrefPreview: null,
       openPanel: "none",
@@ -367,6 +449,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       arrivalSpotlightVerses: [],
       selectedPhrase: null,
       editingNoteStart: null,
+      ...resetPassageRawPatch,
       quickRule: null,
       xrefPreview: null,
       openPanel: "none",
@@ -393,6 +476,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       isDragging: false,
       selectedPhrase: null,
       editingNoteStart: null,
+      ...resetPassageRawPatch,
       quickRule: null,
       xrefPreview: null,
       openPanel: "none",
@@ -415,6 +499,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       isDragging: false,
       selectedPhrase: null,
       editingNoteStart: null,
+      ...resetPassageRawPatch,
       quickRule: null,
       openPanel: "none",
       xrefPreview: { anchorRef, targetRef, targetRole, notePrefill: prefill },
@@ -465,6 +550,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       editingNoteDraft: "",
       sentArtifactKeys: [],
       touchHistoryOpen: false,
+      ...resetPassageRawPatch,
       strongsExpandedRef: null,
       quickRule: null,
       xrefPreview: null,
@@ -472,11 +558,203 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       inlineCompleteOpen: false,
     }),
   ToggleTouchHistory: ($) => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
+  TogglePassageRaw: ($) => {
+    const nextOpen = !$.model.passageRawOpen;
+    if (!nextOpen) {
+      return $.evolve({
+        passageRawOpen: false,
+        passageRawCopied: false,
+        passageRawSaved: false,
+      });
+    }
+    const sel = activeSelection($.model);
+    if (!sel) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    const slice = extractPassageRawSlice($.model, sel.canonical);
+    const isEmpty = slice.text.trim().length === 0;
+    if (!editTarget && isEmpty) return $.model;
+    const keepDirtyDraft =
+      editTarget !== null &&
+      $.model.passageRawDraft !== $.model.passageRawBase &&
+      $.model.passageRawBase.length > 0;
+    const initial = editTarget
+      ? isEmpty
+        ? `@${sel.canonical}\n  `
+        : slice.text
+      : slice.text;
+    const nextBase = keepDirtyDraft ? $.model.passageRawBase : initial;
+    const nextDraft = keepDirtyDraft ? $.model.passageRawDraft : initial;
+    const step = $.evolve({
+      passageRawOpen: true,
+      passageRawBase: nextBase,
+      passageRawDraft: nextDraft,
+      passageRawCopied: false,
+      passageRawSaved: false,
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      editingNoteFile: null,
+      editingNoteDraft: "",
+      quickRule: null,
+      inlineCompleteOpen: false,
+    });
+    return editTarget
+      ? step.run(
+          HtmlCommand.focus(PassageRawEditorRef, () => Msg.Noop()),
+          ...(isEmpty && !keepDirtyDraft
+            ? [
+                HtmlCommand.select(PassageRawEditorRef, () => Msg.Noop(), {
+                  start: nextDraft.length,
+                  end: nextDraft.length,
+                }),
+              ]
+            : []),
+        )
+      : step;
+  },
+  PassageRawInput: ($, { value }) =>
+    $.evolve({
+      passageRawDraft: value,
+      passageRawCopied: false,
+      passageRawSaved: false,
+    }),
+  PassageRawTab: ($, { start, end, outdent }) => {
+    const val = $.model.passageRawDraft;
+    const s0 = Math.max(0, Math.min(start, val.length));
+    const s1 = Math.max(s0, Math.min(end, val.length));
+    let nextVal = val;
+    let nextStart = s0;
+    let nextEnd = s1;
+    if (outdent) {
+      const lineStart = val.lastIndexOf("\n", Math.max(0, s0 - 1)) + 1;
+      const lineSlice = val.slice(lineStart);
+      const rm = lineSlice.startsWith("  ") ? 2 : lineSlice.startsWith("\t") || lineSlice.startsWith(" ") ? 1 : 0;
+      if (rm > 0) {
+        nextVal = val.slice(0, lineStart) + val.slice(lineStart + rm);
+        nextStart = Math.max(lineStart, s0 - rm);
+        nextEnd = Math.max(nextStart, s1 - rm);
+      }
+    } else {
+      nextVal = `${val.slice(0, s0)}  ${val.slice(s1)}`;
+      nextStart = s0 + 2;
+      nextEnd = nextStart;
+    }
+    return $.evolve({
+      passageRawDraft: nextVal,
+      passageRawCopied: false,
+      passageRawSaved: false,
+    }).run(
+      HtmlCommand.focus(PassageRawEditorRef, () => Msg.Noop()),
+      HtmlCommand.select(PassageRawEditorRef, () => Msg.Noop(), { start: nextStart, end: nextEnd }),
+    );
+  },
+  ResetPassageRaw: ($) =>
+    $.evolve({
+      passageRawDraft: $.model.passageRawBase,
+      passageRawCopied: false,
+      passageRawSaved: false,
+    }).run(HtmlCommand.focus(PassageRawEditorRef, () => Msg.Noop())),
+  SavePassageRaw: ($) => {
+    const sel = activeSelection($.model);
+    const editTarget = resolveRawEditTarget($.model);
+    if (!sel || !editTarget) return $.model;
+    if ($.model.passageRawDraft === $.model.passageRawBase) return $.model;
+    const nextSource = spliceRefScript(editTarget.source, sel.canonical, $.model.passageRawDraft);
+    const freshSlice = extractRefScript(nextSource, sel.canonical).text;
+    const stillInPassage = freshSlice.trim().length > 0;
+    return commitSourceChange(
+      $,
+      {
+        ...patchForTargetSource($.model, editTarget, nextSource),
+        chapterEditorDraft: null,
+        ...(stillInPassage
+          ? {
+              passageRawBase: freshSlice,
+              passageRawDraft: freshSlice,
+              passageRawSaved: true,
+              passageRawCopied: false,
+            }
+          : resetPassageRawPatch),
+      },
+      { commitSummary: `Edit ${humanRefLabel(sel.canonical)} (.leaf)` },
+    );
+  },
+  CopyPassageRaw: ($, { text }) =>
+    $.evolve({ passageRawCopied: true }).run(CopyToClipboard.make({ text })),
+  OpenPassageInScript: ($, { line }) => {
+    const editTarget = resolveRawEditTarget($.model);
+    let nextScope = $.model.scriptScope;
+    let nextDraft = $.model.chapterEditorDraft;
+    let targetLocalLine: number | null = null;
+    let targetOffset = $.model.editorCursor;
+    if (editTarget && line !== null) {
+      const fullSource = editTarget.source;
+      const targetFullLine = Math.max(1, Math.floor(line));
+      targetLocalLine = targetFullLine;
+      let targetText = fullSource;
+      if ($.model.scriptScope !== "all") {
+        const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+        const slice = extractScopedScript(
+          fullSource,
+          $.model.scriptScope,
+          $.model.currentChapter,
+          viewQuery,
+          $.model.translation,
+        );
+        const lineMap = resolveChapterSliceLineMap($.model, slice);
+        const sliceIdx = lineMap ? lineMap.indexOf(targetFullLine) : -1;
+        if (sliceIdx !== -1) {
+          targetLocalLine = sliceIdx + 1;
+          targetText = getActiveEditorText($.model, slice.text);
+        } else {
+          nextScope = "all";
+          nextDraft = null;
+        }
+      }
+      targetOffset = lineStartOffset(targetText, targetLocalLine);
+    }
+    const cmds: AppCmd[] = [];
+    if (targetLocalLine !== null) {
+      cmds.push(ScrollRawToLine.make({ line: targetLocalLine, smooth: true }));
+    }
+    if (!getStudyTools()) {
+      cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    const step = $.evolve({
+      selAnchor: null,
+      selFocus: null,
+      isDragging: false,
+      arrivalSpotlightVerses: [],
+      selectedPhrase: null,
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      editingNoteFile: null,
+      editingNoteDraft: "",
+      sentArtifactKeys: [],
+      touchHistoryOpen: false,
+      ...resetPassageRawPatch,
+      strongsExpandedRef: null,
+      quickRule: null,
+      xrefPreview: null,
+      inlineDraft: "",
+      inlineCompleteOpen: false,
+      viewMode: "raw" as const,
+      scriptTab: "source" as const,
+      openPanel: "none" as const,
+      pillHidden: false,
+      scriptScope: nextScope,
+      chapterEditorDraft: nextDraft,
+      editorCursor: targetOffset,
+      editorFocused: false,
+      editorCompleteOpen: false,
+    });
+    return cmds.length > 0 ? step.run(...cmds) : step;
+  },
   ToggleStrongsExpand: ($, { ref }) =>
     $.evolve({ strongsExpandedRef: $.model.strongsExpandedRef === ref ? null : ref }),
   StartEditNote: ($, { startLine, endLine, text, sourceFile }) =>
     $.evolve({
       xrefPreview: null,
+      ...resetPassageRawPatch,
       editingNoteStart: startLine,
       editingNoteEnd: endLine,
       editingNoteFile: sourceFile ?? null,
@@ -731,6 +1009,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     if (isSame) return $.evolve({ xrefPreview: null });
     const step = $.evolve({
       xrefPreview: targetRole ? { anchorRef, targetRef, targetRole } : { anchorRef, targetRef },
+      ...resetPassageRawPatch,
       quickRule: null,
     });
     const chapters: string[] = [];
@@ -1221,6 +1500,46 @@ export function renderPassageModal(
       }
     }
     const activeXrefPreview = model.xrefPreview;
+    const rawEditTarget = !activeXrefPreview ? resolveRawEditTarget(model) : null;
+    const isRawEditable = rawEditTarget !== null;
+    const passageRawSlice = !activeXrefPreview ? extractPassageRawSlice(model, sel.canonical) : null;
+    const hasRawLeaf = passageRawSlice !== null && passageRawSlice.text.trim().length > 0;
+    const canToggleRaw = !activeXrefPreview && (hasRawLeaf || isRawEditable);
+    const showPassageRaw = canToggleRaw && model.passageRawOpen;
+    const activeRawText = showPassageRaw
+      ? isRawEditable
+        ? model.passageRawDraft
+        : (passageRawSlice?.text ?? "")
+      : "";
+    const isPassageRawDirty =
+      showPassageRaw && isRawEditable && model.passageRawDraft !== model.passageRawBase;
+    const passageRawCheck =
+      showPassageRaw && isRawEditable && isPassageRawDirty
+        ? inspectPassageRawDraft(
+            model.passageRawDraft,
+            model.passageRawBase,
+            sel.canonical,
+            sel.isChapterOrBook,
+          )
+        : { diagnostic: null, refNotice: null };
+    const studyVerseQuoteNode =
+      sel.verses.length > 0
+        ? (() => {
+            const slice = sel.verses.slice(0, 4);
+            const loaded = slice
+              .map((vr) => VERSE_BY_REF.get(vr))
+              .filter((v): v is VerseEntry => v !== undefined);
+            if (loaded.length === 0) return null;
+            return h.blockquote.class("study-verse-quote").children(
+              ...loaded.flatMap((v, idx) => [
+                ...(idx > 0 ? [h.text(" ")] : []),
+                h.sup.class("xc-vnum is-focus").children(String(v.verse)),
+                h.text(v.text[model.translation]),
+              ]),
+              ...(sel.verses.length > 4 ? [h.text(" …")] : []),
+            );
+          })()
+        : null;
     const compareNotes = activeXrefPreview
       ? collectLinkedNotesForPair(allNotes, activeXrefPreview.anchorRef, activeXrefPreview.targetRef)
       : [];
@@ -1370,7 +1689,7 @@ export function renderPassageModal(
             .on("mousedown", activeXrefPreview ? Msg.CloseXrefPreview() : Msg.ClearSelection())
             .children(
               h.div
-                .class("xc-modal", activeXrefPreview ? "is-compare" : "is-study")
+                .class("xc-modal", activeXrefPreview ? "is-compare" : "is-study", showPassageRaw && "is-raw")
                 .attr("role", "dialog")
                 .attr("aria-modal", "true")
                 .attr(
@@ -1749,24 +2068,37 @@ export function renderPassageModal(
                               : null,
                           ),
                           h.div.class("xc-head-actions").children(
-                            h.div.class("dock-swatches").children(
-                              ...SWATCHES.map((st) =>
-                                h.button
-                                  .key(st)
-                                  .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
+                            !showPassageRaw
+                              ? h.div.class("dock-swatches").children(
+                                  ...SWATCHES.map((st) =>
+                                    h.button
+                                      .key(st)
+                                      .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
+                                      .attr("type", "button")
+                                      .attr(
+                                        "title",
+                                        model.selectedPhrase
+                                          ? `Highlight phrase "${model.selectedPhrase}" (${st})`
+                                          : existingHumanMark?.style === st
+                                            ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
+                                            : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
+                                      )
+                                      .on("click", Msg.QuickMark({ style: st }))
+                                      .children(st === "underline" ? "U" : ""),
+                                  ),
+                                )
+                              : null,
+                            !showPassageRaw ? h.span.class("study-head-sep").attr("aria-hidden", "true") : null,
+                            canToggleRaw
+                              ? h.button
+                                  .class("ico-pill study-raw-toggle", showPassageRaw && "is-active")
                                   .attr("type", "button")
-                                  .attr(
-                                    "title",
-                                    model.selectedPhrase
-                                      ? `Highlight phrase "${model.selectedPhrase}" (${st})`
-                                      : existingHumanMark?.style === st
-                                        ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
-                                        : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
-                                  )
-                                  .on("click", Msg.QuickMark({ style: st }))
-                                  .children(st === "underline" ? "U" : ""),
-                              ),
-                            ),
+                                  .attr("aria-pressed", showPassageRaw ? "true" : "false")
+                                  .attr("aria-label", showPassageRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf" : "View raw .leaf")
+                                  .attr("title", showPassageRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf inline" : "View raw .leaf inline")
+                                  .on("click", Msg.TogglePassageRaw())
+                                  .children(icon(h, I.code, 15))
+                              : null,
                             (() => {
                               const rbUrl = routeBibleUrl(sel.canonical);
                               return rbUrl
@@ -1810,75 +2142,395 @@ export function renderPassageModal(
                               .children(icon(h, I.close, 15)),
                           ),
                         ),
-                        h.div.class("study-modal-body").children(
-                          sel.verses.length > 0
-                            ? (() => {
-                                const slice = sel.verses.slice(0, 4);
-                                const loaded = slice
-                                  .map((vr) => VERSE_BY_REF.get(vr))
-                                  .filter((v): v is VerseEntry => v !== undefined);
-                                if (loaded.length === 0) return null;
-                                return h.blockquote.class("study-verse-quote").children(
-                                  ...loaded.flatMap((v, idx) => [
-                                    ...(idx > 0 ? [h.text(" ")] : []),
-                                    h.sup.class("xc-vnum is-focus").children(String(v.verse)),
-                                    h.text(v.text[model.translation]),
-                                  ]),
-                                  ...(sel.verses.length > 4 ? [h.text(" …")] : []),
-                                );
-                              })()
-                            : null,
-                          selPassageTags.length > 0
-                            ? h.div.class("dock-passage-tags").attr("aria-label", "Passage tags").children(
-                                h.span
-                                  .class("dock-passage-tags-ico")
-                                  .attr("aria-hidden", "true")
-                                  .children(icon(h, I.tag, 12)),
-                                ...selPassageTags.map((pt) => {
-                                  const sourceLabel = pt.isAuto
-                                    ? "Auto-tagged by rule"
-                                    : pt.fromMark && pt.fromNote
-                                      ? "Tagged on highlight & note"
-                                      : pt.fromMark
-                                        ? "Tagged on highlight"
-                                        : "Tagged on note";
-                                  return h.button
-                                    .key(`ptg:${pt.tag.toLowerCase()}`)
-                                    .class("dock-note-tag", pt.isAuto && "is-auto")
-                                    .attr("type", "button")
-                                    .attr("title", `${sourceLabel} · click to query ${pt.tag}`)
-                                    .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${pt.tag}` }))
-                                    .children(pt.tag);
-                                }),
-                              )
-                            : null,
-                          (() => {
-                            const writeCandidates = enabledEditableSpaces(model);
-                            const writeTarget = resolveGuiWriteTarget(model);
-                            if (writeCandidates.length <= 1 && writeTarget.kind === "primary") {
-                              return null;
-                            }
-                            if (writeCandidates.length >= 2) {
-                              return h.div.class("dock-space-target").children(
-                                h.span.class("dock-space-lbl").children("Space"),
-                                h.select
-                                  .class("dock-space-select")
-                                  .attr("aria-label", "Destination .leaf space for new notes and marks")
-                                  .value(writeTarget.id)
-                                  .on("change", ({ value }) => Msg.SetActiveWriteSpace({ id: value }))
-                                  .children(
-                                    ...writeCandidates.map((c) =>
-                                      h.option.key(`wt:${c.id}`).attr("value", c.id).children(c.label),
+                        ...(showPassageRaw
+                          ? [
+                              studyVerseQuoteNode
+                                ? h.div.class("study-raw-quote-band").children(studyVerseQuoteNode)
+                                : null,
+                              (() => {
+                                const tokenizedLines = tokenizeScript(activeRawText);
+                                const renderedTokens = [
+                                  ...tokenizedLines.flatMap((row, rowIdx) => [
+                                    ...row.map((tok, tokIdx) =>
+                                      tok.kind === "plain"
+                                        ? h.text(tok.text)
+                                        : h.span
+                                            .key(`sr:${rowIdx}:${tokIdx}`)
+                                            .class(`tok-${tok.kind}`)
+                                            .children(tok.text),
                                     ),
+                                    ...(rowIdx < tokenizedLines.length - 1 ? [h.text("\n")] : []),
+                                  ]),
+                                  ...(isRawEditable && (activeRawText.endsWith("\n") || activeRawText.length === 0)
+                                    ? [h.text("\u200b")]
+                                    : []),
+                                ];
+                                const showFoot = isRawEditable && (isPassageRawDirty || model.passageRawSaved);
+                                return h.div.class("study-raw-pane", isPassageRawDirty && "is-dirty").children(
+                                  h.div.class("study-raw-actions").children(
+                                    h.button
+                                      .class("study-raw-btn", model.passageRawCopied && "is-copied")
+                                      .attr("type", "button")
+                                      .attr("aria-label", model.passageRawCopied ? "Copied raw .leaf" : "Copy raw .leaf")
+                                      .attr("title", model.passageRawCopied ? "Copied" : "Copy raw .leaf")
+                                      .on("click", Msg.CopyPassageRaw({ text: activeRawText }))
+                                      .children(icon(h, model.passageRawCopied ? I.check : I.copy, 13)),
+                                    h.button
+                                      .class("study-raw-btn")
+                                      .attr("type", "button")
+                                      .attr("aria-label", "Open in Script")
+                                      .attr("title", "Open in Script")
+                                      .on(
+                                        "click",
+                                        Msg.OpenPassageInScript({
+                                          line: passageRawSlice?.firstLine ?? null,
+                                        }),
+                                      )
+                                      .children(icon(h, I.arrowUpRight, 13)),
                                   ),
-                              );
-                            }
-                            return h.div.class("dock-space-target").children(
-                              h.span.class("dock-space-pill").children(writeTarget.label),
-                            );
-                          })(),
-                          // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
-                          h.div.class("dock-composer-wrap").children(
+                                  h.div.class("study-raw-scroll").children(
+                                    isRawEditable
+                                      ? h.div.class("study-raw-stage").children(
+                                          h.pre
+                                            .class("study-raw-code study-raw-backdrop")
+                                            .attr("aria-hidden", "true")
+                                            .children(...renderedTokens),
+                                          h.textarea
+                                            .ref(PassageRawEditorRef)
+                                            .class("study-raw-code study-raw-editor")
+                                            .attr("spellcheck", "false")
+                                            .attr("autocomplete", "off")
+                                            .attr("autocorrect", "off")
+                                            .attr("autocapitalize", "off")
+                                            .attr("aria-label", `Edit .leaf source for ${humanRefLabel(sel.canonical)}`)
+                                            .value(activeRawText)
+                                            .on("input", ({ value }) => Msg.PassageRawInput({ value }))
+                                            .on(
+                                              "keydown",
+                                              ({ key, meta, ctrl, alt, shift, composing, selectionStart, selectionEnd }) => {
+                                                if (composing) return undefined;
+                                                const mod = meta || ctrl;
+                                                if (mod && !alt && (key === "Enter" || key.toLowerCase() === "s")) {
+                                                  return isPassageRawDirty ? Msg.SavePassageRaw() : Msg.Noop();
+                                                }
+                                                if (key === "Tab" && !mod && !alt) {
+                                                  return Msg.PassageRawTab({
+                                                    start: selectionStart ?? activeRawText.length,
+                                                    end: selectionEnd ?? activeRawText.length,
+                                                    outdent: shift,
+                                                  });
+                                                }
+                                                if (key === "Escape" && !isPassageRawDirty) {
+                                                  return Msg.TogglePassageRaw();
+                                                }
+                                                return undefined;
+                                              },
+                                              { preventDefault: true },
+                                            ),
+                                        )
+                                      : h.pre.class("study-raw-code").children(...renderedTokens),
+                                  ),
+                                  showFoot
+                                    ? h.div.class("study-raw-foot").children(
+                                        h.span
+                                          .class(
+                                            "study-raw-status",
+                                            passageRawCheck.diagnostic?.severity === "error"
+                                              ? "is-err"
+                                              : passageRawCheck.diagnostic || passageRawCheck.refNotice
+                                                ? "is-warn"
+                                                : model.passageRawSaved && !isPassageRawDirty
+                                                  ? "is-saved"
+                                                  : null,
+                                          )
+                                          .children(
+                                            passageRawCheck.diagnostic
+                                              ? `L${passageRawCheck.diagnostic.line}: ${passageRawCheck.diagnostic.message}`
+                                              : passageRawCheck.refNotice
+                                                ? passageRawCheck.refNotice
+                                                : isPassageRawDirty
+                                                  ? `Unsaved · ${formatShortcutCombo("mod+Enter")}`
+                                                  : [icon(h, I.check, 12), "Saved"],
+                                          ),
+                                        isPassageRawDirty
+                                          ? h.div.class("study-raw-foot-actions").children(
+                                              h.button
+                                                .class("study-raw-reset")
+                                                .attr("type", "button")
+                                                .attr("title", "Discard unsaved changes")
+                                                .on("click", Msg.ResetPassageRaw())
+                                                .children("Reset"),
+                                              h.button
+                                                .class("study-raw-save")
+                                                .attr("type", "button")
+                                                .attr("title", `Save changes (${formatShortcutCombo("mod+Enter")})`)
+                                                .on("click", Msg.SavePassageRaw())
+                                                .children(icon(h, I.check, 12), "Save"),
+                                            )
+                                          : null,
+                                      )
+                                    : null,
+                                );
+                              })(),
+                            ]
+                          : [
+                              h.div.class("study-modal-body").children(
+                                studyVerseQuoteNode,
+                                selPassageTags.length > 0
+                                  ? h.div.class("dock-passage-tags").attr("aria-label", "Passage tags").children(
+                                      ...selPassageTags.map((pt) => {
+                                        const sourceLabel = pt.isAuto
+                                          ? "Auto-tagged by rule"
+                                          : pt.fromMark && pt.fromNote
+                                            ? "Tagged on highlight & note"
+                                            : pt.fromMark
+                                              ? "Tagged on highlight"
+                                              : "Tagged on note";
+                                        return h.button
+                                          .key(`ptg:${pt.tag.toLowerCase()}`)
+                                          .class("dock-note-tag", pt.isAuto && "is-auto")
+                                          .attr("type", "button")
+                                          .attr("title", `${sourceLabel} · click to query ${pt.tag}`)
+                                          .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${pt.tag}` }))
+                                          .children(pt.tag);
+                                      }),
+                                    )
+                                  : null,
+                                model.touchHistoryOpen && selTouches.length > 0
+                                  ? h.div.class("touch-list").children(
+                                      ...selTouches.map((t) =>
+                                        h.div.key(`td:${t.date}`).class("touch-line").children(
+                                          h.span.class("touch-date").children(t.label),
+                                          h.span.class("touch-kinds").children(t.summary),
+                                        ),
+                                      ),
+                                    )
+                                  : null,
+                                selNotes.length > 0
+                                  ? (() => {
+                                      const showNoteVerseBadges =
+                                        !sel.isChapterOrBook && sel.verses.length > 1;
+                                      const passageTagSet = new Set(
+                                        selPassageTags.map((pt) => pt.tag.toLowerCase()),
+                                      );
+                                      const dedupeSingleNoteTags = selNotes.length === 1;
+                                      return h.div.class("dock-notes-section").children(
+                                        selNotes.length > 1
+                                          ? h.div.class("dock-section-head").children(
+                                              icon(h, I.note, 12),
+                                              `Notes · ${selNotes.length}`,
+                                            )
+                                          : null,
+                                        h.div
+                                          .class("dock-notes-list", showNoteVerseBadges && "has-verse-refs")
+                                          .children(
+                                            ...selNotes.map((n) => {
+                                              const canEdit = isEditableSourceFile(model.layers, n.sourceFile);
+                                              const pendingAi = isUnverifiedAi(n.blame);
+                                              const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
+                                              const visibleTags = dedupeSingleNoteTags
+                                                ? n.tags.filter((t) => !passageTagSet.has(t.toLowerCase()))
+                                                : n.tags;
+                                              const verseBadge = showNoteVerseBadges
+                                                ? formatNoteVerseBadge(n.ref, model.viewV11n)
+                                                : null;
+                                              if (
+                                                model.editingNoteStart === n.line &&
+                                                (model.editingNoteFile ?? null) === (n.sourceFile ?? null)
+                                              ) {
+                                                return h.form
+                                                  .key(`edit:${n.id}`)
+                                                  .class("dock-note is-editing note-edit-form")
+                                                  .on("submit", Msg.SaveEditNote())
+                                                  .children(
+                                                    verseBadge
+                                                      ? h.span.class("dock-note-edit-ref").children(verseBadge)
+                                                      : null,
+                                                    h.textarea
+                                                      .class("note-edit-area")
+                                                      .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
+                                                      .value(model.editingNoteDraft)
+                                                      .on("input", ({ value }) => Msg.EditNoteInput({ value }))
+                                                      .on(
+                                                        "keydown",
+                                                        ({ key, meta, ctrl }) => {
+                                                          if (key === "Escape") return Msg.CancelEditNote();
+                                                          if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
+                                                          return undefined;
+                                                        },
+                                                        { preventDefault: true },
+                                                      ),
+                                                    h.div.class("note-edit-actions").children(
+                                                      h.button
+                                                        .class("ico-pill note-edit-save-btn")
+                                                        .attr("type", "submit")
+                                                        .attr("aria-label", "Save note")
+                                                        .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
+                                                        .children(icon(h, I.check, 13)),
+                                                      h.button
+                                                        .class("ico-pill")
+                                                        .attr("type", "button")
+                                                        .attr("aria-label", "Cancel edit")
+                                                        .attr("title", "Cancel edit (Esc)")
+                                                        .on("click", Msg.CancelEditNote())
+                                                        .children(icon(h, I.close, 13)),
+                                                      h.span
+                                                        .class("note-edit-hint")
+                                                        .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
+                                                    ),
+                                                  );
+                                              }
+                                              const noteBodyAndFoot = [
+                                                canEdit
+                                                  ? h.div
+                                                      .class("dock-note-body is-editable")
+                                                      .attr("role", "button")
+                                                      .attr("tabindex", "0")
+                                                      .attr("title", "Click to edit note")
+                                                      .on(
+                                                        "click",
+                                                        Msg.StartEditNote({
+                                                          startLine: n.line,
+                                                          endLine: n.endLine,
+                                                          text: n.text,
+                                                          sourceFile: n.sourceFile ?? null,
+                                                        }),
+                                                      )
+                                                      .on(
+                                                        "keydown",
+                                                        ({ key }) =>
+                                                          key === "Enter" || key === " "
+                                                            ? Msg.StartEditNote({
+                                                                startLine: n.line,
+                                                                endLine: n.endLine,
+                                                                text: n.text,
+                                                                sourceFile: n.sourceFile ?? null,
+                                                              })
+                                                            : undefined,
+                                                        { preventDefault: true },
+                                                      )
+                                                      .children(...renderNoteRichLines(h, n.text, n.id))
+                                                  : h.div
+                                                      .class("dock-note-body")
+                                                      .children(...renderNoteRichLines(h, n.text, n.id)),
+                                                (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
+                                                  ? h.div.class("xref-rec-row is-in-note").children(
+                                                      h.span.class("xref-rec-label").children("Add xref"),
+                                                      ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
+                                                        renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
+                                                      ),
+                                                    )
+                                                  : null,
+                                                h.div.class("dock-note-foot", visibleTags.length === 0 && "no-tags").children(
+                                                  visibleTags.length > 0
+                                                    ? h.div.class("dock-note-tags").children(
+                                                        ...visibleTags.map((t) => {
+                                                          const isAuto = computedSet.has(t.toLowerCase());
+                                                          return h.button
+                                                            .key(`ntg:${t}`)
+                                                            .class("dock-note-tag", isAuto && "is-auto")
+                                                            .attr("type", "button")
+                                                            .attr(
+                                                              "title",
+                                                              isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
+                                                            )
+                                                            .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
+                                                            .children(t);
+                                                        }),
+                                                      )
+                                                    : null,
+                                                  h.div.class("dock-note-meta").children(
+                                                    renderSendToLeafControl(h, model, {
+                                                      artifactKey: `note:${n.id}`,
+                                                      sourceFile: n.sourceFile,
+                                                      compact: false,
+                                                      buildMsg: (targetId) =>
+                                                        Msg.SendArtifactToLeaf({
+                                                          artifactKey: `note:${n.id}`,
+                                                          targetId,
+                                                          kind: "note",
+                                                          ref: n.ref,
+                                                          text: n.text,
+                                                          tags: [...n.tags],
+                                                          by: n.blame.by,
+                                                          date: n.blame.date ?? null,
+                                                          verifiedBy: n.blame.verifiedBy ?? null,
+                                                          verifiedDate: n.blame.verifiedDate ?? null,
+                                                          originFile: n.sourceFile ?? null,
+                                                        }),
+                                                    }),
+                                                    h.button
+                                                      .class("dock-note-share-btn")
+                                                      .attr("type", "button")
+                                                      .attr("aria-label", "Engrave note as image card")
+                                                      .attr("title", "Engrave note as Washi image card")
+                                                      .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
+                                                      .children(icon(h, I.export, 12)),
+                                                    blamePill(
+                                                      h,
+                                                      n.blame,
+                                                      n.line,
+                                                      n.endLine,
+                                                      n.sourceFile,
+                                                      isEditableSourceFile(model.layers, n.sourceFile),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ];
+                                              return h.article
+                                                .key(n.id)
+                                                .class(
+                                                  "dock-note",
+                                                  verseBadge && "has-ref",
+                                                  canEdit && "is-editable",
+                                                  pendingAi && "is-ai",
+                                                  !pendingAi && n.blame.verifiedBy && "is-verified",
+                                                )
+                                                .children(
+                                                  ...(verseBadge
+                                                    ? [
+                                                        h.button
+                                                          .class("dock-note-ref")
+                                                          .attr("type", "button")
+                                                          .attr("title", `Focus ${humanRefLabel(n.ref)}`)
+                                                          .on("click", Msg.OpenVerseDock({ ref: n.ref }))
+                                                          .children(verseBadge),
+                                                        h.div.class("dock-note-content").children(...noteBodyAndFoot),
+                                                      ]
+                                                    : noteBodyAndFoot),
+                                                );
+                                            }),
+                                          ),
+                                      );
+                                    })()
+                                  : null,
+                                (() => {
+                                  const writeCandidates = enabledEditableSpaces(model);
+                                  const writeTarget = resolveGuiWriteTarget(model);
+                                  if (writeCandidates.length <= 1 && writeTarget.kind === "primary") {
+                                    return null;
+                                  }
+                                  if (writeCandidates.length >= 2) {
+                                    return h.div.class("dock-space-target").children(
+                                      h.span.class("dock-space-lbl").children("Space"),
+                                      h.select
+                                        .class("dock-space-select")
+                                        .attr("aria-label", "Destination .leaf space for new notes and marks")
+                                        .value(writeTarget.id)
+                                        .on("change", ({ value }) => Msg.SetActiveWriteSpace({ id: value }))
+                                        .children(
+                                          ...writeCandidates.map((c) =>
+                                            h.option.key(`wt:${c.id}`).attr("value", c.id).children(c.label),
+                                          ),
+                                        ),
+                                    );
+                                  }
+                                  return h.div.class("dock-space-target").children(
+                                    h.span.class("dock-space-pill").children(writeTarget.label),
+                                  );
+                                })(),
+                                // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
+                                h.div.class("dock-composer-wrap").children(
                 h.form
                   .class("dock-composer")
                   .on("submit", Msg.SubmitInline())
@@ -1907,7 +2559,12 @@ export function renderPassageModal(
                         .attr("rows", "1")
                         .attr("spellcheck", "false")
                         .attr("autocomplete", "off")
-                        .attr("placeholder", "Write a note, or type / for commands…")
+                        .attr(
+                          "placeholder",
+                          selNotes.length > 0
+                            ? "Add another note, or / for commands…"
+                            : "Write a note, or type / for commands…",
+                        )
                         .value(model.inlineDraft)
                         .on("input", ({ value, selectionStart }) =>
                           Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
@@ -1976,19 +2633,9 @@ export function renderPassageModal(
                     : null,
               ),
 
-              // Existing notes, cross-refs, incoming backlinks, chains, expandable touch history, AI proposals, and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || selIncomingXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
-                ? h.div.class("dock-details").children(
-                    model.touchHistoryOpen && selTouches.length > 0
-                      ? h.div.class("touch-list").children(
-                          ...selTouches.map((t) =>
-                            h.div.key(`td:${t.date}`).class("touch-line").children(
-                              h.span.class("touch-date").children(t.label),
-                              h.span.class("touch-kinds").children(t.summary),
-                            ),
-                          ),
-                        )
-                      : null,
+              // Secondary study references: cross-refs, incoming backlinks, chains, rules, and Strong's
+              selXrefs.length > 0 || selIncomingXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || orderedSelStrongs.length > 0
+                ? h.div.class("dock-details study-secondary-band").children(
                     ...selChains.map((ch) =>
                       h.div.key(`ch:${ch.name}`).class("d-item chain-hop-row").children(
                         h.span.class("chain-hop-lbl").children(`Chain · ${ch.name}`),
@@ -2010,424 +2657,325 @@ export function renderPassageModal(
                         ),
                       ),
                     ),
-                    selNotes.length > 0
+                    selXrefs.length > 0 || selIncomingXrefs.length > 0
                       ? (() => {
-                          const showNoteVerseBadges =
-                            !sel.isChapterOrBook &&
-                            (sel.verses.length > 1 || selNotes.some((n) => n.ref !== sel.canonical));
-                          return h.div.class("dock-notes-section").children(
-                            h.div.class("dock-section-head").children(
-                              icon(h, I.note, 12),
-                              selNotes.length === 1 ? "Note" : `Notes · ${selNotes.length}`,
-                            ),
-                            h.div
-                              .class("dock-notes-list", showNoteVerseBadges && "has-verse-refs")
+                          type XrefEntry = {
+                            readonly key: string;
+                            readonly x: XrefArtifact;
+                            readonly target: string;
+                            readonly isIncoming: boolean;
+                            readonly isInlineBacklink: boolean;
+                            readonly relSuffix: string;
+                            readonly targetRole: string;
+                            readonly linkedNotes: readonly LinkedPairNote[];
+                            readonly firstSnippet: string;
+                          };
+                          const entries: XrefEntry[] = [
+                            ...selXrefs.map((x) => {
+                              const target =
+                                sel.verses.some((v) => expandRefToVerses(x.from).includes(v)) ||
+                                x.from === sel.canonical
+                                  ? x.to
+                                  : x.from;
+                              const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
+                              const targetRole = x.rel && x.rel !== "see" ? x.rel : "Cross-ref";
+                              const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, target);
+                              const firstSnippet = linkedNotes[0]
+                                ? summarizeNoteSnippet(linkedNotes[0].note.text)
+                                : "";
+                              return {
+                                key: x.id,
+                                x,
+                                target,
+                                isIncoming: false,
+                                isInlineBacklink: false,
+                                relSuffix,
+                                targetRole,
+                                linkedNotes,
+                                firstSnippet,
+                              };
+                            }),
+                            ...selIncomingXrefs.map((x) => {
+                              const isInlineBacklink = x.id.startsWith("inline:");
+                              const relSuffix = isInlineBacklink
+                                ? " · note"
+                                : x.rel && x.rel !== "see"
+                                  ? ` · ${x.rel}`
+                                  : "";
+                              const targetRole = isInlineBacklink
+                                ? "Incoming · note"
+                                : x.rel && x.rel !== "see"
+                                  ? `Incoming · ${x.rel}`
+                                  : "Incoming";
+                              const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, x.from);
+                              const firstSnippet = linkedNotes[0]
+                                ? summarizeNoteSnippet(linkedNotes[0].note.text)
+                                : "";
+                              return {
+                                key: `in:${x.id}`,
+                                x,
+                                target: x.from,
+                                isIncoming: true,
+                                isInlineBacklink,
+                                relSuffix,
+                                targetRole,
+                                linkedNotes,
+                                firstSnippet,
+                              };
+                            }),
+                          ];
+                          const compactEntries = entries.filter((e) => !e.firstSnippet);
+                          const linkedEntries = entries.filter((e) => Boolean(e.firstSnippet));
+
+                          const renderCompactChip = (e: XrefEntry) => {
+                            const { x, target, isIncoming, isInlineBacklink, relSuffix, targetRole } = e;
+                            const pendingAi = isUnverifiedAi(x.blame);
+                            const canMutate = !isInlineBacklink && isEditableSourceFile(model.layers, x.sourceFile);
+                            const actorLabel =
+                              formatActorDisplay(x.blame.by, { compactAi: true }) || x.blame.actorId;
+                            const tipParts = [
+                              isIncoming
+                                ? `Compare incoming link from ${humanRefLabel(target)}`
+                                : `Compare with ${humanRefLabel(target)}`,
+                            ];
+                            if (x.rel && x.rel !== "see") tipParts.push(x.rel);
+                            if (actorLabel) tipParts.push(actorLabel);
+                            const arrowPath = isIncoming
+                              ? I.arrowLeft
+                              : x.bidirectional
+                                ? I.arrowsLeftRight
+                                : I.arrow;
+                            return h.span
+                              .key(e.key)
+                              .class(
+                                "study-xref-chip",
+                                pendingAi && "is-ai",
+                                !pendingAi && x.blame.verifiedBy && "is-verified",
+                              )
                               .children(
-                                ...selNotes.map((n) => {
-                                  const canEdit = isEditableSourceFile(model.layers, n.sourceFile);
-                                  const pendingAi = isUnverifiedAi(n.blame);
-                                  const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
-                                  const verseBadge = showNoteVerseBadges
-                                    ? formatNoteVerseBadge(n.ref, model.viewV11n)
-                                    : null;
-                                  if (
-                                    model.editingNoteStart === n.line &&
-                                    (model.editingNoteFile ?? null) === (n.sourceFile ?? null)
-                                  ) {
-                                    return h.form
-                                      .key(`edit:${n.id}`)
-                                      .class("dock-note is-editing note-edit-form")
-                                      .on("submit", Msg.SaveEditNote())
-                                      .children(
-                                        verseBadge
-                                          ? h.span.class("dock-note-edit-ref").children(verseBadge)
-                                          : null,
-                                        h.textarea
-                                          .class("note-edit-area")
-                                          .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
-                                          .value(model.editingNoteDraft)
-                                          .on("input", ({ value }) => Msg.EditNoteInput({ value }))
-                                          .on(
-                                            "keydown",
-                                            ({ key, meta, ctrl }) => {
-                                              if (key === "Escape") return Msg.CancelEditNote();
-                                              if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
-                                              return undefined;
-                                            },
-                                            { preventDefault: true },
-                                          ),
-                                        h.div.class("note-edit-actions").children(
-                                          h.button
-                                            .class("ico-pill note-edit-save-btn")
-                                            .attr("type", "submit")
-                                            .attr("aria-label", "Save note")
-                                            .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
-                                            .children(icon(h, I.check, 13)),
-                                          h.button
-                                            .class("ico-pill")
-                                            .attr("type", "button")
-                                            .attr("aria-label", "Cancel edit")
-                                            .attr("title", "Cancel edit (Esc)")
-                                            .on("click", Msg.CancelEditNote())
-                                            .children(icon(h, I.close, 13)),
-                                          h.span
-                                            .class("note-edit-hint")
-                                            .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
-                                        ),
-                                      );
-                                  }
-                                  const noteBodyAndFoot = [
-                                    canEdit
-                                      ? h.div
-                                          .class("dock-note-body is-editable")
-                                          .attr("role", "button")
-                                          .attr("tabindex", "0")
-                                          .attr("title", "Click to edit note")
-                                          .on(
-                                            "click",
-                                            Msg.StartEditNote({
-                                              startLine: n.line,
-                                              endLine: n.endLine,
-                                              text: n.text,
-                                              sourceFile: n.sourceFile ?? null,
-                                            }),
-                                          )
-                                          .on(
-                                            "keydown",
-                                            ({ key }) =>
-                                              key === "Enter" || key === " "
-                                                ? Msg.StartEditNote({
-                                                    startLine: n.line,
-                                                    endLine: n.endLine,
-                                                    text: n.text,
-                                                    sourceFile: n.sourceFile ?? null,
-                                                  })
-                                                : undefined,
-                                            { preventDefault: true },
-                                          )
-                                          .children(...renderNoteRichLines(h, n.text, n.id))
-                                      : h.div
-                                          .class("dock-note-body")
-                                          .children(...renderNoteRichLines(h, n.text, n.id)),
-                                    (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
-                                      ? h.div.class("xref-rec-row is-in-note").children(
-                                          h.span.class("xref-rec-label").children("Add xref"),
-                                          ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
-                                            renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
-                                          ),
-                                        )
-                                      : null,
-                                    h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
-                                      n.tags.length > 0
-                                        ? h.div.class("dock-note-tags").children(
-                                            ...n.tags.map((t) => {
-                                              const isAuto = computedSet.has(t.toLowerCase());
-                                              return h.button
-                                                .key(`ntg:${t}`)
-                                                .class("dock-note-tag", isAuto && "is-auto")
-                                                .attr("type", "button")
-                                                .attr(
-                                                  "title",
-                                                  isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
-                                                )
-                                                .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
-                                                .children(t);
-                                            }),
-                                          )
-                                        : null,
-                                      h.div.class("dock-note-meta").children(
-                                        renderSendToLeafControl(h, model, {
-                                          artifactKey: `note:${n.id}`,
-                                          sourceFile: n.sourceFile,
-                                          compact: false,
-                                          buildMsg: (targetId) =>
-                                            Msg.SendArtifactToLeaf({
-                                              artifactKey: `note:${n.id}`,
-                                              targetId,
-                                              kind: "note",
-                                              ref: n.ref,
-                                              text: n.text,
-                                              tags: [...n.tags],
-                                              by: n.blame.by,
-                                              date: n.blame.date ?? null,
-                                              verifiedBy: n.blame.verifiedBy ?? null,
-                                              verifiedDate: n.blame.verifiedDate ?? null,
-                                              originFile: n.sourceFile ?? null,
-                                            }),
+                                h.button
+                                  .class("qm-xref", isIncoming && "is-incoming")
+                                  .attr("type", "button")
+                                  .attr("title", tipParts.join(" · "))
+                                  .on(
+                                    "click",
+                                    Msg.OpenXrefPreview({
+                                      anchorRef: sel.canonical,
+                                      targetRef: target,
+                                      targetRole,
+                                    }),
+                                  )
+                                  .children(
+                                    icon(h, arrowPath, 11),
+                                    isInlineBacklink
+                                      ? `${humanRefLabel(target)}${relSuffix}`
+                                      : humanRefLabel(target),
+                                  ),
+                                pendingAi
+                                  ? h.span
+                                      .class("study-chip-ai")
+                                      .attr("title", `${formatActorDisplay(x.blame.by)} (proposed)`)
+                                      .children(actorLabel)
+                                  : null,
+                                pendingAi && canMutate
+                                  ? h.button
+                                      .class("study-chip-verify")
+                                      .attr("type", "button")
+                                      .attr("aria-label", `Verify ${humanRefLabel(target)}`)
+                                      .attr("title", "Verify AI suggestion as your own")
+                                      .on(
+                                        "click",
+                                        Msg.VerifyLine({
+                                          line: x.line,
+                                          sourceFile: x.sourceFile ?? null,
                                         }),
-                                        h.button
-                                          .class("dock-note-share-btn")
-                                          .attr("type", "button")
-                                          .attr("aria-label", "Engrave note as image card")
-                                          .attr("title", "Engrave note as Washi image card")
-                                          .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
-                                          .children(icon(h, I.export, 12)),
-                                        blamePill(
-                                          h,
-                                          n.blame,
-                                          n.line,
-                                          n.endLine,
-                                          n.sourceFile,
-                                          isEditableSourceFile(model.layers, n.sourceFile),
-                                        ),
-                                      ),
-                                    ),
-                                  ];
-                                  return h.article
-                                    .key(n.id)
-                                    .class(
-                                      "dock-note",
-                                      verseBadge && "has-ref",
-                                      canEdit && "is-editable",
-                                      pendingAi && "is-ai",
-                                      !pendingAi && n.blame.verifiedBy && "is-verified",
+                                      )
+                                      .children(icon(h, I.check, 11))
+                                  : null,
+                                pendingAi && canMutate
+                                  ? h.button
+                                      .class("study-chip-dismiss")
+                                      .attr("type", "button")
+                                      .attr("aria-label", `Dismiss ${humanRefLabel(target)}`)
+                                      .attr("title", "Dismiss AI suggestion")
+                                      .on(
+                                        "click",
+                                        Msg.DeleteLines({
+                                          startLine: x.line,
+                                          endLine: x.endLine,
+                                          sourceFile: x.sourceFile ?? null,
+                                        }),
+                                      )
+                                      .children(icon(h, I.close, 10))
+                                  : null,
+                              );
+                          };
+
+                          const renderLinkedRow = (e: XrefEntry) => {
+                            const { x, target, isIncoming, isInlineBacklink, relSuffix, targetRole, linkedNotes, firstSnippet } = e;
+                            const arrowPath = isIncoming
+                              ? I.arrowLeft
+                              : x.bidirectional
+                                ? I.arrowsLeftRight
+                                : I.arrow;
+                            return h.div.key(e.key).class("d-item is-xref-row").children(
+                              h.div.class("d-xref-main").children(
+                                h.button
+                                  .class("qm-xref", isIncoming && "is-incoming")
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    isIncoming
+                                      ? `Compare incoming link from ${humanRefLabel(target)}`
+                                      : x.rel && x.rel !== "see"
+                                        ? `Compare with ${humanRefLabel(target)} (${x.rel})`
+                                        : `Compare with ${humanRefLabel(target)}`,
+                                  )
+                                  .on(
+                                    "click",
+                                    Msg.OpenXrefPreview({
+                                      anchorRef: sel.canonical,
+                                      targetRef: target,
+                                      targetRole,
+                                    }),
+                                  )
+                                  .children(icon(h, arrowPath, 12), `${humanRefLabel(target)}${relSuffix}`),
+                                h.div.class("d-xref-actions").children(
+                                  isInlineBacklink
+                                    ? null
+                                    : renderSendToLeafControl(h, model, {
+                                        artifactKey: `${isIncoming ? "inxref" : "xref"}:${x.id}`,
+                                        sourceFile: x.sourceFile,
+                                        compact: true,
+                                        buildMsg: (targetId) =>
+                                          Msg.SendArtifactToLeaf({
+                                            artifactKey: `${isIncoming ? "inxref" : "xref"}:${x.id}`,
+                                            targetId,
+                                            kind: "xref",
+                                            ref: x.from,
+                                            to: x.to,
+                                            bidirectional: x.bidirectional,
+                                            rel: x.rel,
+                                            by: x.blame.by,
+                                            date: x.blame.date ?? null,
+                                            verifiedBy: x.blame.verifiedBy ?? null,
+                                            verifiedDate: x.blame.verifiedDate ?? null,
+                                            originFile: x.sourceFile ?? null,
+                                          }),
+                                      }),
+                                  h.button
+                                    .class("xref-note-btn")
+                                    .attr("type", "button")
+                                    .attr("aria-label", `Note on link to ${humanRefLabel(target)}`)
+                                    .attr("title", `Write a note linking ${humanRefLabel(target)}`)
+                                    .on(
+                                      "click",
+                                      Msg.StartChapterNote({
+                                        ref: sel.canonical,
+                                        prefill: xrefLinkNotePrefill(target),
+                                      }),
                                     )
-                                    .children(
-                                      ...(verseBadge
-                                        ? [
-                                            h.button
-                                              .class("dock-note-ref")
-                                              .attr("type", "button")
-                                              .attr("title", `Focus ${humanRefLabel(n.ref)}`)
-                                              .on("click", Msg.OpenVerseDock({ ref: n.ref }))
-                                              .children(verseBadge),
-                                            h.div.class("dock-note-content").children(...noteBodyAndFoot),
-                                          ]
-                                        : noteBodyAndFoot),
-                                    );
-                                }),
+                                    .children(icon(h, I.note, 12)),
+                                  blamePill(
+                                    h,
+                                    x.blame,
+                                    x.line,
+                                    isInlineBacklink ? undefined : x.endLine,
+                                    x.sourceFile,
+                                    isEditableSourceFile(model.layers, x.sourceFile),
+                                  ),
+                                ),
                               ),
+                              h.button
+                                .class("xref-note-preview")
+                                .attr("type", "button")
+                                .attr("title", `Compare ${humanRefLabel(sel.canonical)} and ${humanRefLabel(target)}`)
+                                .on(
+                                  "click",
+                                  Msg.OpenXrefPreview({
+                                    anchorRef: sel.canonical,
+                                    targetRef: target,
+                                    targetRole,
+                                  }),
+                                )
+                                .children(
+                                  h.span.class("xref-note-preview-text").children(
+                                    linkedNotes[0].direction === "target"
+                                      ? `${humanRefLabel(linkedNotes[0].note.ref)}: ${firstSnippet}`
+                                      : firstSnippet,
+                                  ),
+                                  linkedNotes.length > 1
+                                    ? h.span
+                                        .class("xref-note-preview-more")
+                                        .children(`+${linkedNotes.length - 1}`)
+                                    : null,
+                                ),
+                            );
+                          };
+
+                          return h.div.class("study-xref-list").children(
+                            compactEntries.length > 0
+                              ? h.div.class("study-xref-flow").children(...compactEntries.map(renderCompactChip))
+                              : null,
+                            ...linkedEntries.map(renderLinkedRow),
                           );
                         })()
                       : null,
-                    ...selXrefs.map((x) => {
-                      const target =
-                        sel.verses.some((v) => expandRefToVerses(x.from).includes(v)) ||
-                        x.from === sel.canonical
-                          ? x.to
-                          : x.from;
-                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
-                      const targetRole = x.rel && x.rel !== "see" ? x.rel : "Cross-ref";
-                      const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, target);
-                      const firstSnippet = linkedNotes[0]
-                        ? summarizeNoteSnippet(linkedNotes[0].note.text)
-                        : "";
-                      return h.div.key(x.id).class("d-item is-xref-row").children(
-                        h.div.class("d-xref-main").children(
-                          h.button
-                            .class("qm-xref")
-                            .attr("type", "button")
-                            .attr(
-                              "title",
-                              x.rel && x.rel !== "see"
-                                ? `Compare with ${humanRefLabel(target)} (${x.rel})`
-                                : `Compare with ${humanRefLabel(target)}`,
-                            )
-                            .on(
-                              "click",
-                              Msg.OpenXrefPreview({
-                                anchorRef: sel.canonical,
-                                targetRef: target,
-                                targetRole,
-                              }),
-                            )
-                            .children(
-                              icon(h, x.bidirectional ? I.arrowsLeftRight : I.arrow, 12),
-                              `${humanRefLabel(target)}${relSuffix}`,
-                            ),
-                          h.div.class("d-xref-actions").children(
-                            renderSendToLeafControl(h, model, {
-                              artifactKey: `xref:${x.id}`,
-                              sourceFile: x.sourceFile,
-                              compact: true,
-                              buildMsg: (targetId) =>
-                                Msg.SendArtifactToLeaf({
-                                  artifactKey: `xref:${x.id}`,
-                                  targetId,
-                                  kind: "xref",
-                                  ref: x.from,
-                                  to: x.to,
-                                  bidirectional: x.bidirectional,
-                                  rel: x.rel,
-                                  by: x.blame.by,
-                                  date: x.blame.date ?? null,
-                                  verifiedBy: x.blame.verifiedBy ?? null,
-                                  verifiedDate: x.blame.verifiedDate ?? null,
-                                  originFile: x.sourceFile ?? null,
-                                }),
-                            }),
-                            h.button
-                              .class("xref-note-btn")
-                              .attr("type", "button")
-                              .attr("aria-label", `Note on link to ${humanRefLabel(target)}`)
-                              .attr("title", `Write a note linking ${humanRefLabel(target)}`)
-                              .on(
-                                "click",
-                                Msg.StartChapterNote({
-                                  ref: sel.canonical,
-                                  prefill: xrefLinkNotePrefill(target),
-                                }),
-                              )
-                              .children(icon(h, I.note, 12)),
-                            blamePill(
-                              h,
-                              x.blame,
-                              x.line,
-                              x.endLine,
-                              x.sourceFile,
-                              isEditableSourceFile(model.layers, x.sourceFile),
-                            ),
-                          ),
-                        ),
-                        firstSnippet
-                          ? h.button
-                              .class("xref-note-preview")
-                              .attr("type", "button")
-                              .attr("title", `Compare ${humanRefLabel(sel.canonical)} and ${humanRefLabel(target)}`)
-                              .on(
-                                "click",
-                                Msg.OpenXrefPreview({
-                                  anchorRef: sel.canonical,
-                                  targetRef: target,
-                                  targetRole,
-                                }),
-                              )
+                    selRules.length > 0
+                      ? h.div.class("study-rules-list").children(
+                          ...selRules.map((rm) => {
+                            const pendingAi = isUnverifiedAi(rm.blame);
+                            const canMutate = isEditableSourceFile(model.layers, rm.sourceFile);
+                            const viaActor = rm.blame.via
+                              ? formatActorDisplay(rm.blame.via, { compactAi: true })
+                              : formatActorDisplay(rm.blame.by, { compactAi: true });
+                            return h.span
+                              .key(rm.id)
+                              .class("study-rule-chip", pendingAi && "is-ai")
                               .children(
-                                h.span.class("xref-note-preview-text").children(
-                                  linkedNotes[0].direction === "target"
-                                    ? `${humanRefLabel(linkedNotes[0].note.ref)}: ${firstSnippet}`
-                                    : firstSnippet,
-                                ),
-                                linkedNotes.length > 1
+                                h.span.class(`dot dot-xs dot-${rm.style}`),
+                                h.span.class("rule-label").children(rm.ruleName ?? "Rule"),
+                                pendingAi
                                   ? h.span
-                                      .class("xref-note-preview-more")
-                                      .children(`+${linkedNotes.length - 1}`)
+                                      .class("study-chip-ai")
+                                      .attr("title", `${viaActor} (proposed rule)`)
+                                      .children(viaActor)
                                   : null,
-                              )
-                          : null,
-                      );
-                    }),
-                    ...selIncomingXrefs.map((x) => {
-                      const isInlineBacklink = x.id.startsWith("inline:");
-                      const relSuffix = isInlineBacklink
-                        ? " · note"
-                        : x.rel && x.rel !== "see"
-                          ? ` · ${x.rel}`
-                          : "";
-                      const targetRole = isInlineBacklink
-                        ? "Incoming · note"
-                        : x.rel && x.rel !== "see"
-                          ? `Incoming · ${x.rel}`
-                          : "Incoming";
-                      const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, x.from);
-                      const firstSnippet = linkedNotes[0]
-                        ? summarizeNoteSnippet(linkedNotes[0].note.text)
-                        : "";
-                      return h.div.key(`in:${x.id}`).class("d-item is-xref-row").children(
-                        h.div.class("d-xref-main").children(
-                          h.button
-                            .class("qm-xref is-incoming")
-                            .attr("type", "button")
-                            .attr("title", `Compare incoming link from ${humanRefLabel(x.from)}`)
-                            .on(
-                              "click",
-                              Msg.OpenXrefPreview({
-                                anchorRef: sel.canonical,
-                                targetRef: x.from,
-                                targetRole,
-                              }),
-                            )
-                            .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
-                          h.div.class("d-xref-actions").children(
-                            isInlineBacklink
-                              ? null
-                              : renderSendToLeafControl(h, model, {
-                                  artifactKey: `inxref:${x.id}`,
-                                  sourceFile: x.sourceFile,
-                                  compact: true,
-                                  buildMsg: (targetId) =>
-                                    Msg.SendArtifactToLeaf({
-                                      artifactKey: `inxref:${x.id}`,
-                                      targetId,
-                                      kind: "xref",
-                                      ref: x.from,
-                                      to: x.to,
-                                      bidirectional: x.bidirectional,
-                                      rel: x.rel,
-                                      by: x.blame.by,
-                                      date: x.blame.date ?? null,
-                                      verifiedBy: x.blame.verifiedBy ?? null,
-                                      verifiedDate: x.blame.verifiedDate ?? null,
-                                      originFile: x.sourceFile ?? null,
-                                    }),
-                                }),
-                            h.button
-                              .class("xref-note-btn")
-                              .attr("type", "button")
-                              .attr("aria-label", `Note on link to ${humanRefLabel(x.from)}`)
-                              .attr("title", `Write a note linking ${humanRefLabel(x.from)}`)
-                              .on(
-                                "click",
-                                Msg.StartChapterNote({
-                                  ref: sel.canonical,
-                                  prefill: xrefLinkNotePrefill(x.from),
-                                }),
-                              )
-                              .children(icon(h, I.note, 12)),
-                            blamePill(
-                              h,
-                              x.blame,
-                              x.line,
-                              isInlineBacklink ? undefined : x.endLine,
-                              x.sourceFile,
-                              isEditableSourceFile(model.layers, x.sourceFile),
-                            ),
-                          ),
-                        ),
-                        firstSnippet
-                          ? h.button
-                              .class("xref-note-preview")
-                              .attr("type", "button")
-                              .attr("title", `Compare ${humanRefLabel(sel.canonical)} and ${humanRefLabel(x.from)}`)
-                              .on(
-                                "click",
-                                Msg.OpenXrefPreview({
-                                  anchorRef: sel.canonical,
-                                  targetRef: x.from,
-                                  targetRole,
-                                }),
-                              )
-                              .children(
-                                h.span.class("xref-note-preview-text").children(
-                                  linkedNotes[0].direction === "target"
-                                    ? `${humanRefLabel(linkedNotes[0].note.ref)}: ${firstSnippet}`
-                                    : firstSnippet,
-                                ),
-                                linkedNotes.length > 1
-                                  ? h.span
-                                      .class("xref-note-preview-more")
-                                      .children(`+${linkedNotes.length - 1}`)
+                                pendingAi && canMutate
+                                  ? h.button
+                                      .class("study-chip-verify")
+                                      .attr("type", "button")
+                                      .attr("aria-label", `Verify rule ${rm.ruleName ?? ""}`)
+                                      .attr("title", "Verify AI rule as your own")
+                                      .on(
+                                        "click",
+                                        Msg.VerifyLine({
+                                          line: rm.line,
+                                          sourceFile: rm.sourceFile ?? null,
+                                        }),
+                                      )
+                                      .children(icon(h, I.check, 11))
                                   : null,
-                              )
-                          : null,
-                      );
-                    }),
-                    ...selRules.map((rm) =>
-                      h.div.key(rm.id).class("d-item").children(
-                        h.span.class("rule-label").children(
-                          h.span.class(`dot dot-xs dot-${rm.style}`),
-                          `Rule · ${rm.ruleName}`,
-                        ),
-                        blamePill(
-                          h,
-                          rm.blame,
-                          rm.line,
-                          rm.endLine,
-                          rm.sourceFile,
-                          isEditableSourceFile(model.layers, rm.sourceFile),
-                        ),
-                      ),
-                    ),
+                                canMutate
+                                  ? h.button
+                                      .class("study-chip-dismiss")
+                                      .attr("type", "button")
+                                      .attr("aria-label", `Remove rule ${rm.ruleName ?? ""}`)
+                                      .attr("title", pendingAi ? "Dismiss AI rule" : "Remove rule")
+                                      .on(
+                                        "click",
+                                        Msg.DeleteLines({
+                                          startLine: rm.line,
+                                          endLine: rm.endLine,
+                                          sourceFile: rm.sourceFile ?? null,
+                                        }),
+                                      )
+                                      .children(icon(h, I.close, 10))
+                                  : null,
+                              );
+                          }),
+                        )
+                      : null,
                     orderedSelStrongs.length > 0
                       ? (() => {
                           const isStrongsRuleOpen = activeQuickRule?.mode === "strongs";
@@ -2646,7 +3194,8 @@ export function renderPassageModal(
                     ),
                   )
                 : null,
-                        ),
+                              ),
+                            ]),
                       ]),
                 ),
             )

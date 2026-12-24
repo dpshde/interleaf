@@ -7,6 +7,7 @@ import {
   extractBookScript,
   extractChapterScript,
   extractQueryScript,
+  extractRefScript,
   spliceBookScript,
   spliceChapterScript,
   spliceQueryScript,
@@ -384,6 +385,91 @@ export function composeActiveRawSlice(
     orderMode: model.orderMode,
   };
   cachedActiveRawVal = result;
+  return result;
+}
+
+export interface PassageRawSlice {
+  readonly text: string;
+  readonly firstLine: number | null;
+  readonly blockCount: number;
+  readonly isComposed: boolean;
+}
+
+let cachedPassageRawKey: {
+  readonly source: string;
+  readonly primaryEnabled: boolean;
+  readonly layers: readonly OverlayLayer[];
+  readonly translation: "BSB" | "KJV";
+  readonly orderMode: OrderModeVal;
+  readonly canonicalRef: string;
+} | null = null;
+let cachedPassageRawVal: PassageRawSlice = {
+  text: "",
+  firstLine: null,
+  blockCount: 0,
+  isComposed: false,
+};
+
+/**
+ * Memoized thin wrapper over single-source-of-truth Rust `ref`-scoped extract/compose
+ * for the inline Matte Sumi Ink raw `.leaf` view inside `.xc-modal.is-study`.
+ */
+export function extractPassageRawSlice(
+  model: Pick<
+    Model,
+    "source" | "primaryEnabled" | "layers" | "translation" | "orderMode"
+  >,
+  canonicalRef: string,
+): PassageRawSlice {
+  if (
+    cachedPassageRawKey &&
+    cachedPassageRawKey.source === model.source &&
+    cachedPassageRawKey.primaryEnabled === model.primaryEnabled &&
+    cachedPassageRawKey.layers === model.layers &&
+    cachedPassageRawKey.translation === model.translation &&
+    cachedPassageRawKey.orderMode === model.orderMode &&
+    cachedPassageRawKey.canonicalRef === canonicalRef
+  ) {
+    return cachedPassageRawVal;
+  }
+
+  const editTarget = resolveRawEditTarget(model);
+  let result: PassageRawSlice;
+  if (editTarget) {
+    const slice = extractRefScript(editTarget.source, canonicalRef);
+    const firstLine = slice.lineMap.find((n): n is number => n !== null) ?? null;
+    result = {
+      text: slice.text,
+      firstLine,
+      blockCount: slice.blockCount,
+      isComposed: false,
+    };
+  } else {
+    const enabledLayers = model.layers.filter((l) => l.enabled);
+    const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+    const files = [
+      ...(effectivePrimary ? [{ name: PRIMARY_FILE_NAME, source: model.source }] : []),
+      ...enabledLayers.map((l) => ({ name: l.name, source: l.source })),
+    ];
+    const slice = composeActiveRawScript(files, "ref", canonicalRef, model.translation, model.orderMode);
+    const firstLine = slice.lineMap.find((n): n is number => n !== null) ?? null;
+    result = {
+      text: slice.text,
+      firstLine,
+      blockCount: slice.blockCount,
+      isComposed: files.length > 1,
+    };
+  }
+
+  cachedPassageRawKey = {
+    source: model.source,
+    primaryEnabled: model.primaryEnabled,
+    layers: model.layers,
+    translation: model.translation,
+    orderMode: model.orderMode,
+    canonicalRef,
+  };
+  cachedPassageRawVal = result;
   return result;
 }
 

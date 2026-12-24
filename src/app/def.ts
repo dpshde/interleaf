@@ -459,6 +459,11 @@ export const Model = Schema.Struct({
   editingNoteDraft: Schema.String,
   sentArtifactKeys: Schema.Array(Schema.String),
   touchHistoryOpen: Schema.Boolean,
+  passageRawOpen: Schema.Boolean,
+  passageRawDraft: Schema.String,
+  passageRawBase: Schema.String,
+  passageRawCopied: Schema.Boolean,
+  passageRawSaved: Schema.Boolean,
   strongsExpandedRef: Schema.NullOr(Schema.String),
   quickRule: Schema.NullOr(QuickRuleDraftSchema),
   xrefPreview: Schema.NullOr(XrefPreviewSchema),
@@ -672,6 +677,13 @@ export const Msg = UiSchema.TaggedEnum({
   SaveEditNote: {},
   CancelEditNote: {},
   ToggleTouchHistory: {},
+  TogglePassageRaw: {},
+  PassageRawInput: { value: Schema.String },
+  PassageRawTab: { start: Schema.Number, end: Schema.Number, outdent: Schema.Boolean },
+  SavePassageRaw: {},
+  ResetPassageRaw: {},
+  CopyPassageRaw: { text: Schema.String },
+  OpenPassageInScript: { line: Schema.NullOr(Schema.Number) },
   ToggleStrongsExpand: { ref: Schema.String },
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
@@ -1275,6 +1287,7 @@ export const AppDef = Html.component({
 });
 
 export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
+export const PassageRawEditorRef = Html.ref("PassageRawEditor", "textarea");
 export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
 export const RenameSpaceInputRef = Html.ref("RenameSpaceInput", "input");
 export const FollowSpaceInputRef = Html.ref("FollowSpaceInput", "input");

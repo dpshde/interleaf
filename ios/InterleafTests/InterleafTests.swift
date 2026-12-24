@@ -3959,4 +3959,66 @@ by human:dylan
             "Chapter-level [[ROM.8]] must not flood unrelated verses in the chapter"
         )
     }
+
+    @MainActor
+    func testPassageInlineRawSliceAndJump() {
+        let store = ReaderStore()
+        store.source = """
+        title "Inline Raw Test"
+        v11n eng
+        by human:dylan
+
+        @ROM.8
+          note:
+            Chapter overview.
+
+        @ROM.8.1
+          mark gold "no condemnation" #grace
+
+        @ROM.8.1-2
+          note:
+            Union in Christ.
+
+        @ROM.8.28
+          note:
+            Providence.
+        """
+        let v1 = store.passageRawSlice(for: "ROM.8.1")
+        XCTAssertEqual(v1.blockCount, 2)
+        XCTAssertTrue(v1.text.contains("@ROM.8.1\n") && v1.text.contains("@ROM.8.1-2\n"))
+        XCTAssertFalse(v1.text.contains("Chapter overview.") || v1.text.contains("Providence."))
+
+        let ch8 = LeafMutations.extractRefScriptSlice(source: store.source, ref: "ROM.8")
+        XCTAssertEqual(ch8.blockCount, 1)
+        XCTAssertTrue(ch8.text.contains("Chapter overview."))
+        XCTAssertFalse(ch8.text.contains("@ROM.8.1"))
+
+        let empty = store.passageRawSlice(for: "ROM.8.10")
+        XCTAssertTrue(empty.text.isEmpty)
+
+        // Frozen draft inspection flags ref-move before Save without mutating store.source
+        let movedCheck = PassageSheetView.inspectRawDraft(
+            "@ROM.9.1\n  note:\n    Providence.",
+            baseline: "@ROM.8.28\n  note:\n    Providence.",
+            canonicalRef: "ROM.8.28",
+            isChapterOrBook: false
+        )
+        XCTAssertEqual(movedCheck.refNotice, "Moves block to Romans 9:1")
+        XCTAssertTrue(store.source.contains("@ROM.8.28"))
+
+        // Explicit Save splices edited raw block into source while preserving sibling blocks
+        let saved = store.savePassageRawEdit(
+            ref: "ROM.8.28",
+            editedText: "@ROM.8.28\n  mark gold #providence\n  note:\n    Providence."
+        )
+        XCTAssertTrue(saved)
+        XCTAssertTrue(store.source.contains("mark gold #providence"))
+        XCTAssertTrue(store.source.contains("Union in Christ."))
+        XCTAssertTrue(store.source.contains("Chapter overview."))
+
+        store.openPassageInRaw(ref: "ROM.8.28")
+        XCTAssertEqual(store.viewMode, .raw)
+        XCTAssertNil(store.selection)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+    }
 }

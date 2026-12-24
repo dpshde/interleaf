@@ -10,6 +10,11 @@ struct PassageSheetView: View {
 
     @State private var inlineDraft: String = ""
     @State private var showSlashPalette: Bool = false
+    @State private var showRawLeaf: Bool = false
+    @State private var rawDraft: String = ""
+    @State private var rawBaseline: String = ""
+    @State private var copiedRawLeaf: Bool = false
+    @State private var savedRawLeaf: Bool = false
     @State private var editingNote: NoteArtifact?
     @State private var editingNoteDraft: String = ""
     @State private var expandedTagNoteIds: Set<String> = []
@@ -49,10 +54,24 @@ struct PassageSheetView: View {
         }
         .onChange(of: store.xrefCompare) { _, next in
             selectedCompareDir = nil
+            if next != nil {
+                showRawLeaf = false
+                rawDraft = ""
+                rawBaseline = ""
+                copiedRawLeaf = false
+                savedRawLeaf = false
+            }
             syncDetentForCompare(next)
             if next == nil {
                 consumePendingNotePrefill()
             }
+        }
+        .onChange(of: selection.canonical) { _, _ in
+            showRawLeaf = false
+            rawDraft = ""
+            rawBaseline = ""
+            copiedRawLeaf = false
+            savedRawLeaf = false
         }
         .onChange(of: store.pendingNotePrefill) { _, _ in
             consumePendingNotePrefill()
@@ -123,7 +142,23 @@ struct PassageSheetView: View {
             : []
 
         let previewVerses: [VerseEntry] = selection.verses.prefix(4).compactMap { store.corpus.verse($0) }
+        let isRawEditable = store.rawEditTarget != nil
+        let rawSlice = store.passageRawSlice(for: selection.canonical)
+        let hasRawLeaf = !rawSlice.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canToggleRaw = hasRawLeaf || isRawEditable
+        let showRaw = showRawLeaf && canToggleRaw
+        let activeRawText = isRawEditable ? rawDraft : rawSlice.text
+        let _ = activeRawText
 
+        Group {
+            if showRaw {
+                studyRawBody(
+                    previewVerses: previewVerses,
+                    isRawEditable: isRawEditable,
+                    rawSlice: rawSlice,
+                    palette: p
+                )
+            } else {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // 0. Flat, borderless verse preview quote (1:1 parity with Web `.study-verse-quote`)
@@ -805,6 +840,8 @@ struct PassageSheetView: View {
             .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+            }
+        }
         .navigationTitle(BibleCanon.humanRefLabel(selection.canonical))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -854,7 +891,35 @@ struct PassageSheetView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if !touches.isEmpty && store.selectedPhrase == nil {
+                if canToggleRaw {
+                    Button {
+                        InterleafHaptics.soft()
+                        composerFocused = false
+                        noteEditorFocused = false
+                        copiedRawLeaf = false
+                        savedRawLeaf = false
+                        if !showRawLeaf && isRawEditable {
+                            let keepDirty = rawDraft != rawBaseline && !rawBaseline.isEmpty
+                            if !keepDirty {
+                                let initial = hasRawLeaf ? rawSlice.text : "@\(selection.canonical)\n  "
+                                rawBaseline = initial
+                                rawDraft = initial
+                            }
+                        }
+                        withAnimation(InterleafMotion.snap) {
+                            showRawLeaf.toggle()
+                            if showRawLeaf && isRawEditable {
+                                detent = .large
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .foregroundStyle(showRaw ? p.accent : p.inkSoft)
+                    }
+                    .accessibilityLabel(showRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf" : "View raw .leaf")
+                }
+
+                if !touches.isEmpty && store.selectedPhrase == nil && !showRaw {
                     Button {
                         InterleafHaptics.soft()
                         withAnimation(InterleafMotion.snap) {
@@ -914,6 +979,277 @@ struct PassageSheetView: View {
                 .foregroundStyle(p.accent)
             }
         }
+    }
+
+    // MARK: - Inline Frozen Raw `.leaf` Body
+
+    @ViewBuilder
+    private func studyRawBody(
+        previewVerses: [VerseEntry],
+        isRawEditable: Bool,
+        rawSlice: InterleafFFI.ScopedSliceResponse,
+        palette p: ThemePalette
+    ) -> some View {
+        let activeRawText = isRawEditable ? rawDraft : rawSlice.text
+        let isRawDirty = isRawEditable && rawDraft != rawBaseline
+        let rawCheck = isRawDirty
+            ? Self.inspectRawDraft(
+                rawDraft,
+                baseline: rawBaseline,
+                canonicalRef: selection.canonical,
+                isChapterOrBook: selection.isChapterOrBook
+            )
+            : (diagnostic: nil as (line: Int, isError: Bool, message: String)?, refNotice: nil as String?)
+
+        VStack(alignment: .leading, spacing: 0) {
+            if let quoteAttr = Self.buildVersePreviewQuote(
+                verses: previewVerses,
+                totalCount: selection.verses.count,
+                translation: store.translation,
+                v11n: store.v11n,
+                fontFamily: store.fontFamily,
+                selectedPhrase: store.selectedPhrase,
+                palette: p
+            ) {
+                Text(quoteAttr)
+                    .lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
+                    .accessibilityLabel(
+                        previewVerses.map { "\($0.verse) \($0.text(for: store.translation))" }.joined(separator: " ")
+                    )
+            }
+
+            Rectangle()
+                .fill(ThemePalette.sumiBorder)
+                .frame(height: 0.75)
+
+            ZStack(alignment: .topTrailing) {
+                if isRawEditable {
+                    InlineLeafCodeEditor(
+                        text: Binding(
+                            get: { rawDraft },
+                            set: { next in
+                                rawDraft = next
+                                copiedRawLeaf = false
+                                savedRawLeaf = false
+                            }
+                        )
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                        Text(
+                            LeafHighlighter.attributedScript(
+                                rawSlice.text,
+                                palette: .ink,
+                                fontSize: 13,
+                                lineSpacing: 5
+                            )
+                        )
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                studyRawTopActions(activeRawText: activeRawText)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ThemePalette.sumiSurface)
+
+            if isRawEditable && (isRawDirty || savedRawLeaf) {
+                studyRawFooterBar(isRawDirty: isRawDirty, rawCheck: rawCheck)
+            }
+        }
+        .background(ThemePalette.sumiSurface.ignoresSafeArea(edges: .bottom))
+    }
+
+    @ViewBuilder
+    private func studyRawTopActions(activeRawText: String) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                UIPasteboard.general.string = activeRawText
+                InterleafHaptics.soft()
+                copiedRawLeaf = true
+            } label: {
+                Image(systemName: copiedRawLeaf ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(copiedRawLeaf ? Color(hex: 0x6CD09A) : ThemePalette.sumiMuted)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(copiedRawLeaf ? "Copied raw .leaf" : "Copy raw .leaf")
+
+            Button {
+                InterleafHaptics.tap()
+                store.openPassageInRaw(ref: selection.canonical)
+            } label: {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ThemePalette.sumiMuted)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open in Script")
+        }
+        .padding(3)
+        .background(
+            ThemePalette.sumiSurface.opacity(0.9),
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .padding(.top, 10)
+        .padding(.trailing, 12)
+    }
+
+    @ViewBuilder
+    private func studyRawFooterBar(
+        isRawDirty: Bool,
+        rawCheck: (diagnostic: (line: Int, isError: Bool, message: String)?, refNotice: String?)
+    ) -> some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(ThemePalette.sumiBorder)
+                .frame(height: 0.75)
+
+            HStack(spacing: 10) {
+                studyRawStatusLabel(isRawDirty: isRawDirty, rawCheck: rawCheck)
+                    .font(InterleafFonts.mono(11.5))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 8)
+
+                if isRawDirty {
+                    Button {
+                        InterleafHaptics.soft()
+                        rawDraft = rawBaseline
+                        copiedRawLeaf = false
+                        savedRawLeaf = false
+                    } label: {
+                        Text("Reset")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(ThemePalette.sumiMuted)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let didSave = store.savePassageRawEdit(
+                            ref: selection.canonical,
+                            editedText: rawDraft
+                        )
+                        if didSave {
+                            InterleafHaptics.success()
+                            let fresh = store.passageRawSlice(for: selection.canonical).text
+                            if !fresh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                rawBaseline = fresh
+                                rawDraft = fresh
+                                savedRawLeaf = true
+                            } else {
+                                rawBaseline = ""
+                                rawDraft = ""
+                                savedRawLeaf = false
+                                withAnimation(InterleafMotion.snap) {
+                                    showRawLeaf = false
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text("Save")
+                                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(ThemePalette.foldWhite)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(ThemePalette.vermilion, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+        }
+        .background(ThemePalette.sumiSurface)
+    }
+
+    @ViewBuilder
+    private func studyRawStatusLabel(
+        isRawDirty: Bool,
+        rawCheck: (diagnostic: (line: Int, isError: Bool, message: String)?, refNotice: String?)
+    ) -> some View {
+        if let diag = rawCheck.diagnostic {
+            Text("L\(diag.line): \(diag.message)")
+                .foregroundStyle(diag.isError ? Color(hex: 0xF07867) : Color(hex: 0xE2B868))
+        } else if let refNotice = rawCheck.refNotice {
+            Text(refNotice)
+                .foregroundStyle(Color(hex: 0xE2B868))
+        } else if isRawDirty {
+            Text("Unsaved")
+                .foregroundStyle(ThemePalette.sumiMuted)
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Saved")
+            }
+            .foregroundStyle(Color(hex: 0x6CD09A))
+        }
+    }
+
+    nonisolated static func inspectRawDraft(
+        _ draft: String,
+        baseline: String,
+        canonicalRef: String,
+        isChapterOrBook: Bool
+    ) -> (diagnostic: (line: Int, isError: Bool, message: String)?, refNotice: String?) {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            let notice = baseline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : "Removes block on save"
+            return (nil, notice)
+        }
+        let parsed = InterleafFFI.parseDocument("by human:preview\n\n\(draft)")
+        let firstDiag = parsed.diagnostics.first(where: { $0.severity == "error" })
+            ?? parsed.diagnostics.first(where: { $0.severity == "warning" })
+        let diagTuple = firstDiag.map { (line: max(1, $0.line - 2), isError: $0.severity == "error", message: $0.message) }
+        if diagTuple?.isError == true {
+            return (diagTuple, nil)
+        }
+        var refs: [String] = []
+        var seen: Set<String> = []
+        for art in parsed.artifacts {
+            let r = art.ref
+            if !r.isEmpty && seen.insert(r).inserted {
+                refs.append(r)
+            }
+        }
+        if !refs.isEmpty {
+            let coversTarget = refs.contains { r in
+                if isChapterOrBook { return r == canonicalRef }
+                return BibleCanon.refInScope(r, scope: canonicalRef)
+                    || BibleCanon.refInScope(canonicalRef, scope: r)
+            }
+            if !coversTarget {
+                let notice = refs.count == 1
+                    ? "Moves block to \(BibleCanon.humanRefLabel(refs[0]))"
+                    : "Moves outside \(BibleCanon.humanRefLabel(canonicalRef))"
+                return (diagTuple, notice)
+            }
+        }
+        return (diagTuple, nil)
     }
 
     // MARK: - Native Compare Body (Both Passages Immediately Above the Fold)
@@ -2694,6 +3030,87 @@ struct BlamePillView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Delete")
+            }
+        }
+    }
+}
+
+/// Lightweight live syntax-highlighted Matte Sumi Ink `UITextView` for frozen inline `.leaf` edits.
+private struct InlineLeafCodeEditor: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.delegate = context.coordinator
+        tv.backgroundColor = UIColor(hex: 0x0D0C12)
+        tv.tintColor = UIColor(hex: 0xF07867)
+        tv.keyboardAppearance = .dark
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.spellCheckingType = .no
+        tv.alwaysBounceVertical = true
+        tv.keyboardDismissMode = .interactive
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 28, right: 14)
+        tv.text = text
+        LeafHighlighter.applyHighlightingInPlace(
+            to: tv.textStorage,
+            range: nil,
+            palette: .ink,
+            fontSize: 13.5,
+            lineSpacing: 5
+        )
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.parent = self
+        guard tv.markedTextRange == nil, tv.text != text else { return }
+        let prevRange = tv.selectedRange
+        context.coordinator.isProgrammatic = true
+        tv.text = text
+        LeafHighlighter.applyHighlightingInPlace(
+            to: tv.textStorage,
+            range: nil,
+            palette: .ink,
+            fontSize: 13.5,
+            lineSpacing: 5
+        )
+        let maxLen = (tv.text as NSString).length
+        tv.selectedRange = NSRange(location: min(prevRange.location, maxLen), length: 0)
+        context.coordinator.isProgrammatic = false
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: InlineLeafCodeEditor
+        var isProgrammatic = false
+
+        init(_ parent: InlineLeafCodeEditor) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !isProgrammatic else { return }
+            let next = textView.text ?? ""
+            if textView.markedTextRange == nil {
+                let sel = textView.selectedRange
+                LeafHighlighter.applyHighlightingInPlace(
+                    to: textView.textStorage,
+                    range: nil,
+                    palette: .ink,
+                    fontSize: 13.5,
+                    lineSpacing: 5
+                )
+                textView.selectedRange = sel
+            }
+            if parent.text != next {
+                parent.text = next
             }
         }
     }

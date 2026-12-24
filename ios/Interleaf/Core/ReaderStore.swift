@@ -401,6 +401,44 @@ final class ReaderStore {
         cachedActiveRawSlice = slice
         return slice
     }
+
+    /// Memoized passage-scoped `.leaf` slice for the inline Sumi Ink toggle inside `PassageSheetView`.
+    func passageRawSlice(for canonicalRef: String) -> InterleafFFI.ScopedSliceResponse {
+        composeActiveRawSlice(scopeKind: "ref", scopeRef: canonicalRef)
+    }
+
+    /// Commits a frozen inline raw `.leaf` edit for `canonicalRef` into the single active editable space.
+    @discardableResult
+    func savePassageRawEdit(ref canonicalRef: String, editedText: String) -> Bool {
+        guard let target = rawEditTarget else { return false }
+        let spliced = LeafMutations.spliceRefScript(
+            fullSource: target.source,
+            ref: canonicalRef,
+            editedText: editedText
+        )
+        guard spliced != target.source else { return false }
+        applyWrite(to: target, nextSource: spliced)
+        return true
+    }
+
+    /// Dismisses the passage sheet and opens Raw `.leaf` workspace framed on the passage's chapter/book.
+    func openPassageInRaw(ref canonicalRef: String) {
+        let parts = canonicalRef.split(separator: ".")
+        if parts.count >= 2 {
+            let chap = "\(parts[0]).\(parts[1])"
+            if currentChapter != chap {
+                selectChapter(chap, recordHistory: false)
+            }
+            if rawScope == .view {
+                rawScope = .chapter
+            }
+        } else if !canonicalRef.isEmpty, rawScope == .chapter || rawScope == .view {
+            rawScope = .book
+        }
+        clearSelection()
+        openPanel = .none
+        viewMode = .raw
+    }
     var commits: [StudyCommit] = []
 
     // Reading navigation

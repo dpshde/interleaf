@@ -4159,7 +4159,7 @@ date 2026-12-18
   const hdState = computeScriptDrawerState(hagDraftModel, hdWs, "2026-12-21", null);
   assert(hdState.hasConvertDrafts, "HAG.1 with indented ::: draft must light up Convert");
 
-  const convertToday = new Date().toISOString().slice(0, 10);
+  const convertToday = todayIsoDate();
   const { convertDraftBlocksWasm } = await import("../src/core/wasm-bridge");
   const convRes = convertDraftBlocksWasm(hdState.activeEditorText, {
     activeTranslation: "BSB",
@@ -4583,6 +4583,82 @@ date 2026-12-18
     backlinkModalJson.includes("Romans 8:28 · note") &&
       backlinkModalJson.includes("All things work together"),
     "Passage Modal on target verse renders incoming [[REF]] note backlink with note snippet",
+  );
+
+  // Inline raw .leaf toggle in `.xc-modal.is-study`: editable on Matte Sumi Ink, frozen until Save
+  // so accidental ref edits never vanish the block mid-typing, with live validation, Reset, and Save
+  const rom28Opened = step(
+    { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8"] },
+    { _tag: "OpenVerseDock", ref: "ROM.8.28" },
+  ).model;
+  const rom28StudyJson = JSON.stringify(App.view(rom28Opened, {}));
+  assert(
+    rom28StudyJson.includes("study-raw-toggle") && !rom28StudyJson.includes("study-raw-pane"),
+    "Annotated passage modal shows </> toggle without opening raw pane by default",
+  );
+  const rom28RawModel = step(rom28Opened, { _tag: "TogglePassageRaw" }).model;
+  const rom28RawJson = JSON.stringify(App.view(rom28RawModel, {}));
+  assert(
+    rom28RawModel.passageRawOpen &&
+      rom28RawJson.includes("study-raw-editor") &&
+      rom28RawJson.includes("@ROM.8.28") &&
+      rom28RawJson.includes("All things work together") &&
+      !rom28RawJson.includes("Already has explicit xref") &&
+      !rom28RawJson.includes("study-raw-foot"),
+    "TogglePassageRaw renders clean editable Sumi Ink scoped to passage with zero footer chrome before edits",
+  );
+  // Accidental ref edit stays frozen in draft without mutating source or losing the block
+  const rom28MovedDraft = step(rom28RawModel, {
+    _tag: "PassageRawInput",
+    value: rom28RawModel.passageRawDraft.replace("@ROM.8.28", "@ROM.9.1"),
+  }).model;
+  const rom28MovedJson = JSON.stringify(App.view(rom28MovedDraft, {}));
+  assert(
+    rom28MovedDraft.source === backlinkLeaf &&
+      rom28MovedDraft.passageRawOpen &&
+      rom28MovedJson.includes("Moves block to Romans 9:1") &&
+      rom28MovedJson.includes("study-raw-save"),
+    "Accidental ref edit stays frozen in draft, leaves source untouched, and warns before Save",
+  );
+  // Reset restores original snapshot cleanly
+  const rom28Reset = step(rom28MovedDraft, { _tag: "ResetPassageRaw" }).model;
+  assert(
+    rom28Reset.passageRawDraft === rom28Reset.passageRawBase &&
+      !JSON.stringify(App.view(rom28Reset, {})).includes("study-raw-save"),
+    "ResetPassageRaw discards unsaved edits back to frozen baseline",
+  );
+  // Explicit Save splices edits cleanly into source and stays in sync
+  const rom28Edited = step(rom28Reset, {
+    _tag: "PassageRawInput",
+    value: `${rom28Reset.passageRawDraft}\n  mark gold #providence`,
+  }).model;
+  const rom28Saved = step(rom28Edited, { _tag: "SavePassageRaw" }).model;
+  assert(
+    rom28Saved.source.includes("mark gold #providence") &&
+      rom28Saved.source.includes("Already has explicit xref") &&
+      rom28Saved.passageRawSaved === true &&
+      rom28Saved.passageRawDraft === rom28Saved.passageRawBase,
+    "SavePassageRaw splices inline edits into source while preserving neighboring blocks",
+  );
+  const rom28Copied = step(rom28Saved, { _tag: "CopyPassageRaw", text: rom28Saved.passageRawDraft }).model;
+  assert(rom28Copied.passageRawCopied === true, "CopyPassageRaw marks passageRawCopied");
+  const rom28Jumped = step(rom28Copied, { _tag: "OpenPassageInScript", line: 5 }).model;
+  assert(
+    rom28Jumped.viewMode === "raw" &&
+      rom28Jumped.selAnchor === null &&
+      rom28Jumped.passageRawOpen === false &&
+      rom28Jumped.editorCursor > 0,
+    "OpenPassageInScript closes modal, enters Raw view, and lands cursor at the block's line",
+  );
+  // Unannotated verse is editable when in an editable space (seeds `@REF\n  `)
+  const emptyVerseModel = step(
+    { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8"] },
+    { _tag: "OpenVerseDock", ref: "ROM.8.10" },
+  ).model;
+  const emptyVerseRaw = step(emptyVerseModel, { _tag: "TogglePassageRaw" }).model;
+  assert(
+    emptyVerseRaw.passageRawOpen && emptyVerseRaw.passageRawDraft === "@ROM.8.10\n  ",
+    "Unannotated passage in an editable space seeds a ready `@REF` stub when toggling inline raw",
   );
 
   // Worker stale-while-revalidate keeps inline Scripture search pinned between consecutive keystrokes

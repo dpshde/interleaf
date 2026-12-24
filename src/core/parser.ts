@@ -514,6 +514,15 @@ export function extractBookScript(source: string, bookOrChapterRef: string): Cha
   return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
 }
 
+export function extractRefScript(source: string, canonicalRef: string): ChapterScriptSlice {
+  if (!canonicalRef.trim()) return { text: "", lineMap: [], blockCount: 0 };
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm("wasm_query_layer", JSON.stringify({ op: "extractScoped", layerKey: lk, scopeKind: "ref", scopeRef: canonicalRef }))
+    : callMutation({ op: "extractScopedScript", source, scopeKind: "ref", scopeRef: canonicalRef });
+  return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
+}
+
 export interface LayerScopeBookInfo {
   readonly code: string;
   readonly blocks: number;
@@ -625,7 +634,7 @@ export function firstChapterInSource(source: string, currentBook: string): strin
 
 export function composeActiveRawScript(
   files: ReadonlyArray<{ readonly name: string; readonly source: string }>,
-  scopeKind: "all" | "chapter" | "book" | "query",
+  scopeKind: "all" | "chapter" | "book" | "query" | "ref",
   scopeRef: string,
   activeTranslation: "BSB" | "KJV" = "BSB",
   order: "recent" | "canonical" | "chronological" = "recent",
@@ -693,6 +702,21 @@ export function spliceBookScript(
     scopeKind: "book",
     scopeRef: bookOrChapterRef,
     editedText: editedBookText,
+  });
+}
+
+export function spliceRefScript(
+  fullSource: string,
+  canonicalRef: string,
+  editedRefText: string,
+): string {
+  if (!canonicalRef.trim()) return fullSource;
+  return callMutation({
+    op: "spliceScopedScript",
+    source: fullSource,
+    scopeKind: "ref",
+    scopeRef: canonicalRef,
+    editedText: editedRefText,
   });
 }
 

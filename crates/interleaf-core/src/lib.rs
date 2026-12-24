@@ -2217,6 +2217,75 @@ rule "Tag Romans 8 marks"
         );
         assert!(idx_merged.contains("Personal reflection.") && idx_merged.contains("Geneva commentary.") && idx_merged.contains("source:geneva"));
 
+        // 5b. Passage-level `ref` scope: verse overlap vs exact chapter/book, indexed & composed, plus splice
+        let ref_doc = "\
+title Study
+by human:dylan
+
+@ROM
+  note:
+    Book overview.
+
+@ROM.8
+  note:
+    Chapter overview.
+
+@ROM.8.1
+  mark gold \"no condemnation\" #grace
+
+@ROM.8.1-2
+  note:
+    Union in Christ.
+
+@ROM.8.28
+  note:
+    All things together.
+
+chain gospel: ROM.8.1 -> ROM.8.28
+";
+        let v1 = mutations::extract_scoped_script(ref_doc, "ref", "ROM.8.1");
+        assert_eq!(v1.block_count, 2);
+        assert!(v1.text.contains("@ROM.8.1\n") && v1.text.contains("@ROM.8.1-2\n"));
+        assert!(!v1.text.contains("Book overview.") && !v1.text.contains("Chapter overview.") && !v1.text.contains("@ROM.8.28") && !v1.text.contains("chain gospel"));
+        assert_eq!(v1.line_map.first().copied().flatten(), Some(12));
+
+        let ch8 = mutations::extract_scoped_script(ref_doc, "ref", "ROM.8");
+        assert_eq!(ch8.block_count, 1);
+        assert!(ch8.text.contains("Chapter overview.") && !ch8.text.contains("@ROM.8.1") && !ch8.text.contains("Book overview."));
+
+        let book_rom = mutations::extract_scoped_script(ref_doc, "ref", "ROM");
+        assert_eq!(book_rom.block_count, 1);
+        assert!(book_rom.text.contains("Book overview.") && !book_rom.text.contains("Chapter overview.") && !book_rom.text.contains("@ROM.8.1"));
+
+        let mut ref_store = LayerIndexStore::default();
+        assert!(ref_store.register_raw(&format!("k:refdoc\n{ref_doc}")));
+        assert!(ref_store.register_raw(&format!("k:geneva\n{geneva}")));
+        let idx_v1 = ref_store.query_json(
+            r#"{"op":"extractScoped","layerKey":"k:refdoc","scopeKind":"ref","scopeRef":"ROM.8.1","includeHeader":false,"includeChainsAndRules":true}"#,
+            None,
+        );
+        assert!(idx_v1.contains("@ROM.8.1") && idx_v1.contains("Union in Christ.") && !idx_v1.contains("@ROM.8.28") && !idx_v1.contains("chain gospel"));
+        let idx_ref_merged = ref_store.query_json(
+            &format!(
+                r#"{{"op":"composeActiveRaw","scopeKind":"ref","scopeRef":"ROM.8.1","order":"canonical","files":[{{"name":"study.leaf","source":{}}},{{"name":"geneva.leaf","layerKey":"k:geneva"}}]}}"#,
+                {
+                    let mut esc = String::new();
+                    push_json_escaped(&mut esc, ref_doc);
+                    esc
+                }
+            ),
+            None,
+        );
+        assert!(idx_ref_merged.contains("Union in Christ.") && idx_ref_merged.contains("Geneva commentary.") && !idx_ref_merged.contains("@ROM.8.28") && !idx_ref_merged.contains("chain gospel"));
+
+        let spliced = mutations::splice_scoped_script(
+            ref_doc,
+            "ref",
+            "ROM.8.28",
+            "@ROM.8.28\n  note:\n    Updated providence note.",
+        );
+        assert!(spliced.contains("Updated providence note.") && spliced.contains("Union in Christ.") && spliced.contains("Chapter overview.") && spliced.contains("chain gospel"));
+
         // 6. send_artifact_to_leaf preserves original author/source, tags, date, verified & dedupes
         let send_note = mutations::send_artifact_to_leaf(
             personal,
