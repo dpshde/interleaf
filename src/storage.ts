@@ -986,9 +986,35 @@ export const ConvertDraftsWithWasm = Command.make(
       hint: Schema.optional(Schema.String),
       keepProse: Schema.optional(Schema.Boolean),
       headerSource: Schema.optional(Schema.NullOr(Schema.String)),
+      targetLine: Schema.optional(Schema.NullOr(Schema.Number)),
+      draftText: Schema.optional(Schema.NullOr(Schema.String)),
+      anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
+      evidenceRefs: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            ref: Schema.String,
+            rel: Schema.Literals(["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"]),
+          }),
+        ),
+      ),
+      humanAnchored: Schema.optional(Schema.Boolean),
+      selectedArtifacts: Schema.optional(Schema.Array(Schema.Number)),
     },
   },
-  ({ source, activeTranslation, today, hint, keepProse, headerSource }) =>
+  ({
+    source,
+    activeTranslation,
+    today,
+    hint,
+    keepProse,
+    headerSource,
+    targetLine,
+    draftText,
+    anchorRef,
+    evidenceRefs,
+    humanAnchored,
+    selectedArtifacts,
+  }) =>
     Effect.promise(async () => {
       await ensureWasmReady();
       await ensureMainThreadSearchReady();
@@ -998,6 +1024,12 @@ export const ConvertDraftsWithWasm = Command.make(
         hint: hint ?? "",
         keepProse: Boolean(keepProse),
         headerSource: headerSource ?? undefined,
+        targetLine: targetLine ?? undefined,
+        draftText: draftText ?? undefined,
+        anchorRef: anchorRef ?? undefined,
+        evidenceRefs: evidenceRefs ?? undefined,
+        humanAnchored: Boolean(humanAnchored),
+        selectedArtifacts: selectedArtifacts ?? undefined,
       });
     }),
 );
@@ -1269,6 +1301,7 @@ export const ImportWithWasm = Command.make(
                 changed: converted.changed,
                 hasElidedProse: converted.hasElidedProse,
                 paraphraseLinks: [...converted.paraphraseLinks],
+                artifacts: [...converted.artifacts],
                 error: null,
                 hint: null,
               };

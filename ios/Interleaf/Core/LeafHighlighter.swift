@@ -1218,7 +1218,7 @@ enum LeafHighlighter {
     // MARK: - Live Omnibox Query Syntax Highlighting (matching src/core/highlight.ts `tokenizeQueryInput`)
 
     private static let qlTargets: Set<String> = [
-        "verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters",
+        "verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters", "drafts",
     ]
     private static let qlKws: Set<String> = [
         "where", "group", "order", "limit", "asc", "desc",
@@ -1240,7 +1240,7 @@ enum LeafHighlighter {
     )
 
     private static let queryStartRegex = try! NSRegularExpression(
-        pattern: #"^\s*(?:verses|marks|xrefs|notes|reads|artifacts|chains|chapters|where|all)\b|^\s*(?:not\s+)?(?:has|contains)\s+|^\s*(?:ref|from|to|links)\s+(?:not\s+)?in\b|(<->|->|--|!=|!~|>=|<=|[=~])"#,
+        pattern: #"^\s*(?:verses|marks|xrefs|notes|reads|artifacts|chains|chapters|drafts|where|all)\b|^\s*(?:not\s+)?(?:has|contains)\s+|^\s*(?:ref|from|to|links)\s+(?:not\s+)?in\b|(<->|->|--|!=|!~|>=|<=|[=~])"#,
         options: [.caseInsensitive]
     )
 

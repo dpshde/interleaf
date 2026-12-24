@@ -31,6 +31,7 @@ import {
   type ParsedDocument,
   parseDocument,
   type ScopedFormatResult,
+  stageDraftInSource,
   todayIsoDate,
   verifyLineInSource,
 } from "../core/parser";
@@ -57,6 +58,7 @@ import {
   Msg,
   type OrderModeVal,
   type OverlayLayer,
+  type PendingConvert,
   type PendingConvertScope,
   persistCmd,
   persistSourceCmds,
@@ -324,37 +326,51 @@ function runFormatSource($: AppUpdate) {
   }
 }
 
-function runConvertDraftBlocks($: AppUpdate) {
+function runConvertDraftBlocks($: AppUpdate, targetLine?: number) {
   const editTarget = resolveRawEditTarget($.model);
   if (!editTarget) {
     return $.evolve({
       rawFormatNotice: "Read-only view — focus My notes or a single custom space to convert drafts",
     }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
-  const isScoped = $.model.viewMode === "raw" && $.model.scriptScope !== "all";
+  const wantsScoped = targetLine === undefined && $.model.viewMode === "raw" && $.model.scriptScope !== "all";
   let snap = editTarget.source;
   let scopedTarget: PendingConvertScope | null = null;
-  if (isScoped) {
+  if (wantsScoped) {
     const scope = $.model.scriptScope as "chapter" | "book" | "view";
     const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-    snap = getActiveEditorText($.model);
-    const spliceBase = resolveScopedSpliceBase($.model, snap, viewQuery);
-    scopedTarget = {
-      scope,
-      currentChapter: $.model.currentChapter,
-      viewQuery,
-      translation: $.model.translation,
-      headerSource: editTarget.source,
-      spliceBase,
-    };
+    const activeSlice = getActiveEditorText($.model);
+    const sliceHasDraft = parseDocument(activeSlice).diagnostics.some((d) => d.code === "W007");
+    if (sliceHasDraft) {
+      snap = activeSlice;
+      const spliceBase = resolveScopedSpliceBase($.model, snap, viewQuery);
+      scopedTarget = {
+        scope,
+        currentChapter: $.model.currentChapter,
+        viewQuery,
+        translation: $.model.translation,
+        headerSource: editTarget.source,
+        spliceBase,
+      };
+    }
   }
-  return $.run(
+  const parsedSnap = parseDocument(snap);
+  const draftLines = parsedSnap.drafts.map((d) => d.line);
+  const initialIdx =
+    targetLine !== undefined
+      ? Math.max(0, draftLines.indexOf(targetLine))
+      : 0;
+  const activeTargetLine =
+    draftLines.length > 0 ? draftLines[initialIdx] : (targetLine ?? null);
+  const stepAfterApply = targetLine === undefined && draftLines.length > 1;
+  return $.evolve({ openPanel: "none" as const }).run(
     ConvertDraftsWithWasm.make({
       source: snap,
       activeTranslation: $.model.translation,
       today: todayIsoDate(),
       hint: "",
       headerSource: scopedTarget?.headerSource ?? null,
+      targetLine: activeTargetLine,
     }).pipe(
       Command.map((res) =>
         Msg.ConvertPreviewReady({
@@ -363,12 +379,269 @@ function runConvertDraftBlocks($: AppUpdate) {
           rawSource: snap,
           hint: "",
           keepProse: false,
+          targetLine: activeTargetLine,
+          draftLines,
+          draftIndex: initialIdx,
+          stepAfterApply,
+          artifactIndex: 0,
+          acceptedArtifactIndices: [],
+          skippedArtifactIndices: [],
+          fileBaseSource: null,
+          draftText: res.focusedDraft?.text ?? "",
+          anchorRef: null,
+          evidenceRefs: [],
           scopedTarget,
           ...res,
         }),
       ),
     ),
   );
+}
+
+function findNextUndecidedArtifactIndex(
+  total: number,
+  currentIdx: number,
+  accepted: readonly number[],
+  skipped: readonly number[],
+): number | null {
+  if (total <= 0) return null;
+  const decided = new Set<number>([...accepted, ...skipped]);
+  for (let offset = 1; offset <= total; offset++) {
+    const candidate = (currentIdx + offset) % total;
+    if (!decided.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function buildNextDraftPending(
+  $: AppUpdate,
+  targetSource: string,
+  preferredIdx: number,
+  allowSameIfUnmatched: boolean,
+  stepAfterApply: boolean,
+): PendingConvert | null {
+  const nextDraftLines = parseDocument(targetSource).drafts.map((d) => d.line);
+  if (nextDraftLines.length === 0) return null;
+  if (!stepAfterApply && !allowSameIfUnmatched) return null;
+  if (preferredIdx < 0 || preferredIdx >= nextDraftLines.length) return null;
+  const nextLine = nextDraftLines[preferredIdx];
+  try {
+    const nextRes = convertDraftBlocksWasm(targetSource, {
+      activeTranslation: $.model.translation,
+      today: todayIsoDate(),
+      hint: "",
+      keepProse: false,
+      targetLine: nextLine,
+    });
+    if (!stepAfterApply && allowSameIfUnmatched && nextRes.artifacts.length > 0) {
+      return null;
+    }
+    return {
+      mode: "inline",
+      filename: null,
+      rawSource: targetSource,
+      hint: "",
+      keepProse: false,
+      preview: nextRes.preview,
+      nextSource: nextRes.source,
+      convertedBlocks: nextRes.convertedBlocks,
+      convertedArtifacts: nextRes.convertedArtifacts,
+      remainingBlocks: nextRes.remainingBlocks,
+      changed: nextRes.changed,
+      hasElidedProse: nextRes.hasElidedProse,
+      paraphraseLinks: [...nextRes.paraphraseLinks],
+      evidenceCandidates: [...nextRes.evidenceCandidates],
+      focusedDraft: nextRes.focusedDraft ?? null,
+      artifacts: [...nextRes.artifacts],
+      artifactIndex: 0,
+      acceptedArtifactIndices: [],
+      skippedArtifactIndices: [],
+      fileBaseSource: null,
+      targetLine: nextLine,
+      draftLines: nextDraftLines,
+      draftIndex: preferredIdx,
+      stepAfterApply: stepAfterApply && nextDraftLines.length > 1,
+      draftText: nextRes.focusedDraft?.text ?? "",
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function recomputePendingConvert(
+  $: AppUpdate,
+  next: {
+    readonly hint: string;
+    readonly keepProse: boolean;
+    readonly draftText: string;
+    readonly anchorRef: string | null;
+    readonly evidenceRefs: ReadonlyArray<{
+      readonly ref: string;
+      readonly rel: "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see";
+    }>;
+    readonly targetLine?: number | null;
+    readonly draftIndex?: number;
+    readonly syncDraftTextFromFocused?: boolean;
+  },
+) {
+  const p = $.model.pendingConvert;
+  if (!p) return $.model;
+  let baseRawSource = p.rawSource;
+  let baseDraftLines = p.draftLines ? [...p.draftLines] : [];
+  let baseScopedTarget = p.scopedTarget ?? null;
+  let targetLine =
+    next.targetLine !== undefined ? (next.targetLine ?? undefined) : (p.targetLine ?? undefined);
+  let nextDraftIndex = next.draftIndex ?? p.draftIndex ?? 0;
+  let nextAccepted = p.acceptedArtifactIndices ? [...p.acceptedArtifactIndices] : [];
+  let nextSkipped = p.skippedArtifactIndices ? [...p.skippedArtifactIndices] : [];
+  let nextArtifactIndex = p.artifactIndex ?? 0;
+
+  if (next.targetLine !== undefined) {
+    nextAccepted = [];
+    nextSkipped = [];
+    nextArtifactIndex = 0;
+  } else if (p.mode === "inline" && nextAccepted.length > 0) {
+    // Re-base onto the live remaining draft so already-applied artifacts are never altered.
+    const editTarget = resolveRawEditTarget($.model);
+    if (editTarget) {
+      if (baseScopedTarget) {
+        const liveSlice = extractScopedScript(
+          editTarget.source,
+          baseScopedTarget.scope,
+          baseScopedTarget.currentChapter,
+          baseScopedTarget.viewQuery,
+          baseScopedTarget.translation,
+        ).text;
+        baseRawSource = liveSlice;
+        baseScopedTarget = {
+          ...baseScopedTarget,
+          headerSource: editTarget.source,
+          spliceBase: editTarget.source,
+        };
+      } else {
+        baseRawSource = editTarget.source;
+      }
+      baseDraftLines = parseDocument(baseRawSource).drafts.map((d) => d.line);
+      nextDraftIndex = Math.min(nextDraftIndex, Math.max(baseDraftLines.length - 1, 0));
+      targetLine = baseDraftLines[nextDraftIndex];
+      nextAccepted = [];
+      nextSkipped = [];
+      nextArtifactIndex = 0;
+    }
+  }
+
+  const inputSource =
+    p.mode === "inline" ? baseRawSource : wrapRawDraftDoc(baseRawSource, activeHumanActor($.model));
+  const headerSource = p.mode === "inline" ? (baseScopedTarget?.headerSource ?? undefined) : undefined;
+  const humanAnchored = Boolean(next.anchorRef);
+  try {
+    const res = convertDraftBlocksWasm(inputSource, {
+      activeTranslation: $.model.translation,
+      today: todayIsoDate(),
+      hint: next.hint,
+      keepProse: next.keepProse,
+      headerSource,
+      targetLine,
+      draftText: next.syncDraftTextFromFocused ? undefined : next.draftText,
+      anchorRef: next.anchorRef ?? undefined,
+      evidenceRefs: next.evidenceRefs,
+      humanAnchored,
+    });
+    const resolvedDraftText = next.syncDraftTextFromFocused
+      ? (res.focusedDraft?.text ?? "")
+      : next.draftText;
+    const clampedArtIdx =
+      res.artifacts.length > 0 ? Math.min(nextArtifactIndex, res.artifacts.length - 1) : 0;
+    return $.evolve({
+      pendingConvert: {
+        ...p,
+        rawSource: baseRawSource,
+        scopedTarget: baseScopedTarget,
+        draftLines: baseDraftLines,
+        hint: next.hint,
+        keepProse: next.keepProse,
+        targetLine: targetLine ?? null,
+        draftIndex: nextDraftIndex,
+        artifacts: [...res.artifacts],
+        artifactIndex: clampedArtIdx,
+        acceptedArtifactIndices: nextAccepted,
+        skippedArtifactIndices: nextSkipped,
+        draftText: resolvedDraftText,
+        anchorRef: next.anchorRef,
+        evidenceRefs: [...next.evidenceRefs],
+        preview: res.preview,
+        nextSource: res.source,
+        convertedBlocks: res.convertedBlocks,
+        convertedArtifacts: res.convertedArtifacts,
+        remainingBlocks: res.remainingBlocks,
+        changed: res.changed,
+        hasElidedProse: res.hasElidedProse,
+        paraphraseLinks: [...res.paraphraseLinks],
+        evidenceCandidates: [...res.evidenceCandidates],
+        focusedDraft: res.focusedDraft ?? (next.syncDraftTextFromFocused ? null : (p.focusedDraft ?? null)),
+      },
+    });
+  } catch {
+    return $.evolve({
+      pendingConvert: {
+        ...p,
+        rawSource: baseRawSource,
+        scopedTarget: baseScopedTarget,
+        draftLines: baseDraftLines,
+        hint: next.hint,
+        keepProse: next.keepProse,
+        targetLine: targetLine ?? null,
+        draftIndex: nextDraftIndex,
+        artifactIndex: nextArtifactIndex,
+        acceptedArtifactIndices: nextAccepted,
+        skippedArtifactIndices: nextSkipped,
+        draftText: next.draftText,
+        anchorRef: next.anchorRef,
+        evidenceRefs: [...next.evidenceRefs],
+      },
+    }).run(
+      ConvertDraftsWithWasm.make({
+        source: inputSource,
+        activeTranslation: $.model.translation,
+        today: todayIsoDate(),
+        hint: next.hint,
+        keepProse: next.keepProse,
+        headerSource: headerSource ?? null,
+        targetLine: targetLine ?? null,
+        draftText: next.syncDraftTextFromFocused ? null : (next.draftText || null),
+        anchorRef: next.anchorRef,
+        evidenceRefs: [...next.evidenceRefs],
+        humanAnchored,
+      }).pipe(
+        Command.map((res) =>
+          Msg.ConvertPreviewReady({
+            mode: p.mode,
+            filename: p.filename,
+            rawSource: baseRawSource,
+            hint: next.hint,
+            keepProse: next.keepProse,
+            targetLine: targetLine ?? null,
+            draftLines: baseDraftLines,
+            draftIndex: nextDraftIndex,
+            stepAfterApply: Boolean(p.stepAfterApply),
+            artifactIndex:
+              res.artifacts.length > 0 ? Math.min(nextArtifactIndex, res.artifacts.length - 1) : 0,
+            acceptedArtifactIndices: nextAccepted,
+            skippedArtifactIndices: nextSkipped,
+            fileBaseSource: p.fileBaseSource ?? null,
+            draftText: next.syncDraftTextFromFocused ? (res.focusedDraft?.text ?? "") : next.draftText,
+            anchorRef: next.anchorRef,
+            evidenceRefs: [...next.evidenceRefs],
+            scopedTarget: baseScopedTarget,
+            ...res,
+          }),
+        ),
+      ),
+    );
+  }
 }
 
 function countRefBlocks(text: string): number {
@@ -523,8 +796,17 @@ type ScriptCoreMsgTag =
   | "FormatSource"
   | "FormattedSource"
   | "ConvertDraftBlocks"
+  | "OpenDraftConvert"
+  | "StageDraftFromOmni"
   | "ConvertPreviewReady"
+  | "StepConvertDraft"
+  | "StepConvertArtifact"
+  | "SkipConvertArtifact"
   | "SetConvertHint"
+  | "SetConvertDraftText"
+  | "SelectConvertAnchor"
+  | "ToggleConvertEvidence"
+  | "CycleConvertEvidenceRel"
   | "ToggleConvertKeepProse"
   | "ApplyPendingConvert"
   | "StagePendingConvert"
@@ -694,6 +976,8 @@ function applyConvertedDraftBlocks(
     readonly remainingBlocks: number;
     readonly changed: boolean;
   },
+  nextPendingConvert: PendingConvert | null = null,
+  noticeOverride?: string,
 ) {
   const editTarget = resolveRawEditTarget($.model);
   if (!editTarget) return $.evolve({ pendingConvert: null });
@@ -707,11 +991,12 @@ function applyConvertedDraftBlocks(
     }).run(clearNoticeCmd);
   }
   const notice =
-    res.convertedArtifacts > 0
+    noticeOverride ??
+    (res.convertedArtifacts > 0
       ? res.remainingBlocks > 0
         ? `Proposed ${res.convertedArtifacts} ${res.convertedArtifacts === 1 ? "entry" : "entries"} (${res.remainingBlocks} unmatched kept in draft)`
         : `Proposed ${res.convertedArtifacts} ${res.convertedArtifacts === 1 ? "entry" : "entries"} — verify in Triage`
-      : "Removed empty draft block";
+      : "Removed empty draft block");
   const liveScrollEl =
     typeof document !== "undefined"
       ? document.querySelector<HTMLElement>(".raw-editor-host .code-scroll")
@@ -746,7 +1031,7 @@ function applyConvertedDraftBlocks(
   const patch = {
     ...targetPatch,
     chapterEditorDraft: null,
-    pendingConvert: null,
+    pendingConvert: nextPendingConvert,
     editorCursor: nextCur,
     editorCursors: [],
     openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
@@ -1569,6 +1854,39 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.viewMode === "raw" ? scopedViewDisplayLabel($.model) : null,
     ),
   ConvertDraftBlocks: ($) => runConvertDraftBlocks($),
+  OpenDraftConvert: ($, { line }) => runConvertDraftBlocks($, line),
+  StageDraftFromOmni: ($, { text }) => {
+    const editTarget = resolveRawEditTarget($.model);
+    const trimmed = text.trim();
+    if (!editTarget || !trimmed) {
+      return $.evolve({ openPanel: "none" as const });
+    }
+    const nextSource = stageDraftInSource(editTarget.source, trimmed, {
+      actor: activeHumanActor($.model),
+    });
+    if (nextSource === editTarget.source) {
+      return $.evolve({ openPanel: "none" as const });
+    }
+    const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
+      Command.map(() => Msg.ClearRawFormatNotice()),
+    );
+    return commitSourceChange(
+      $,
+      {
+        ...patchForTargetSource($.model, editTarget, nextSource),
+        openPanel: "none" as const,
+        omniInput: "",
+        omniCursor: 0,
+        omniIndex: 0,
+        chapterEditorDraft: null,
+        rawFormatNotice: "Staged in ::: draft",
+      },
+      {
+        commitSummary: "Stage unanchored draft thought",
+        extraCmds: [clearNoticeCmd],
+      },
+    );
+  },
   ConvertPreviewReady: ($, payload) =>
     $.evolve({
       pendingConvert: {
@@ -1585,119 +1903,338 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         changed: payload.changed,
         hasElidedProse: payload.hasElidedProse,
         paraphraseLinks: [...payload.paraphraseLinks],
+        evidenceCandidates: payload.evidenceCandidates ? [...payload.evidenceCandidates] : [],
+        focusedDraft: payload.focusedDraft ?? null,
+        artifacts: payload.artifacts ? [...payload.artifacts] : [],
+        artifactIndex: payload.artifactIndex ?? 0,
+        acceptedArtifactIndices: payload.acceptedArtifactIndices ? [...payload.acceptedArtifactIndices] : [],
+        skippedArtifactIndices: payload.skippedArtifactIndices ? [...payload.skippedArtifactIndices] : [],
+        fileBaseSource: payload.fileBaseSource ?? null,
+        targetLine: payload.targetLine ?? null,
+        draftLines: payload.draftLines ? [...payload.draftLines] : [],
+        draftIndex: payload.draftIndex ?? 0,
+        stepAfterApply: Boolean(payload.stepAfterApply),
+        draftText: payload.draftText ?? payload.focusedDraft?.text ?? "",
+        anchorRef: payload.anchorRef ?? null,
+        evidenceRefs: payload.evidenceRefs ? [...payload.evidenceRefs] : [],
         scopedTarget: payload.scopedTarget ?? null,
       },
     }),
+  StepConvertDraft: ($, { delta }) => {
+    const p = $.model.pendingConvert;
+    const lines = p?.draftLines ?? [];
+    if (!p || lines.length <= 1) return $.model;
+    const curIdx = p.draftIndex ?? 0;
+    const nextIdx = (curIdx + delta + lines.length) % lines.length;
+    const nextLine = lines[nextIdx];
+    return recomputePendingConvert($, {
+      hint: "",
+      keepProse: false,
+      draftText: "",
+      anchorRef: null,
+      evidenceRefs: [],
+      targetLine: nextLine,
+      draftIndex: nextIdx,
+      syncDraftTextFromFocused: true,
+    });
+  },
+  StepConvertArtifact: ($, { delta }) => {
+    const p = $.model.pendingConvert;
+    const total = p?.artifacts?.length ?? 0;
+    if (!p || total <= 1) return $.model;
+    const curIdx = p.artifactIndex ?? 0;
+    const nextIdx = ((curIdx + delta) % total + total) % total;
+    return $.evolve({
+      pendingConvert: {
+        ...p,
+        artifactIndex: nextIdx,
+      },
+    });
+  },
+  SkipConvertArtifact: ($) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const artifacts = p.artifacts ?? [];
+    if (!p.anchorRef && artifacts.length > 1) {
+      const curIdx = Math.min(Math.max(p.artifactIndex ?? 0, 0), artifacts.length - 1);
+      const accepted = p.acceptedArtifactIndices ?? [];
+      const prevSkipped = p.skippedArtifactIndices ?? [];
+      const nextSkipped =
+        accepted.includes(curIdx) || prevSkipped.includes(curIdx)
+          ? prevSkipped
+          : [...prevSkipped, curIdx];
+      const nextUndecided = findNextUndecidedArtifactIndex(
+        artifacts.length,
+        curIdx,
+        accepted,
+        nextSkipped,
+      );
+      if (nextUndecided !== null) {
+        return $.evolve({
+          pendingConvert: {
+            ...p,
+            artifactIndex: nextUndecided,
+            skippedArtifactIndices: nextSkipped,
+          },
+        });
+      }
+      if (p.mode === "inline" && !p.scopedTarget) {
+        const editTarget = resolveRawEditTarget($.model);
+        if (editTarget) {
+          const nextIdx = (p.draftIndex ?? 0) + 1;
+          const nextPending = buildNextDraftPending(
+            $,
+            editTarget.source,
+            nextIdx,
+            false,
+            Boolean(p.stepAfterApply),
+          );
+          return $.evolve({ pendingConvert: nextPending });
+        }
+      }
+      return $.evolve({ pendingConvert: null });
+    }
+    const lines = p.draftLines ?? [];
+    if (lines.length > 1) {
+      const curIdx = p.draftIndex ?? 0;
+      const nextIdx = (curIdx + 1) % lines.length;
+      return recomputePendingConvert($, {
+        hint: "",
+        keepProse: false,
+        draftText: "",
+        anchorRef: null,
+        evidenceRefs: [],
+        targetLine: lines[nextIdx],
+        draftIndex: nextIdx,
+        syncDraftTextFromFocused: true,
+      });
+    }
+    return $.evolve({ pendingConvert: null });
+  },
   SetConvertHint: ($, { value }) => {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
-    const inputSource =
-      p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
-    const headerSource = p.mode === "inline" ? (p.scopedTarget?.headerSource ?? undefined) : undefined;
-    try {
-      const res = convertDraftBlocksWasm(inputSource, {
-        activeTranslation: $.model.translation,
-        today: todayIsoDate(),
-        hint: value,
+    return recomputePendingConvert($, {
+      hint: value,
+      keepProse: p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: p.evidenceRefs ?? [],
+    });
+  },
+  SetConvertDraftText: ($, { value }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText: value,
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: p.evidenceRefs ?? [],
+    });
+  },
+  SelectConvertAnchor: ($, { ref }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const nextAnchor = p.anchorRef === ref ? null : ref;
+    const nextEvidence = (p.evidenceRefs ?? []).filter((e) => e.ref !== ref);
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: nextAnchor,
+      evidenceRefs: nextEvidence,
+    });
+  },
+  ToggleConvertEvidence: ($, { ref }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const curAnchor = p.anchorRef ?? null;
+    if (!curAnchor) {
+      return recomputePendingConvert($, {
+        hint: p.hint,
         keepProse: p.keepProse,
-        headerSource,
+        draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+        anchorRef: ref,
+        evidenceRefs: (p.evidenceRefs ?? []).filter((e) => e.ref !== ref),
       });
-      return $.evolve({
-        pendingConvert: {
-          ...p,
-          hint: value,
-          preview: res.preview,
-          nextSource: res.source,
-          convertedBlocks: res.convertedBlocks,
-          convertedArtifacts: res.convertedArtifacts,
-          remainingBlocks: res.remainingBlocks,
-          changed: res.changed,
-          hasElidedProse: res.hasElidedProse,
-          paraphraseLinks: [...res.paraphraseLinks],
-        },
-      });
-    } catch {
-      return $.evolve({ pendingConvert: { ...p, hint: value } }).run(
-        ConvertDraftsWithWasm.make({
-          source: inputSource,
-          activeTranslation: $.model.translation,
-          today: todayIsoDate(),
-          hint: value,
-          keepProse: p.keepProse,
-          headerSource: headerSource ?? null,
-        }).pipe(
-          Command.map((res) =>
-            Msg.ConvertPreviewReady({
-              mode: p.mode,
-              filename: p.filename,
-              rawSource: p.rawSource,
-              hint: value,
-              keepProse: p.keepProse,
-              scopedTarget: p.scopedTarget ?? null,
-              ...res,
-            }),
-          ),
-        ),
-      );
     }
+    if (curAnchor === ref) {
+      return recomputePendingConvert($, {
+        hint: p.hint,
+        keepProse: p.keepProse,
+        draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+        anchorRef: null,
+        evidenceRefs: p.evidenceRefs ?? [],
+      });
+    }
+    const existing = p.evidenceRefs ?? [];
+    const has = existing.some((e) => e.ref === ref);
+    const nextEvidence = has
+      ? existing.filter((e) => e.ref !== ref)
+      : [...existing, { ref, rel: "see" as const }];
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: curAnchor,
+      evidenceRefs: nextEvidence,
+    });
+  },
+  CycleConvertEvidenceRel: ($, { ref }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const existing = p.evidenceRefs ?? [];
+    const nextEvidence = existing.map((e) =>
+      e.ref === ref
+        ? { ref: e.ref, rel: (e.rel === "contrasts" ? "see" : "contrasts") as "see" | "contrasts" }
+        : e,
+    );
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: nextEvidence,
+    });
   },
   ToggleConvertKeepProse: ($) => {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
-    const nextKeep = !p.keepProse;
-    const inputSource =
-      p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
-    const headerSource = p.mode === "inline" ? (p.scopedTarget?.headerSource ?? undefined) : undefined;
-    try {
-      const res = convertDraftBlocksWasm(inputSource, {
-        activeTranslation: $.model.translation,
-        today: todayIsoDate(),
-        hint: p.hint,
-        keepProse: nextKeep,
-        headerSource,
-      });
-      return $.evolve({
-        pendingConvert: {
-          ...p,
-          keepProse: nextKeep,
-          preview: res.preview,
-          nextSource: res.source,
-          convertedBlocks: res.convertedBlocks,
-          convertedArtifacts: res.convertedArtifacts,
-          remainingBlocks: res.remainingBlocks,
-          changed: res.changed,
-          hasElidedProse: res.hasElidedProse,
-          paraphraseLinks: [...res.paraphraseLinks],
-        },
-      });
-    } catch {
-      return $.evolve({ pendingConvert: { ...p, keepProse: nextKeep } }).run(
-        ConvertDraftsWithWasm.make({
-          source: inputSource,
-          activeTranslation: $.model.translation,
-          today: todayIsoDate(),
-          hint: p.hint,
-          keepProse: nextKeep,
-          headerSource: headerSource ?? null,
-        }).pipe(
-          Command.map((res) =>
-            Msg.ConvertPreviewReady({
-              mode: p.mode,
-              filename: p.filename,
-              rawSource: p.rawSource,
-              hint: p.hint,
-              keepProse: nextKeep,
-              scopedTarget: p.scopedTarget ?? null,
-              ...res,
-            }),
-          ),
-        ),
-      );
-    }
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: !p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: p.evidenceRefs ?? [],
+    });
   },
   ApplyPendingConvert: ($) => {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.evolve({ pendingConvert: null });
+
+    const artifacts = p.artifacts ?? [];
+    const inArtifactStepMode = !p.anchorRef && artifacts.length > 1;
+    if (inArtifactStepMode) {
+      const curIdx = Math.min(Math.max(p.artifactIndex ?? 0, 0), artifacts.length - 1);
+      const prevAccepted = p.acceptedArtifactIndices ?? [];
+      const prevSkipped = p.skippedArtifactIndices ?? [];
+      const isUndo = prevAccepted.includes(curIdx);
+      const nextAccepted = isUndo
+        ? prevAccepted.filter((i) => i !== curIdx)
+        : [...prevAccepted, curIdx].sort((a, b) => a - b);
+      const nextSkipped = prevSkipped.filter((i) => i !== curIdx);
+      const inputSource =
+        p.mode === "inline" ? p.rawSource : wrapRawDraftDoc(p.rawSource, activeHumanActor($.model));
+      const headerSource = p.mode === "inline" ? (p.scopedTarget?.headerSource ?? undefined) : undefined;
+      let selRes;
+      try {
+        selRes = convertDraftBlocksWasm(inputSource, {
+          activeTranslation: $.model.translation,
+          today: todayIsoDate(),
+          hint: p.hint,
+          keepProse: p.keepProse,
+          headerSource,
+          targetLine: p.targetLine ?? undefined,
+          selectedArtifacts: nextAccepted,
+        });
+      } catch {
+        return $.model;
+      }
+
+      let targetSource: string;
+      const fileBase = p.fileBaseSource ?? editTarget.source;
+      if (p.mode === "inline") {
+        const scoped = p.scopedTarget;
+        targetSource = scoped
+          ? spliceScopedScript(
+              scoped.spliceBase,
+              scoped.scope,
+              scoped.currentChapter,
+              selRes.source,
+              scoped.viewQuery,
+              scoped.translation,
+            )
+          : selRes.source;
+      } else {
+        const snippet = selRes.preview.trim();
+        if (!snippet) {
+          targetSource = fileBase;
+        } else {
+          const base = fileBase.trimEnd();
+          const hasHeader = /^\s*by\s+/im.test(base);
+          const mergedRaw =
+            base.length > 0
+              ? hasHeader
+                ? `${base}\n\n${snippet}\n`
+                : `by ${activeHumanActor($.model)}\n\n${base}\n\n${snippet}\n`
+              : `by ${activeHumanActor($.model)}\n\n${snippet}\n`;
+          targetSource = formatDocument(mergedRaw);
+        }
+      }
+
+      const nextUndecided = isUndo
+        ? curIdx
+        : findNextUndecidedArtifactIndex(artifacts.length, curIdx, nextAccepted, nextSkipped);
+      let nextPending: PendingConvert | null = null;
+      if (nextUndecided !== null) {
+        nextPending = {
+          ...p,
+          fileBaseSource: p.mode === "file" ? fileBase : null,
+          artifactIndex: nextUndecided,
+          acceptedArtifactIndices: nextAccepted,
+          skippedArtifactIndices: nextSkipped,
+          artifacts: selRes.artifacts.length > 0 ? [...selRes.artifacts] : [...artifacts],
+          preview: selRes.preview || p.preview,
+          nextSource: selRes.source,
+          convertedBlocks: selRes.convertedBlocks,
+          convertedArtifacts: selRes.convertedArtifacts,
+          remainingBlocks: selRes.remainingBlocks,
+          changed: selRes.changed,
+          hasElidedProse: selRes.hasElidedProse,
+          paraphraseLinks: [...selRes.paraphraseLinks],
+        };
+      } else if (p.mode === "inline" && !p.scopedTarget) {
+        if (nextSkipped.length > 0) {
+          nextPending = buildNextDraftPending(
+            $,
+            targetSource,
+            (p.draftIndex ?? 0) + 1,
+            false,
+            Boolean(p.stepAfterApply),
+          );
+        } else {
+          const nextLines = parseDocument(targetSource).drafts.map((d) => d.line);
+          const prefIdx = Math.min(p.draftIndex ?? 0, Math.max(nextLines.length - 1, 0));
+          nextPending = buildNextDraftPending(
+            $,
+            targetSource,
+            prefIdx,
+            selRes.remainingBlocks > 0,
+            Boolean(p.stepAfterApply),
+          );
+        }
+      }
+
+      const notice = isUndo
+        ? "Reverted proposed entry"
+        : `Proposed ${artifacts[curIdx].kind} on ${humanRefLabel(artifacts[curIdx].ref)}`;
+      return applyConvertedDraftBlocks(
+        $,
+        {
+          source: targetSource,
+          convertedBlocks: selRes.convertedBlocks,
+          convertedArtifacts: selRes.convertedArtifacts,
+          remainingBlocks: selRes.remainingBlocks,
+          changed: targetSource !== editTarget.source,
+        },
+        nextPending,
+        notice,
+      );
+    }
+
     if (p.mode === "inline") {
       const scoped = p.scopedTarget;
       const targetSource =
@@ -1711,20 +2248,34 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               scoped.translation,
             )
           : p.nextSource;
-      return applyConvertedDraftBlocks($, {
-        source: targetSource,
-        convertedBlocks: p.convertedBlocks,
-        convertedArtifacts: p.convertedArtifacts,
-        remainingBlocks: p.remainingBlocks,
-        changed: p.changed,
-      });
+      let nextPending: PendingConvert | null = null;
+      if (p.changed && !scoped) {
+        const nextLines = parseDocument(targetSource).drafts.map((d) => d.line);
+        const prefIdx = Math.min(p.draftIndex ?? 0, Math.max(nextLines.length - 1, 0));
+        nextPending = buildNextDraftPending(
+          $,
+          targetSource,
+          prefIdx,
+          p.remainingBlocks > 0 && p.convertedArtifacts > 0 && !p.anchorRef,
+          Boolean(p.stepAfterApply),
+        );
+      }
+      return applyConvertedDraftBlocks(
+        $,
+        {
+          source: targetSource,
+          convertedBlocks: p.convertedBlocks,
+          convertedArtifacts: p.convertedArtifacts,
+          remainingBlocks: p.remainingBlocks,
+          changed: p.changed,
+        },
+        nextPending,
+      );
     }
     const snippet = p.preview.trim();
     if (!snippet) {
       return $.evolve({ pendingConvert: null });
     }
-    const editTarget = resolveRawEditTarget($.model);
-    if (!editTarget) return $.evolve({ pendingConvert: null });
     const base = editTarget.source.trimEnd();
     const hasHeader = /^\s*by\s+/im.test(base);
     const mergedRaw = base.length > 0
@@ -1925,8 +2476,8 @@ export function computeScriptDrawerState(
     : false;
   const hasConvertDrafts = isScriptSourceOpen
     ? scopedFmt !== null
-      ? scopedFmt.hasConvertDrafts
-      : targetDoc.diagnostics.some((d) => d.code === "W007")
+      ? scopedFmt.hasConvertDrafts || targetDoc.drafts.some((d) => !d.ownerRef && !d.hint)
+      : targetDoc.drafts.length > 0 || targetDoc.diagnostics.some((d) => d.code === "W007")
     : false;
   return {
     isScriptSourceOpen,
@@ -2875,13 +3426,38 @@ export function renderConvertPreviewModal(
   const p = model.pendingConvert;
   if (!p) return null;
   const title = p.mode === "file" && p.filename ? `Convert ${p.filename}` : "Convert draft";
+  const focused = p.focusedDraft ?? null;
+  const evidenceCandidates = p.evidenceCandidates ?? [];
+  const selectedAnchor = p.anchorRef ?? null;
+  const selectedEvidence = p.evidenceRefs ?? [];
+  const artifacts = p.artifacts ?? [];
+  const inArtifactStepMode = !selectedAnchor && artifacts.length > 1;
+  const curArtIdx = Math.min(Math.max(p.artifactIndex ?? 0, 0), Math.max(artifacts.length - 1, 0));
+  const activeArtifact = !selectedAnchor && artifacts.length > 0 ? artifacts[curArtIdx] : null;
+  const acceptedSet = new Set(p.acceptedArtifactIndices ?? []);
+  const isCurAccepted = activeArtifact !== null && acceptedSet.has(activeArtifact.index);
+
   const summaryParts: string[] = [];
-  if (p.convertedArtifacts > 0) {
+  if (inArtifactStepMode && activeArtifact) {
+    summaryParts.push(`${curArtIdx + 1} of ${artifacts.length} parsed`);
+    if (acceptedSet.size > 0) {
+      summaryParts.push(`${acceptedSet.size} applied`);
+    }
+  } else if (p.convertedArtifacts > 0) {
     summaryParts.push(`${p.convertedArtifacts} proposed`);
   }
-  if (p.paraphraseLinks.length > 0) {
+  const displayedParaphraseLinks = activeArtifact
+    ? p.paraphraseLinks.filter(
+        (l) =>
+          l.fromRef === activeArtifact.ref &&
+          (activeArtifact.kind === "xref"
+            ? activeArtifact.preview.includes(l.toRef)
+            : activeArtifact.preview.includes(`[[${l.toRef}]]`)),
+      )
+    : p.paraphraseLinks;
+  if (displayedParaphraseLinks.length > 0) {
     summaryParts.push(
-      `${p.paraphraseLinks.length} paraphrase ${p.paraphraseLinks.length === 1 ? "xref" : "xrefs"}`,
+      `${displayedParaphraseLinks.length} paraphrase ${displayedParaphraseLinks.length === 1 ? "xref" : "xrefs"}`,
     );
   }
   if (p.remainingBlocks > 0) {
@@ -2893,13 +3469,29 @@ export function renderConvertPreviewModal(
       : p.changed
         ? "Remove empty draft"
         : "No passage match yet";
-  const previewText = p.preview.trim();
-  const canApply = p.mode === "inline" ? p.changed : p.convertedArtifacts > 0;
+  const previewText = activeArtifact ? activeArtifact.preview.trim() : p.preview.trim();
+  const canApply = inArtifactStepMode
+    ? true
+    : p.mode === "inline"
+      ? p.changed
+      : p.convertedArtifacts > 0;
   const previewTokens = previewText
     ? (tools ? tools.tokenizeScript(previewText) : tokenizeScript(previewText))
     : [];
   const multiAnchorTies =
-    new Set(p.paraphraseLinks.map((l) => l.fromRef)).size > 1;
+    new Set(displayedParaphraseLinks.map((l) => l.fromRef)).size > 1;
+  const draftEditValue = p.draftText ?? focused?.text ?? "";
+  const draftLines = p.draftLines ?? [];
+  const draftTotal = draftLines.length;
+  const draftPos = Math.min(Math.max((p.draftIndex ?? 0) + 1, 1), Math.max(draftTotal, 1));
+  const showEvidenceWorkbench = Boolean(
+    focused &&
+      ((artifacts.length === 0 && p.remainingBlocks > 0) ||
+        Boolean(selectedAnchor) ||
+        selectedEvidence.length > 0 ||
+        (artifacts.length === 0 && p.hint.trim().length > 0 && evidenceCandidates.length > 0)),
+  );
+  const showSkip = inArtifactStepMode || draftTotal > 1;
 
   return h.div
     .class("share-backdrop convert-backdrop")
@@ -2917,22 +3509,60 @@ export function renderConvertPreviewModal(
               h.h2.class("share-modal-title").children(title),
               h.p.class("share-modal-sub convert-modal-summary").children(summaryLabel),
             ),
-            h.button
-              .class("nav-ico-btn")
-              .attr("type", "button")
-              .attr("aria-label", "Close convert preview")
-              .on("click", Msg.CancelPendingConvert())
-              .children(icon(h, I.close, 16)),
+            h.div.class("convert-modal-head-right").children(
+              draftTotal > 1
+                ? h.div.class("convert-draft-pager").children(
+                    h.button
+                      .class("nav-ico-btn convert-pager-btn")
+                      .attr("type", "button")
+                      .attr("aria-label", "Previous draft")
+                      .attr("title", "Previous draft")
+                      .on("click", Msg.StepConvertDraft({ delta: -1 }))
+                      .children(icon(h, I.chevLeft, 13)),
+                    h.span.class("convert-draft-pager-count").children(`${draftPos} / ${draftTotal}`),
+                    h.button
+                      .class("nav-ico-btn convert-pager-btn")
+                      .attr("type", "button")
+                      .attr("aria-label", "Next draft")
+                      .attr("title", "Next draft")
+                      .on("click", Msg.StepConvertDraft({ delta: 1 }))
+                      .children(icon(h, I.chevRight, 13)),
+                  )
+                : null,
+              h.button
+                .class("nav-ico-btn")
+                .attr("type", "button")
+                .attr("aria-label", "Close convert preview")
+                .on("click", Msg.CancelPendingConvert())
+                .children(icon(h, I.close, 16)),
+            ),
           ),
+          showEvidenceWorkbench && focused
+            ? h.div.class("convert-draft-editor").children(
+                h.textarea
+                  .class("share-input convert-draft-input")
+                  .attr("rows", "2")
+                  .attr("aria-label", "Draft claim text")
+                  .value(draftEditValue)
+                  .on("input", ({ value }) => Msg.SetConvertDraftText({ value })),
+                focused.tags.length > 0
+                  ? h.div.class("convert-draft-tags").children(
+                      ...focused.tags.map((t) => h.span.key(`dt:${t}`).class("convert-draft-tag").children(t)),
+                    )
+                  : null,
+              )
+            : null,
           h.div.class("share-field").children(
             h.input
               .class("share-input convert-hint-input")
               .attr("type", "text")
               .attr("spellcheck", "false")
-              .attr("aria-label", "Optional passage or tag hint")
+              .attr("aria-label", "Search Scripture or enter passage hint")
               .attr(
                 "placeholder",
-                `Optional passage or #tag hint (e.g. ${humanRefLabel(model.currentChapter)} #sermon)`,
+                showEvidenceWorkbench
+                  ? `Search Scripture or enter a ref (e.g. ${humanRefLabel(model.currentChapter)}, pray for enemies)`
+                  : `Optional passage or #tag hint (e.g. ${humanRefLabel(model.currentChapter)} #sermon)`,
               )
               .value(p.hint)
               .on("input", ({ value }) => Msg.SetConvertHint({ value }))
@@ -2941,13 +3571,88 @@ export function renderConvertPreviewModal(
                 return undefined;
               }),
           ),
-          p.paraphraseLinks.length > 0
+          selectedAnchor || selectedEvidence.length > 0
+            ? h.div.class("convert-selected-strip").children(
+                selectedAnchor
+                  ? h.button
+                      .class("convert-selected-pill is-anchor")
+                      .attr("type", "button")
+                      .attr("title", "Click to clear primary anchor")
+                      .on("click", Msg.SelectConvertAnchor({ ref: selectedAnchor }))
+                      .children(`@${humanRefLabel(selectedAnchor)}`, icon(h, I.close, 10))
+                  : null,
+                ...selectedEvidence.map((ev) =>
+                  h.span.key(`sel:${ev.ref}`).class("convert-selected-pill-group").children(
+                    h.button
+                      .class("convert-selected-pill", ev.rel === "contrasts" ? "is-contrasts" : "")
+                      .attr("type", "button")
+                      .attr("title", "Toggle see / contrasts")
+                      .on("click", Msg.CycleConvertEvidenceRel({ ref: ev.ref }))
+                      .children(
+                        `→ ${humanRefLabel(ev.ref)}`,
+                        ev.rel !== "see" ? h.span.class("convert-selected-rel").children(ev.rel) : null,
+                      ),
+                    h.button
+                      .class("convert-selected-remove")
+                      .attr("type", "button")
+                      .attr("aria-label", `Remove ${humanRefLabel(ev.ref)}`)
+                      .on("click", Msg.ToggleConvertEvidence({ ref: ev.ref }))
+                      .children(icon(h, I.close, 10)),
+                  ),
+                ),
+              )
+            : null,
+          showEvidenceWorkbench && evidenceCandidates.length > 0
+            ? h.div
+                .class("convert-evidence-list")
+                .attr("role", "list")
+                .attr("aria-label", "Scripture witness candidates")
+                .children(
+                  ...evidenceCandidates.map((cand) => {
+                    const isAnchor = selectedAnchor === cand.ref;
+                    const picked = selectedEvidence.find((e) => e.ref === cand.ref);
+                    return h.div
+                      .key(`ev:${cand.kind}:${cand.ref}`)
+                      .class("convert-evidence-row", isAnchor || picked ? "is-picked" : "")
+                      .attr("role", "listitem")
+                      .children(
+                        h.div.class("convert-evidence-head").children(
+                          h.div.class("convert-evidence-meta").children(
+                            h.span.class("convert-evidence-ref").children(humanRefLabel(cand.ref)),
+                            h.span.class("convert-evidence-reason").children(cand.reason),
+                          ),
+                          h.div.class("convert-evidence-btns").children(
+                            h.button
+                              .class("convert-ev-btn", isAnchor ? "is-anchor" : "")
+                              .attr("type", "button")
+                              .on("click", Msg.SelectConvertAnchor({ ref: cand.ref }))
+                              .children("Anchor"),
+                            selectedAnchor && !isAnchor
+                              ? h.button
+                                  .class("convert-ev-btn", picked ? (picked.rel === "contrasts" ? "is-contrasts" : "is-see") : "")
+                                  .attr("type", "button")
+                                  .on(
+                                    "click",
+                                    picked
+                                      ? Msg.CycleConvertEvidenceRel({ ref: cand.ref })
+                                      : Msg.ToggleConvertEvidence({ ref: cand.ref }),
+                                  )
+                                  .children(picked ? picked.rel : "+ see")
+                              : null,
+                          ),
+                        ),
+                        h.p.class("convert-evidence-verse").children(cand.text),
+                      );
+                  }),
+                )
+            : null,
+          displayedParaphraseLinks.length > 0
             ? h.div
                 .class("convert-paraphrase-ties")
                 .attr("role", "list")
                 .attr("aria-label", "Recognized paraphrases tied to cross-references")
                 .children(
-                  ...p.paraphraseLinks.map((link) =>
+                  ...displayedParaphraseLinks.map((link) =>
                     h.div.class("convert-paraphrase-row").attr("role", "listitem").children(
                       h.span.class("convert-paraphrase-quote").children(`“${link.paraphrase}”`),
                       h.span.class("convert-paraphrase-tie").children(
@@ -2965,6 +3670,34 @@ export function renderConvertPreviewModal(
                     ),
                   ),
                 )
+            : null,
+          inArtifactStepMode && activeArtifact
+            ? h.div.class("convert-artifact-bar").children(
+                h.div.class("convert-artifact-meta").children(
+                  h.span.class("convert-artifact-kind").children(activeArtifact.kind),
+                  h.span.class("convert-artifact-ref").children(humanRefLabel(activeArtifact.ref)),
+                  isCurAccepted
+                    ? h.span.class("convert-artifact-applied").children(icon(h, I.check, 11), "Applied")
+                    : null,
+                ),
+                h.div.class("convert-draft-pager").children(
+                  h.button
+                    .class("nav-ico-btn convert-pager-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", "Previous parsed artifact")
+                    .attr("title", "Previous artifact")
+                    .on("click", Msg.StepConvertArtifact({ delta: -1 }))
+                    .children(icon(h, I.chevLeft, 13)),
+                  h.span.class("convert-draft-pager-count").children(`${curArtIdx + 1} / ${artifacts.length}`),
+                  h.button
+                    .class("nav-ico-btn convert-pager-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", "Next parsed artifact")
+                    .attr("title", "Next artifact")
+                    .on("click", Msg.StepConvertArtifact({ delta: 1 }))
+                    .children(icon(h, I.chevRight, 13)),
+                ),
+              )
             : null,
           h.div.class("convert-preview-code").children(
             previewText
@@ -2996,13 +3729,24 @@ export function renderConvertPreviewModal(
                 .class("drop-pill")
                 .attr("type", "button")
                 .on("click", Msg.CancelPendingConvert())
-                .children("Cancel"),
+                .children(acceptedSet.size > 0 ? "Done" : "Cancel"),
+              showSkip
+                ? h.button
+                    .class("drop-pill convert-skip-btn")
+                    .attr("type", "button")
+                    .attr("title", inArtifactStepMode ? "Leave in ::: and review next artifact" : "Skip to next draft")
+                    .on("click", Msg.SkipConvertArtifact())
+                    .children(icon(h, I.skipForward, 12), "Skip")
+                : null,
               h.button
-                .class("drop-pill convert-apply-btn")
+                .class("drop-pill", isCurAccepted ? "convert-undo-btn" : "convert-apply-btn")
                 .attr("type", "button")
                 .attr("disabled", canApply ? undefined : "true")
                 .on("click", Msg.ApplyPendingConvert())
-                .children(icon(h, I.sparkles, 13), "Apply"),
+                .children(
+                  icon(h, isCurAccepted ? I.history : I.sparkles, 13),
+                  isCurAccepted ? "Undo" : "Apply",
+                ),
             ),
           ),
         ),

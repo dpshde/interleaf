@@ -84,6 +84,29 @@ class ConvertParaphraseLink(TypedDict):
     paraphrase: str
 
 
+class ConvertEvidenceCandidate(TypedDict):
+    ref: str
+    text: str
+    reason: str
+    kind: str
+
+
+class ConvertFocusedDraft(TypedDict):
+    line: int
+    endLine: int
+    text: str
+    tags: list[str]
+    ownerRef: Optional[str]
+    hint: Optional[str]
+
+
+class ConvertArtifactPreview(TypedDict):
+    index: int
+    kind: str
+    ref: str
+    preview: str
+
+
 class ConvertDraftResult(TypedDict):
     source: str
     preview: str
@@ -93,6 +116,9 @@ class ConvertDraftResult(TypedDict):
     changed: bool
     hasElidedProse: bool
     paraphraseLinks: list[ConvertParaphraseLink]
+    evidenceCandidates: list[ConvertEvidenceCandidate]
+    focusedDraft: Optional[ConvertFocusedDraft]
+    artifacts: list[ConvertArtifactPreview]
 
 
 class ScopedFormatResult(TypedDict):
@@ -577,6 +603,12 @@ class InterleafEngine:
         hint: str = "",
         keep_prose: bool = False,
         header_source: Optional[str] = None,
+        target_line: Optional[int] = None,
+        draft_text: Optional[str] = None,
+        anchor_ref: Optional[str] = None,
+        evidence_refs: Optional[Sequence[Mapping[str, str]]] = None,
+        human_anchored: bool = False,
+        selected_artifacts: Optional[Sequence[int]] = None,
     ) -> ConvertDraftResult:
         payload: dict[str, Any] = {
             "source": source,
@@ -587,6 +619,18 @@ class InterleafEngine:
         }
         if header_source:
             payload["headerSource"] = header_source
+        if target_line is not None and target_line > 0:
+            payload["targetLine"] = int(target_line)
+        if draft_text:
+            payload["draftText"] = draft_text
+        if anchor_ref:
+            payload["anchorRef"] = anchor_ref
+        if evidence_refs:
+            payload["evidenceRefs"] = [dict(e) for e in evidence_refs]
+        if human_anchored:
+            payload["humanAnchored"] = True
+        if selected_artifacts is not None:
+            payload["selectedArtifacts"] = [int(i) for i in selected_artifacts]
         out = self._call_json("interleaf_convert_draft_blocks", payload)
         if not out:
             return {
@@ -598,6 +642,9 @@ class InterleafEngine:
                 "changed": False,
                 "hasElidedProse": False,
                 "paraphraseLinks": [],
+                "evidenceCandidates": [],
+                "focusedDraft": None,
+                "artifacts": [],
             }
         return json.loads(out)
 
@@ -903,6 +950,11 @@ def convert_draft_blocks(
     hint: str = "",
     keep_prose: bool = False,
     header_source: Optional[str] = None,
+    target_line: Optional[int] = None,
+    draft_text: Optional[str] = None,
+    anchor_ref: Optional[str] = None,
+    evidence_refs: Optional[Sequence[Mapping[str, str]]] = None,
+    human_anchored: bool = False,
 ) -> ConvertDraftResult:
     return load_interleaf().convert_draft_blocks(
         source,
@@ -911,4 +963,9 @@ def convert_draft_blocks(
         hint=hint,
         keep_prose=keep_prose,
         header_source=header_source,
+        target_line=target_line,
+        draft_text=draft_text,
+        anchor_ref=anchor_ref,
+        evidence_refs=evidence_refs,
+        human_anchored=human_anchored,
     )

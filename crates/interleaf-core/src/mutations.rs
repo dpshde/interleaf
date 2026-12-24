@@ -5992,6 +5992,7 @@ pub fn slice_leaf_for_share(
         artifacts: artifacts.clone(),
         chains: chains.clone(),
         rules: rules.clone(),
+        drafts: Vec::new(),
         diagnostics: Vec::new(),
     };
     let leaf_source = serialize_document(&sliced_doc);
@@ -6065,6 +6066,7 @@ pub fn slice_selected_artifacts(
         artifacts,
         chains,
         rules,
+        drafts: Vec::new(),
         diagnostics: Vec::new(),
     };
     let serialized = serialize_document(&sliced_doc);
@@ -6091,6 +6093,92 @@ pub fn slice_selected_artifacts(
         },
     )
     .source
+}
+
+/// Appends a closed column-0 `::: [hint] [#tags...] ... :::` staging draft block to `source`.
+/// Automatically extracts standalone `#tags` from `raw_text` (while preserving URL `#fragments`),
+/// merges any explicit `extra_tags` and optional passage `hint`, and uses a longer colon fence
+/// (`::::`) whenever the body itself contains a `:::` line.
+pub fn stage_draft(
+    source: &str,
+    raw_text: &str,
+    extra_tags: &[String],
+    hint: Option<&str>,
+    actor: &str,
+) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    for t in extra_tags {
+        if let Some(norm) = normalize_tag(t) {
+            if !tags.contains(&norm) {
+                tags.push(norm);
+            }
+        }
+    }
+
+    let mut body_lines: Vec<String> = Vec::new();
+    for raw_line in raw_text.replace("\r\n", "\n").lines() {
+        let mut kept: Vec<&str> = Vec::new();
+        for tok in raw_line.split_whitespace() {
+            if tok.starts_with('#') && !tok.contains("://") {
+                let clean = tok.trim_end_matches(|c: char| matches!(c, ',' | ';' | '.' | ':'));
+                if let Some(norm) = normalize_tag(clean) {
+                    if !tags.contains(&norm) {
+                        tags.push(norm);
+                    }
+                    continue;
+                }
+            }
+            kept.push(tok);
+        }
+        let cleaned = kept.join(" ");
+        if !cleaned.is_empty() || !body_lines.is_empty() {
+            body_lines.push(cleaned);
+        }
+    }
+    while body_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        body_lines.pop();
+    }
+    if body_lines.is_empty() {
+        return source.to_string();
+    }
+
+    let max_body_colons = body_lines
+        .iter()
+        .map(|l| l.trim_start().bytes().take_while(|&b| b == b':').count())
+        .max()
+        .unwrap_or(0);
+    let fence = ":".repeat(max_body_colons.saturating_add(1).max(3));
+
+    let mut header_parts: Vec<String> = Vec::new();
+    if let Some(h) = hint.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = parse_ref(h.trim_start_matches('@').trim()) {
+            header_parts.push(p.canonical);
+        } else {
+            header_parts.push(h.to_string());
+        }
+    }
+    for t in &tags {
+        header_parts.push(t.clone());
+    }
+
+    let open_line = if header_parts.is_empty() {
+        fence.clone()
+    } else {
+        format!("{fence} {}", header_parts.join(" "))
+    };
+    let draft_block = format!("{open_line}\n{}\n{fence}", body_lines.join("\n"));
+
+    let base = source.trim_end();
+    if base.is_empty() {
+        let who = if actor.trim().is_empty() {
+            "human:reader"
+        } else {
+            actor.trim()
+        };
+        format!("by {who}\n\n{draft_block}\n")
+    } else {
+        format!("{base}\n\n{draft_block}\n")
+    }
 }
 
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
@@ -6491,6 +6579,20 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 })
                 .unwrap_or_default();
             slice_selected_artifacts(source, &lines, &extra_tags)
+        }
+        "stageDraft" => {
+            let text = val.get("text").and_then(JsonVal::as_str).unwrap_or("");
+            let hint = val.get("hint").and_then(JsonVal::as_str);
+            let tags: Vec<String> = val
+                .get("tags")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            stage_draft(source, text, &tags, hint, actor)
         }
         _ => source.to_string(),
     }

@@ -1582,6 +1582,30 @@ func FormatScopedSource(fullSource, sliceText, mode string) ScopedFormatResult {
 	return res
 }
 
+// ConvertEvidenceSelection identifies a human-selected supporting or contrasting evidence passage.
+type ConvertEvidenceSelection struct {
+	Ref string `json:"ref"`
+	Rel string `json:"rel"`
+}
+
+// ConvertEvidenceCandidate represents an offline Scripture witness candidate for an unanchored claim.
+type ConvertEvidenceCandidate struct {
+	Ref    string `json:"ref"`
+	Text   string `json:"text"`
+	Reason string `json:"reason"`
+	Kind   string `json:"kind"`
+}
+
+// ConvertFocusedDraft describes the unmatched or targeted `::: ... :::` draft block.
+type ConvertFocusedDraft struct {
+	Line     int      `json:"line"`
+	EndLine  int      `json:"endLine"`
+	Text     string   `json:"text"`
+	Tags     []string `json:"tags"`
+	OwnerRef *string  `json:"ownerRef"`
+	Hint     *string  `json:"hint"`
+}
+
 // ConvertDraftOptions configures `ConvertDraftBlocksWithOptions`.
 type ConvertDraftOptions struct {
 	ActiveTranslation string `json:"activeTranslation,omitempty"`
@@ -1590,7 +1614,21 @@ type ConvertDraftOptions struct {
 	KeepProse         bool   `json:"keepProse,omitempty"`
 	// HeaderSource optionally supplies the full document source when converting a scoped slice
 	// so file-level `by`/`date` headers are respected without converting out-of-scope drafts.
-	HeaderSource string `json:"headerSource,omitempty"`
+	HeaderSource  string                     `json:"headerSource,omitempty"`
+	TargetLine    int                        `json:"targetLine,omitempty"`
+	DraftText     string                     `json:"draftText,omitempty"`
+	AnchorRef         string                     `json:"anchorRef,omitempty"`
+	EvidenceRefs      []ConvertEvidenceSelection `json:"evidenceRefs,omitempty"`
+	HumanAnchored     bool                       `json:"humanAnchored,omitempty"`
+	SelectedArtifacts []int                      `json:"selectedArtifacts,omitempty"`
+}
+
+// ConvertArtifactPreview holds a single parsed artifact preview inside a focused `:::` draft block.
+type ConvertArtifactPreview struct {
+	Index   int    `json:"index"`
+	Kind    string `json:"kind"`
+	Ref     string `json:"ref"`
+	Preview string `json:"preview"`
 }
 
 // ConvertParaphraseLink records a recognized paraphrase clause tied to its emitted cross-reference.
@@ -1603,14 +1641,17 @@ type ConvertParaphraseLink struct {
 
 // ConvertDraftResult holds the output of single-source Rust draft-block conversion (`wasm_convert_draft_blocks`).
 type ConvertDraftResult struct {
-	Source             string                  `json:"source"`
-	Preview            string                  `json:"preview"`
-	ConvertedBlocks    int                     `json:"convertedBlocks"`
-	ConvertedArtifacts int                     `json:"convertedArtifacts"`
-	RemainingBlocks    int                     `json:"remainingBlocks"`
-	Changed            bool                    `json:"changed"`
-	HasElidedProse     bool                    `json:"hasElidedProse"`
-	ParaphraseLinks    []ConvertParaphraseLink `json:"paraphraseLinks"`
+	Source             string                     `json:"source"`
+	Preview            string                     `json:"preview"`
+	ConvertedBlocks    int                        `json:"convertedBlocks"`
+	ConvertedArtifacts int                        `json:"convertedArtifacts"`
+	RemainingBlocks    int                        `json:"remainingBlocks"`
+	Changed            bool                       `json:"changed"`
+	HasElidedProse     bool                       `json:"hasElidedProse"`
+	ParaphraseLinks    []ConvertParaphraseLink    `json:"paraphraseLinks"`
+	EvidenceCandidates []ConvertEvidenceCandidate `json:"evidenceCandidates"`
+	FocusedDraft       *ConvertFocusedDraft       `json:"focusedDraft"`
+	Artifacts          []ConvertArtifactPreview   `json:"artifacts"`
 }
 
 // ConvertDraftBlocks converts closed fenced draft blocks (`::: ... :::` standalone or indented `  :::`
@@ -1623,7 +1664,7 @@ func ConvertDraftBlocks(source, activeTranslation, today string) ConvertDraftRes
 }
 
 // ConvertDraftBlocksWithOptions converts closed fenced draft blocks with full support for passage/#tag
-// hints, `KeepProse` (`--keep-note`), and scoped `HeaderSource` borrowing via Rust WASM + offline `v6-Det`.
+// hints, `KeepProse` (`--keep-note`), scoped `HeaderSource` borrowing, and multi-witness evidence grounding.
 func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) ConvertDraftResult {
 	ensureWasmCorpusLoaded()
 	ensureWasmSearchPackLoaded()
@@ -1632,12 +1673,18 @@ func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) Conv
 		tr = "BSB"
 	}
 	payload, err := json.Marshal(struct {
-		Source            string `json:"source"`
-		ActiveTranslation string `json:"activeTranslation"`
-		Today             string `json:"today"`
-		Hint              string `json:"hint"`
-		KeepProse         bool   `json:"keepProse"`
-		HeaderSource      string `json:"headerSource,omitempty"`
+		Source            string                     `json:"source"`
+		ActiveTranslation string                     `json:"activeTranslation"`
+		Today             string                     `json:"today"`
+		Hint              string                     `json:"hint"`
+		KeepProse         bool                       `json:"keepProse"`
+		HeaderSource      string                     `json:"headerSource,omitempty"`
+		TargetLine        int                        `json:"targetLine,omitempty"`
+		DraftText         string                     `json:"draftText,omitempty"`
+		AnchorRef         string                     `json:"anchorRef,omitempty"`
+		EvidenceRefs      []ConvertEvidenceSelection `json:"evidenceRefs,omitempty"`
+		HumanAnchored     bool                       `json:"humanAnchored,omitempty"`
+		SelectedArtifacts []int                      `json:"selectedArtifacts,omitempty"`
 	}{
 		Source:            source,
 		ActiveTranslation: tr,
@@ -1645,6 +1692,12 @@ func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) Conv
 		Hint:              opts.Hint,
 		KeepProse:         opts.KeepProse,
 		HeaderSource:      opts.HeaderSource,
+		TargetLine:        opts.TargetLine,
+		DraftText:         opts.DraftText,
+		AnchorRef:         opts.AnchorRef,
+		EvidenceRefs:      opts.EvidenceRefs,
+		HumanAnchored:     opts.HumanAnchored,
+		SelectedArtifacts: opts.SelectedArtifacts,
 	})
 	if err != nil {
 		return ConvertDraftResult{Source: source}

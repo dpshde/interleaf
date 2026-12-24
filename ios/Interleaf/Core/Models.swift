@@ -311,11 +311,26 @@ struct DocHeader: Codable, Sendable, Hashable {
     let date: String?
 }
 
+struct DraftDef: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let line: Int
+    let endLine: Int
+    let ownerRef: String?
+    let hint: String?
+    let text: String
+    let inlineRefs: [String]
+    var tags: [String]
+    var computedTags: [String]?
+    let blame: Blame
+    let sourceFile: String?
+}
+
 struct ParsedDocument: Codable, Sendable, Hashable {
     let header: DocHeader
     let artifacts: [Artifact]
     let chains: [ChainDef]
     let rules: [RuleDef]
+    let drafts: [DraftDef]
     let diagnostics: [Diagnostic]
 
     static let empty = ParsedDocument(
@@ -323,8 +338,35 @@ struct ParsedDocument: Codable, Sendable, Hashable {
         artifacts: [],
         chains: [],
         rules: [],
+        drafts: [],
         diagnostics: []
     )
+
+    init(
+        header: DocHeader,
+        artifacts: [Artifact],
+        chains: [ChainDef],
+        rules: [RuleDef],
+        drafts: [DraftDef] = [],
+        diagnostics: [Diagnostic]
+    ) {
+        self.header = header
+        self.artifacts = artifacts
+        self.chains = chains
+        self.rules = rules
+        self.drafts = drafts
+        self.diagnostics = diagnostics
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        header = try c.decode(DocHeader.self, forKey: .header)
+        artifacts = try c.decode([Artifact].self, forKey: .artifacts)
+        chains = try c.decode([ChainDef].self, forKey: .chains)
+        rules = try c.decode([RuleDef].self, forKey: .rules)
+        drafts = try c.decodeIfPresent([DraftDef].self, forKey: .drafts) ?? []
+        diagnostics = try c.decode([Diagnostic].self, forKey: .diagnostics)
+    }
 }
 
 struct CoreQueryBlame: Codable, Sendable, Hashable {
@@ -631,10 +673,10 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
         case file
     }
 
-    let id = UUID()
+    let id: UUID
     let mode: Mode
     let filename: String?
-    let rawSource: String
+    var rawSource: String
     var hint: String
     var keepProse: Bool
     var preview: String
@@ -644,7 +686,85 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var remainingBlocks: Int
     var changed: Bool
     var hasElidedProse: Bool
-    var paraphraseLinks: [CoreConvertParaphraseLink] = []
-    var scopedTarget: PendingConvertScope? = nil
-    var noteDateISO: String? = nil
+    var paraphraseLinks: [CoreConvertParaphraseLink]
+    var evidenceCandidates: [CoreConvertEvidenceCandidate]
+    var focusedDraft: CoreConvertFocusedDraft?
+    var artifacts: [CoreConvertArtifactPreview]
+    var artifactIndex: Int
+    var acceptedArtifactIndices: [Int]
+    var skippedArtifactIndices: [Int]
+    var fileBaseSource: String?
+    var targetLine: Int?
+    var draftLines: [Int]
+    var draftIndex: Int
+    var stepAfterApply: Bool
+    var draftText: String
+    var anchorRef: String?
+    var evidenceRefs: [CoreConvertEvidenceSelection]
+    var scopedTarget: PendingConvertScope?
+    var noteDateISO: String?
+
+    init(
+        id: UUID = UUID(),
+        mode: Mode,
+        filename: String?,
+        rawSource: String,
+        hint: String,
+        keepProse: Bool,
+        preview: String,
+        nextSource: String,
+        convertedBlocks: Int,
+        convertedArtifacts: Int,
+        remainingBlocks: Int,
+        changed: Bool,
+        hasElidedProse: Bool,
+        paraphraseLinks: [CoreConvertParaphraseLink] = [],
+        evidenceCandidates: [CoreConvertEvidenceCandidate] = [],
+        focusedDraft: CoreConvertFocusedDraft? = nil,
+        artifacts: [CoreConvertArtifactPreview] = [],
+        artifactIndex: Int = 0,
+        acceptedArtifactIndices: [Int] = [],
+        skippedArtifactIndices: [Int] = [],
+        fileBaseSource: String? = nil,
+        targetLine: Int? = nil,
+        draftLines: [Int] = [],
+        draftIndex: Int = 0,
+        stepAfterApply: Bool = false,
+        draftText: String = "",
+        anchorRef: String? = nil,
+        evidenceRefs: [CoreConvertEvidenceSelection] = [],
+        scopedTarget: PendingConvertScope? = nil,
+        noteDateISO: String? = nil
+    ) {
+        self.id = id
+        self.mode = mode
+        self.filename = filename
+        self.rawSource = rawSource
+        self.hint = hint
+        self.keepProse = keepProse
+        self.preview = preview
+        self.nextSource = nextSource
+        self.convertedBlocks = convertedBlocks
+        self.convertedArtifacts = convertedArtifacts
+        self.remainingBlocks = remainingBlocks
+        self.changed = changed
+        self.hasElidedProse = hasElidedProse
+        self.paraphraseLinks = paraphraseLinks
+        self.evidenceCandidates = evidenceCandidates
+        self.focusedDraft = focusedDraft
+        self.artifacts = artifacts
+        self.artifactIndex = artifactIndex
+        self.acceptedArtifactIndices = acceptedArtifactIndices
+        self.skippedArtifactIndices = skippedArtifactIndices
+        self.fileBaseSource = fileBaseSource
+        self.targetLine = targetLine
+        self.draftLines = draftLines
+        self.draftIndex = draftIndex
+        self.stepAfterApply = stepAfterApply
+        self.draftText = draftText
+        self.anchorRef = anchorRef
+        self.evidenceRefs = evidenceRefs
+        self.scopedTarget = scopedTarget
+        self.noteDateISO = noteDateISO
+    }
 }

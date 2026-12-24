@@ -109,6 +109,13 @@ data class ConvertParaphraseLink(
     val paraphrase: String,
 )
 
+data class ConvertArtifactPreview(
+    val index: Int,
+    val kind: String,
+    val ref: String,
+    val preview: String,
+)
+
 data class ConvertDraftResult(
     val source: String,
     val preview: String,
@@ -118,6 +125,30 @@ data class ConvertDraftResult(
     val changed: Boolean,
     val hasElidedProse: Boolean,
     val paraphraseLinks: List<ConvertParaphraseLink> = emptyList(),
+    val evidenceCandidates: List<ConvertEvidenceCandidate> = emptyList(),
+    val focusedDraft: ConvertFocusedDraft? = null,
+    val artifacts: List<ConvertArtifactPreview> = emptyList(),
+)
+
+data class ConvertEvidenceCandidate(
+    val ref: String,
+    val text: String,
+    val reason: String,
+    val kind: String,
+)
+
+data class ConvertFocusedDraft(
+    val line: Int,
+    val endLine: Int,
+    val text: String,
+    val tags: List<String>,
+    val ownerRef: String? = null,
+    val hint: String? = null,
+)
+
+data class ConvertEvidenceSelection(
+    val ref: String,
+    val rel: String = "see",
 )
 
 data class PhraseSpan(val start: Int, val end: Int)
@@ -560,6 +591,12 @@ object InterleafCore {
         hint: String = "",
         keepProse: Boolean = false,
         headerSource: String? = null,
+        targetLine: Int? = null,
+        draftText: String? = null,
+        anchorRef: String? = null,
+        evidenceRefs: List<ConvertEvidenceSelection> = emptyList(),
+        humanAnchored: Boolean = false,
+        selectedArtifacts: List<Int>? = null,
     ): ConvertDraftResult {
         val payload = JSONObject()
             .put("source", source)
@@ -569,6 +606,32 @@ object InterleafCore {
             .put("keepProse", keepProse)
         if (!headerSource.isNullOrEmpty()) {
             payload.put("headerSource", headerSource)
+        }
+        if (targetLine != null && targetLine > 0) {
+            payload.put("targetLine", targetLine)
+        }
+        if (!draftText.isNullOrEmpty()) {
+            payload.put("draftText", draftText)
+        }
+        if (!anchorRef.isNullOrEmpty()) {
+            payload.put("anchorRef", anchorRef)
+        }
+        if (evidenceRefs.isNotEmpty()) {
+            val evArr = JSONArray()
+            for (ev in evidenceRefs) {
+                evArr.put(JSONObject().put("ref", ev.ref).put("rel", ev.rel))
+            }
+            payload.put("evidenceRefs", evArr)
+        }
+        if (humanAnchored) {
+            payload.put("humanAnchored", true)
+        }
+        if (selectedArtifacts != null) {
+            val selArr = JSONArray()
+            for (idx in selectedArtifacts) {
+                selArr.put(idx)
+            }
+            payload.put("selectedArtifacts", selArr)
         }
         val out = str(InterleafNative.convertDraftBlocks(utf8(payload.toString())))
         if (out.isEmpty()) {
@@ -593,6 +656,63 @@ object InterleafCore {
         } else {
             emptyList()
         }
+        val evCandArr = o.optJSONArray("evidenceCandidates")
+        val evCandidates = if (evCandArr != null) {
+            buildList(evCandArr.length()) {
+                for (i in 0 until evCandArr.length()) {
+                    val item = evCandArr.optJSONObject(i) ?: continue
+                    add(
+                        ConvertEvidenceCandidate(
+                            ref = item.optString("ref", ""),
+                            text = item.optString("text", ""),
+                            reason = item.optString("reason", ""),
+                            kind = item.optString("kind", "facet"),
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+        val fdObj = o.optJSONObject("focusedDraft")
+        val focusedDraft = fdObj?.let { fd ->
+            val tagsArr = fd.optJSONArray("tags")
+            val tags = if (tagsArr != null) {
+                buildList(tagsArr.length()) {
+                    for (i in 0 until tagsArr.length()) {
+                        add(tagsArr.optString(i, ""))
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            ConvertFocusedDraft(
+                line = fd.optInt("line", 0),
+                endLine = fd.optInt("endLine", 0),
+                text = fd.optString("text", ""),
+                tags = tags,
+                ownerRef = optNullableString(fd, "ownerRef"),
+                hint = optNullableString(fd, "hint"),
+            )
+        }
+        val artArr = o.optJSONArray("artifacts")
+        val artifacts = if (artArr != null) {
+            buildList(artArr.length()) {
+                for (i in 0 until artArr.length()) {
+                    val item = artArr.optJSONObject(i) ?: continue
+                    add(
+                        ConvertArtifactPreview(
+                            index = item.optInt("index", i),
+                            kind = item.optString("kind", "note"),
+                            ref = item.optString("ref", ""),
+                            preview = item.optString("preview", ""),
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
         return ConvertDraftResult(
             source = o.optString("source", source),
             preview = o.optString("preview", ""),
@@ -602,6 +722,9 @@ object InterleafCore {
             changed = o.optBoolean("changed", false),
             hasElidedProse = o.optBoolean("hasElidedProse", false),
             paraphraseLinks = links,
+            evidenceCandidates = evCandidates,
+            focusedDraft = focusedDraft,
+            artifacts = artifacts,
         )
     }
 

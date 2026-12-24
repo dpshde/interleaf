@@ -141,6 +141,20 @@ export interface RuleDef {
   readonly sourceFile?: string;
 }
 
+export interface DraftDef {
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ownerRef: string | null;
+  readonly hint: string | null;
+  readonly text: string;
+  readonly inlineRefs: readonly string[];
+  readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
 export interface Diagnostic {
   readonly line: number;
   readonly severity: "error" | "warning";
@@ -161,6 +175,7 @@ export interface ParsedDocument {
   readonly artifacts: readonly Artifact[];
   readonly chains: readonly ChainDef[];
   readonly rules: readonly RuleDef[];
+  readonly drafts: readonly DraftDef[];
   readonly diagnostics: readonly Diagnostic[];
 }
 
@@ -278,6 +293,11 @@ export interface ScriptureSearchResponse {
   readonly results: readonly ScriptureSearchHit[];
 }
 
+export interface ConvertEvidenceSelection {
+  readonly ref: string;
+  readonly rel: XrefRel;
+}
+
 export interface ConvertDraftOptions {
   readonly activeTranslation?: string;
   readonly today?: string;
@@ -285,6 +305,18 @@ export interface ConvertDraftOptions {
   readonly keepProse?: boolean;
   /** Optional full document source whose top header (`title`/`v11n`/`by`/`date`) is borrowed when converting a scoped slice. */
   readonly headerSource?: string;
+  /** Optional 1-indexed opening line of a single `:::` block to convert while leaving other drafts untouched. */
+  readonly targetLine?: number;
+  /** Optional edited draft body text for the focused draft block. */
+  readonly draftText?: string;
+  /** Optional explicit primary `@REF` anchor chosen in the Evidence Workbench. */
+  readonly anchorRef?: string;
+  /** Optional supporting/contrasting cross-reference witnesses chosen in the Evidence Workbench. */
+  readonly evidenceRefs?: readonly ConvertEvidenceSelection[];
+  /** When true, omits `via tool:convert` because the human explicitly picked the anchor/evidence witnesses. */
+  readonly humanAnchored?: boolean;
+  /** Optional 0-based indices into `artifacts` to emit for the focused draft block, leaving skipped items inside `:::`. */
+  readonly selectedArtifacts?: readonly number[];
 }
 
 export interface ConvertParaphraseLink {
@@ -292,6 +324,29 @@ export interface ConvertParaphraseLink {
   readonly toRef: string;
   readonly rel: XrefRel;
   readonly paraphrase: string;
+}
+
+export interface ConvertEvidenceCandidate {
+  readonly ref: string;
+  readonly text: string;
+  readonly reason: string;
+  readonly kind: "pericope" | "facet" | "search";
+}
+
+export interface ConvertFocusedDraft {
+  readonly line: number;
+  readonly endLine: number;
+  readonly text: string;
+  readonly tags: readonly string[];
+  readonly ownerRef: string | null;
+  readonly hint: string | null;
+}
+
+export interface ConvertArtifactPreview {
+  readonly index: number;
+  readonly kind: "mark" | "note" | "xref" | "read";
+  readonly ref: string;
+  readonly preview: string;
 }
 
 export interface ConvertDraftResult {
@@ -303,6 +358,9 @@ export interface ConvertDraftResult {
   readonly changed: boolean;
   readonly hasElidedProse: boolean;
   readonly paraphraseLinks: readonly ConvertParaphraseLink[];
+  readonly evidenceCandidates: readonly ConvertEvidenceCandidate[];
+  readonly focusedDraft: ConvertFocusedDraft | null;
+  readonly artifacts: readonly ConvertArtifactPreview[];
 }
 
 export interface ScopedFormatResult {
@@ -347,7 +405,7 @@ export interface QueryOptions {
 }
 
 export interface QueryResultItem {
-  readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain";
+  readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain" | "draft";
   readonly id: string;
   readonly ref: string;
   readonly toRef?: string;
@@ -581,6 +639,14 @@ export type MutationPayload =
       readonly source: string;
       readonly lines: readonly number[];
       readonly extraTags?: readonly string[];
+    }
+  | {
+      readonly op: "stageDraft";
+      readonly source: string;
+      readonly text: string;
+      readonly tags?: readonly string[];
+      readonly hint?: string | null;
+      readonly actor?: string;
     };
 
 export interface StructuredLeafNoteLine {

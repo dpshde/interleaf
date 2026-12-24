@@ -35,12 +35,13 @@ const QUERY_TARGET_LIST = [
   "reads",
   "artifacts",
   "chains",
+  "drafts",
 ] as const;
 
 export type QueryTarget = (typeof QUERY_TARGET_LIST)[number];
 
 export interface QueryResultItem {
-  readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain";
+  readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain" | "draft";
   readonly id: string;
   readonly ref: string;
   readonly toRef?: string;
@@ -139,7 +140,7 @@ export function looksLikeTargetlessQuery(raw: string): boolean {
   if (/(?:<->|->|--)/.test(s)) return true;
   if (/^(?:not\s+)?contains\s+["/]/i.test(s)) return true;
   if (
-    /^(?:not\s+)?has\s+(?:no(?:\s|$)|\(|(?:any|artifact|mark|highlight|note|question|xref|read|ai|unverified|backlink|chain|tag|quote|plan|date|tr)\b)/i.test(
+    /^(?:not\s+)?has\s+(?:no(?:\s|$)|\(|(?:any|artifact|mark|highlight|note|draft|question|xref|read|ai|unverified|backlink|chain|tag|quote|plan|date|tr)\b)/i.test(
       s,
     )
   ) {
@@ -227,7 +228,7 @@ export function parseQueryParts(rawQuery: string): ParsedQueryParts {
 
   // Graceful partial parse for in-progress UI typing like `verses where `
   const loose =
-    /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
+    /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
       trimmed,
     );
   if (!loose) return { isStructured: false, target: "verses", clauses: [], groupBy: null };
@@ -281,7 +282,7 @@ export function extractQueryWhereExpr(rawQuery: string): string | null {
     if (parsed.ok) return parsed.whereExpr || null;
   }
   const m =
-    /^(?:artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\s+where\s+([\s\S]+?)(?:\s+(?:group\s+by|order\s+by|limit)\b[\s\S]*)?$/i.exec(
+    /^(?:artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)\s+where\s+([\s\S]+?)(?:\s+(?:group\s+by|order\s+by|limit)\b[\s\S]*)?$/i.exec(
       trimmed,
     );
   return m ? m[1].trim() : null;
@@ -954,7 +955,7 @@ function extractStrongsHintsForQuery(
   }
   const inM = /^(.+?)\s+in\s+.+$/i.exec(s);
   const term = (inM ? inM[1] : s)
-    .replace(/^(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+/i, "")
+    .replace(/^(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts)\s+/i, "")
     .trim();
   if (term.length >= 2 && !/[=~<>()!]/.test(term)) {
     return toHints(searchStrongsLexicon(term, provider, 4));
@@ -1001,6 +1002,6 @@ export function liftShorthandToQuery(
   activeActor = "human:reader",
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
-  if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(s)) return null;
+  if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)\b/i.test(s)) return null;
   return callGuideQueryWasm(s, { activeActor, provider }).lifted;
 }

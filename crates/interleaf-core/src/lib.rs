@@ -43,8 +43,10 @@ pub use commit_diff::{
 #[cfg(feature = "full")]
 pub use convert::{
     convert_draft_blocks, convert_draft_blocks_with_hint, convert_draft_blocks_with_options,
-    plan_capture, CaptureBsbVerseInput, CapturePlanResult, CapturePlanSpanInput,
-    CaptureSpanDecision, ConvertDraftResult, ConvertParaphraseLink,
+    convert_draft_blocks_with_request, plan_capture, CaptureBsbVerseInput, CapturePlanResult,
+    CapturePlanSpanInput, CaptureSpanDecision, ConvertArtifactPreview, ConvertDraftOptions,
+    ConvertDraftResult, ConvertEvidenceCandidate, ConvertEvidenceSelection, ConvertFocusedDraft,
+    ConvertParaphraseLink,
 };
 #[cfg(feature = "full")]
 pub use extract::{
@@ -70,9 +72,9 @@ pub use mutations::{
     delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, format_scoped_slice,
     insert_into_ref_block, passage_touch_history, resolve_natural_date, sanitize_author_slug,
     set_gui_xref_direction, slice_leaf_for_share, slice_selected_artifacts, splice_scoped_script,
-    splice_scoped_script_with_corpus, split_trailing_bracket, stamp_statement_line_date,
-    touch_history_to_json, update_document_title, update_human_header_actor, update_note_lines,
-    verify_line, ChainHop,
+    splice_scoped_script_with_corpus, split_trailing_bracket, stage_draft,
+    stamp_statement_line_date, touch_history_to_json, update_document_title,
+    update_human_header_actor, update_note_lines, verify_line, ChainHop,
     LayerIndexStore, LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
     SendArtifactResult, ShareSliceResult, StructuredOpsResult, TouchEvent,
 };
@@ -80,7 +82,7 @@ pub use parser::{
     blame_from_json, decode_actor_wire_full, format_actor, format_document, is_bare_actor_id,
     parse_actor, parse_actor_wire_prefix, parse_document, parsed_document_from_json,
     push_json_blame_pub, validate_proposal_fragment, validate_where_expr, ActorKind, Artifact,
-    Blame, ChainDef, Diagnostic, DocHeader, ParsedDocument, ProposalValidation, RuleDef,
+    Blame, ChainDef, Diagnostic, DocHeader, DraftDef, ParsedDocument, ProposalValidation, RuleDef,
 };
 pub use phrase::{
     find_phrase_span_utf16, find_phrase_spans_utf16, find_phrase_spans_utf8, PhraseSpan,

@@ -195,6 +195,15 @@ struct RootReaderView: View {
             )
             .allowsHitTesting(false)
         )
+        .sheet(item: $store.pendingConvert) { pending in
+            ConvertPreviewSheet(
+                store: store,
+                pending: pending,
+                onApplied: {}
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         // Native iOS Files Importer (supports .leaf, stamped .png/.pdf, photos for offline Vision OCR, .txt, .md, .html, .csv, .json)
         .fileImporter(
             isPresented: $fileImporterPresented,

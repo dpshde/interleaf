@@ -4210,6 +4210,140 @@ date 2026-12-18
   const allWs = getDerivedWorkspace(allModel.source, [], allModel.translation, true, ["HAG.1"]);
   const allState = computeScriptDrawerState(allModel, allWs, "2026-12-21", null);
   assert(allState.hasConvertDrafts, "All scope must detect remaining GEN.1.1 draft");
+
+  // 5. Omnibox StageDraftFromOmni -> indexed drafts + tags -> OpenDraftConvert -> multi-witness Evidence Workbench
+  let dm = step(baseScoped, {
+    _tag: "StageDraftFromOmni",
+    text: "Compassion exclusively follows prayer for them #compassion #prayer",
+  }).model;
+  assert(
+    dm.source.includes("::: #compassion #prayer\nCompassion exclusively follows prayer for them\n:::"),
+    `StageDraftFromOmni must append canonical ::: block:\n${dm.source}`,
+  );
+  const dmWs = getDerivedWorkspace(dm.source, [], dm.translation, true, ["ROM.8"]);
+  const stagedDraft = dmWs.doc.drafts.find((d) => d.tags.includes("#compassion"));
+  assert(Boolean(stagedDraft), "ParsedDocument must index staged ::: draft");
+  assert(
+    dmWs.allTags.some((t) => t.tag === "#compassion") && dmWs.allTags.some((t) => t.tag === "#prayer"),
+    "extractAllTags must index tags from ::: drafts",
+  );
+  const draftLine = stagedDraft!.line;
+  const allDraftLines = dmWs.doc.drafts.map((d) => d.line);
+  const firstLine = allDraftLines[0];
+  const openFirstRes = convertDraftBlocksWasm(dm.source, {
+    activeTranslation: "BSB",
+    today: convertToday,
+    targetLine: firstLine,
+  });
+  dm = step(dm, {
+    _tag: "ConvertPreviewReady",
+    mode: "inline",
+    filename: null,
+    rawSource: dm.source,
+    hint: "",
+    keepProse: false,
+    targetLine: firstLine,
+    draftLines: allDraftLines,
+    draftIndex: 0,
+    stepAfterApply: true,
+    draftText: openFirstRes.focusedDraft?.text ?? "",
+    anchorRef: null,
+    evidenceRefs: [],
+    scopedTarget: null,
+    ...openFirstRes,
+  }).model;
+  assert(
+    dm.pendingConvert?.draftLines?.length === 2 && dm.pendingConvert?.targetLine === firstLine,
+    "Multi-draft Convert must showcase one draft at a time (1 / 2)",
+  );
+  // Step to draft 2 / 2 (#compassion #prayer) without touching draft 1 (GEN.1.1)
+  dm = step(dm, { _tag: "StepConvertDraft", delta: 1 }).model;
+  assert(
+    dm.pendingConvert?.targetLine === draftLine && dm.pendingConvert?.draftIndex === 1,
+    "StepConvertDraft must advance cleanly to draft 2 / 2",
+  );
+  dm = step(dm, { _tag: "SelectConvertAnchor", ref: "MAT.5.44" }).model;
+  dm = step(dm, { _tag: "ToggleConvertEvidence", ref: "JON.4.2" }).model;
+  dm = step(dm, { _tag: "ToggleConvertEvidence", ref: "MAT.9.36-38" }).model;
+  dm = step(dm, { _tag: "CycleConvertEvidenceRel", ref: "MAT.9.36-38" }).model;
+  dm = step(dm, { _tag: "ApplyPendingConvert" }).model;
+  assert(
+    dm.pendingConvert !== null && dm.pendingConvert.draftLines?.length === 1,
+    "Applying 1 of 2 drafts must leave the other draft untouched and advance to remaining 1 / 1",
+  );
+  assert(
+    dm.source.includes("Untouched Genesis draft") &&
+      dm.source.includes("@MAT.5.44") &&
+      dm.source.includes("note: #compassion #prayer") &&
+      dm.source.includes("xref -> JON.4.2") &&
+      dm.source.includes("xref -> MAT.9.36-38 [rel contrasts"),
+    `Multi-witness Evidence Workbench Apply must convert only the active draft into Part I .leaf:\n${dm.source}`,
+  );
+
+  // Per-artifact stepping INSIDE a single ::: block (Apply #1, Skip #2 preserving context, Apply #3)
+  let am: AppModel = {
+    ...baseScoped,
+    source:
+      "by human:dylan\n\n::: #sermon\nRom 8:1 - No condemnation in Christ\ncf. Gal 2:16\nProverbs 16:9 - God establishes our steps\n:::\n",
+    layers: [],
+    viewMode: "raw" as const,
+    scriptScope: "all" as const,
+  };
+  const sermonLine = parseDocument(am.source).drafts[0]!.line;
+  const sermonRes = convertDraftBlocksWasm(am.source, {
+    activeTranslation: "BSB",
+    today: todayIsoDate(),
+    targetLine: sermonLine,
+  });
+  am = step(am, {
+    _tag: "ConvertPreviewReady",
+    mode: "inline",
+    filename: null,
+    rawSource: am.source,
+    hint: "",
+    keepProse: false,
+    targetLine: sermonLine,
+    draftLines: [sermonLine],
+    draftIndex: 0,
+    stepAfterApply: false,
+    artifactIndex: 0,
+    acceptedArtifactIndices: [],
+    skippedArtifactIndices: [],
+    fileBaseSource: null,
+    draftText: sermonRes.focusedDraft?.text ?? "",
+    anchorRef: null,
+    evidenceRefs: [],
+    scopedTarget: null,
+    ...sermonRes,
+  }).model;
+  assert(
+    am.pendingConvert?.artifacts?.length === 3 && am.pendingConvert?.artifactIndex === 0,
+    "Multi-artifact ::: draft must expose all 3 parsed artifacts and start on artifact 1 / 3",
+  );
+  // Apply artifact 1/3 (ROM.8.1 note) -> immediately saves ROM.8.1 and advances to 2/3 (GAL.2.16 xref)
+  am = step(am, { _tag: "ApplyPendingConvert" }).model;
+  assert(
+    am.pendingConvert?.artifactIndex === 1 &&
+      am.pendingConvert?.acceptedArtifactIndices?.length === 1 &&
+      am.source.includes("@ROM.8.1") &&
+      am.source.includes("Proverbs 16:9 - God establishes our steps"),
+    `Applying 1/3 parsed artifact must save only #1 and advance to 2/3:\n${am.source}`,
+  );
+  // Skip artifact 2/3 (cf. Gal 2:16) -> leaves it in ::: and advances to 3/3 (PRO.16.9 note)
+  am = step(am, { _tag: "SkipConvertArtifact" }).model;
+  assert(
+    am.pendingConvert?.artifactIndex === 2 && am.pendingConvert?.skippedArtifactIndices?.includes(1),
+    "SkipConvertArtifact must mark #2 skipped and advance to 3/3",
+  );
+  // Apply artifact 3/3 (PRO.16.9 note) -> closes modal with #1 + #3 applied and skipped #2 preserved with ROM.8.1 context
+  am = step(am, { _tag: "ApplyPendingConvert" }).model;
+  assert(
+    am.pendingConvert === null &&
+      am.source.includes("@ROM.8.1") &&
+      am.source.includes("@PRO.16.9") &&
+      am.source.includes("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"),
+    `Selective per-artifact Apply/Skip must emit #1 and #3 while preserving skipped #2 with context:\n${am.source}`,
+  );
 }
 
 // ---------------------------------------------------------------------------

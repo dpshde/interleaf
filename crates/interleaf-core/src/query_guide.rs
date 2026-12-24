@@ -1354,6 +1354,11 @@ fn starter_chips_for_target(
             chip("my notes & marks", &format!("artifacts where by = {me}")),
             chip(&format!("tag {first_tag}"), &format!("artifacts where tag = {first_tag}")),
         ],
+        "drafts" => vec![
+            chip("all open drafts", "drafts"),
+            chip(&format!("tag {first_tag}"), &format!("drafts where tag = {first_tag}")),
+            chip("with questions", "drafts where has question"),
+        ],
         _ => vec![
             chip("grace (G5485)", "verses where strongs = G5485"),
             chip("Spirit in Rom 8", "verses where ref in ROM.8 and strongs = G4151"),

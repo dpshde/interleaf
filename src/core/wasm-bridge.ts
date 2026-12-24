@@ -628,6 +628,34 @@ export interface ConvertParaphraseLink {
   readonly paraphrase: string;
 }
 
+export interface ConvertEvidenceCandidate {
+  readonly ref: string;
+  readonly text: string;
+  readonly reason: string;
+  readonly kind: "pericope" | "facet" | "search";
+}
+
+export interface ConvertFocusedDraft {
+  readonly line: number;
+  readonly endLine: number;
+  readonly text: string;
+  readonly tags: readonly string[];
+  readonly ownerRef: string | null;
+  readonly hint: string | null;
+}
+
+export interface ConvertEvidenceSelection {
+  readonly ref: string;
+  readonly rel: "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see";
+}
+
+export interface ConvertArtifactPreview {
+  readonly index: number;
+  readonly kind: "mark" | "note" | "xref" | "read";
+  readonly ref: string;
+  readonly preview: string;
+}
+
 export interface ConvertDraftResult {
   readonly source: string;
   readonly preview: string;
@@ -637,6 +665,9 @@ export interface ConvertDraftResult {
   readonly changed: boolean;
   readonly hasElidedProse: boolean;
   readonly paraphraseLinks: readonly ConvertParaphraseLink[];
+  readonly evidenceCandidates: readonly ConvertEvidenceCandidate[];
+  readonly focusedDraft: ConvertFocusedDraft | null;
+  readonly artifacts: readonly ConvertArtifactPreview[];
 }
 
 export function convertDraftBlocksWasm(
@@ -647,6 +678,12 @@ export function convertDraftBlocksWasm(
     readonly hint?: string;
     readonly keepProse?: boolean;
     readonly headerSource?: string;
+    readonly targetLine?: number;
+    readonly draftText?: string;
+    readonly anchorRef?: string;
+    readonly evidenceRefs?: readonly ConvertEvidenceSelection[];
+    readonly humanAnchored?: boolean;
+    readonly selectedArtifacts?: readonly number[];
   } = {},
 ): ConvertDraftResult {
   const raw = callWasm(
@@ -658,6 +695,18 @@ export function convertDraftBlocksWasm(
       hint: options.hint ?? "",
       keepProse: Boolean(options.keepProse),
       ...(options.headerSource ? { headerSource: options.headerSource } : {}),
+      ...(typeof options.targetLine === "number" && options.targetLine > 0
+        ? { targetLine: Math.floor(options.targetLine) }
+        : {}),
+      ...(options.draftText && options.draftText.trim() ? { draftText: options.draftText } : {}),
+      ...(options.anchorRef && options.anchorRef.trim() ? { anchorRef: options.anchorRef.trim() } : {}),
+      ...(options.evidenceRefs && options.evidenceRefs.length > 0
+        ? { evidenceRefs: options.evidenceRefs }
+        : {}),
+      ...(options.humanAnchored ? { humanAnchored: true } : {}),
+      ...(Array.isArray(options.selectedArtifacts)
+        ? { selectedArtifacts: options.selectedArtifacts.map((n) => Math.floor(n)) }
+        : {}),
     }),
   );
   if (!raw) {
@@ -670,12 +719,18 @@ export function convertDraftBlocksWasm(
       changed: false,
       hasElidedProse: false,
       paraphraseLinks: [],
+      evidenceCandidates: [],
+      focusedDraft: null,
+      artifacts: [],
     };
   }
   const parsed = JSON.parse(raw) as ConvertDraftResult;
   return {
     ...parsed,
     paraphraseLinks: Array.isArray(parsed.paraphraseLinks) ? parsed.paraphraseLinks : [],
+    evidenceCandidates: Array.isArray(parsed.evidenceCandidates) ? parsed.evidenceCandidates : [],
+    focusedDraft: parsed.focusedDraft ?? null,
+    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
   };
 }
 

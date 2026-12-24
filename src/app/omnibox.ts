@@ -113,8 +113,9 @@ function buildFilterOptions(
     { id: "t:marks", category: "Find", label: "Highlights (marks)", detail: "Your static + rule highlights", action: Msg.OmniSetTarget({ target: "marks" }) },
     { id: "t:xrefs", category: "Find", label: "Cross-references", detail: "Directed & bidirectional links", action: Msg.OmniSetTarget({ target: "xrefs" }) },
     { id: "t:notes", category: "Find", label: "Margin notes", detail: "Personal, pastor & AI notes", action: Msg.OmniSetTarget({ target: "notes" }) },
+    { id: "t:drafts", category: "Find", label: "Open drafts", detail: "Unanchored ::: thoughts", action: Msg.OmniSetTarget({ target: "drafts" }) },
     { id: "t:reads", category: "Find", label: "Reading history", detail: "Dates you actually read passages", action: Msg.OmniSetTarget({ target: "reads" }) },
-    { id: "t:artifacts", category: "Find", label: "All artifacts", detail: "Marks, xrefs, notes & reads", action: Msg.OmniSetTarget({ target: "artifacts" }) },
+    { id: "t:artifacts", category: "Find", label: "All artifacts", detail: "Marks, xrefs, notes, reads & drafts", action: Msg.OmniSetTarget({ target: "artifacts" }) },
     // Scopes (OT/NT + sections + all 66 books)
     { id: "s:OT", category: "Scope", label: "Old Testament", detail: "ref in OT", action: Msg.OmniToggleClause({ clause: "ref in OT", defaultTarget: "verses" }) },
     { id: "s:NT", category: "Scope", label: "New Testament", detail: "ref in NT", action: Msg.OmniToggleClause({ clause: "ref in NT", defaultTarget: "verses" }) },
@@ -515,8 +516,33 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             action: Msg.OmniSetQuery({ query: "verses where strongs = H2617" }),
           };
 
+    const openDraftCount = doc.drafts.length;
+    const openDraftEntry: OmniEntry | null =
+      openDraftCount > 0
+        ? {
+            id: "q:drafts",
+            kind: openDraftCount === 1 ? "action" : "query",
+            badge: "draft",
+            icon: "note",
+            ctaLabel: openDraftCount === 1 ? "Evidence" : "Browse",
+            tone: "ai",
+            title: `Open drafts (${openDraftCount})`,
+            subtitle:
+              openDraftCount === 1
+                ? `${doc.drafts[0].tags.length > 0 ? `${doc.drafts[0].tags.join(" ")} · ` : ""}${doc.drafts[0].text}`
+                : "Unanchored ::: thoughts waiting for Scripture evidence",
+            sourceLine: doc.drafts[0]?.line,
+            sourceFile: doc.drafts[0]?.sourceFile,
+            action:
+              openDraftCount === 1
+                ? Msg.OpenDraftConvert({ line: doc.drafts[0].line })
+                : Msg.OmniSetQuery({ query: "drafts" }),
+          }
+        : null;
+
     entries.push(
       firstTutorialEntry,
+      ...(openDraftEntry ? [openDraftEntry] : []),
       secondTutorialEntry,
       switchTrEntry,
       openScriptEntry,
@@ -1356,7 +1382,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
   ];
-  const isStructuredTarget = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
+  const isStructuredTarget = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)\b/i.test(raw);
   const liftedTargetless = !isStructuredTarget && tools ? tools.liftTargetlessQuery(raw) : null;
   const isStructured =
     isStructuredTarget ||
@@ -1527,6 +1553,53 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         });
         if (++noteHits >= 6) break;
       }
+
+      // 1b. Indexed ::: drafts (matching body prose or #tags identically to margin notes)
+      let draftHits = 0;
+      for (const d of doc.drafts) {
+        const hay = `${d.tags.join(" ")} ${d.text}`.toLowerCase();
+        const exactSub = hay.includes(noteNeedle);
+        const tokenMatch =
+          !exactSub && noteTokens.length >= 2 && noteTokens.every((tok) => hay.includes(tok));
+        if (!exactSub && !tokenMatch) continue;
+        const anchor = d.ownerRef ?? d.hint;
+        entries.push({
+          id: `draft:${d.id}`,
+          kind: "result",
+          section: "Drafts",
+          badge: "draft",
+          icon: "note",
+          ctaLabel: "Evidence",
+          title: anchor ? humanRefLabel(anchor) : d.tags.length > 0 ? d.tags.join(" ") : "Draft",
+          subtitle: d.text,
+          blame: d.blame,
+          sourceLine: d.line,
+          sourceFile: d.sourceFile,
+          action: Msg.OpenDraftConvert({ line: d.line }),
+        });
+        if (++draftHits >= 6) break;
+      }
+      noteHits += draftHits;
+    }
+
+    // 1c. Quiet capture action for staging a free-text thought directly into ::: from Reader or Raw
+    const canStageThought =
+      raw.length >= 6 && (raw.includes("#") || raw.trim().split(/\s+/).length >= 3);
+    const stageEntry: OmniEntry | null = canStageThought
+      ? {
+          id: "a:stage-draft",
+          kind: "action",
+          section: "Capture",
+          badge: "draft",
+          icon: "note",
+          ctaLabel: "Stage",
+          title: "Stage as ::: draft",
+          subtitle: raw,
+          action: Msg.StageDraftFromOmni({ text: raw }),
+        }
+      : null;
+    if (stageEntry && raw.includes("#")) {
+      entries.push(stageEntry);
     }
 
     // 2. Deterministic v6-Det (SearchPackV3, 0-ML) default Scripture search via interleaf-core Rust WASM
@@ -1542,6 +1615,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         subtitle: item.snippet,
         action: Msg.JumpToRef({ ref: item.ref }),
       });
+    }
+    if (stageEntry && !raw.includes("#")) {
+      entries.push(stageEntry);
     }
     return {
       entries,
@@ -1614,7 +1690,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
                 ? "Read log"
                 : k === "chain"
                   ? "Chains"
-                  : "Results";
+                  : k === "draft"
+                    ? "Drafts"
+                    : "Results";
     for (const item of res.items.slice(0, 24)) {
       const prettyTitle =
         item.kind === "verse" || item.kind === "note" || item.kind === "read"
@@ -1651,7 +1729,10 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         blame: item.blame,
         sourceLine: item.sourceLine,
         sourceFile: item.sourceFile,
-        action: Msg.JumpToRef({ ref: item.ref }),
+        action:
+          item.kind === "draft" && item.sourceLine
+            ? Msg.OpenDraftConvert({ line: item.sourceLine })
+            : Msg.JumpToRef({ ref: item.ref }),
       });
     }
     const zeroMatchGuide =
@@ -1995,15 +2076,21 @@ function renderOmniPreviewPane(
     }
   } else if (active.id.startsWith("tag:")) {
     const tagLower = active.title.toLowerCase();
-    const tagged = doc.artifacts.filter(
+    const taggedArts = doc.artifacts.filter(
       (a) => (a.kind === "mark" || a.kind === "note") && a.tags.some((t) => t.toLowerCase() === tagLower),
     );
-    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${tagged.length} ARTIFACT${tagged.length === 1 ? "" : "S"}`;
-    const sample = tagged[0];
+    const taggedDrafts = doc.drafts.filter((d) => d.tags.some((t) => t.toLowerCase() === tagLower));
+    const totalTagged = taggedArts.length + taggedDrafts.length;
+    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${totalTagged} ITEM${totalTagged === 1 ? "" : "S"}`;
+    const sample = taggedArts[0];
+    const sampleDraft = taggedDrafts[0];
     if (sample) {
       codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else if (sampleDraft) {
+      codeLines = extractOmniLeafBlock(sourceForFile(sampleDraft.sourceFile), sampleDraft.line, tools, 4);
+      noteText = sampleDraft.text;
     } else {
       secondaryText = `Filter study artifacts tagged ${active.title}.`;
     }
@@ -2148,7 +2235,7 @@ function resolveSaveableQuery(raw: string, tools: StudyTools | null): string | n
   if (!trimmed) return null;
   if (/^#[A-Za-z0-9_-]+$/.test(trimmed)) return `artifacts where tag = ${trimmed}`;
   if (/^[GH]\d{1,5}$/i.test(trimmed)) return `verses where strongs = ${trimmed.toUpperCase()}`;
-  if (/^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(trimmed)) return trimmed;
+  if (/^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)\b/i.test(trimmed)) return trimmed;
   if (!tools) return null;
   return tools.liftTargetlessQuery(trimmed);
 }

@@ -785,6 +785,17 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
           changed: Boolean(pending.changed),
           hasElidedProse: Boolean(pending.hasElidedProse),
           paraphraseLinks: pending.paraphraseLinks ? [...pending.paraphraseLinks] : [],
+          evidenceCandidates: [],
+          focusedDraft: null,
+          artifacts: pending.artifacts ? [...pending.artifacts] : [],
+          artifactIndex: 0,
+          acceptedArtifactIndices: [],
+          skippedArtifactIndices: [],
+          fileBaseSource: null,
+          targetLine: null,
+          draftText: "",
+          anchorRef: null,
+          evidenceRefs: [],
         },
       });
     }

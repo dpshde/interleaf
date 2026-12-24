@@ -173,6 +173,34 @@ export const ConvertParaphraseLinkSchema = Schema.Struct({
   paraphrase: Schema.String,
 });
 
+export const ConvertEvidenceCandidateSchema = Schema.Struct({
+  ref: Schema.String,
+  text: Schema.String,
+  reason: Schema.String,
+  kind: Schema.Literals(["pericope", "facet", "search"]),
+});
+
+export const ConvertFocusedDraftSchema = Schema.Struct({
+  line: Schema.Number,
+  endLine: Schema.Number,
+  text: Schema.String,
+  tags: Schema.Array(Schema.String),
+  ownerRef: Schema.NullOr(Schema.String),
+  hint: Schema.NullOr(Schema.String),
+});
+
+export const ConvertEvidenceSelectionSchema = Schema.Struct({
+  ref: Schema.String,
+  rel: Schema.Literals(["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"]),
+});
+
+export const ConvertArtifactPreviewSchema = Schema.Struct({
+  index: Schema.Number,
+  kind: Schema.Literals(["mark", "note", "xref", "read"]),
+  ref: Schema.String,
+  preview: Schema.String,
+});
+
 export const PendingImport = Schema.Struct({
   ok: Schema.Boolean,
   filename: Schema.String,
@@ -192,6 +220,7 @@ export const PendingImport = Schema.Struct({
   changed: Schema.optional(Schema.Boolean),
   hasElidedProse: Schema.optional(Schema.Boolean),
   paraphraseLinks: Schema.optional(Schema.Array(ConvertParaphraseLinkSchema)),
+  artifacts: Schema.optional(Schema.Array(ConvertArtifactPreviewSchema)),
   error: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
 });
@@ -220,6 +249,20 @@ export const PendingConvert = Schema.Struct({
   changed: Schema.Boolean,
   hasElidedProse: Schema.Boolean,
   paraphraseLinks: Schema.Array(ConvertParaphraseLinkSchema),
+  evidenceCandidates: Schema.optional(Schema.Array(ConvertEvidenceCandidateSchema)),
+  focusedDraft: Schema.optional(Schema.NullOr(ConvertFocusedDraftSchema)),
+  artifacts: Schema.optional(Schema.Array(ConvertArtifactPreviewSchema)),
+  artifactIndex: Schema.optional(Schema.Number),
+  acceptedArtifactIndices: Schema.optional(Schema.Array(Schema.Number)),
+  skippedArtifactIndices: Schema.optional(Schema.Array(Schema.Number)),
+  fileBaseSource: Schema.optional(Schema.NullOr(Schema.String)),
+  targetLine: Schema.optional(Schema.NullOr(Schema.Number)),
+  draftLines: Schema.optional(Schema.Array(Schema.Number)),
+  draftIndex: Schema.optional(Schema.Number),
+  stepAfterApply: Schema.optional(Schema.Boolean),
+  draftText: Schema.optional(Schema.String),
+  anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
+  evidenceRefs: Schema.optional(Schema.Array(ConvertEvidenceSelectionSchema)),
   scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
 });
 export type PendingConvert = typeof PendingConvert.Type;
@@ -866,6 +909,8 @@ export const Msg = UiSchema.TaggedEnum({
   EditorOpenRefAtCursor: { offset: Schema.Number },
   FormatSource: {},
   ConvertDraftBlocks: {},
+  OpenDraftConvert: { line: Schema.Number },
+  StageDraftFromOmni: { text: Schema.String },
   ClearRawFormatNotice: {},
   ApplyOrder: { mode: OrderModeSchema },
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
@@ -1264,9 +1309,30 @@ export const Msg = UiSchema.TaggedEnum({
     changed: Schema.Boolean,
     hasElidedProse: Schema.Boolean,
     paraphraseLinks: Schema.Array(ConvertParaphraseLinkSchema),
+    evidenceCandidates: Schema.optional(Schema.Array(ConvertEvidenceCandidateSchema)),
+    focusedDraft: Schema.optional(Schema.NullOr(ConvertFocusedDraftSchema)),
+    artifacts: Schema.optional(Schema.Array(ConvertArtifactPreviewSchema)),
+    artifactIndex: Schema.optional(Schema.Number),
+    acceptedArtifactIndices: Schema.optional(Schema.Array(Schema.Number)),
+    skippedArtifactIndices: Schema.optional(Schema.Array(Schema.Number)),
+    fileBaseSource: Schema.optional(Schema.NullOr(Schema.String)),
+    targetLine: Schema.optional(Schema.NullOr(Schema.Number)),
+    draftLines: Schema.optional(Schema.Array(Schema.Number)),
+    draftIndex: Schema.optional(Schema.Number),
+    stepAfterApply: Schema.optional(Schema.Boolean),
+    draftText: Schema.optional(Schema.String),
+    anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
+    evidenceRefs: Schema.optional(Schema.Array(ConvertEvidenceSelectionSchema)),
     scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
   },
+  StepConvertDraft: { delta: Schema.Number },
+  StepConvertArtifact: { delta: Schema.Number },
+  SkipConvertArtifact: {},
   SetConvertHint: { value: Schema.String },
+  SetConvertDraftText: { value: Schema.String },
+  SelectConvertAnchor: { ref: Schema.String },
+  ToggleConvertEvidence: { ref: Schema.String },
+  CycleConvertEvidenceRel: { ref: Schema.String },
   ToggleConvertKeepProse: {},
   ApplyPendingConvert: {},
   StagePendingConvert: {},
@@ -2052,6 +2118,7 @@ export function getDerivedWorkspace(
       artifacts: [],
       chains: [],
       rules: [],
+      drafts: [],
       diagnostics: [],
     };
   }

@@ -119,6 +119,20 @@ export interface RuleDef {
   readonly sourceFile?: string;
 }
 
+export interface DraftDef {
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ownerRef: string | null;
+  readonly hint: string | null;
+  readonly text: string;
+  readonly inlineRefs: readonly string[];
+  readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
 export interface Diagnostic {
   readonly line: number;
   readonly severity: "error" | "warning";
@@ -141,6 +155,7 @@ export interface ParsedDocument {
   readonly artifacts: readonly Artifact[];
   readonly chains: readonly ChainDef[];
   readonly rules: readonly RuleDef[];
+  readonly drafts: readonly DraftDef[];
   readonly diagnostics: readonly Diagnostic[];
 }
 
@@ -188,6 +203,7 @@ export function parseDocument(source: string): ParsedDocument {
   const raw = JSON.parse(json) as ParsedDocument;
   const doc: ParsedDocument = {
     ...raw,
+    drafts: Array.isArray(raw.drafts) ? raw.drafts : [],
     diagnostics: enrichDiagnostics(raw.diagnostics),
   };
 
@@ -217,6 +233,25 @@ function callMutation(payload: Record<string, unknown>): string {
 
 export function insertIntoRefBlock(source: string, ref: string, stmt: string): string {
   return callMutation({ op: "insertIntoRefBlock", source, ref, stmt });
+}
+
+export function stageDraftInSource(
+  source: string,
+  text: string,
+  options: {
+    readonly tags?: readonly string[];
+    readonly hint?: string;
+    readonly actor?: string;
+  } = {},
+): string {
+  return callMutation({
+    op: "stageDraft",
+    source,
+    text,
+    ...(options.tags && options.tags.length > 0 ? { tags: options.tags } : {}),
+    ...(options.hint ? { hint: options.hint } : {}),
+    ...(options.actor ? { actor: options.actor } : {}),
+  });
 }
 
 export function stampStatementLineDateInSource(
@@ -434,6 +469,9 @@ export function extractAllTags(
     if (a.kind === "mark" || a.kind === "note") {
       for (const t of a.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
     }
+  }
+  for (const d of doc.drafts ?? []) {
+    for (const t of d.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
   }
   return Array.from(counts.entries())
     .map(([tag, count]) => ({ tag, count }))

@@ -8,7 +8,8 @@ use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
 use crate::convert::{
-    convert_draft_blocks_with_options, plan_capture, CaptureBsbVerseInput, CapturePlanSpanInput,
+    convert_draft_blocks_with_request, plan_capture, CaptureBsbVerseInput, CapturePlanSpanInput,
+    ConvertDraftOptions, ConvertEvidenceSelection,
 };
 use crate::extract::ExtractModel;
 use crate::json::{
@@ -202,7 +203,7 @@ impl SearchEngineCache {
     /// and offline `v6-Det` Scripture grounding.
     pub fn convert_draft_blocks_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
         let Ok(val) = parse_json(raw) else {
-            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[]}"#.to_string();
+            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[],"evidenceCandidates":[],"focusedDraft":null,"artifacts":[]}"#.to_string();
         };
         let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         let active_tr = val
@@ -215,21 +216,88 @@ impl SearchEngineCache {
             .get("keepProse")
             .and_then(JsonVal::as_bool)
             .unwrap_or(false);
+        let target_line = val
+            .get("targetLine")
+            .and_then(JsonVal::as_i64)
+            .filter(|&n| n > 0)
+            .map(|n| n as usize);
+        let draft_text = val
+            .get("draftText")
+            .and_then(JsonVal::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let anchor_ref = val
+            .get("anchorRef")
+            .and_then(JsonVal::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let human_anchored = val
+            .get("humanAnchored")
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false);
+        let evidence_refs: Vec<ConvertEvidenceSelection> = val
+            .get("evidenceRefs")
+            .and_then(JsonVal::as_arr)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let r = item.get("ref").and_then(JsonVal::as_str)?.trim();
+                        if r.is_empty() {
+                            return None;
+                        }
+                        let rel = item
+                            .get("rel")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("see")
+                            .to_string();
+                        Some(ConvertEvidenceSelection {
+                            ref_str: r.to_string(),
+                            rel,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected_artifacts_owned: Option<Vec<usize>> = val
+            .get("selectedArtifacts")
+            .and_then(JsonVal::as_arr)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_i64().filter(|&n| n >= 0).map(|n| n as usize))
+                    .collect()
+            });
         let header_source = val
             .get("headerSource")
             .and_then(JsonVal::as_str)
             .filter(|s| !s.is_empty());
+        let mut opts = ConvertDraftOptions {
+            default_hint: hint,
+            keep_prose,
+            target_line,
+            draft_text,
+            anchor_ref,
+            evidence_refs: &evidence_refs,
+            human_anchored,
+            selected_artifacts: selected_artifacts_owned.as_deref(),
+        };
         if let Some(full_source) = header_source {
             let wrapped = crate::mutations::wrap_slice_with_header(full_source, source);
-            let mut res = convert_draft_blocks_with_options(
+            let header_line_offset = wrapped
+                .strip_suffix('\n')
+                .and_then(|s| s.strip_suffix(source))
+                .map(|prefix| prefix.matches('\n').count())
+                .unwrap_or(0);
+            opts.target_line = opts.target_line.map(|line| line + header_line_offset);
+            let mut res = convert_draft_blocks_with_request(
                 &wrapped,
                 corpus,
                 Some(self),
                 active_tr,
                 today,
-                hint,
-                keep_prose,
+                &opts,
             );
+            if let Some(fd) = res.focused_draft.as_mut() {
+                fd.line = fd.line.saturating_sub(header_line_offset);
+                fd.end_line = fd.end_line.saturating_sub(header_line_offset);
+            }
             if res.changed {
                 res.source = crate::mutations::strip_header_directives_only(&res.source);
             } else {
@@ -237,7 +305,7 @@ impl SearchEngineCache {
             }
             return res.to_json();
         }
-        convert_draft_blocks_with_options(source, corpus, Some(self), active_tr, today, hint, keep_prose)
+        convert_draft_blocks_with_request(source, corpus, Some(self), active_tr, today, &opts)
             .to_json()
     }
 
@@ -816,7 +884,8 @@ date 2026-12-18
         let c_fmt = format_scoped_slice(with_comment, &c_slice.text, OrderMode::Canonical);
         assert_eq!(c_fmt.text, "# Haggai intro\n@HAG.1.1\n  mark blue");
 
-        // 4. Scoped convert via headerSource converts ONLY the active chapter's draft,
+        // 4. Scoped convert via headerSource + targetLine converts ONLY the active chapter's draft
+        //    (offsetting targetLine across the borrowed header and returning focusedDraft lines in slice coords),
         //    leaving Genesis's draft untouched when spliced back into study.leaf.
         let both_drafts = "\
 by human:dylan
@@ -834,15 +903,26 @@ by human:dylan
 ";
         let hag_draft_slice = extract_scoped_script(both_drafts, "chapter", "HAG.1");
         assert!(format_scoped_slice(both_drafts, &hag_draft_slice.text, OrderMode::Recent).has_convert_drafts);
+        let hag_parsed = crate::parser::parse_document(&hag_draft_slice.text);
+        let hag_draft_line = hag_parsed.drafts.first().map(|d| d.line).expect("HAG draft line");
         let mut req = String::from("{\"source\":");
         push_json_escaped(&mut req, &hag_draft_slice.text);
         req.push_str(",\"headerSource\":");
         push_json_escaped(&mut req, both_drafts);
-        req.push_str(",\"activeTranslation\":\"BSB\",\"today\":\"2026-12-21\",\"hint\":\"\",\"keepProse\":false}");
+        req.push_str(&format!(
+            ",\"targetLine\":{hag_draft_line},\"activeTranslation\":\"BSB\",\"today\":\"2026-12-21\",\"hint\":\"\",\"keepProse\":false}}"
+        ));
         let mut cache = SearchEngineCache::new();
         let out_json = cache.convert_draft_blocks_json(None, &req);
         let val = parse_json(&out_json).expect("valid json");
         assert_eq!(val.get("changed").and_then(JsonVal::as_bool), Some(true));
+        assert_eq!(
+            val.get("focusedDraft")
+                .and_then(|v| v.get("line"))
+                .and_then(JsonVal::as_i64),
+            Some(hag_draft_line as i64),
+            "focusedDraft.line must remain in slice coordinates: {out_json}"
+        );
         let converted_slice = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         let preview = val.get("preview").and_then(JsonVal::as_str).unwrap_or("");
         assert!(!converted_slice.contains("by human:dylan"), "converted slice must not include header:\n{converted_slice}");

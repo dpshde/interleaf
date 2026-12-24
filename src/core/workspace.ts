@@ -63,6 +63,7 @@ export function mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument
       artifacts: [],
       chains: [],
       rules: [],
+      drafts: [],
       diagnostics: [],
     };
   }
@@ -70,6 +71,7 @@ export function mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument
   const raw = JSON.parse(json) as ParsedDocument;
   return {
     ...raw,
+    drafts: Array.isArray(raw.drafts) ? raw.drafts : [],
     diagnostics: enrichDiagnostics(raw.diagnostics),
   };
 }

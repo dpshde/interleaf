@@ -120,6 +120,20 @@ pub struct RuleDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftDef {
+    pub line: usize,
+    pub end_line: usize,
+    pub owner_ref: Option<String>,
+    pub hint: Option<String>,
+    pub text: String,
+    pub inline_refs: Vec<String>,
+    pub tags: Vec<String>,
+    pub computed_tags: Vec<String>,
+    pub blame: Blame,
+    pub source_file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub line: usize,
     pub severity: &'static str, // "error" | "warning"
@@ -154,6 +168,7 @@ pub struct ParsedDocument {
     pub artifacts: Vec<Artifact>,
     pub chains: Vec<ChainDef>,
     pub rules: Vec<RuleDef>,
+    pub drafts: Vec<DraftDef>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -1520,6 +1535,63 @@ fn looks_like_ref_statement_start(trimmed: &str) -> bool {
         || strip_leading_arrow(trimmed).is_some()
 }
 
+fn parse_draft_fence_header(raw_hint: &str) -> (Option<String>, Vec<String>) {
+    let mut tags: Vec<String> = Vec::new();
+    let mut ref_tokens: Vec<&str> = Vec::new();
+    for tok in raw_hint.split_whitespace() {
+        if let Some(rest) = tok.strip_prefix('#') {
+            let clean = rest
+                .trim_end_matches(|c: char| matches!(c, ',' | ';' | '.' | ':'))
+                .to_ascii_lowercase();
+            if !clean.is_empty()
+                && clean
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/'))
+            {
+                let tag = format!("#{clean}");
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
+        } else {
+            ref_tokens.push(tok);
+        }
+    }
+    let hint = if ref_tokens.is_empty() {
+        None
+    } else {
+        let joined = ref_tokens.join(" ");
+        let clean = joined.trim().trim_start_matches('@').trim();
+        parse_ref_canonical(clean)
+    };
+    (hint, tags)
+}
+
+fn strip_leading_indent_cols(line: &str, max_cols: usize) -> &str {
+    if max_cols == 0 {
+        return line;
+    }
+    let mut cols = 0usize;
+    let mut byte_idx = 0usize;
+    for (idx, b) in line.bytes().enumerate() {
+        if cols >= max_cols {
+            break;
+        }
+        match b {
+            b' ' => {
+                cols += 1;
+                byte_idx = idx + 1;
+            }
+            b'\t' => {
+                cols += 2;
+                byte_idx = idx + 1;
+            }
+            _ => break,
+        }
+    }
+    &line[byte_idx..]
+}
+
 pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header = DocHeader {
         title: None,
@@ -1530,6 +1602,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut artifacts = Vec::with_capacity(source.len() / 64);
     let mut chains = Vec::new();
     let mut rules = Vec::new();
+    let mut drafts = Vec::new();
     let mut diags = Vec::new();
 
     enum Block {
@@ -1556,13 +1629,21 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         tags: Vec<String>,
         blame: Blame,
     }
+    struct OpenDraftFence {
+        line: usize,
+        indent: usize,
+        fence_len: usize,
+        owner_ref: Option<String>,
+        raw_hint: String,
+        body_lines: Vec<String>,
+    }
 
     let mut header_actor_kind = ActorKind::Human;
     let mut header_actor_valid = true;
     let mut block: Option<Block> = None;
     let mut open_note: Option<OpenNote> = None;
     let mut note_lines: Vec<(usize, &str)> = Vec::with_capacity(8);
-    let mut open_draft_fence: Option<(usize, usize, usize, bool)> = None;
+    let mut open_draft_fence: Option<OpenDraftFence> = None;
 
     let flush_note = |open: &mut Option<OpenNote>,
                       nlines: &mut Vec<(usize, &str)>,
@@ -1669,19 +1750,54 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header_status_lines: Vec<(usize, String)> = Vec::new();
     while let Some(raw_line) = lines.next_line() {
         line_num += 1;
-        if let Some((open_line, open_indent, fence_len, has_content)) = open_draft_fence {
-            if is_draft_fence_close_with(raw_line, open_indent, fence_len) {
-                if has_content {
+        if let Some(ref mut fence) = open_draft_fence {
+            if is_draft_fence_close_with(raw_line, fence.indent, fence.fence_len) {
+                let closed = open_draft_fence.take().unwrap();
+                let mut trimmed_lines: Vec<&str> = closed
+                    .body_lines
+                    .iter()
+                    .map(|l| strip_leading_indent_cols(l, closed.indent).trim_end())
+                    .collect();
+                while trimmed_lines.first().is_some_and(|l| l.trim().is_empty()) {
+                    trimmed_lines.remove(0);
+                }
+                while trimmed_lines.last().is_some_and(|l| l.trim().is_empty()) {
+                    trimmed_lines.pop();
+                }
+                if !trimmed_lines.is_empty() {
+                    let text = trimmed_lines.join("\n");
+                    let (hint, tags) = parse_draft_fence_header(&closed.raw_hint);
+                    let inline_refs = extract_inline_refs(&text);
+                    let blame = resolve_blame(
+                        &header,
+                        &header_actor_kind,
+                        header_actor_valid,
+                        None,
+                        true,
+                        closed.line,
+                        &mut diags,
+                    );
+                    drafts.push(DraftDef {
+                        line: closed.line,
+                        end_line: line_num,
+                        owner_ref: closed.owner_ref,
+                        hint,
+                        text,
+                        inline_refs,
+                        tags,
+                        computed_tags: Vec::new(),
+                        blame,
+                        source_file: None,
+                    });
                     diags.push(Diagnostic::new(
-                        open_line,
+                        closed.line,
                         "warning",
                         "W007",
                         "Unconverted draft block — click Convert to propose @REF entries",
                     ));
                 }
-                open_draft_fence = None;
-            } else if !has_content && !raw_line.trim().is_empty() {
-                open_draft_fence = Some((open_line, open_indent, fence_len, true));
+            } else {
+                fence.body_lines.push(raw_line.trim_end().to_string());
             }
             continue;
         }
@@ -1730,12 +1846,27 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         // - Indented `    :::` inside an open `note:` body is consumed above as literal note prose.
         // - Indented `  :::` inside an `@REF` block stays owned by that `@REF` block (preserves `Block::Ref`).
         // - Column-0 `:::` is a standalone top-level draft block.
-        if let Some((open_indent, fence_len, _)) = draft_fence_open(raw_line) {
-            let owned_by_ref = open_indent > 0 && matches!(block, Some(Block::Ref(_)));
-            if !owned_by_ref {
+        if let Some((open_indent, fence_len, raw_hint)) = draft_fence_open(raw_line) {
+            let owner_ref = if open_indent > 0 {
+                if let Some(Block::Ref(ref anchor)) = block {
+                    Some(anchor.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if owner_ref.is_none() {
                 flush_block(&mut block, &mut open_note, &mut note_lines, &mut artifacts, &mut chains, &mut rules, &mut diags);
             }
-            open_draft_fence = Some((line_num, open_indent, fence_len, false));
+            open_draft_fence = Some(OpenDraftFence {
+                line: line_num,
+                indent: open_indent,
+                fence_len,
+                owner_ref,
+                raw_hint: raw_hint.to_string(),
+                body_lines: Vec::new(),
+            });
             continue;
         }
 
@@ -2153,9 +2284,9 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     flush_block(&mut block, &mut open_note, &mut note_lines, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
-    if let Some((open_line, _, _, _)) = open_draft_fence.take() {
+    if let Some(fence) = open_draft_fence.take() {
         diags.push(Diagnostic::new(
-            open_line,
+            fence.line,
             "error",
             "E017",
             "Unterminated fenced draft block (missing closing :::)",
@@ -2193,7 +2324,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         diags.insert(0, Diagnostic::new(1, "error", "E001", "Missing top-level 'by <actor>' header"));
     }
 
-    ParsedDocument { header, artifacts, chains, rules, diagnostics: diags }
+    ParsedDocument { header, artifacts, chains, rules, drafts, diagnostics: diags }
 }
 
 #[derive(Debug, Clone)]
@@ -3241,6 +3372,47 @@ impl ParsedDocument {
             out.push('}');
         }
 
+        out.push_str("],\"drafts\":[");
+        for (idx, d) in self.drafts.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"id\":\"");
+            if let Some(ref sf) = d.source_file {
+                push_json_escaped_inner(&mut out, sf);
+                out.push(':');
+            }
+            out.push_str("draft:");
+            push_json_usize(&mut out, d.line);
+            out.push(':');
+            push_json_usize(&mut out, idx);
+            out.push_str("\",\"line\":");
+            push_json_usize(&mut out, d.line);
+            out.push_str(",\"endLine\":");
+            push_json_usize(&mut out, d.end_line);
+            out.push_str(",\"ownerRef\":");
+            push_json_opt_str(&mut out, d.owner_ref.as_deref());
+            out.push_str(",\"hint\":");
+            push_json_opt_str(&mut out, d.hint.as_deref());
+            out.push_str(",\"text\":");
+            push_json_escaped(&mut out, &d.text);
+            out.push_str(",\"inlineRefs\":");
+            push_json_str_array(&mut out, &d.inline_refs);
+            out.push_str(",\"tags\":");
+            push_json_str_array(&mut out, &d.tags);
+            if !d.computed_tags.is_empty() {
+                out.push_str(",\"computedTags\":");
+                push_json_str_array(&mut out, &d.computed_tags);
+            }
+            out.push_str(",\"blame\":");
+            push_json_blame(&mut out, &d.blame);
+            if let Some(ref sf) = d.source_file {
+                out.push_str(",\"sourceFile\":");
+                push_json_escaped(&mut out, sf);
+            }
+            out.push('}');
+        }
+
         out.push_str("],\"diagnostics\":[");
         for (idx, d) in self.diagnostics.iter().enumerate() {
             if idx > 0 {
@@ -3547,11 +3719,49 @@ pub fn parsed_document_from_json(val: &JsonVal) -> ParsedDocument {
         }
     }
 
+    let mut drafts = Vec::new();
+    if let Some(arr) = val.get("drafts").and_then(JsonVal::as_arr) {
+        for d in arr {
+            let line = d
+                .get("line")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(0);
+            let end_line = d
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(line);
+            let text = d
+                .get("text")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut inline_refs = json_str_vec(d.get("inlineRefs"));
+            if inline_refs.is_empty() && text.contains("[[") {
+                inline_refs = extract_inline_refs(&text);
+            }
+            drafts.push(DraftDef {
+                line,
+                end_line,
+                owner_ref: json_opt_nonempty(d.get("ownerRef")),
+                hint: json_opt_nonempty(d.get("hint")),
+                text,
+                inline_refs,
+                tags: json_str_vec(d.get("tags")),
+                computed_tags: json_str_vec(d.get("computedTags")),
+                blame: blame_from_json(d.get("blame"), &default_by),
+                source_file: json_opt_nonempty(d.get("sourceFile")),
+            });
+        }
+    }
+
     ParsedDocument {
         header,
         artifacts,
         chains,
         rules,
+        drafts,
         diagnostics: Vec::new(),
     }
 }

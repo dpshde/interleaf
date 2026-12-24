@@ -96,6 +96,7 @@ pub fn merge_documents(files: &[LeafSourceFile]) -> ParsedDocument {
             artifacts: Vec::new(),
             chains: Vec::new(),
             rules: Vec::new(),
+            drafts: Vec::new(),
             diagnostics: Vec::new(),
         };
     }
@@ -104,6 +105,7 @@ pub fn merge_documents(files: &[LeafSourceFile]) -> ParsedDocument {
     let mut artifacts = Vec::new();
     let mut chains = Vec::new();
     let mut rules = Vec::new();
+    let mut drafts = Vec::new();
     let mut diagnostics = Vec::new();
 
     for f in files {
@@ -123,6 +125,10 @@ pub fn merge_documents(files: &[LeafSourceFile]) -> ParsedDocument {
             r.source_file = Some(f.name.clone());
             rules.push(r);
         }
+        for mut dr in doc.drafts {
+            dr.source_file = Some(f.name.clone());
+            drafts.push(dr);
+        }
         for mut d in doc.diagnostics {
             d.source_file = Some(f.name.clone());
             diagnostics.push(d);
@@ -139,6 +145,7 @@ pub fn merge_documents(files: &[LeafSourceFile]) -> ParsedDocument {
         artifacts,
         chains,
         rules,
+        drafts,
         diagnostics,
     }
 }

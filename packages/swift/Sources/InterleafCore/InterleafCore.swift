@@ -398,7 +398,13 @@ public enum InterleafCore {
         today: String = "",
         hint: String = "",
         keepProse: Bool = false,
-        headerSource: String? = nil
+        headerSource: String? = nil,
+        targetLine: Int? = nil,
+        draftText: String? = nil,
+        anchorRef: String? = nil,
+        evidenceRefs: [ConvertEvidenceSelection] = [],
+        humanAnchored: Bool = false,
+        selectedArtifacts: [Int]? = nil
     ) -> ConvertDraftResult {
         var payload: [String: Any] = [
             "source": source,
@@ -409,6 +415,24 @@ public enum InterleafCore {
         ]
         if let headerSource, !headerSource.isEmpty {
             payload["headerSource"] = headerSource
+        }
+        if let targetLine, targetLine > 0 {
+            payload["targetLine"] = targetLine
+        }
+        if let draftText, !draftText.isEmpty {
+            payload["draftText"] = draftText
+        }
+        if let anchorRef, !anchorRef.isEmpty {
+            payload["anchorRef"] = anchorRef
+        }
+        if !evidenceRefs.isEmpty {
+            payload["evidenceRefs"] = evidenceRefs.map { ["ref": $0.ref, "rel": $0.rel] }
+        }
+        if humanAnchored {
+            payload["humanAnchored"] = true
+        }
+        if let selectedArtifacts {
+            payload["selectedArtifacts"] = selectedArtifacts
         }
         guard let json = encodeJSON(payload) else {
             return ConvertDraftResult(
@@ -629,6 +653,64 @@ public struct ConvertParaphraseLink: Codable, Sendable, Hashable {
     }
 }
 
+public struct ConvertEvidenceCandidate: Codable, Sendable, Hashable {
+    public let ref: String
+    public let text: String
+    public let reason: String
+    public let kind: String
+
+    public init(ref: String, text: String, reason: String, kind: String) {
+        self.ref = ref
+        self.text = text
+        self.reason = reason
+        self.kind = kind
+    }
+}
+
+public struct ConvertFocusedDraft: Codable, Sendable, Hashable {
+    public let line: Int
+    public let endLine: Int
+    public let text: String
+    public let tags: [String]
+    public let ownerRef: String?
+    public let hint: String?
+
+    public init(line: Int, endLine: Int, text: String, tags: [String], ownerRef: String? = nil, hint: String? = nil) {
+        self.line = line
+        self.endLine = endLine
+        self.text = text
+        self.tags = tags
+        self.ownerRef = ownerRef
+        self.hint = hint
+    }
+}
+
+public struct ConvertEvidenceSelection: Codable, Sendable, Hashable {
+    public let ref: String
+    public let rel: String
+
+    public init(ref: String, rel: String = "see") {
+        self.ref = ref
+        self.rel = rel
+    }
+}
+
+public struct ConvertArtifactPreview: Codable, Sendable, Hashable, Identifiable {
+    public let index: Int
+    public let kind: String
+    public let ref: String
+    public let preview: String
+
+    public var id: Int { index }
+
+    public init(index: Int, kind: String, ref: String, preview: String) {
+        self.index = index
+        self.kind = kind
+        self.ref = ref
+        self.preview = preview
+    }
+}
+
 public struct ConvertDraftResult: Codable, Sendable, Hashable {
     public let source: String
     public let preview: String
@@ -638,6 +720,9 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
     public let changed: Bool
     public let hasElidedProse: Bool
     public let paraphraseLinks: [ConvertParaphraseLink]
+    public let evidenceCandidates: [ConvertEvidenceCandidate]
+    public let focusedDraft: ConvertFocusedDraft?
+    public let artifacts: [ConvertArtifactPreview]
 
     public init(
         source: String,
@@ -647,7 +732,10 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         remainingBlocks: Int,
         changed: Bool,
         hasElidedProse: Bool,
-        paraphraseLinks: [ConvertParaphraseLink] = []
+        paraphraseLinks: [ConvertParaphraseLink] = [],
+        evidenceCandidates: [ConvertEvidenceCandidate] = [],
+        focusedDraft: ConvertFocusedDraft? = nil,
+        artifacts: [ConvertArtifactPreview] = []
     ) {
         self.source = source
         self.preview = preview
@@ -657,6 +745,9 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         self.changed = changed
         self.hasElidedProse = hasElidedProse
         self.paraphraseLinks = paraphraseLinks
+        self.evidenceCandidates = evidenceCandidates
+        self.focusedDraft = focusedDraft
+        self.artifacts = artifacts
     }
 
     public init(from decoder: Decoder) throws {
@@ -669,6 +760,9 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         changed = try c.decode(Bool.self, forKey: .changed)
         hasElidedProse = try c.decode(Bool.self, forKey: .hasElidedProse)
         paraphraseLinks = try c.decodeIfPresent([ConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
+        evidenceCandidates = try c.decodeIfPresent([ConvertEvidenceCandidate].self, forKey: .evidenceCandidates) ?? []
+        focusedDraft = try c.decodeIfPresent(ConvertFocusedDraft.self, forKey: .focusedDraft)
+        artifacts = try c.decodeIfPresent([ConvertArtifactPreview].self, forKey: .artifacts) ?? []
     }
 }
 

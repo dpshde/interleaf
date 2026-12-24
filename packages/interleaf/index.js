@@ -312,6 +312,24 @@ function buildEngine(instance) {
       if (options.headerSource) {
         payload.headerSource = String(options.headerSource);
       }
+      if (typeof options.targetLine === "number" && options.targetLine > 0) {
+        payload.targetLine = Math.floor(options.targetLine);
+      }
+      if (typeof options.draftText === "string" && options.draftText.trim()) {
+        payload.draftText = options.draftText;
+      }
+      if (typeof options.anchorRef === "string" && options.anchorRef.trim()) {
+        payload.anchorRef = options.anchorRef.trim();
+      }
+      if (Array.isArray(options.evidenceRefs) && options.evidenceRefs.length > 0) {
+        payload.evidenceRefs = options.evidenceRefs;
+      }
+      if (options.humanAnchored) {
+        payload.humanAnchored = true;
+      }
+      if (Array.isArray(options.selectedArtifacts)) {
+        payload.selectedArtifacts = options.selectedArtifacts.map((n) => Math.floor(Number(n)));
+      }
       const out = call("wasm_convert_draft_blocks", JSON.stringify(payload));
       return out
         ? JSON.parse(out)
@@ -324,6 +342,9 @@ function buildEngine(instance) {
             changed: false,
             hasElidedProse: false,
             paraphraseLinks: [],
+            evidenceCandidates: [],
+            focusedDraft: null,
+            artifacts: [],
           };
     },
     formatScoped(fullSource, sliceText, mode = "recent") {

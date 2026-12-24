@@ -151,8 +151,9 @@ struct RawWorkspaceView: View {
                 let activeTextForBadges = currentActiveText()
                 let hasConvertDrafts = !isReadOnly && (
                     store.rawScope == .all
-                        ? diags.contains(where: { $0.code == "W007" })
-                        : ReaderStore.hasConvertDrafts(in: activeTextForBadges)
+                        ? (!store.activeRawDocument.drafts.isEmpty || diags.contains(where: { $0.code == "W007" }))
+                        : (ReaderStore.hasConvertDrafts(in: activeTextForBadges)
+                            || store.activeRawDocument.drafts.contains(where: { $0.ownerRef == nil && $0.hint == nil }))
                 )
                 let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
                 HStack(spacing: 2) {
@@ -615,17 +616,11 @@ struct RawWorkspaceView: View {
         .onDrop(of: [.fileURL, .image, .plainText], isTargeted: $isDropTargeted) { providers in
             handleRawDrop(providers: providers)
         }
-        .sheet(item: $store.pendingConvert) { pending in
-            ConvertPreviewSheet(
-                store: store,
-                pending: pending,
-                onApplied: {
-                    syncChapterDraft(force: true)
-                    scheduleFormatCheck(immediate: true)
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+        .onChange(of: store.pendingConvert == nil) { _, isClosed in
+            if isClosed {
+                syncChapterDraft(force: true)
+                scheduleFormatCheck(immediate: true)
+            }
         }
         .onAppear {
             syncChapterDraft(force: true)
@@ -4311,12 +4306,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     }
 }
 
-/// Preview-before-apply confirmation sheet for offline draft conversion (`::: ... :::` or dropped rough notes).
-private struct ConvertPreviewSheet: View {
+/// Preview-before-apply confirmation sheet & Berean Evidence Workbench for offline draft
+/// conversion (`::: ... :::` or dropped rough notes). Presented from both Reader Omnibox and Raw.
+struct ConvertPreviewSheet: View {
     @Bindable var store: ReaderStore
     let pending: PendingConvertState
     let onApplied: () -> Void
     @State private var hintDraft: String = ""
+    @State private var claimDraft: String = ""
 
     private var activePending: PendingConvertState {
         store.pendingConvert ?? pending
@@ -4330,14 +4327,45 @@ private struct ConvertPreviewSheet: View {
         return "Convert draft"
     }
 
+    private var inArtifactStepMode: Bool {
+        let cur = activePending
+        return cur.anchorRef == nil && cur.artifacts.count > 1
+    }
+
+    private var activeArtifact: CoreConvertArtifactPreview? {
+        let cur = activePending
+        guard cur.anchorRef == nil, !cur.artifacts.isEmpty else { return nil }
+        let idx = min(max(cur.artifactIndex, 0), cur.artifacts.count - 1)
+        return cur.artifacts[idx]
+    }
+
+    private var displayedParaphraseLinks: [CoreConvertParaphraseLink] {
+        let cur = activePending
+        guard let art = activeArtifact else { return cur.paraphraseLinks }
+        return cur.paraphraseLinks.filter { link in
+            link.fromRef == art.ref && (
+                art.kind == "xref"
+                    ? art.preview.contains(link.toRef)
+                    : art.preview.contains("[[\(link.toRef)]]")
+            )
+        }
+    }
+
     private var summaryLabel: String {
         let cur = activePending
         var parts: [String] = []
-        if cur.convertedArtifacts > 0 {
+        if inArtifactStepMode, activeArtifact != nil {
+            let pos = min(max(cur.artifactIndex, 0), max(cur.artifacts.count - 1, 0)) + 1
+            parts.append("\(pos) of \(cur.artifacts.count) parsed")
+            if !cur.acceptedArtifactIndices.isEmpty {
+                parts.append("\(cur.acceptedArtifactIndices.count) applied")
+            }
+        } else if cur.convertedArtifacts > 0 {
             parts.append("\(cur.convertedArtifacts) proposed")
         }
-        if !cur.paraphraseLinks.isEmpty {
-            let n = cur.paraphraseLinks.count
+        let links = displayedParaphraseLinks
+        if !links.isEmpty {
+            let n = links.count
             parts.append("\(n) paraphrase \(n == 1 ? "xref" : "xrefs")")
         }
         if cur.remainingBlocks > 0 {
@@ -4350,6 +4378,7 @@ private struct ConvertPreviewSheet: View {
     }
 
     private var canApply: Bool {
+        if inArtifactStepMode { return true }
         let cur = activePending
         return cur.mode == .inline ? cur.changed : cur.convertedArtifacts > 0
     }
@@ -4357,7 +4386,18 @@ private struct ConvertPreviewSheet: View {
     var body: some View {
         let p = store.palette
         let cur = activePending
-        let previewText = cur.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        let art = activeArtifact
+        let isCurAccepted = art.map { cur.acceptedArtifactIndices.contains($0.index) } ?? false
+        let previewText = (art?.preview ?? cur.preview).trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftTotal = cur.draftLines.count
+        let draftPos = min(max(cur.draftIndex + 1, 1), max(draftTotal, 1))
+        let showEvidenceWorkbench = cur.focusedDraft != nil && (
+            (cur.artifacts.isEmpty && cur.remainingBlocks > 0)
+                || cur.anchorRef != nil
+                || !cur.evidenceRefs.isEmpty
+                || (cur.artifacts.isEmpty && !cur.hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cur.evidenceCandidates.isEmpty)
+        )
+        let showSkip = inArtifactStepMode || draftTotal > 1
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
@@ -4372,21 +4412,112 @@ private struct ConvertPreviewSheet: View {
                         .monospacedDigit()
                 }
                 Spacer()
-                Button {
-                    InterleafHaptics.soft()
-                    store.pendingConvert = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(p.inkSoft)
-                        .frame(width: 30, height: 30)
-                        .background(p.subtle, in: Circle())
+                HStack(spacing: 8) {
+                    if draftTotal > 1 {
+                        HStack(spacing: 2) {
+                            Button {
+                                store.stepPendingConvertDraft(delta: -1)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Previous draft")
+
+                            Text("\(draftPos) / \(draftTotal)")
+                                .font(InterleafFonts.mono(11.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .monospacedDigit()
+                                .padding(.horizontal, 4)
+
+                            Button {
+                                store.stepPendingConvertDraft(delta: 1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Next draft")
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(height: 30)
+                        .background(p.subtle, in: Capsule())
+                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    }
+
+                    Button {
+                        InterleafHaptics.soft()
+                        store.pendingConvert = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 30, height: 30)
+                            .background(p.subtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close convert preview")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close convert preview")
+            }
+            .onChange(of: cur.targetLine) { _, _ in
+                hintDraft = cur.hint
+                claimDraft = cur.draftText.isEmpty ? (cur.focusedDraft?.text ?? "") : cur.draftText
             }
 
-            TextField("Optional passage or #tag hint (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)) #sermon)", text: $hintDraft)
+            if showEvidenceWorkbench, let focused = cur.focusedDraft {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Draft claim", text: $claimDraft, axis: .vertical)
+                        .font(InterleafFonts.serif(14.5))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1...4)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                        .onAppear {
+                            if claimDraft.isEmpty {
+                                claimDraft = cur.draftText.isEmpty ? focused.text : cur.draftText
+                            }
+                        }
+                        .onChange(of: claimDraft) { _, newValue in
+                            if newValue != cur.draftText {
+                                store.updatePendingConvertDraftText(newValue)
+                            }
+                        }
+
+                    if !focused.tags.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(focused.tags, id: \.self) { tag in
+                                    Text(tag)
+                                        .font(InterleafFonts.mono(11))
+                                        .foregroundStyle(p.accentInk)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2.5)
+                                        .background(p.subtle, in: Capsule())
+                                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            TextField(
+                showEvidenceWorkbench
+                    ? "Search Scripture or type a ref (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)), pray for enemies)"
+                    : "Optional passage or #tag hint (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)) #sermon)",
+                text: $hintDraft
+            )
                 .font(InterleafFonts.ui(14))
                 .foregroundStyle(p.ink)
                 .textInputAutocapitalization(.never)
@@ -4410,11 +4541,155 @@ private struct ConvertPreviewSheet: View {
                     }
                 }
 
-            if !cur.paraphraseLinks.isEmpty {
-                let multiAnchors = Set(cur.paraphraseLinks.map(\.fromRef)).count > 1
+            if cur.anchorRef != nil || !cur.evidenceRefs.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if let anchor = cur.anchorRef {
+                            Button {
+                                store.selectPendingConvertAnchor(anchor)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("@\(BibleCanon.humanRefLabel(anchor))")
+                                        .font(InterleafFonts.mono(11.5, weight: .semibold))
+                                        .monospacedDigit()
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .foregroundStyle(p.bg)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(p.accent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(cur.evidenceRefs) { ev in
+                            HStack(spacing: 3) {
+                                Button {
+                                    store.cyclePendingConvertEvidenceRel(ev.ref)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("→ \(BibleCanon.humanRefLabel(ev.ref))")
+                                            .font(InterleafFonts.mono(11.5, weight: .medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(ev.rel == "contrasts" ? p.guide : p.ink)
+                                        if ev.rel != "see" {
+                                            Text(ev.rel)
+                                                .font(InterleafFonts.ui(10.5, weight: .medium))
+                                                .foregroundStyle(p.guide)
+                                        }
+                                    }
+                                    .padding(.leading, 9)
+                                    .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    store.togglePendingConvertEvidence(ev.ref)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(p.inkFaint)
+                                        .padding(.trailing, 8)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .background(p.subtle, in: Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+
+            if showEvidenceWorkbench && !cur.evidenceCandidates.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(cur.paraphraseLinks.enumerated()), id: \.element.id) { idx, link in
+                        ForEach(Array(cur.evidenceCandidates.enumerated()), id: \.element.id) { idx, cand in
+                            let isAnchor = cur.anchorRef == cand.ref
+                            let picked = cur.evidenceRefs.first(where: { $0.ref == cand.ref })
+                            if idx > 0 {
+                                Rectangle()
+                                    .fill(p.border)
+                                    .frame(height: 1)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(BibleCanon.humanRefLabel(cand.ref))
+                                        .font(InterleafFonts.mono(12, weight: .semibold))
+                                        .foregroundStyle(p.accentInk)
+                                        .monospacedDigit()
+                                    Text(cand.reason)
+                                        .font(InterleafFonts.ui(11))
+                                        .foregroundStyle(p.inkFaint)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.selectPendingConvertAnchor(cand.ref)
+                                    } label: {
+                                        Text("Anchor")
+                                            .font(InterleafFonts.ui(11, weight: .semibold))
+                                            .foregroundStyle(isAnchor ? p.bg : p.inkSoft)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(isAnchor ? p.accent : p.bg, in: Capsule())
+                                            .overlay(Capsule().stroke(isAnchor ? p.accent : p.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if cur.anchorRef != nil && !isAnchor {
+                                        Button {
+                                            if picked != nil {
+                                                store.cyclePendingConvertEvidenceRel(cand.ref)
+                                            } else {
+                                                store.togglePendingConvertEvidence(cand.ref)
+                                            }
+                                        } label: {
+                                            Text(picked?.rel ?? "+ see")
+                                                .font(InterleafFonts.ui(11, weight: .semibold))
+                                                .foregroundStyle(
+                                                    picked == nil ? p.inkSoft : (picked?.rel == "contrasts" ? p.guide : p.ok)
+                                                )
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    picked == nil ? p.bg : (picked?.rel == "contrasts" ? p.guideSoft : p.okSoft),
+                                                    in: Capsule()
+                                                )
+                                                .overlay(
+                                                    Capsule().stroke(
+                                                        picked == nil ? p.border : (picked?.rel == "contrasts" ? p.guide : p.ok),
+                                                        lineWidth: 1
+                                                    )
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                Text(cand.text)
+                                    .font(InterleafFonts.serif(13.5))
+                                    .foregroundStyle(p.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background((isAnchor || picked != nil) ? p.bg : Color.clear)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: 220)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(p.border, lineWidth: 1)
+                )
+            }
+
+            let links = displayedParaphraseLinks
+            if !links.isEmpty {
+                let multiAnchors = Set(links.map(\.fromRef)).count > 1
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(links.enumerated()), id: \.element.id) { idx, link in
                             if idx > 0 {
                                 Rectangle()
                                     .fill(p.border)
@@ -4459,6 +4734,73 @@ private struct ConvertPreviewSheet: View {
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Recognized paraphrases tied to cross-references")
+            }
+
+            if inArtifactStepMode, let art {
+                let artPos = min(max(cur.artifactIndex, 0), max(cur.artifacts.count - 1, 0)) + 1
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(art.kind.uppercased())
+                            .font(InterleafFonts.mono(10.5, weight: .semibold))
+                            .foregroundStyle(p.ai)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(p.aiSoft, in: Capsule())
+                        Text(BibleCanon.humanRefLabel(art.ref))
+                            .font(InterleafFonts.mono(12, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        if isCurAccepted {
+                            HStack(spacing: 3) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text("Applied")
+                                    .font(InterleafFonts.ui(11, weight: .semibold))
+                            }
+                            .foregroundStyle(p.ok)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(p.okSoft, in: Capsule())
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 2) {
+                        Button {
+                            store.stepPendingConvertArtifact(delta: -1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Previous parsed artifact")
+
+                        Text("\(artPos) / \(cur.artifacts.count)")
+                            .font(InterleafFonts.mono(11.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                            .monospacedDigit()
+                            .padding(.horizontal, 4)
+
+                        Button {
+                            store.stepPendingConvertArtifact(delta: 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next parsed artifact")
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 28)
+                    .background(p.subtle, in: Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                }
             }
 
             ScrollView {
@@ -4529,7 +4871,7 @@ private struct ConvertPreviewSheet: View {
 
                 Spacer()
 
-                Button("Cancel") {
+                Button(cur.acceptedArtifactIndices.isEmpty ? "Cancel" : "Done") {
                     InterleafHaptics.soft()
                     store.pendingConvert = nil
                 }
@@ -4539,21 +4881,50 @@ private struct ConvertPreviewSheet: View {
                 .frame(height: 36)
                 .buttonStyle(.plain)
 
+                if showSkip {
+                    Button {
+                        store.skipPendingConvertArtifact()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Skip")
+                                .font(InterleafFonts.ui(13, weight: .medium))
+                        }
+                        .foregroundStyle(p.ink)
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                        .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(p.borderStrong, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     if store.applyPendingConvert() {
                         onApplied()
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: isCurAccepted ? "arrow.uturn.backward" : "sparkles")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text("Apply")
+                        Text(isCurAccepted ? "Undo" : "Apply")
                             .font(InterleafFonts.ui(13.5, weight: .semibold))
                     }
-                    .foregroundStyle(p.bg)
+                    .foregroundStyle(isCurAccepted ? p.ink : p.bg)
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .background(p.ai.opacity(canApply ? 1.0 : 0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(
+                        isCurAccepted ? p.subtle : p.ai.opacity(canApply ? 1.0 : 0.42),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(isCurAccepted ? p.borderStrong : Color.clear, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(!canApply)

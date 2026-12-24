@@ -1,6 +1,6 @@
 use interleaf_core::{
     compare_canonical_ref, format_document, human_ref_label, lookup_book, parse_document,
-    parse_ref, serialize_document, Artifact, Blame, ChainDef, ParsedDocument, RuleDef,
+    parse_ref, serialize_document, Artifact, Blame, ChainDef, DraftDef, ParsedDocument, RuleDef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -666,6 +666,11 @@ fn collect_all_tags(doc: &ParsedDocument) -> Vec<String> {
             _ => {}
         }
     }
+    for d in &doc.drafts {
+        for t in &d.tags {
+            set.insert(t.trim_start_matches('#').to_string());
+        }
+    }
     set.into_iter().collect()
 }
 
@@ -734,6 +739,31 @@ fn render_rule_block(
     out.push('\n');
 }
 
+fn render_draft_block(
+    out: &mut String,
+    d: &DraftDef,
+    wikilinks: bool,
+) {
+    let mut header_parts: Vec<String> = Vec::new();
+    if let Some(ref anchor) = d.owner_ref.as_ref().or(d.hint.as_ref()) {
+        header_parts.push(format_ref_link(anchor, wikilinks));
+    }
+    if !d.tags.is_empty() {
+        let formatted: Vec<String> = d
+            .tags
+            .iter()
+            .map(|t| format_tag_md(t, wikilinks))
+            .collect();
+        header_parts.push(formatted.join(" "));
+    }
+    if !header_parts.is_empty() {
+        out.push_str(&format!("### {}\n\n", header_parts.join(" · ")));
+    }
+    let body = normalize_note_markdown(&d.text);
+    out.push_str(&body);
+    out.push_str("\n\n");
+}
+
 /// Exports a `.leaf` document into one clean, human-readable Markdown file
 /// with Book hierarchy, a linked GFM Table of Contents, optional YAML frontmatter,
 /// and lossless semantic round-trip support back into `.leaf`.
@@ -795,10 +825,19 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         };
         stats.push(format!("{} {noun}", doc.rules.len()));
     }
+    if !doc.drafts.is_empty() {
+        let noun = if doc.drafts.len() == 1 {
+            "draft"
+        } else {
+            "drafts"
+        };
+        stats.push(format!("{} {noun}", doc.drafts.len()));
+    }
     // Scale-aware collapsible, muted Table of Contents:
     // - Standard Markdown: `<details><summary><em>...</em></summary>` with muted `>` blockquote links
     // - Obsidian mode (`wikilinks`): native folded callout `> [!summary]- ...`
-    let show_toc = total_passages >= 2 || by_book.len() >= 2 || !doc.chains.is_empty() || has_rules;
+    let show_toc =
+        total_passages >= 2 || by_book.len() >= 2 || !doc.chains.is_empty() || has_rules || !doc.drafts.is_empty();
     if show_toc {
         let summary_label = if stats.is_empty() {
             "Contents".to_string()
@@ -823,6 +862,9 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         }
         if has_rules {
             toc_lines.push(format!("- [Rules](#rules) *({})*", doc.rules.len()));
+        }
+        if !doc.drafts.is_empty() {
+            toc_lines.push(format!("- [Open Drafts](#open-drafts) *({})*", doc.drafts.len()));
         }
 
         if opts.wikilinks {
@@ -861,7 +903,7 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         }
     }
 
-    if !doc.chains.is_empty() || has_rules {
+    if !doc.chains.is_empty() || has_rules || !doc.drafts.is_empty() {
         if !by_book.is_empty() {
             out.push_str("---\n\n");
         }
@@ -892,6 +934,16 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
             );
         }
         out.push('\n');
+    }
+
+    if !doc.drafts.is_empty() {
+        out.push_str("## Open Drafts\n\n");
+        for (idx, d) in doc.drafts.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("---\n\n");
+            }
+            render_draft_block(&mut out, d, opts.wikilinks);
+        }
     }
 
     let trimmed = out.trim_end();
@@ -1061,6 +1113,30 @@ pub fn export_to_obsidian_vault(
         idx_md.push('\n');
     }
 
+    if !doc.drafts.is_empty() {
+        let mut dmd = String::new();
+        if opts.include_frontmatter {
+            dmd.push_str("---\n");
+            dmd.push_str("title: \"Open Drafts\"\n");
+            if let Some(ref by) = doc.header.by {
+                dmd.push_str(&format!("by: {by}\n"));
+            }
+            dmd.push_str("interleaf-generated: true\n");
+            dmd.push_str("---\n\n");
+        }
+        dmd.push_str("# Open Drafts\n\n");
+        for (idx, d) in doc.drafts.iter().enumerate() {
+            if idx > 0 {
+                dmd.push_str("---\n\n");
+            }
+            render_draft_block(&mut dmd, d, true);
+        }
+        files.push(ObsidianVaultFile {
+            path: "Drafts.md".to_string(),
+            content: format!("{}\n", dmd.trim_end()),
+        });
+    }
+
     if opts.include_rules && !doc.rules.is_empty() {
         idx_md.push_str("## Rules\n\n");
         for r in &doc.rules {
@@ -1073,6 +1149,12 @@ pub fn export_to_obsidian_vault(
             );
         }
         idx_md.push('\n');
+    }
+
+    if !doc.drafts.is_empty() {
+        let noun = if doc.drafts.len() == 1 { "draft" } else { "drafts" };
+        idx_md.push_str("## Open Drafts\n\n");
+        idx_md.push_str(&format!("- [[Drafts|Open Drafts]] ({} {noun})\n\n", doc.drafts.len()));
     }
 
     files.insert(

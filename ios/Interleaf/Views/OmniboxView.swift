@@ -32,7 +32,7 @@ struct OmniboxView: View {
     @State private var cachedCompletions: [LeafIntelliSenseItem] = []
     @State private var cachedSaveableQuery: String? = nil
 
-    private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
+    private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains", "drafts"]
 
     var body: some View {
         let p = store.palette
@@ -809,6 +809,7 @@ struct OmniboxView: View {
         let primaryProposalCount = store.primaryProposals.count
         let aiUnverified = artifacts.filter { $0.blame.isUnverifiedAi }.count
         let noteCount = artifacts.filter { $0.kind == "note" }.count
+        let draftCount = store.mergedDoc.drafts.count
         let markCount = artifacts.filter { $0.kind == "mark" }.count
         let xrefCount = artifacts.filter { $0.kind == "xref" }.count
         let readCount = artifacts.filter { $0.kind == "read" }.count
@@ -837,6 +838,24 @@ struct OmniboxView: View {
                     tint: p.ai,
                     emphasizeCount: true,
                     query: "artifacts where by = ai:* and verified = none",
+                    opensTriage: false
+                ))
+            }
+            if draftCount > 0 {
+                let firstDraft = store.mergedDoc.drafts.first
+                let draftDetail: String? = firstDraft.map { d in
+                    let prefix = d.tags.isEmpty ? "" : "\(d.tags.joined(separator: " ")) · "
+                    return "\(prefix)\(d.text)"
+                }
+                list.append(StudyIndexRow(
+                    id: "drafts",
+                    icon: "doc.text",
+                    title: "Open drafts",
+                    detail: draftDetail,
+                    count: draftCount,
+                    tint: p.ai,
+                    emphasizeCount: true,
+                    query: "drafts",
                     opensTriage: false
                 ))
             }
@@ -1025,6 +1044,9 @@ struct OmniboxView: View {
                                 InterleafHaptics.tap()
                                 if row.opensTriage {
                                     store.openProposalTriage()
+                                } else if row.id == "drafts", store.mergedDoc.drafts.count == 1, let first = store.mergedDoc.drafts.first {
+                                    closeOmnibox()
+                                    store.prepareConvertDraftBlocks(targetLine: first.line)
                                 } else {
                                     store.omniInput = row.query
                                 }
@@ -1134,6 +1156,8 @@ struct OmniboxView: View {
         case openNewSpace
         case openURL(URL)
         case openTriage
+        case openDraftConvert(Int)
+        case stageDraft(String)
     }
 
     private struct OmniResults {
@@ -1553,6 +1577,7 @@ struct OmniboxView: View {
             case "mark": icon = "highlighter"
             case "xref": icon = "arrow.right"
             case "note": icon = "text.quote"
+            case "draft": icon = "doc.text"
             case "read": icon = "checkmark.circle"
             default: icon = "book"
             }
@@ -1577,17 +1602,23 @@ struct OmniboxView: View {
                 cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
             }
 
-            let sectionTitle = grouped ? formatGroupHeader(item.groupKey) : coreRes.target.capitalized
+            let sectionTitle = grouped ? formatGroupHeader(item.groupKey) : (item.kind == "draft" ? "Drafts" : coreRes.target.capitalized)
+            let entryAction: OmniAction = {
+                if item.kind == "draft", let ln = item.line {
+                    return .openDraftConvert(ln)
+                }
+                return .jump(item.ref)
+            }()
             return OmniEntry(
                 id: "q:\(item.id)",
                 section: sectionTitle,
                 icon: icon,
                 title: formattedTitle,
                 subtitle: cleanedSnippet,
-                isSerifSubtitle: item.kind == "note" || item.kind == "verse",
+                isSerifSubtitle: item.kind == "note" || item.kind == "verse" || item.kind == "draft",
                 blame: blame,
                 line: item.line,
-                action: .jump(item.ref)
+                action: entryAction
             )
         }
     }
@@ -1977,6 +2008,57 @@ struct OmniboxView: View {
                 ))
             }
 
+            // 1b. Indexed ::: drafts (matching body prose or #tags identically to margin notes)
+            let draftNeedle = cleanedText.lowercased()
+            let draftTokens = draftNeedle
+                .split(whereSeparator: \.isWhitespace)
+                .map(String.init)
+                .filter { $0.count >= 3 }
+            var matchedDrafts: [DraftDef] = []
+            for d in store.mergedDoc.drafts {
+                let hay = "\(d.tags.joined(separator: " ")) \(d.text)".lowercased()
+                let exactSub = hay.contains(draftNeedle)
+                let tokenMatch = !exactSub && draftTokens.count >= 2 && draftTokens.allSatisfy { hay.contains($0) }
+                if exactSub || tokenMatch {
+                    matchedDrafts.append(d)
+                    if matchedDrafts.count >= 6 { break }
+                }
+            }
+            for d in matchedDrafts {
+                let anchor = d.ownerRef ?? d.hint
+                let draftTitle = anchor.map { BibleCanon.humanRefLabel($0) }
+                    ?? (d.tags.isEmpty ? "Draft" : d.tags.joined(separator: " "))
+                entries.append(OmniEntry(
+                    id: "draft:\(d.id)",
+                    section: "Drafts",
+                    icon: "doc.text",
+                    title: draftTitle,
+                    subtitle: Self.formatReadableText(d.text),
+                    isSerifSubtitle: true,
+                    blame: d.blame,
+                    line: d.line,
+                    action: .openDraftConvert(d.line)
+                ))
+            }
+
+            // 1c. Quiet capture action for staging a free-text thought directly into ::: from Reader
+            let wordParts = raw.split(whereSeparator: \.isWhitespace)
+            let canStageDraft = raw.count >= 6 && (raw.contains("#") || wordParts.count >= 3)
+            let stageEntry: OmniEntry? = canStageDraft ? OmniEntry(
+                id: "act:stage-draft",
+                section: "Capture",
+                icon: "doc.text",
+                title: "Stage as ::: draft",
+                subtitle: raw,
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .stageDraft(raw)
+            ) : nil
+            if let stageEntry, raw.contains("#") {
+                entries.append(stageEntry)
+            }
+
             if !isQuoted {
                 let det = InterleafFFI.searchScripture(
                     query: raw,
@@ -2029,6 +2111,10 @@ struct OmniboxView: View {
                         action: .jump(v.ref)
                     ))
                 }
+            }
+
+            if let stageEntry, !raw.contains("#") {
+                entries.append(stageEntry)
             }
         }
 
@@ -2232,6 +2318,13 @@ struct OmniboxView: View {
             openURL(url)
         case .openTriage:
             store.openProposalTriage()
+        case .openDraftConvert(let line):
+            closeOmnibox()
+            store.prepareConvertDraftBlocks(targetLine: line)
+        case .stageDraft(let text):
+            _ = store.stageDraftFromOmnibox(text)
+            store.omniInput = ""
+            closeOmnibox()
         }
     }
 

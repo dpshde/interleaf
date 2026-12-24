@@ -4028,4 +4028,106 @@ by human:dylan
         XCTAssertEqual(store.rawScope, .chapter)
         XCTAssertEqual(store.currentChapter, "ROM.9")
     }
+
+    @MainActor
+    func testDraftIndexingAndEvidenceWorkbenchFlow() {
+        let store = ReaderStore()
+        store.source = "by human:dylan\n\n@ROM.8.1\n  mark gold #grace\n"
+        XCTAssertTrue(store.stageDraftFromOmnibox("Compassion exclusively follows prayer for them #compassion #prayer"))
+        XCTAssertTrue(store.source.contains("::: #compassion #prayer\nCompassion exclusively follows prayer for them\n:::"))
+        XCTAssertEqual(store.mergedDoc.drafts.count, 1)
+        XCTAssertTrue(store.allTags.contains(where: { $0.tag == "#compassion" }))
+        XCTAssertTrue(store.allTags.contains(where: { $0.tag == "#prayer" }))
+
+        let qRes = InterleafFFI.evaluateQuery(
+            "artifacts where tag = #compassion",
+            files: [("study.leaf", store.source)],
+            activeTranslation: .bsb,
+            includeComputedRules: false
+        )
+        XCTAssertTrue(qRes.ok)
+        XCTAssertEqual(qRes.items.count, 1)
+        XCTAssertEqual(qRes.items[0].kind, "draft")
+
+        let draftLine = store.mergedDoc.drafts[0].line
+        store.prepareConvertDraftBlocks(targetLine: draftLine)
+        XCTAssertNotNil(store.pendingConvert)
+        XCTAssertEqual(store.pendingConvert?.focusedDraft?.line, draftLine)
+
+        store.selectPendingConvertAnchor("MAT.5.44")
+        store.togglePendingConvertEvidence("JON.4.2")
+        store.togglePendingConvertEvidence("MAT.9.36-38")
+        store.cyclePendingConvertEvidenceRel("MAT.9.36-38")
+        XCTAssertTrue(store.applyPendingConvert())
+        XCTAssertNil(store.pendingConvert)
+        XCTAssertTrue(store.mergedDoc.drafts.isEmpty)
+        XCTAssertTrue(store.source.contains("@MAT.5.44"))
+        XCTAssertTrue(store.source.contains("note: #compassion #prayer"))
+        XCTAssertTrue(store.source.contains("xref -> JON.4.2"))
+        XCTAssertTrue(store.source.contains("xref -> MAT.9.36-38 [rel contrasts"))
+
+        // Multi-draft 1-at-a-time stepping & single-draft Apply leaving sibling drafts untouched
+        let multiStore = ReaderStore()
+        multiStore.source = """
+        by human:dylan
+
+        ::: #first
+        First open thought
+        :::
+
+        ::: #second
+        Second open thought
+        :::
+        """
+        multiStore.prepareConvertDraftBlocks()
+        XCTAssertEqual(multiStore.pendingConvert?.draftLines.count, 2)
+        XCTAssertEqual(multiStore.pendingConvert?.draftIndex, 0)
+        multiStore.stepPendingConvertDraft(delta: 1)
+        XCTAssertEqual(multiStore.pendingConvert?.draftIndex, 1)
+        multiStore.selectPendingConvertAnchor("ROM.8.1")
+        XCTAssertTrue(multiStore.applyPendingConvert())
+        XCTAssertTrue(multiStore.source.contains("First open thought"), "Untouched first draft must remain staged")
+        XCTAssertTrue(multiStore.source.contains("@ROM.8.1") && multiStore.source.contains("Second open thought"))
+        XCTAssertEqual(multiStore.pendingConvert?.draftLines.count, 1, "Stepper advances cleanly to remaining draft")
+
+        // Per-artifact 1-at-a-time stepping INSIDE a single ::: block (Apply, Undo, Skip, Apply)
+        let artStore = ReaderStore()
+        artStore.source = """
+        by human:dylan
+
+        ::: #sermon
+        Rom 8:1 - No condemnation in Christ
+        cf. Gal 2:16
+        Proverbs 16:9 - God establishes our steps
+        :::
+        """
+        artStore.prepareConvertDraftBlocks()
+        XCTAssertEqual(artStore.pendingConvert?.artifacts.count, 3)
+        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 0)
+
+        // Apply artifact 1/3 -> writes ROM.8.1 and advances to 2/3
+        XCTAssertTrue(artStore.applyPendingConvert())
+        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 1)
+        XCTAssertEqual(artStore.pendingConvert?.acceptedArtifactIndices, [0])
+        XCTAssertTrue(artStore.source.contains("@ROM.8.1"))
+        XCTAssertTrue(artStore.source.contains("Proverbs 16:9 - God establishes our steps"))
+
+        // Step back to 1/3 and Undo -> restores original untouched source
+        artStore.stepPendingConvertArtifact(delta: -1)
+        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 0)
+        XCTAssertTrue(artStore.applyPendingConvert())
+        XCTAssertEqual(artStore.pendingConvert?.acceptedArtifactIndices, [])
+        XCTAssertFalse(artStore.source.contains("@ROM.8.1"))
+
+        // Re-apply 1/3, Skip 2/3, Apply 3/3 -> emits #1 & #3 while keeping skipped #2 with ROM.8.1 context
+        XCTAssertTrue(artStore.applyPendingConvert())
+        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 1)
+        artStore.skipPendingConvertArtifact()
+        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 2)
+        XCTAssertTrue(artStore.applyPendingConvert())
+        XCTAssertNil(artStore.pendingConvert)
+        XCTAssertTrue(artStore.source.contains("@ROM.8.1"))
+        XCTAssertTrue(artStore.source.contains("@PRO.16.9"))
+        XCTAssertTrue(artStore.source.contains("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"), "Skipped #2 must keep ROM.8.1 context:\n\(artStore.source)")
+    }
 }

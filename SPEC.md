@@ -137,7 +137,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 ## 7. Query Grammar (`where` Expressions)
 
 ```text
-<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
+<verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
 * **Precedence (lowest to highest):** `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
@@ -156,13 +156,13 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Core fields:**
   * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book` (USFM code or book name), `testament` (`OT | NT | DC`), `section` (`Torah` / `Pentateuch`, `History`, `Wisdom` / `Poetry`, `Prophets` / `Major Prophets` / `Minor Prophets`, `Gospels`, `Acts`, `Epistles` / `Pauline Epistles` / `General Epistles`, `Apocalyptic`, `Deuterocanon` / `Apocrypha`).
   * Provenance & artifact: `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
-  * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`).
+  * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | draft | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
   * `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
   * `order by`: `ref | date | by | via | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
 * **Strict validation:** Unknown fields, out-of-bounds references, invalid `has` / enum / `date` / `strongs` / `group by` / `order by` values, or illegal field-operator pairs (such as `date ~ "2026"` or `ref ~ ROM`) MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
-* **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `interleaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`interleaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`interleaf merge`) are opt-in and require no special syntax inside `.leaf` files.
+* **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, `drafts`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `interleaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`interleaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`interleaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 * **Saved query views stay outside `.leaf`:** Host clients (Web, iOS) may save named Part II queries as 2-way editable workspace views, stored in client preferences rather than as `.leaf` directives, so UI lenses never expand the core format or dirty `.leaf` files.
 
 ## 8. Optional Authoring Extension: Staging Draft Fences (`::: ... :::`)
@@ -174,10 +174,11 @@ Colon container fences (`:::`, `::::`, optionally followed by a passage hint and
   * **Indented `  :::` inside an `@REF` block** is owned by that `@REF` block (stays attached across `fmt`, `order`, Chapter/Book scope, and 3-way sync): clauses matching verses outside `@REF` emit `xref ->` inside `@REF`, while same-passage matches and original commentary emit `note:` inside `@REF`.
   * **Deeper-indented `    :::` inside an open `note:` body** remains literal note prose; opening with four or more colons (`::::`) safely embeds literal `:::` lines inside a draft.
 * **Markdown-safe delimiter:** Because the delimiter is `:`, `.leaf` files embed cleanly inside Markdown ```` ```interleaf ```` code fences with zero escaping, and literal Markdown ```` ``` ```` code snippets paste directly inside `::: ... :::`.
+* **Indexing & query visibility:** While Part I `artifacts` remain strictly `@REF`-anchored, Part II parsers also expose closed non-empty draft blocks in `drafts` (carrying their header `#tags`, optional owner/hint ref, verbatim text, inline `[[REF]]` links, and author provenance) so `drafts`, `notes`, `artifacts`, `#tag` indexes, and full-text Omnibox searches find open `:::` thoughts alongside anchored notes without introducing nullable `@REF`s into Part I.
 * **Diagnostics & round-trip:**
   * A non-empty closed draft block (top-level or `@REF`-owned) emits warning `W007`, survives `fmt` and 3-way sync merges verbatim, and is rejected by `interleaf check --strict` and `leaf:propose` until converted. Empty closed fences emit zero diagnostics.
   * An unclosed draft fence at EOF (top-level or `@REF`-owned) fails validation with `E017` so 3-way sync defers safely mid-typing.
-  * Converting a draft block (`interleaf convert`, or the Raw `.leaf` Convert Preview sheet on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements (`xref`, `mark`, `note:`) attributed `[via tool:convert, date YYYY-MM-DD]`, keeping low-confidence non-Scripture lines inside a remaining draft fence rather than hallucinating a verse.
+  * Converting a draft block (`interleaf convert`, or the Convert Preview sheet on Web and iOS) runs offline via `v6-Det`, grounding explicit references, cross-references, and Scripture paraphrases into proposed `@REF` statements (`xref`, `mark`, `note:`) attributed `[via tool:convert, date YYYY-MM-DD]`, while keeping low-confidence non-Scripture lines inside a remaining draft fence and surfacing offline facet/pericope Scripture witness candidates so unanchored theological claims can be anchored and linked with supporting (`see`) or contrasting (`contrasts`) cross-references.
 
 ---
 

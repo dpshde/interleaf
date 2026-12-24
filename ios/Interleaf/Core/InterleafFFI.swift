@@ -656,13 +656,43 @@ enum InterleafFFI {
         return res
     }
 
+    nonisolated static func stageDraft(
+        source: String,
+        text: String,
+        tags: [String] = [],
+        hint: String? = nil,
+        actor: String = "human:reader"
+    ) -> String {
+        var payload: [String: Any] = [
+            "op": "stageDraft",
+            "source": source,
+            "text": text,
+            "actor": actor,
+        ]
+        if !tags.isEmpty {
+            payload["tags"] = tags
+        }
+        if let hint, !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["hint"] = hint
+        }
+        guard let str = encodeJSON(payload) else { return source }
+        let out = str.withCString { takeString(interleaf_apply_mutation($0)) }
+        return out.isEmpty ? source : out
+    }
+
     nonisolated static func convertDraftBlocks(
         source: String,
         activeTranslation: String = "BSB",
         today: String = "",
         hint: String = "",
         keepProse: Bool = false,
-        headerSource: String? = nil
+        headerSource: String? = nil,
+        targetLine: Int? = nil,
+        draftText: String? = nil,
+        anchorRef: String? = nil,
+        evidenceRefs: [CoreConvertEvidenceSelection] = [],
+        humanAnchored: Bool = false,
+        selectedArtifacts: [Int]? = nil
     ) -> CoreConvertDraftResult {
         var payload: [String: Any] = [
             "source": source,
@@ -673,6 +703,24 @@ enum InterleafFFI {
         ]
         if let headerSource, !headerSource.isEmpty {
             payload["headerSource"] = headerSource
+        }
+        if let targetLine, targetLine > 0 {
+            payload["targetLine"] = targetLine
+        }
+        if let draftText, !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["draftText"] = draftText
+        }
+        if let anchorRef, !anchorRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["anchorRef"] = anchorRef
+        }
+        if !evidenceRefs.isEmpty {
+            payload["evidenceRefs"] = evidenceRefs.map { ["ref": $0.ref, "rel": $0.rel] }
+        }
+        if humanAnchored {
+            payload["humanAnchored"] = true
+        }
+        if let selectedArtifacts {
+            payload["selectedArtifacts"] = selectedArtifacts
         }
         guard let str = encodeJSON(payload) else {
             return CoreConvertDraftResult(
@@ -781,6 +829,40 @@ struct CoreConvertParaphraseLink: Codable, Sendable, Hashable, Identifiable {
     var id: String { "\(fromRef)->\(toRef):\(paraphrase)" }
 }
 
+struct CoreConvertEvidenceCandidate: Codable, Sendable, Hashable, Identifiable {
+    let ref: String
+    let text: String
+    let reason: String
+    let kind: String
+
+    var id: String { "\(kind):\(ref)" }
+}
+
+struct CoreConvertFocusedDraft: Codable, Sendable, Hashable {
+    let line: Int
+    let endLine: Int
+    let text: String
+    let tags: [String]
+    let ownerRef: String?
+    let hint: String?
+}
+
+struct CoreConvertEvidenceSelection: Codable, Sendable, Hashable, Identifiable {
+    let ref: String
+    var rel: String
+
+    var id: String { ref }
+}
+
+struct CoreConvertArtifactPreview: Codable, Sendable, Hashable, Identifiable {
+    let index: Int
+    let kind: String
+    let ref: String
+    let preview: String
+
+    var id: Int { index }
+}
+
 struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let source: String
     let preview: String
@@ -790,6 +872,9 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let changed: Bool
     let hasElidedProse: Bool
     let paraphraseLinks: [CoreConvertParaphraseLink]
+    let evidenceCandidates: [CoreConvertEvidenceCandidate]
+    let focusedDraft: CoreConvertFocusedDraft?
+    let artifacts: [CoreConvertArtifactPreview]
 
     init(
         source: String,
@@ -799,7 +884,10 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         remainingBlocks: Int,
         changed: Bool,
         hasElidedProse: Bool,
-        paraphraseLinks: [CoreConvertParaphraseLink] = []
+        paraphraseLinks: [CoreConvertParaphraseLink] = [],
+        evidenceCandidates: [CoreConvertEvidenceCandidate] = [],
+        focusedDraft: CoreConvertFocusedDraft? = nil,
+        artifacts: [CoreConvertArtifactPreview] = []
     ) {
         self.source = source
         self.preview = preview
@@ -809,6 +897,9 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         self.changed = changed
         self.hasElidedProse = hasElidedProse
         self.paraphraseLinks = paraphraseLinks
+        self.evidenceCandidates = evidenceCandidates
+        self.focusedDraft = focusedDraft
+        self.artifacts = artifacts
     }
 
     init(from decoder: Decoder) throws {
@@ -821,6 +912,9 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         changed = try c.decode(Bool.self, forKey: .changed)
         hasElidedProse = try c.decode(Bool.self, forKey: .hasElidedProse)
         paraphraseLinks = try c.decodeIfPresent([CoreConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
+        evidenceCandidates = try c.decodeIfPresent([CoreConvertEvidenceCandidate].self, forKey: .evidenceCandidates) ?? []
+        focusedDraft = try c.decodeIfPresent(CoreConvertFocusedDraft.self, forKey: .focusedDraft)
+        artifacts = try c.decodeIfPresent([CoreConvertArtifactPreview].self, forKey: .artifacts) ?? []
     }
 }
 

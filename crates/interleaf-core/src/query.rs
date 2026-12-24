@@ -1,6 +1,7 @@
 use crate::json::{push_json_escaped, push_json_opt_str, push_json_str_array, push_json_usize};
 use crate::parser::{
-    parse_actor, push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, ParsedDocument,
+    parse_actor, push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, DraftDef,
+    ParsedDocument,
 };
 use crate::phrase::{fold_lowercase_char, fold_punctuation, is_word_char};
 use crate::refs::{
@@ -21,6 +22,7 @@ pub const QUERY_TARGETS: &[&str] = &[
     "reads",
     "artifacts",
     "chains",
+    "drafts",
 ];
 
 pub const VALID_GROUP_BY: &[&str] = &[
@@ -399,6 +401,14 @@ fn ast_collect_hints(ast: &WhereAst, out: &mut TargetHints) {
             if f == "plan" {
                 out.is_read = true;
             }
+            if f == "kind" && matches!(op, CompareOp::Eq | CompareOp::In) {
+                if rhs_scalar_values(rhs)
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case("draft"))
+                {
+                    out.is_draft = true;
+                }
+            }
             if f == "strongs"
                 || f == "entity"
                 || is_text_field(&f)
@@ -433,6 +443,7 @@ struct TargetHints {
     is_xref: bool,
     is_mark: bool,
     is_read: bool,
+    is_draft: bool,
     has_verse_text_field: bool,
     has_artifact_only_field: bool,
     has_no_read: bool,
@@ -533,6 +544,8 @@ pub fn lift_query(raw: &str) -> Option<String> {
         "marks"
     } else if hints.is_read {
         "reads"
+    } else if hints.is_draft {
+        "drafts"
     } else if hints.has_verse_text_field && !hints.has_artifact_only_field {
         "verses"
     } else if hints.has_no_read && !hints.has_artifact_only_field {
@@ -826,6 +839,7 @@ const HAS_PLAN: u16 = 1 << 11;
 const HAS_DATE: u16 = 1 << 12;
 const HAS_TR: u16 = 1 << 13;
 const HAS_QUESTION: u16 = 1 << 14;
+const HAS_DRAFT: u16 = 1 << 15;
 
 fn has_bit_for(want: &str) -> u16 {
     if want.eq_ignore_ascii_case("any") || want.eq_ignore_ascii_case("artifact") {
@@ -834,6 +848,8 @@ fn has_bit_for(want: &str) -> u16 {
         HAS_MARK
     } else if want.eq_ignore_ascii_case("note") {
         HAS_NOTE
+    } else if want.eq_ignore_ascii_case("draft") {
+        HAS_DRAFT
     } else if want.eq_ignore_ascii_case("question") {
         HAS_QUESTION
     } else if want.eq_ignore_ascii_case("xref") {
@@ -1005,6 +1021,31 @@ impl DocRefIndex {
             }
         }
 
+        for d in &doc.drafts {
+            let mut mask = HAS_DRAFT;
+            if blame_involves_ai(&d.blame) {
+                mask |= HAS_AI;
+            }
+            if d.blame.status == "proposed" {
+                mask |= HAS_UNVERIFIED;
+            }
+            if !d.tags.is_empty() {
+                mask |= HAS_TAG;
+            }
+            if d.blame.date.as_deref().is_some_and(|dt| !dt.is_empty()) {
+                mask |= HAS_DATE;
+            }
+            if text_has_question(&d.text) {
+                mask |= HAS_QUESTION;
+            }
+            if let Some(r) = d.owner_ref.as_deref().or(d.hint.as_deref()) {
+                idx.add_mask_for_ref(r, mask);
+            }
+            for ir in &d.inline_refs {
+                idx.add_mask_for_ref(ir, HAS_BACKLINK);
+            }
+        }
+
         idx
     }
 
@@ -1169,6 +1210,7 @@ struct EvalCtx<'a> {
     computed_mark: Option<&'a ComputedRuleMark>,
     extra_marks: &'a [ComputedRuleMark],
     chain: Option<&'a ChainDef>,
+    draft: Option<&'a DraftDef>,
     doc: &'a ParsedDocument,
     doc_index: Option<&'a DocRefIndex>,
 }
@@ -1532,13 +1574,28 @@ fn blame_involves_ai(b: &Blame) -> bool {
 }
 
 fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
-    if ctx.artifact.is_none() && ctx.computed_mark.is_none() && ctx.chain.is_none() {
+    if ctx.artifact.is_none()
+        && ctx.computed_mark.is_none()
+        && ctx.chain.is_none()
+        && ctx.draft.is_none()
+    {
         if let (Some(idx), Some((order, ch, verse))) = (ctx.doc_index, ctx.ref_coord) {
             let bit = has_bit_for(want);
             return bit != 0 && (idx.mask_for_coord(order, ch, verse) & bit) != 0;
         }
     }
     let w = want.to_ascii_lowercase();
+    if let Some(d) = ctx.draft {
+        return match w.as_str() {
+            "any" | "artifact" | "draft" => true,
+            "tag" => !d.tags.is_empty(),
+            "date" => d.blame.date.as_deref().is_some_and(|dt| !dt.is_empty()),
+            "question" => text_has_question(&d.text),
+            "ai" => blame_involves_ai(&d.blame),
+            "unverified" => d.blame.status == "proposed",
+            _ => false,
+        };
+    }
     if matches!(w.as_str(), "ai" | "unverified") {
         if let Some(a) = ctx.artifact {
             let b = artifact_blame(a);
@@ -1595,6 +1652,14 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
     if w == "chain" {
         return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
     }
+    if w == "draft" {
+        return ctx.doc.drafts.iter().any(|d| {
+            d.owner_ref
+                .as_deref()
+                .or(d.hint.as_deref())
+                .is_some_and(|r| ref_overlaps(ctx.ref_str, r))
+        });
+    }
     if w == "backlink" {
         let from_arts = ctx.doc.artifacts.iter().any(|art| match art {
             Artifact::Xref { from, to, bidirectional, .. } => {
@@ -1606,6 +1671,14 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
             _ => false,
         });
         if from_arts {
+            return true;
+        }
+        if ctx
+            .doc
+            .drafts
+            .iter()
+            .any(|d| d.inline_refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)))
+        {
             return true;
         }
         return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
@@ -1652,6 +1725,9 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
 fn linked_refs_for_ctx(ctx: &EvalCtx<'_>) -> Vec<String> {
     if let Some(c) = ctx.chain {
         return c.refs.clone();
+    }
+    if let Some(d) = ctx.draft {
+        return d.inline_refs.clone();
     }
     if let Some(a) = ctx.artifact {
         return match a {
@@ -1714,6 +1790,9 @@ fn haystack_for_text_field<'a>(field_lower: &str, base: &str, ctx: &EvalCtx<'a>)
     }
     if let Some(c) = ctx.chain {
         return c.name.as_str();
+    }
+    if let Some(d) = ctx.draft {
+        return d.text.as_str();
     }
     if let Some(cm) = ctx.computed_mark {
         if let Some(ref q) = cm.quote {
@@ -1995,6 +2074,7 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                 .map(artifact_blame)
                 .or_else(|| ctx.computed_mark.map(|m| &m.blame))
                 .or_else(|| ctx.chain.map(|c| &c.blame))
+                .or_else(|| ctx.draft.map(|d| &d.blame))
             else {
                 return matches!(op, CompareOp::Ne | CompareOp::NotIn);
             };
@@ -2017,6 +2097,8 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                 "kind" => {
                     let actual = if ctx.chain.is_some() {
                         "chain"
+                    } else if ctx.draft.is_some() {
+                        "draft"
                     } else if ctx.computed_mark.is_some() {
                         "mark"
                     } else {
@@ -2034,6 +2116,7 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     let actual = ctx
                         .chain
                         .and_then(|c| c.source_file.as_deref())
+                        .or_else(|| ctx.draft.and_then(|d| d.source_file.as_deref()))
                         .or_else(|| ctx.computed_mark.and_then(|m| m.source_file.as_deref()))
                         .or_else(|| ctx.artifact.and_then(Artifact::source_file));
                     match_nullable_scalar(actual, op, rhs)
@@ -2060,6 +2143,8 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                 "tag" => {
                     let tags: &[String] = if let Some(cm) = ctx.computed_mark {
                         &cm.tags
+                    } else if let Some(d) = ctx.draft {
+                        &d.tags
                     } else {
                         match ctx.artifact {
                             Some(Artifact::Mark { tags, .. }) | Some(Artifact::Note { tags, .. }) => tags,
@@ -2128,13 +2213,18 @@ fn group_key_for(
         "book" => book
             .map(|b| b.name.to_string())
             .or_else(|| parsed.map(|p| p.book))
-            .unwrap_or_else(|| "Other".into()),
+            .unwrap_or_else(|| if kind == "draft" { "Drafts".into() } else { "Other".into() }),
         "chapter" => match parsed {
             Some(p) if p.chapter.is_some() => format!("{}.{}", p.book, p.chapter.unwrap()),
+            _ if kind == "draft" && ref_str.is_empty() => "Drafts".into(),
             _ => ref_str.to_string(),
         },
-        "testament" => book.map(|b| b.testament.to_string()).unwrap_or_else(|| "Other".into()),
-        "section" => book.map(|b| b.section.to_string()).unwrap_or_else(|| "Other".into()),
+        "testament" => book
+            .map(|b| b.testament.to_string())
+            .unwrap_or_else(|| if kind == "draft" { "Drafts".into() } else { "Other".into() }),
+        "section" => book
+            .map(|b| b.section.to_string())
+            .unwrap_or_else(|| if kind == "draft" { "Drafts".into() } else { "Other".into() }),
         "by" => blame.map(|b| b.by.clone()).unwrap_or_else(|| "unknown".into()),
         "actor" => blame
             .map(|b| actor_kind_str(&b.actor_kind).to_string())
@@ -2419,6 +2509,7 @@ pub fn evaluate_rules_with_corpus(
                 computed_mark: None,
                 extra_marks: &[],
                 chain: None,
+                draft: None,
                 doc,
                 doc_index: Some(&doc_index),
             };
@@ -2513,6 +2604,7 @@ pub fn apply_tag_rules_with_corpus(
                         computed_mark: None,
                         extra_marks: &[],
                         chain: None,
+                        draft: None,
                         doc: &snapshot,
                         doc_index: None,
                     };
@@ -2530,6 +2622,43 @@ pub fn apply_tag_rules_with_corpus(
             next_artifacts.push(updated);
         }
         current.artifacts = next_artifacts;
+
+        let mut next_drafts = Vec::with_capacity(snapshot.drafts.len());
+        for d in &snapshot.drafts {
+            let mut updated = d.clone();
+            let anchor = d.owner_ref.as_deref().or(d.hint.as_deref()).unwrap_or("");
+            let verse = if anchor.is_empty() {
+                None
+            } else {
+                corpus.and_then(|c| c.get(anchor))
+            };
+            let ctx = EvalCtx {
+                ref_str: anchor,
+                ref_coord: None,
+                from: None,
+                to: None,
+                verse,
+                active_tr,
+                corpus,
+                artifact: None,
+                computed_mark: None,
+                extra_marks: &[],
+                chain: None,
+                draft: Some(d),
+                doc: &snapshot,
+                doc_index: None,
+            };
+            if eval_ast(&ast, &ctx) {
+                for t in &rule.apply_tags {
+                    if !updated.tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                        updated.tags.push(t.clone());
+                        updated.computed_tags.push(t.clone());
+                    }
+                }
+            }
+            next_drafts.push(updated);
+        }
+        current.drafts = next_drafts;
     }
     current
 }
@@ -2655,6 +2784,7 @@ pub fn evaluate_query_with_index(
                 computed_mark: None,
                 extra_marks: &computed_marks,
                 chain: None,
+                draft: None,
                 doc,
                 doc_index: Some(&doc_index),
             };
@@ -2789,6 +2919,7 @@ pub fn evaluate_query_with_index(
                     computed_mark: None,
                     extra_marks: &computed_marks,
                     chain: None,
+                    draft: None,
                     doc,
                     doc_index: Some(&doc_index),
                 };
@@ -2847,6 +2978,7 @@ pub fn evaluate_query_with_index(
                 computed_mark: None,
                 extra_marks: &computed_marks,
                 chain: Some(c),
+                draft: None,
                 doc,
                 doc_index: None,
             };
@@ -2887,6 +3019,74 @@ pub fn evaluate_query_with_index(
                 strongs: Vec::new(),
             });
         }
+    } else if parsed.target == "drafts" {
+        for (idx, d) in doc.drafts.iter().enumerate() {
+            let anchor = d.owner_ref.as_deref().or(d.hint.as_deref()).unwrap_or("");
+            let verse = if anchor.is_empty() {
+                None
+            } else {
+                corpus.and_then(|c| c.get(anchor))
+            };
+            let ctx = EvalCtx {
+                ref_str: anchor,
+                ref_coord: None,
+                from: None,
+                to: None,
+                verse,
+                active_tr,
+                corpus,
+                artifact: None,
+                computed_mark: None,
+                extra_marks: &computed_marks,
+                chain: None,
+                draft: Some(d),
+                doc,
+                doc_index: None,
+            };
+            if !eval_ast(&ast, &ctx) {
+                continue;
+            }
+            let group_key = group_key_for(
+                gb,
+                anchor,
+                Some(&d.blame),
+                None,
+                None,
+                None,
+                None,
+                d.blame.date.as_deref(),
+                d.tags.first().map(String::as_str),
+                "draft",
+                d.source_file.as_deref(),
+            );
+            let title = if !anchor.is_empty() {
+                human_ref_label(anchor)
+            } else if !d.tags.is_empty() {
+                d.tags.join(" ")
+            } else {
+                "Draft".to_string()
+            };
+            let id = match d.source_file {
+                Some(ref sf) => format!("d:{sf}:{}:{idx}", d.line),
+                None => format!("d:{}:{idx}", d.line),
+            };
+            items.push(QueryResultItem {
+                kind: "draft".into(),
+                id,
+                ref_str: anchor.to_string(),
+                to_ref: None,
+                title,
+                snippet: d.text.clone(),
+                style: None,
+                rel: None,
+                blame: Some(d.blame.clone()),
+                date: d.blame.date.clone(),
+                group_key,
+                source_line: Some(d.line),
+                source_file: d.source_file.clone(),
+                strongs: Vec::new(),
+            });
+        }
     } else {
         for (idx, a) in doc.artifacts.iter().enumerate() {
             let keep = match parsed.target.as_str() {
@@ -2918,6 +3118,7 @@ pub fn evaluate_query_with_index(
                 computed_mark: None,
                 extra_marks: &computed_marks,
                 chain: None,
+                draft: None,
                 doc,
                 doc_index: None,
             };
@@ -3089,6 +3290,7 @@ pub fn evaluate_query_with_index(
                     computed_mark: Some(cm),
                     extra_marks: &computed_marks,
                     chain: None,
+                    draft: None,
                     doc,
                     doc_index: None,
                 };
@@ -3130,6 +3332,76 @@ pub fn evaluate_query_with_index(
                     source_line: Some(cm.line),
                     source_file: cm.source_file.clone(),
                     strongs: cm.matched_strongs.clone(),
+                });
+            }
+        }
+
+        if matches!(parsed.target.as_str(), "notes" | "artifacts") {
+            for (idx, d) in doc.drafts.iter().enumerate() {
+                let anchor = d.owner_ref.as_deref().or(d.hint.as_deref()).unwrap_or("");
+                let verse = if anchor.is_empty() {
+                    None
+                } else {
+                    corpus.and_then(|c| c.get(anchor))
+                };
+                let ctx = EvalCtx {
+                    ref_str: anchor,
+                    ref_coord: None,
+                    from: None,
+                    to: None,
+                    verse,
+                    active_tr,
+                    corpus,
+                    artifact: None,
+                    computed_mark: None,
+                    extra_marks: &computed_marks,
+                    chain: None,
+                    draft: Some(d),
+                    doc,
+                    doc_index: None,
+                };
+                if !eval_ast(&ast, &ctx) {
+                    continue;
+                }
+                let group_key = group_key_for(
+                    gb,
+                    anchor,
+                    Some(&d.blame),
+                    None,
+                    None,
+                    None,
+                    None,
+                    d.blame.date.as_deref(),
+                    d.tags.first().map(String::as_str),
+                    "draft",
+                    d.source_file.as_deref(),
+                );
+                let title = if !anchor.is_empty() {
+                    human_ref_label(anchor)
+                } else if !d.tags.is_empty() {
+                    d.tags.join(" ")
+                } else {
+                    "Draft".to_string()
+                };
+                let id = match d.source_file {
+                    Some(ref sf) => format!("d:{sf}:{}:{idx}", d.line),
+                    None => format!("d:{}:{idx}", d.line),
+                };
+                items.push(QueryResultItem {
+                    kind: "draft".into(),
+                    id,
+                    ref_str: anchor.to_string(),
+                    to_ref: None,
+                    title,
+                    snippet: d.text.clone(),
+                    style: None,
+                    rel: None,
+                    blame: Some(d.blame.clone()),
+                    date: d.blame.date.clone(),
+                    group_key,
+                    source_line: Some(d.line),
+                    source_file: d.source_file.clone(),
+                    strongs: Vec::new(),
                 });
             }
         }
