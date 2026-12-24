@@ -4020,5 +4020,12 @@ by human:dylan
         XCTAssertEqual(store.viewMode, .raw)
         XCTAssertNil(store.selection)
         XCTAssertEqual(store.currentChapter, "ROM.8")
+
+        store.viewMode = .reader
+        store.rawScope = .all
+        store.openChapterInRaw("ROM.9")
+        XCTAssertEqual(store.viewMode, .raw)
+        XCTAssertEqual(store.rawScope, .chapter)
+        XCTAssertEqual(store.currentChapter, "ROM.9")
     }
 }

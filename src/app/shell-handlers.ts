@@ -211,9 +211,11 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
-  SetViewMode: ($, { mode, scope }) => {
+  SetViewMode: ($, { mode, scope, chapter }) => {
     resetRawEscape();
     if (mode === "raw") {
+      const targetChapter = chapter ?? $.model.currentChapter;
+      const chapterChanged = targetChapter !== $.model.currentChapter;
       const editTarget = resolveRawEditTarget($.model);
       const isEditableRaw = editTarget !== null;
       let nextTargetSource = editTarget?.source ?? $.model.source;
@@ -243,7 +245,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         }
       }
       const nextScope = scope ?? $.model.scriptScope;
-      const scopeChanged = nextScope !== $.model.scriptScope;
+      const scopeChanged = nextScope !== $.model.scriptScope || chapterChanged;
       const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
       const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
       const jumpBottom = isEditableRaw && $.model.orderMode === "recent";
@@ -252,7 +254,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
           ? ""
           : effectiveScope === "all"
             ? nextTargetSource
-            : extractScopedScript(nextTargetSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+            : extractScopedScript(nextTargetSource, effectiveScope, targetChapter, viewQuery, $.model.translation).text;
       if (jumpBottom) {
         cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
       }
@@ -263,6 +265,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
           : {};
       const step = $.evolve({
         ...targetPatch,
+        currentChapter: targetChapter,
         viewMode: "raw",
         scriptScope: effectiveScope,
         pillHidden: false,

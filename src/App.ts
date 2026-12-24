@@ -1720,6 +1720,13 @@ export const App = AppDef.make({
                         .on("click", Msg.RestoreChapterStarter({ chapter: chapKey }))
                         .children(icon(h, I.arrowsLeftRight, 13))
                     : null,
+                  h.button
+                    .class("chapter-meta-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", `Open ${humanRefLabel(chapKey)} in raw .leaf`)
+                    .attr("title", `Open ${humanRefLabel(chapKey)} in raw .leaf`)
+                    .on("click", Msg.SetViewMode({ mode: "raw", scope: "chapter", chapter: chapKey }))
+                    .children(icon(h, I.code, 14)),
                   (() => {
                     const rbUrl = routeBibleUrl(chapKey);
                     return rbUrl

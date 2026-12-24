@@ -716,6 +716,21 @@ struct ReaderStreamView: View {
                     .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
                 }
 
+                Button {
+                    InterleafHaptics.tap()
+                    store.openChapterInRaw(chapKey)
+                } label: {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.inkFaint)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Open chapter in raw .leaf")
+                .accessibilityLabel("Open \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n)) in raw .leaf")
+
                 if let rbURL = BibleCanon.routeBibleURL(for: chapKey) {
                     Link(destination: rbURL) {
                         RouteBibleIcon(size: 18)

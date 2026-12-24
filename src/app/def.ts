@@ -618,7 +618,11 @@ export type Model = typeof Model.Type;
 
 export const Msg = UiSchema.TaggedEnum({
   TogglePanel: { panel: Panel },
-  SetViewMode: { mode: ViewMode, scope: Schema.optional(ScriptScope) },
+  SetViewMode: {
+    mode: ViewMode,
+    scope: Schema.optional(ScriptScope),
+    chapter: Schema.optional(Schema.String),
+  },
   RawEscape: { nowMs: Schema.optional(Schema.Number) },
   SetDockEdge: { edge: DockEdge, pos: Schema.optional(Schema.Number) },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },

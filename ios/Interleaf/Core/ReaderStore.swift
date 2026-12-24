@@ -421,6 +421,21 @@ final class ReaderStore {
         return true
     }
 
+    /// Dismisses any selection/panel and opens Raw `.leaf` scoped specifically to `chapterRef`.
+    func openChapterInRaw(_ chapterRef: String) {
+        if currentChapter != chapterRef {
+            if visibleChapters.contains(chapterRef) {
+                currentChapter = chapterRef
+            } else {
+                selectChapter(chapterRef, recordHistory: false)
+            }
+        }
+        rawScope = .chapter
+        clearSelection()
+        openPanel = .none
+        viewMode = .raw
+    }
+
     /// Dismisses the passage sheet and opens Raw `.leaf` workspace framed on the passage's chapter/book.
     func openPassageInRaw(ref canonicalRef: String) {
         let parts = canonicalRef.split(separator: ".")

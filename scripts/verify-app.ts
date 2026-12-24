@@ -4661,6 +4661,29 @@ date 2026-12-18
     "Unannotated passage in an editable space seeds a ready `@REF` stub when toggling inline raw",
   );
 
+  // Chapter header `</>` button opens that exact chapter scoped in Raw `.leaf`
+  const readerHtmlJson = JSON.stringify(
+    App.view(
+      { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8", "ROM.9"] },
+      {},
+    ),
+  );
+  assert(
+    readerHtmlJson.includes("Open Romans 8 in raw .leaf") &&
+      readerHtmlJson.includes("Open Romans 9 in raw .leaf"),
+    "chapter-head-actions renders a </> button for each visible chapter",
+  );
+  const openRom9Raw = step(
+    { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, scriptScope: "all" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8", "ROM.9"] },
+    { _tag: "SetViewMode", mode: "raw", scope: "chapter", chapter: "ROM.9" },
+  ).model;
+  assert(
+    openRom9Raw.viewMode === "raw" &&
+      openRom9Raw.scriptScope === "chapter" &&
+      openRom9Raw.currentChapter === "ROM.9",
+    "Chapter header </> button opens that specific chapter scoped in Raw .leaf",
+  );
+
   // Worker stale-while-revalidate keeps inline Scripture search pinned between consecutive keystrokes
   const mkSearchRes = (ref: string): WasmSearchResponse => ({
     ok: true,
