@@ -70,7 +70,7 @@ struct RawWorkspaceView: View {
             let scopeThumbFill = p.isDark ? Color(hex: 0x262630) : p.cardBg
 
             HStack(spacing: 6) {
-                // 2-way Chapter / All segmented radio toggle (1 tap, fixed width, zero dropdown)
+                // 2-way Chapter / All segmented toggle (1 tap, fixed width, zero doubled borders)
                 HStack(spacing: 2) {
                     ForEach([RawScope.chapter, RawScope.all], id: \.self) { scope in
                         let isSelected = store.rawScope == scope
@@ -85,11 +85,12 @@ struct RawWorkspaceView: View {
                                 .frame(height: 28)
                                 .background {
                                     if isSelected {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
                                             .fill(scopeThumbFill)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .stroke(p.border, lineWidth: 1)
+                                            .shadow(
+                                                color: p.isDark ? .clear : p.cardShadow,
+                                                radius: 1,
+                                                y: 0.5
                                             )
                                             .matchedGeometryEffect(id: "rawScopeThumb", in: rawScopeNS)
                                     }
@@ -104,51 +105,12 @@ struct RawWorkspaceView: View {
                 }
                 .padding(2)
                 .frame(height: 32)
-                .background(scopeTrackFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(scopeTrackFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize(horizontal: true, vertical: false)
 
-                // Order Menu — quiet hairline button
-                Menu {
-                    ForEach(OrderMode.allCases) { mode in
-                        Button {
-                            store.recordCanonicalCursorIfActive(liveCursorUTF16)
-                            store.applyOrder(mode)
-                            syncChapterDraft(force: true)
-                            jumpForOrderMode(mode)
-                        } label: {
-                            if store.orderMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.inkSoft)
-                        Text(store.orderMode.label)
-                            .font(InterleafFonts.ui(12.5, weight: .medium))
-                            .foregroundStyle(p.ink)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 32)
-                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(p.border, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .hoverEffect(.highlight)
-                .help("Sort blocks")
-                .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
 
-                Spacer(minLength: 4)
-
-                // Quiet borderless utility actions (Import/Drop, Find, self-describing Format / Convert, and Docs)
+                // Quiet borderless utility actions: conditional Convert / Format, Find, and overflow Menu (Order, Format, Import, Docs)
                 let activeTextForBadges = currentActiveText()
                 let hasConvertDrafts = !isReadOnly && (
                     store.rawScope == .all
@@ -157,25 +119,12 @@ struct RawWorkspaceView: View {
                             || store.activeRawDocument.drafts.contains(where: { $0.ownerRef == nil && $0.hint == nil }))
                 )
                 let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
-                HStack(spacing: 2) {
-                    if let onRequestImportFile {
-                        Button {
-                            InterleafHaptics.tap()
-                            editorBridge.resignFirstResponder()
-                            onRequestImportFile()
-                        } label: {
-                            Image(systemName: "arrow.up.doc")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(p.inkSoft)
-                                .opacity(isReadOnly ? 0.35 : 1.0)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                        .hoverEffect(.highlight)
-                        .disabled(isReadOnly)
-                        .help("Import or drop files into study.leaf")
-                        .accessibilityLabel("Import or drop files into study.leaf")
+                HStack(spacing: 4) {
+                    if hasConvertDrafts || showFormatDirty {
+                        formatToolbarButton(
+                            hasConvertDrafts: hasConvertDrafts,
+                            palette: p
+                        )
                     }
 
                     Button {
@@ -217,7 +166,7 @@ struct RawWorkspaceView: View {
                             .frame(width: 32, height: 32)
                             .background(
                                 findOpen ? p.accentSoft : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                             )
                             .contentShape(Rectangle())
                     }
@@ -226,27 +175,64 @@ struct RawWorkspaceView: View {
                     .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
-                    formatToolbarButton(
-                        isReadOnly: isReadOnly,
-                        showFormatDirty: showFormatDirty,
-                        hasConvertDrafts: hasConvertDrafts,
-                        palette: p
-                    )
+                    Menu {
+                        Section("Order") {
+                            ForEach(OrderMode.allCases) { mode in
+                                Button {
+                                    store.recordCanonicalCursorIfActive(liveCursorUTF16)
+                                    store.applyOrder(mode)
+                                    syncChapterDraft(force: true)
+                                    jumpForOrderMode(mode)
+                                } label: {
+                                    if store.orderMode == mode {
+                                        Label(mode.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.label)
+                                    }
+                                }
+                            }
+                        }
 
-                    Button {
-                        InterleafHaptics.tap()
-                        store.openPanel = .docs
+                        Section {
+                            if !isReadOnly {
+                                Button {
+                                    applyFormatPreservingPosition()
+                                } label: {
+                                    Label(
+                                        needsFormat ? "Format" : "Formatted",
+                                        systemImage: "text.alignleft"
+                                    )
+                                }
+                                .disabled(!needsFormat)
+
+                                if let onRequestImportFile {
+                                    Button {
+                                        InterleafHaptics.tap()
+                                        editorBridge.resignFirstResponder()
+                                        onRequestImportFile()
+                                    } label: {
+                                        Label("Import file…", systemImage: "arrow.up.doc")
+                                    }
+                                }
+                            }
+
+                            Button {
+                                InterleafHaptics.tap()
+                                store.openPanel = .docs
+                            } label: {
+                                Label("Syntax & Docs", systemImage: "book.closed")
+                            }
+                        }
                     } label: {
-                        Image(systemName: "questionmark")
-                            .font(.system(size: 14, weight: .medium))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14.5, weight: .medium))
                             .foregroundStyle(p.inkSoft)
-                            .frame(width: 30, height: 32)
+                            .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
                     .hoverEffect(.highlight)
-                    .help("Docs & keyboard shortcuts (⌘/)")
-                    .accessibilityLabel("Open syntax and AI documentation")
+                    .help("Order, format, import & docs")
+                    .accessibilityLabel("Raw editor options")
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -727,27 +713,12 @@ struct RawWorkspaceView: View {
 
     @ViewBuilder
     private func formatToolbarButton(
-        isReadOnly: Bool,
-        showFormatDirty: Bool,
         hasConvertDrafts: Bool,
         palette p: ThemePalette
     ) -> some View {
-        let isActive = hasConvertDrafts || showFormatDirty
-        let iconSize: CGFloat = isActive ? 13.5 : 14
-        let borderStroke = hasConvertDrafts
-            ? p.ai.opacity(p.isDark ? 0.36 : 0.28)
-            : showFormatDirty
-                ? p.accent.opacity(p.isDark ? 0.34 : 0.26)
-                : Color.clear
-        let fgColor = hasConvertDrafts ? p.ai : showFormatDirty ? p.accentInk : p.inkSoft
-        let bgColor = hasConvertDrafts ? p.aiSoft : showFormatDirty ? p.selTint : Color.clear
-        let copy = formatToolbarCopy(
-            isReadOnly: isReadOnly,
-            hasConvertDrafts: hasConvertDrafts,
-            showFormatDirty: showFormatDirty
-        )
-        let a11yLabel = copy.a11y
-        let helpText = copy.help
+        let fgColor = hasConvertDrafts ? p.ai : p.accentInk
+        let bgColor = hasConvertDrafts ? p.aiSoft : p.selTint
+        let copy = formatToolbarCopy(hasConvertDrafts: hasConvertDrafts)
 
         Button {
             if hasConvertDrafts {
@@ -756,74 +727,46 @@ struct RawWorkspaceView: View {
                 applyFormatPreservingPosition()
             }
         } label: {
-            HStack(spacing: isActive ? 5 : 0) {
+            Group {
                 if hasConvertDrafts {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Convert")
-                        .font(InterleafFonts.ui(12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .transition(.opacity)
-                } else {
-                    LeafFormatIcon(size: iconSize)
-                    if showFormatDirty {
-                        Text("Format")
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Convert")
                             .font(InterleafFonts.ui(12.5, weight: .semibold))
                             .lineLimit(1)
-                            .transition(.opacity)
                     }
+                    .padding(.horizontal, 9)
+                } else {
+                    LeafFormatIcon(size: 14)
                 }
             }
             .foregroundStyle(fgColor)
-            .opacity(isActive ? 1.0 : 0.38)
-            .padding(.horizontal, isActive ? 8 : 0)
             .frame(minWidth: 32, minHeight: 32, maxHeight: 32)
             .background(
                 bgColor,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(borderStroke, lineWidth: 1)
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
         .hoverEffect(.highlight)
-        .help(helpText)
-        .disabled(!isActive)
+        .help(copy.help)
         .fixedSize(horizontal: true, vertical: false)
         .animation(reduceMotion ? nil : InterleafMotion.snap, value: hasConvertDrafts)
-        .animation(reduceMotion ? nil : InterleafMotion.snap, value: showFormatDirty)
-        .accessibilityLabel(a11yLabel)
+        .accessibilityLabel(copy.a11y)
     }
 
-    private func formatToolbarCopy(
-        isReadOnly: Bool,
-        hasConvertDrafts: Bool,
-        showFormatDirty: Bool
-    ) -> (a11y: String, help: String) {
+    private func formatToolbarCopy(hasConvertDrafts: Bool) -> (a11y: String, help: String) {
         let label = currentScopeDisplayLabel()
-        let a11y: String
-        if isReadOnly {
-            a11y = "Read-only view — switch to My notes solo to format"
-        } else if hasConvertDrafts {
-            a11y = label.map { "Convert draft blocks in \($0) into proposed @REF entries" }
-                ?? "Convert fenced draft blocks into proposed @REF entries"
-        } else if showFormatDirty {
-            a11y = label.map { "Format \($0) indentation and order" }
-                ?? "Format .leaf indentation and order"
-        } else {
-            a11y = label.map { "\($0) already formatted" } ?? "Already formatted"
-        }
-
-        let help: String
         if hasConvertDrafts {
-            help = label.map { "Convert draft blocks in \($0) into proposed @REF entries" }
-                ?? "Convert draft blocks into proposed @REF entries"
-        } else {
-            help = label.map { "Format \($0) (⌥⇧F)" } ?? "Format .leaf document (⌥⇧F)"
+            let text = label.map { "Convert draft blocks in \($0) into proposed @REF entries" }
+                ?? "Convert fenced draft blocks into proposed @REF entries"
+            return (text, text)
         }
+        let a11y = label.map { "Format \($0) indentation and order" }
+            ?? "Format .leaf indentation and order"
+        let help = label.map { "Format \($0) (⌥⇧F)" } ?? "Format .leaf document (⌥⇧F)"
         return (a11y, help)
     }
 
@@ -2689,7 +2632,7 @@ private struct RawHeaderIconButtonStyle: ButtonStyle {
         configuration.label
             .background(
                 configuration.isPressed ? pressedFill : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .animation(InterleafMotion.press, value: configuration.isPressed)
     }
