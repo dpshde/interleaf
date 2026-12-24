@@ -16,7 +16,6 @@ import {
   OpenUrlInNewTab,
   OrderWithWasm,
   RevokeLiveShare,
-  ScrollRawToBottom,
 } from "../storage";
 import { buildLiveShareUrl, deriveLiveLayerIdentity } from "../core/live-spaces";
 import {
@@ -25,6 +24,8 @@ import {
   hasEmptyRefBlock,
   patchForTargetSource,
   resolveRawEditTarget,
+  resolveRawLanding,
+  snapshotCanonicalCursor,
 } from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
@@ -62,6 +63,7 @@ import {
   markProgrammaticScroll,
   MAX_STREAM_CHAPTERS,
   Msg,
+  needsCanonicalCursorPersist,
   OmniInputRef,
   type Panel,
   persistCmd,
@@ -111,8 +113,15 @@ function enterReaderFromRaw($: AppUpdate) {
   resetPillScrollState(true);
   const pendingChap = pendingReaderChapterScroll;
   pendingReaderChapterScroll = null;
+  const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+  const wasCanonicalAll =
+    $.model.viewMode === "raw" &&
+    $.model.scriptScope === "all" &&
+    $.model.orderMode === "canonical" &&
+    resolveRawEditTarget($.model) !== null;
   const step = $.evolve({
     viewMode: "reader" as const,
+    rawCanonicalCursor: savedCanonicalCursor,
     pillHidden: false,
     findOpen: false,
     findNotice: null,
@@ -127,11 +136,15 @@ function enterReaderFromRaw($: AppUpdate) {
     editorCompleteManual: false,
     editorCompleteIndex: 0,
   });
+  const cmds: AppCmd[] = [];
+  if (wasCanonicalAll && needsCanonicalCursorPersist(savedCanonicalCursor)) {
+    cmds.push(persistCmd({ ...$.model, rawCanonicalCursor: savedCanonicalCursor }));
+  }
   if (pendingChap && $.model.visibleChapters.includes(pendingChap)) {
     markProgrammaticScroll();
-    return step.run(scrollToChapterCmd(pendingChap, $.model.visibleChapters));
+    cmds.push(scrollToChapterCmd(pendingChap, $.model.visibleChapters));
   }
-  return step;
+  return cmds.length > 0 ? step.run(...cmds) : step;
 }
 
 export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
@@ -248,30 +261,49 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       const scopeChanged = nextScope !== $.model.scriptScope || chapterChanged;
       const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
       const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
-      const jumpBottom = isEditableRaw && $.model.orderMode === "recent";
-      const activeText =
-        !jumpBottom
-          ? ""
+      const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+      const wasCanonicalAll =
+        $.model.viewMode === "raw" &&
+        $.model.scriptScope === "all" &&
+        $.model.orderMode === "canonical" &&
+        isEditableRaw;
+      const activeTextLength =
+        !isEditableRaw
+          ? 0
           : effectiveScope === "all"
-            ? nextTargetSource
-            : extractScopedScript(nextTargetSource, effectiveScope, targetChapter, viewQuery, $.model.translation).text;
-      if (jumpBottom) {
-        cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
+            ? nextTargetSource.length
+            : $.model.orderMode === "recent"
+              ? extractScopedScript(nextTargetSource, effectiveScope, targetChapter, viewQuery, $.model.translation).text.length
+              : 0;
+      const landing = resolveRawLanding({
+        isEditableRaw,
+        scope: effectiveScope,
+        orderMode: $.model.orderMode,
+        activeTextLength,
+        savedCanonicalCursor,
+        focus: true,
+      });
+      if (isEditableRaw && landing.scrollCmd) {
+        cmds.push(landing.scrollCmd);
       }
       const targetChanged = Boolean(editTarget && nextTargetSource !== editTarget.source);
       const targetPatch =
         editTarget && targetChanged
           ? patchForTargetSource($.model, editTarget, nextTargetSource)
           : {};
+      if (wasCanonicalAll && effectiveScope !== "all" && needsCanonicalCursorPersist(savedCanonicalCursor)) {
+        cmds.push(persistCmd({ ...$.model, ...targetPatch, rawCanonicalCursor: savedCanonicalCursor }));
+      }
       const step = $.evolve({
         ...targetPatch,
         currentChapter: targetChapter,
         viewMode: "raw",
         scriptScope: effectiveScope,
+        rawCanonicalCursor: savedCanonicalCursor,
         pillHidden: false,
         arrivalSpotlightVerses: [],
         chapterEditorDraft: targetChanged || scopeChanged ? null : $.model.chapterEditorDraft,
-        editorCursor: jumpBottom ? activeText.length : 0,
+        editorCursor: landing.cursor,
         rawWindowStart: 0,
         openPanel: "none",
         newSpaceOpen: false,
@@ -452,7 +484,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }).run(...cmds);
   },
   JumpToRef: ($, { ref }) => {
-    const res = buildJumpToRefTransition($.model, ref);
+    const res = buildJumpToRefTransition($.model, ref, snapshotCanonicalCursor($.model));
     if (!res) return $.model;
     resetPillScrollState(true);
     markProgrammaticScroll();
@@ -476,7 +508,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
     const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
-    const nextModel = { ...$.model, currentChapter: target.chapter };
+    const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+    const nextModel = { ...$.model, currentChapter: target.chapter, rawCanonicalCursor: savedCanonicalCursor };
     const cmds: AppCmd[] = [
       canScrollVerseNow
         ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
@@ -488,6 +521,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       visibleChapters: stream,
       currentChapter: target.chapter,
       streamAnchorChapter: target.chapter,
+      rawCanonicalCursor: savedCanonicalCursor,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],
@@ -517,7 +551,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
     const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
     const spotlightVerses = targetVerse !== null ? resolveArrivalSpotlightVerses(target.ref) : [];
-    const nextModel = { ...$.model, currentChapter: target.chapter };
+    const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+    const nextModel = { ...$.model, currentChapter: target.chapter, rawCanonicalCursor: savedCanonicalCursor };
     const cmds: AppCmd[] = [
       canScrollVerseNow
         ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
@@ -529,6 +564,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       visibleChapters: stream,
       currentChapter: target.chapter,
       streamAnchorChapter: target.chapter,
+      rawCanonicalCursor: savedCanonicalCursor,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       arrivalSpotlightVerses: [...spotlightVerses],

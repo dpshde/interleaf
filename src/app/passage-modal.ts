@@ -87,6 +87,7 @@ import {
   extractScopedScript,
   getActiveEditorText,
   lineStartOffset,
+  nextCanonicalCursor,
   patchForTargetSource,
   resolveArtifactEditTarget,
   resolveChapterSliceLineMap,
@@ -744,6 +745,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       scriptScope: nextScope,
       chapterEditorDraft: nextDraft,
       editorCursor: targetOffset,
+      rawCanonicalCursor: nextCanonicalCursor($.model, targetOffset, { viewMode: "raw", scriptScope: nextScope }),
       editorFocused: false,
       editorCompleteOpen: false,
     });

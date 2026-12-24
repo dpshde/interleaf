@@ -65,9 +65,11 @@ import {
   getActiveEditorText,
   intelliSenseScope,
   isPrimarySoloRaw,
+  nextCanonicalCursor,
   patchForTargetSource,
   resolveRawEditTarget,
   scopeDraftKey,
+  snapshotCanonicalCursor,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
   windowStartForLine,
@@ -464,7 +466,13 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       findOpen: false,
       findNotice: null,
       editorFocused: true,
-      ...(match ? { editorCursor: match.end, editorCursors: [] } : {}),
+      ...(match
+        ? {
+            editorCursor: match.end,
+            rawCanonicalCursor: nextCanonicalCursor($.model, match.end),
+            editorCursors: [],
+          }
+        : {}),
     }).run(...cmds);
   },
   ToggleScriptFindReplace: ($) => {
@@ -528,6 +536,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
         findActiveIndex: nextIdx,
         findNotice: null,
         editorCursor: match.end,
+        rawCanonicalCursor: nextCanonicalCursor($.model, match.end),
         editorCursors: [],
         editorFocused: true,
       }).run(
@@ -640,6 +649,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const nextPos = offset !== undefined ? offset : fallback;
     return $.evolve({
       editorCursor: nextPos,
+      rawCanonicalCursor: nextCanonicalCursor($.model, nextPos),
       editorCursors: [],
       multiBatchNotice: null,
     }).run(
@@ -702,6 +712,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const head = primary?.head ?? 0;
     return $.evolve({
       editorCursor: head,
+      rawCanonicalCursor: nextCanonicalCursor($.model, head),
       editorCursors: moved.length > 1 ? [...moved] : [],
     }).run(
       ...syncPrimaryCursorCmds(moved, false),
@@ -855,6 +866,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const activeText = getActiveEditorText($.model);
     return $.evolve({
       editorCursor: activeText.length,
+      rawCanonicalCursor: nextCanonicalCursor($.model, activeText.length),
       editorCursors: [],
       editorFocused: true,
       editorCompleteOpen: false,
@@ -886,7 +898,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     const activeText = getActiveEditorText($.model);
     const ref = refAtTextOffset(activeText, offset);
     if (ref) {
-      const res = buildJumpToRefTransition($.model, ref);
+      const res = buildJumpToRefTransition($.model, ref, snapshotCanonicalCursor($.model));
       if (!res) return $.model;
       resetPillScrollState(true);
       return $.evolve({ ...res.patch, rawRefHover: null, rawUrlHover: null }).run(...res.cmds);

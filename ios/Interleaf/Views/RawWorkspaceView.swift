@@ -111,6 +111,7 @@ struct RawWorkspaceView: View {
                 Menu {
                     ForEach(OrderMode.allCases) { mode in
                         Button {
+                            store.recordCanonicalCursorIfActive(liveCursorUTF16)
                             store.applyOrder(mode)
                             syncChapterDraft(force: true)
                             jumpForOrderMode(mode)
@@ -461,6 +462,12 @@ struct RawWorkspaceView: View {
 
             let showEditorBottomBleed = !keyboardVisible && visibleDiags.isEmpty
 
+            let initialLanding = store.resolveRawLanding(
+                scope: store.rawScope,
+                mode: store.orderMode,
+                activeUTF16Length: (activeText as NSString).length
+            )
+
             // Syntax-Highlighted `.leaf` Editor (single-tapping [[ref]], @REF, or URLs opens them
             // directly when reading or browsing; while typing with keyboard open, taps place the caret)
             ZStack(alignment: .topLeading) {
@@ -472,11 +479,12 @@ struct RawWorkspaceView: View {
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
                     isEditable: !isReadOnly,
-                    initialScrollToBottom: !isReadOnly && store.orderMode == .recent,
+                    initialLanding: initialLanding,
                     bridge: editorBridge,
                     findMatches: findOpen ? findResult.matches : [],
                     findActiveIndex: safeFindIdx,
                     onOpenRef: { canonicalRef in
+                        store.recordCanonicalCursorIfActive(liveCursorUTF16)
                         store.openRefFromRaw(canonicalRef)
                     },
                     onOpenFind: { withReplace in
@@ -564,6 +572,7 @@ struct RawWorkspaceView: View {
                     openRef: cursorRef,
                     onOpenRef: { canonicalRef in
                         InterleafHaptics.tap()
+                        store.recordCanonicalCursorIfActive(liveCursorUTF16)
                         store.openRefFromRaw(canonicalRef)
                     },
                     openURL: cursorURL,
@@ -646,18 +655,31 @@ struct RawWorkspaceView: View {
             }
         }
         .onDisappear {
+            store.recordCanonicalCursorIfActive(liveCursorUTF16)
             formatCheckTask?.cancel()
             formatCheckTask = nil
             InterleafCommandHub.shared.onRawOpenFind = nil
             InterleafCommandHub.shared.onRawCloseFind = nil
             InterleafCommandHub.shared.onRawFormat = nil
         }
+        .onChange(of: cursorUTF16) { _, newCursor in
+            store.recordCanonicalCursorIfActive(newCursor)
+        }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
             scheduleFormatCheck(immediate: true)
         }
-        .onChange(of: store.rawScope) { _, _ in
+        .onChange(of: store.rawScope) { oldScope, newScope in
+            if oldScope == .all && store.orderMode == .canonical && store.isRawEditable {
+                let loc = max(0, liveCursorUTF16)
+                if store.rawCanonicalCursor != loc {
+                    store.rawCanonicalCursor = loc
+                }
+            }
             syncChapterDraft(force: true)
+            if newScope == .all && !findOpen {
+                jumpForOrderMode(store.orderMode)
+            }
             scheduleFormatCheck(immediate: true)
         }
         .onChange(of: store.activeViewId) { _, _ in
@@ -1084,8 +1106,13 @@ struct RawWorkspaceView: View {
         return "\(targetId):\(params.kind):\(params.ref):\(store.translation.rawValue)"
     }
 
+    private var liveCursorUTF16: Int {
+        editorBridge.currentCursorUTF16 ?? cursorUTF16
+    }
+
     private func selectScope(_ scope: RawScope) {
         guard store.rawScope != scope else { return }
+        store.recordCanonicalCursorIfActive(liveCursorUTF16)
         InterleafHaptics.select()
         dockHidden = false
         withAnimation(InterleafMotion.snap) {
@@ -1099,6 +1126,7 @@ struct RawWorkspaceView: View {
     }
 
     private func selectSavedView(_ view: SavedQueryView) {
+        store.recordCanonicalCursorIfActive(liveCursorUTF16)
         InterleafHaptics.select()
         dockHidden = false
         store.activeViewId = view.id
@@ -1225,10 +1253,19 @@ struct RawWorkspaceView: View {
 
     private func jumpForOrderMode(_ mode: OrderMode) {
         let text = currentActiveText()
-        if store.isRawEditable && mode == .recent {
-            cursorUTF16 = (text as NSString).length
+        let landing = store.resolveRawLanding(
+            scope: store.rawScope,
+            mode: mode,
+            activeUTF16Length: (text as NSString).length
+        )
+        switch landing {
+        case .bottom(let end):
+            cursorUTF16 = end
             editorBridge.requestScrollToBottom()
-        } else {
+        case .cursor(let loc):
+            cursorUTF16 = loc
+            editorBridge.requestScrollToCursor(loc)
+        case .top:
             cursorUTF16 = 0
             editorBridge.requestScrollToTop()
         }
@@ -1986,6 +2023,7 @@ final class LeafEditorBridge {
     enum PendingEdgeScroll {
         case bottom
         case top
+        case cursor(Int)
     }
 
     weak var coordinator: LeafSyntaxEditor.Coordinator?
@@ -1993,6 +2031,10 @@ final class LeafEditorBridge {
     var pendingScrollRange: NSRange? = nil
     var pendingScrollSelect: Bool = false
     var pendingEdgeScroll: PendingEdgeScroll? = nil
+
+    var currentCursorUTF16: Int? {
+        coordinator?.textView?.selectedRange.location
+    }
 
     var isEditing: Bool {
         coordinator?.textView?.isFirstResponder == true
@@ -2098,6 +2140,14 @@ final class LeafEditorBridge {
         }
     }
 
+    func requestScrollToCursor(_ utf16Offset: Int) {
+        pendingScrollRange = nil
+        pendingEdgeScroll = .cursor(max(0, utf16Offset))
+        DispatchQueue.main.async { [weak self] in
+            self?.flushPendingEdgeScrollIfReady(animated: false)
+        }
+    }
+
     func flushPendingEdgeScrollIfReady(animated: Bool = false) {
         guard let edge = pendingEdgeScroll, let tv = coordinator?.textView, tv.bounds.height > 0 else {
             return
@@ -2108,7 +2158,34 @@ final class LeafEditorBridge {
             scrollToBottom(animated: animated)
         case .top:
             scrollToTop(animated: animated)
+        case .cursor(let loc):
+            scrollToCursor(loc, animated: animated)
         }
+    }
+
+    func scrollToCursor(_ utf16Offset: Int, animated: Bool = false) {
+        guard let coordinator, let tv = coordinator.textView else { return }
+        let len = (tv.text as NSString).length
+        let clamped = max(0, min(utf16Offset, len))
+        if clamped <= 0 {
+            scrollToTop(animated: animated)
+            return
+        }
+        if clamped >= len {
+            scrollToBottom(animated: animated)
+            return
+        }
+        let safe = NSRange(location: clamped, length: 0)
+        let wasUpdating = coordinator.isUpdating
+        coordinator.isUpdating = true
+        tv.selectedRange = safe
+        coordinator.isUpdating = wasUpdating
+        if coordinator.parent.cursorUTF16 != clamped {
+            DispatchQueue.main.async {
+                coordinator.parent.cursorUTF16 = clamped
+            }
+        }
+        scrollToRange(safe, select: false, animated: animated)
     }
 
     func scrollToBottom(animated: Bool = false) {
@@ -3260,7 +3337,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let placeholder: String
     let keyboardVisible: Bool
     var isEditable: Bool = true
-    var initialScrollToBottom: Bool = false
+    var initialLanding: ReaderStore.RawLandingTarget = .top
     var bridge: LeafEditorBridge? = nil
     var findMatches: [NSRange] = []
     var findActiveIndex: Int = 0
@@ -3368,7 +3445,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
-        let initialLoc = initialScrollToBottom ? (text as NSString).length : 0
+        let nsLen = (text as NSString).length
+        let initialLoc: Int = {
+            switch initialLanding {
+            case .bottom(let end): return max(0, min(end, nsLen))
+            case .cursor(let loc): return max(0, min(loc, nsLen))
+            case .top: return 0
+            }
+        }()
         tv.selectedRange = NSRange(location: initialLoc, length: 0)
         LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
         tv.delegate = context.coordinator
@@ -3377,8 +3461,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         context.coordinator.highlightedUTF16.removeAll()
         context.coordinator.highlightVisibleViewportIfNeeded(in: tv)
         bridge?.coordinator = context.coordinator
-        if initialScrollToBottom {
+        switch initialLanding {
+        case .bottom:
             bridge?.pendingEdgeScroll = .bottom
+        case .cursor(let loc):
+            bridge?.pendingEdgeScroll = .cursor(max(0, min(loc, nsLen)))
+        case .top:
+            break
         }
         tv.onDidLayout = { [weak bridge, weak coord = context.coordinator, weak tv] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)

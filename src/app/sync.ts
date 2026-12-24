@@ -840,6 +840,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   VaultHydrated: ($, {
     source,
     primaryEnabled,
+    rawCanonicalCursor,
     layers,
     commits,
     oauthEnabled,
@@ -872,6 +873,12 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
           ? true
           : $.model.primaryEnabled;
     const nextPrimaryEnabled = matchedPendingLayer ? false : hydratedPrimaryEnabled;
+    const nextRawCanonicalCursor =
+      $.model.rawCanonicalCursor === null &&
+      typeof rawCanonicalCursor === "number" &&
+      Number.isFinite(rawCanonicalCursor)
+        ? Math.max(0, Math.floor(rawCanonicalCursor))
+        : $.model.rawCanonicalCursor;
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
     const jumpChap = matchedPendingLayer
       ? findFirstChapterInSource(matchedPendingLayer.source, currentBook)
@@ -1010,6 +1017,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     const fallbackStep = $.evolve({
       source: nextSource,
       primaryEnabled: nextPrimaryEnabled,
+      rawCanonicalCursor: nextRawCanonicalCursor,
       pendingOpenLayer: null,
       pendingLibraryPack: null,
       ...(pendingLibrary ? { libraryDownloadingId: pendingLibrary.packId } : {}),

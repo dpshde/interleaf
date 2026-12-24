@@ -393,6 +393,10 @@ export const App = AppDef.make({
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
+      rawCanonicalCursor:
+        typeof saved?.rawCanonicalCursor === "number" && Number.isFinite(saved.rawCanonicalCursor)
+          ? Math.max(0, Math.floor(saved.rawCanonicalCursor))
+          : null,
       rawWindowStart: 0,
       editorFocused: false,
       editorCompleteOpen: false,
@@ -498,6 +502,10 @@ export const App = AppDef.make({
             source: res.workspace?.source ?? null,
             ...(res.workspace?.primaryEnabled !== undefined
               ? { primaryEnabled: res.workspace.primaryEnabled }
+              : {}),
+            ...(typeof res.workspace?.rawCanonicalCursor === "number" &&
+            Number.isFinite(res.workspace.rawCanonicalCursor)
+              ? { rawCanonicalCursor: Math.max(0, Math.floor(res.workspace.rawCanonicalCursor)) }
               : {}),
             layers: res.workspace?.layers ? [...res.workspace.layers] : [],
             commits: res.commits.length > 0 ? sanitizeStudyCommits(res.commits, layersSignature) : [],

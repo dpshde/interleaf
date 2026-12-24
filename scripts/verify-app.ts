@@ -4818,6 +4818,100 @@ date 2026-12-18
     "Chapter header </> button opens that specific chapter scoped in Raw .leaf",
   );
 
+  // Opening Raw `.leaf` in ALL defaults to bottom for Recent or last saved cursor for Canonical
+  const canonOrderLeaf =
+    'by human:dylan\n\n@GEN.1.1\n  note: [date 2026-01-01]\n    In the beginning.\n\n@ROM.8.1\n  note: [date 2026-03-01]\n    No condemnation.\n\n@REV.22.21\n  note: [date 2026-02-01]\n    Grace of the Lord Jesus.\n';
+  const rawAllBase = {
+    ...booted.model,
+    source: canonOrderLeaf,
+    viewMode: "reader" as const,
+    scriptScope: "all" as const,
+    orderMode: "recent" as const,
+    rawCanonicalCursor: null,
+  };
+  const openedRecentAll = step(rawAllBase, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model;
+  assert(
+    openedRecentAll.orderMode === "recent" &&
+      openedRecentAll.scriptScope === "all" &&
+      openedRecentAll.editorCursor === openedRecentAll.source.length,
+    "Opening Raw in ALL when Recent was last selected jumps to the bottom of the recent page",
+  );
+  // Switch to Canonical (no prior canonical cursor -> top 0), then place cursor inside @ROM.8.1
+  const switchedToCanon = step(openedRecentAll, { _tag: "ApplyOrder", mode: "canonical" }).model;
+  assert(
+    switchedToCanon.orderMode === "canonical" && switchedToCanon.editorCursor === 0,
+    "First switch to Canonical in ALL starts at top (0) when no canonical cursor was saved yet",
+  );
+  const rom8Offset = switchedToCanon.source.indexOf("No condemnation.");
+  assert(rom8Offset > 0, "Canonical source contains @ROM.8.1 note offset");
+  const movedInCanon = step(switchedToCanon, { _tag: "EditorCursorMoved", cursor: rom8Offset }).model;
+  assert(
+    movedInCanon.editorCursor === rom8Offset && movedInCanon.rawCanonicalCursor === rom8Offset,
+    "Moving cursor in ALL + Canonical records rawCanonicalCursor",
+  );
+  // Leaving Raw to Reader and reopening Raw in ALL restores the exact canonical cursor placement
+  const closedCanonToReader = step(movedInCanon, { _tag: "SetViewMode", mode: "reader" }).model;
+  assert(
+    closedCanonToReader.viewMode === "reader" && closedCanonToReader.rawCanonicalCursor === rom8Offset,
+    "Closing Raw preserves last canonical cursor placement",
+  );
+  const reopenedCanonAll = step(closedCanonToReader, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model;
+  assert(
+    reopenedCanonAll.viewMode === "raw" &&
+      reopenedCanonAll.scriptScope === "all" &&
+      reopenedCanonAll.editorCursor === rom8Offset,
+    "Reopening Raw in ALL when Canonical was last selected jumps to last canonical cursor placement",
+  );
+  // Switching scope ALL -> Chapter -> ALL restores the canonical cursor placement without overwriting it
+  const scopedToChap = step(reopenedCanonAll, { _tag: "SetScriptScope", scope: "chapter" }).model;
+  assert(
+    scopedToChap.scriptScope === "chapter" && scopedToChap.rawCanonicalCursor === rom8Offset,
+    "Switching away from ALL preserves last canonical cursor placement",
+  );
+  const movedInChap = step(scopedToChap, { _tag: "EditorCursorMoved", cursor: 5 }).model;
+  assert(
+    movedInChap.rawCanonicalCursor === rom8Offset,
+    "Cursor movement inside Chapter scope does not overwrite ALL canonical cursor placement",
+  );
+  const backToCanonAll = step(movedInChap, { _tag: "SetScriptScope", scope: "all" }).model;
+  assert(
+    backToCanonAll.scriptScope === "all" && backToCanonAll.editorCursor === rom8Offset,
+    "Switching scope back to ALL in Canonical restores last canonical cursor placement",
+  );
+  // Switching Canonical -> Recent -> Canonical jumps to bottom in Recent and restores canonical cursor in Canonical
+  const canonToRecent = step(backToCanonAll, { _tag: "ApplyOrder", mode: "recent" }).model;
+  assert(
+    canonToRecent.orderMode === "recent" &&
+      canonToRecent.editorCursor === canonToRecent.source.length &&
+      canonToRecent.rawCanonicalCursor === rom8Offset,
+    "Switching to Recent jumps to bottom without losing saved canonical cursor placement",
+  );
+  const recentCursorMove = step(canonToRecent, { _tag: "EditorCursorMoved", cursor: 12 }).model;
+  assert(
+    recentCursorMove.rawCanonicalCursor === rom8Offset,
+    "Cursor movement in Recent order does not overwrite canonical cursor placement",
+  );
+  const backToCanonOrder = step(recentCursorMove, { _tag: "ApplyOrder", mode: "canonical" }).model;
+  assert(
+    backToCanonOrder.orderMode === "canonical" && backToCanonOrder.editorCursor === rom8Offset,
+    "Switching from Recent back to Canonical restores last canonical cursor placement",
+  );
+  // Shrunk document safely clamps saved canonical cursor to active text length
+  const shortSource = "by human:dylan\n\n@GEN.1.1\n  mark gold\n";
+  const clampedCanonReopen = step(
+    {
+      ...closedCanonToReader,
+      source: shortSource,
+      rawCanonicalCursor: 99_999,
+    },
+    { _tag: "SetViewMode", mode: "raw", scope: "all" },
+  ).model;
+  assert(
+    clampedCanonReopen.editorCursor === clampedCanonReopen.source.length &&
+      clampedCanonReopen.editorCursor > 0,
+    "Saved canonical cursor beyond document length clamps safely to end of document",
+  );
+
   // Worker stale-while-revalidate keeps inline Scripture search pinned between consecutive keystrokes
   const mkSearchRes = (ref: string): WasmSearchResponse => ({
     ok: true,

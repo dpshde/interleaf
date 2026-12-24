@@ -4130,4 +4130,73 @@ by human:dylan
         XCTAssertTrue(artStore.source.contains("@PRO.16.9"))
         XCTAssertTrue(artStore.source.contains("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"), "Skipped #2 must keep ROM.8.1 context:\n\(artStore.source)")
     }
+
+    @MainActor
+    func testRawAllLandingTargetsRecentBottomAndCanonicalCursor() {
+        let store = ReaderStore()
+        store.primaryEnabled = true
+        store.layers = []
+        store.rawScope = .all
+        store.orderMode = .recent
+        store.rawCanonicalCursor = nil
+
+        // Recent in ALL jumps to bottom
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .recent, activeUTF16Length: 420),
+            .bottom(420)
+        )
+
+        // Canonical in ALL defaults to top before any canonical cursor is recorded
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
+            .top
+        )
+
+        // Recording cursor in Recent does not overwrite canonical cursor
+        store.recordCanonicalCursorIfActive(180)
+        XCTAssertNil(store.rawCanonicalCursor)
+
+        // Recording cursor in ALL + Canonical saves placement
+        store.orderMode = .canonical
+        store.recordCanonicalCursorIfActive(215)
+        XCTAssertEqual(store.rawCanonicalCursor, 215)
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
+            .cursor(215)
+        )
+
+        // Recording cursor in Chapter scope does not clobber ALL canonical cursor
+        store.rawScope = .chapter
+        store.recordCanonicalCursorIfActive(12)
+        XCTAssertEqual(store.rawCanonicalCursor, 215)
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .chapter, mode: .canonical, activeUTF16Length: 120),
+            .top
+        )
+
+        // Switching back to Recent jumps to bottom; returning to Canonical restores saved cursor
+        store.rawScope = .all
+        store.orderMode = .recent
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .recent, activeUTF16Length: 420),
+            .bottom(420)
+        )
+        store.orderMode = .canonical
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
+            .cursor(215)
+        )
+
+        // Clamps safely if document shrinks shorter than saved canonical cursor
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 80),
+            .cursor(80)
+        )
+
+        // Chronological ("Oldest") lands at top
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .chronological, activeUTF16Length: 420),
+            .top
+        )
+    }
 }

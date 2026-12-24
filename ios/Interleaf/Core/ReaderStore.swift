@@ -500,6 +500,45 @@ final class ReaderStore {
     var savedViews: [SavedQueryView] = []
     var activeViewId: String? = nil
     var orderMode: OrderMode = .recent { didSet { if !isHydratingPersistedState { persistState() } } }
+    var rawCanonicalCursor: Int? = nil {
+        didSet {
+            if !isHydratingPersistedState && rawCanonicalCursor != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+
+    enum RawLandingTarget: Equatable {
+        case bottom(Int)
+        case cursor(Int)
+        case top
+    }
+
+    /// Resolves the default Raw `.leaf` landing cursor & scroll target:
+    /// - `all` + `recent` (or scoped `recent`): bottom of the page (`activeUTF16Length`)
+    /// - `all` + `canonical`: last saved canonical cursor placement clamped to `[0, activeUTF16Length]`
+    /// - otherwise (`chronological` or scoped non-`recent`): top of file (`0`)
+    func resolveRawLanding(scope: RawScope, mode: OrderMode, activeUTF16Length: Int) -> RawLandingTarget {
+        guard isRawEditable else { return .top }
+        let safeLen = max(0, activeUTF16Length)
+        if mode == .recent {
+            return .bottom(safeLen)
+        }
+        if scope == .all && mode == .canonical {
+            let clamped = max(0, min(rawCanonicalCursor ?? 0, safeLen))
+            return clamped > 0 ? .cursor(clamped) : .top
+        }
+        return .top
+    }
+
+    /// Records the latest cursor placement when viewing editable Raw `.leaf` in `all` + `canonical`.
+    func recordCanonicalCursorIfActive(_ utf16Offset: Int) {
+        guard isRawEditable && rawScope == .all && orderMode == .canonical else { return }
+        let clamped = max(0, utf16Offset)
+        if rawCanonicalCursor != clamped {
+            rawCanonicalCursor = clamped
+        }
+    }
 
     var activeSavedView: SavedQueryView? {
         guard let id = activeViewId else { return nil }
@@ -4700,6 +4739,7 @@ final class ReaderStore {
         var savedViews: [SavedQueryView]?
         var isAccountWorkspace: Bool?
         var orderMode: OrderMode?
+        var rawCanonicalCursor: Int?
         var primaryEnabled: Bool?
     }
 
@@ -4755,6 +4795,7 @@ final class ReaderStore {
             savedViews: savedViews,
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode,
+            rawCanonicalCursor: rawCanonicalCursor,
             primaryEnabled: primaryEnabled
         )
         let key = Self.prefsKey
@@ -4821,6 +4862,7 @@ final class ReaderStore {
             self.savedViews = (prefs.savedViews ?? []).filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
             self.orderMode = prefs.orderMode ?? .recent
+            self.rawCanonicalCursor = prefs.rawCanonicalCursor.map { max(0, $0) }
             if let savedPrimaryEnabled = prefs.primaryEnabled {
                 self.primaryEnabled = savedPrimaryEnabled || !self.layers.contains(where: \.enabled)
             }

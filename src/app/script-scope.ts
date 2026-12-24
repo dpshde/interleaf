@@ -1,7 +1,9 @@
+import { HtmlCommand } from "effect/ui/html";
 import { BOOK_BY_CODE } from "../core/bible";
 import { getLineStartOffsets } from "../core/find-replace";
 import { extractSpaceTitleFromSource } from "../core/leaf-library";
 import { PRIMARY_LEAF_ID } from "../core/leaf-merge";
+import { ScrollRawToBottom, ScrollRawToCursor } from "../storage";
 import {
   composeActiveRawScript,
   extractBookScript,
@@ -21,10 +23,12 @@ import {
   appendCommitIfChanged,
   isPrimaryFile,
   type Model,
+  Msg,
   type OrderModeVal,
   type OverlayLayer,
   persistSourceCmds,
   PRIMARY_FILE_NAME,
+  RawTopRef,
   type SavedQueryView,
   type ScriptScope,
   spaceDisplayName,
@@ -677,6 +681,112 @@ export function hasEmptyRefBlock(source: string): boolean {
 }
 
 /**
+ * Reads the live Raw `<textarea>` caret offset when mounted, falling back to `fallback`.
+ */
+export function readLiveRawCursor(fallback: number): number {
+  if (typeof document !== "undefined") {
+    const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+    if (ta && typeof ta.selectionStart === "number") {
+      const s = ta.selectionStart;
+      const e = ta.selectionEnd ?? s;
+      return ta.selectionDirection === "backward" && s < e ? s : e;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Captures the active caret into `rawCanonicalCursor` whenever the workspace is currently
+ * showing an editable Raw `.leaf` view in `all` scope + `canonical` order.
+ */
+export function snapshotCanonicalCursor(
+  model: Pick<
+    Model,
+    "viewMode" | "scriptScope" | "orderMode" | "editorCursor" | "rawCanonicalCursor" | "source" | "primaryEnabled" | "layers"
+  >,
+  explicitCursor?: number,
+): number | null {
+  if (
+    model.viewMode === "raw" &&
+    model.scriptScope === "all" &&
+    model.orderMode === "canonical" &&
+    resolveRawEditTarget(model) !== null
+  ) {
+    const raw = explicitCursor !== undefined ? explicitCursor : readLiveRawCursor(model.editorCursor);
+    return Math.max(0, Math.floor(raw));
+  }
+  return model.rawCanonicalCursor;
+}
+
+/**
+ * Returns the updated `rawCanonicalCursor` after moving the cursor to `cursor` in the
+ * given `(viewMode, scriptScope, orderMode)` state.
+ */
+export function nextCanonicalCursor(
+  model: Pick<
+    Model,
+    "viewMode" | "scriptScope" | "orderMode" | "rawCanonicalCursor" | "source" | "primaryEnabled" | "layers"
+  >,
+  cursor: number,
+  override?: {
+    readonly viewMode?: Model["viewMode"];
+    readonly scriptScope?: ScriptScope;
+    readonly orderMode?: OrderModeVal;
+  },
+): number | null {
+  const vm = override?.viewMode ?? model.viewMode;
+  const sc = override?.scriptScope ?? model.scriptScope;
+  const om = override?.orderMode ?? model.orderMode;
+  if (vm === "raw" && sc === "all" && om === "canonical" && resolveRawEditTarget(model) !== null) {
+    return Math.max(0, Math.floor(cursor));
+  }
+  return model.rawCanonicalCursor;
+}
+
+/**
+ * Resolves the default landing cursor and scroll command when opening or switching into Raw `.leaf`:
+ * - `all` + `recent`: bottom of the recent page (`activeTextLength`)
+ * - `all` + `canonical`: last saved canonical cursor placement (clamped to `[0, activeTextLength]`, default `0`)
+ * - `all` + `chronological`: top of file (`0`)
+ * - scoped (`chapter` / `book` / `view`): bottom for `recent`, top (`0`) otherwise
+ */
+export function resolveRawLanding(opts: {
+  readonly isEditableRaw: boolean;
+  readonly scope: ScriptScope;
+  readonly orderMode: OrderModeVal;
+  readonly activeTextLength: number;
+  readonly savedCanonicalCursor: number | null;
+  readonly focus: boolean;
+}): {
+  readonly cursor: number;
+  readonly scrollCmd: AppCmd | null;
+} {
+  if (!opts.isEditableRaw) {
+    return { cursor: 0, scrollCmd: HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()) };
+  }
+  if (opts.orderMode === "recent") {
+    return {
+      cursor: Math.max(0, opts.activeTextLength),
+      scrollCmd: ScrollRawToBottom.make({ smooth: false, focus: opts.focus }),
+    };
+  }
+  if (opts.scope === "all" && opts.orderMode === "canonical") {
+    const clamped =
+      opts.savedCanonicalCursor !== null
+        ? Math.max(0, Math.min(Math.floor(opts.savedCanonicalCursor), Math.max(0, opts.activeTextLength)))
+        : 0;
+    return {
+      cursor: clamped,
+      scrollCmd: ScrollRawToCursor.make({ cursor: clamped, focus: opts.focus }),
+    };
+  }
+  return {
+    cursor: 0,
+    scrollCmd: HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+  };
+}
+
+/**
  * Single helper for persisting source/layer mutations with automatic syncEditRev
  * increment and optional local study-commit entry (keeps nextModel and $.evolve in lockstep).
  */
@@ -695,8 +805,18 @@ export function commitSourceChange(
     : patch.commits ?? $.model.commits;
   const nextRev = $.model.syncEditRev + 1;
   const sourceEdited = patch.source !== undefined && patch.source !== $.model.source;
+  const nextPreview = { ...$.model, ...patch };
+  const trackedCanonicalCursor =
+    patch.editorCursor !== undefined
+      ? nextCanonicalCursor(nextPreview, patch.editorCursor)
+      : patch.rawCanonicalCursor !== undefined
+        ? patch.rawCanonicalCursor
+        : $.model.rawCanonicalCursor;
   const fullPatch: Partial<Model> = {
     ...patch,
+    ...(trackedCanonicalCursor !== $.model.rawCanonicalCursor
+      ? { rawCanonicalCursor: trackedCanonicalCursor }
+      : {}),
     ...(sourceEdited && !$.model.primaryEnabled && patch.primaryEnabled === undefined
       ? { primaryEnabled: true }
       : {}),

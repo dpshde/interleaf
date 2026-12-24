@@ -90,7 +90,7 @@ import {
   SWATCHES,
   withActiveActor,
 } from "./def";
-import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget } from "./script-scope";
+import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget, snapshotCanonicalCursor } from "./script-scope";
 import { collectPrimaryProposals } from "./triage-modal";
 
 interface FilterOption {
@@ -2547,9 +2547,15 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       : [{ id: savedId, name: cleanName, query: cleanQuery }, ...$.model.savedViews];
     const nextHistory = pushOmniHistory($.model.omniHistory, cleanQuery);
     if (openInRaw) {
+      const savedCanonicalCursor = snapshotCanonicalCursor($.model);
       const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, cleanQuery, $.model.translation);
       const jumpBottom = $.model.orderMode === "recent";
-      const nextModel = { ...$.model, savedViews: nextViews, omniHistory: nextHistory };
+      const nextModel = {
+        ...$.model,
+        savedViews: nextViews,
+        omniHistory: nextHistory,
+        rawCanonicalCursor: savedCanonicalCursor,
+      };
       return $.evolve({
         savedViews: nextViews,
         activeViewId: savedId,
@@ -2559,6 +2565,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
         pillHidden: false,
         chapterEditorDraft: null,
         editorCursor: jumpBottom ? slice.text.length : 0,
+        rawCanonicalCursor: savedCanonicalCursor,
         editorCursors: [],
         omniInput: "",
         omniCursor: 0,
@@ -2600,6 +2607,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
   OpenSavedViewInRaw: ($, { id }) => {
     const view = $.model.savedViews.find((v) => v.id === id);
     if (!view) return $.model;
+    const savedCanonicalCursor = snapshotCanonicalCursor($.model);
     const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, view.query, $.model.translation);
     const jumpBottom = $.model.orderMode === "recent";
     return $.evolve({
@@ -2611,6 +2619,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       chapterEditorDraft: null,
       rawWindowStart: 0,
       editorCursor: jumpBottom ? slice.text.length : 0,
+      rawCanonicalCursor: savedCanonicalCursor,
       editorCursors: [],
       multiBatchNotice: null,
       editorCompleteOpen: false,

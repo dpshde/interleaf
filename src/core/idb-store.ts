@@ -71,6 +71,7 @@ interface StoredWorkspaceRecord {
   readonly theme: "paper" | "ink";
   readonly font?: SavedWorkspace["font"];
   readonly orderMode?: SavedWorkspace["orderMode"];
+  readonly rawCanonicalCursor?: number;
   readonly updatedAt?: number;
 }
 
@@ -274,6 +275,9 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
           theme: wsRecord.theme,
           font: wsRecord.font,
           orderMode: wsRecord.orderMode,
+          ...(typeof wsRecord.rawCanonicalCursor === "number"
+            ? { rawCanonicalCursor: wsRecord.rawCanonicalCursor }
+            : {}),
         }
       : null;
 
@@ -364,6 +368,9 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
       theme: payload.theme,
       font: payload.font,
       orderMode: payload.orderMode,
+      ...(typeof payload.rawCanonicalCursor === "number"
+        ? { rawCanonicalCursor: payload.rawCanonicalCursor }
+        : {}),
       updatedAt: Date.now(),
     } satisfies StoredWorkspaceRecord);
 

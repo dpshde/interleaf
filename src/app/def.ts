@@ -541,6 +541,7 @@ export const Model = Schema.Struct({
   filterSearch: Schema.String,
   // Script drawer autocomplete
   editorCursor: Schema.Number,
+  rawCanonicalCursor: Schema.NullOr(Schema.Number),
   rawWindowStart: Schema.Number,
   editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
@@ -1235,6 +1236,7 @@ export const Msg = UiSchema.TaggedEnum({
   VaultHydrated: {
     source: Schema.NullOr(Schema.String),
     primaryEnabled: Schema.optional(Schema.Boolean),
+    rawCanonicalCursor: Schema.optional(Schema.NullOr(Schema.Number)),
     layers: Schema.Array(OverlayLayer),
     commits: Schema.Array(StudyCommit),
     oauthEnabled: Schema.Boolean,
@@ -2927,6 +2929,12 @@ export function pushOmniHistory(history: readonly string[], raw: string): string
   return [trimmed, ...rest].slice(0, 8);
 }
 
+let lastPersistedCanonicalCursor: number | null | undefined = undefined;
+
+export function needsCanonicalCursorPersist(cursor: number | null): boolean {
+  return cursor !== null && lastPersistedCanonicalCursor !== cursor;
+}
+
 export function persistCmd(m: {
   readonly source: string;
   readonly primaryEnabled?: boolean;
@@ -2940,6 +2948,7 @@ export function persistCmd(m: {
   readonly theme: "paper" | "ink";
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
+  readonly rawCanonicalCursor?: number | null;
   readonly dockEdge: DockEdge;
   readonly dockPos?: number;
   readonly authorId: string;
@@ -2947,6 +2956,13 @@ export function persistCmd(m: {
   readonly omniHistory?: readonly string[];
   readonly savedViews?: readonly SavedQueryView[];
 }) {
+  const persistedCanonicalCursor =
+    typeof m.rawCanonicalCursor === "number" && Number.isFinite(m.rawCanonicalCursor)
+      ? Math.max(0, Math.floor(m.rawCanonicalCursor))
+      : undefined;
+  if (persistedCanonicalCursor !== undefined) {
+    lastPersistedCanonicalCursor = persistedCanonicalCursor;
+  }
   return SaveWorkspace.make({
     source: m.source,
     ...(m.primaryEnabled !== undefined ? { primaryEnabled: m.primaryEnabled } : {}),
@@ -2960,6 +2976,7 @@ export function persistCmd(m: {
     theme: m.theme,
     font: m.font,
     orderMode: m.orderMode,
+    ...(persistedCanonicalCursor !== undefined ? { rawCanonicalCursor: persistedCanonicalCursor } : {}),
     dockEdge: m.dockEdge,
     ...(m.dockPos !== undefined ? { dockPos: clampDockPos(m.dockPos) } : {}),
     authorId: m.authorId,
@@ -3055,7 +3072,11 @@ export function resolveArrivalSpotlightVerses(ref: string | null): readonly stri
   return expanded.length > 0 ? expanded : [`${p.book}.${p.chapter ?? 1}.${p.verseStart}`];
 }
 
-export function buildJumpToRefTransition(model: Model, ref: string) {
+export function buildJumpToRefTransition(
+  model: Model,
+  ref: string,
+  savedCanonicalCursor?: number | null,
+) {
   const target = resolveLoadedChapterForRef(ref);
   if (!target) return null;
   const stream = initialStreamFor(target.chap, target.endChap);
@@ -3069,7 +3090,13 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
     target.chap,
     target.vStart,
   );
-  const nextModel = { ...model, currentChapter: target.chap, omniHistory: nextHistory };
+  const nextCanonical = savedCanonicalCursor !== undefined ? savedCanonicalCursor : model.rawCanonicalCursor;
+  const nextModel = {
+    ...model,
+    currentChapter: target.chap,
+    omniHistory: nextHistory,
+    rawCanonicalCursor: nextCanonical,
+  };
   const cmds: AppCmd[] = [
     canScrollVerseNow
       ? HtmlCommand.scrollIntoView(VerseRef.at(target.vStart!), () => Msg.Noop(), { block: "center" })
@@ -3086,6 +3113,7 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       currentChapter: target.chap,
       streamAnchorChapter: target.chap,
       pillHidden: false,
+      ...(nextCanonical !== model.rawCanonicalCursor ? { rawCanonicalCursor: nextCanonical } : {}),
       pendingScrollRef: target.vStart
         ? (!canScrollVerseNow ? target.vStart : null)
         : (!isChapterHydrated(target.chap) ? target.chap : null),

@@ -147,6 +147,7 @@ export interface SavedWorkspace {
   readonly theme: "paper" | "ink";
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
+  readonly rawCanonicalCursor?: number;
   readonly dockEdge?: SavedDockEdge;
   readonly dockPos?: number;
   readonly authorId?: string;
@@ -504,6 +505,7 @@ export const SaveWorkspace = Command.make(
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["recent", "canonical", "chronological"]),
+      rawCanonicalCursor: Schema.optional(Schema.Number),
       dockEdge: Schema.Literals(["bottom", "top", "left", "right"]),
       dockPos: Schema.optional(Schema.Number),
       authorId: Schema.String,
@@ -2098,6 +2100,71 @@ export const ScrollRawToBottom = Command.make(
           if (!jumpToBottom()) {
             window.requestAnimationFrame(() => {
               jumpToBottom();
+            });
+          }
+        });
+      }
+      return Component.noop;
+    }),
+);
+
+export const ScrollRawToCursor = Command.make(
+  "ScrollRawToCursor",
+  { args: { cursor: Schema.Number, focus: Schema.Boolean } },
+  ({ cursor, focus }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
+        const applySelection = (ta: HTMLTextAreaElement, clamped: number) => {
+          const isCoarsePointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+          if (focus && !isCoarsePointer) {
+            ta.focus({ preventScroll: true });
+            ta.setSelectionRange(clamped, clamped);
+          } else if (document.activeElement === ta) {
+            ta.setSelectionRange(clamped, clamped);
+          }
+        };
+        const jumpToCursor = (): boolean => {
+          if (!isReaderViewActive()) return true;
+          const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
+          const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+          if (!scrollEl && !ta) return false;
+          const text = ta?.value ?? "";
+          const clamped = Math.max(0, Math.min(Math.floor(cursor), text.length));
+          if (ta) applySelection(ta, clamped);
+          if (scrollEl) {
+            if (clamped <= 0) {
+              scrollEl.scrollTo({ top: 0, behavior: "auto" });
+            } else {
+              let line = 1;
+              for (let i = 0; i < clamped; i++) {
+                if (text.charCodeAt(i) === 10) line++;
+              }
+              const target = rawCodeLineEl(line);
+              if (target) {
+                const scrollRect = scrollEl.getBoundingClientRect();
+                const lineRect = target.getBoundingClientRect();
+                const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+                const desiredTop = scrollEl.scrollTop + (lineRect.top - scrollRect.top) - scrollEl.clientHeight * 0.35;
+                scrollEl.scrollTo({ top: Math.max(0, Math.min(maxScroll, desiredTop)), behavior: "auto" });
+              } else {
+                scrollEl.scrollTo({ top: 0, behavior: "auto" });
+              }
+            }
+          }
+          return true;
+        };
+        queueMicrotask(() => {
+          if (!isReaderViewActive()) return;
+          const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+          if (ta) {
+            const clamped = Math.max(0, Math.min(Math.floor(cursor), ta.value.length));
+            applySelection(ta, clamped);
+          }
+        });
+        window.requestAnimationFrame(() => {
+          if (!jumpToCursor()) {
+            window.requestAnimationFrame(() => {
+              jumpToCursor();
             });
           }
         });

@@ -13,7 +13,6 @@ import {
   OrderWithWasm,
   PreserveRawPosition,
   ScrollActiveIntelliSenseItem,
-  ScrollRawToBottom,
   ScrollRawToLine,
 } from "../storage";
 import { humanRefLabel, type Translation } from "../core/bible";
@@ -56,6 +55,7 @@ import {
   loadBooksForChapters,
   type Model,
   Msg,
+  needsCanonicalCursorPersist,
   type OrderModeVal,
   type OverlayLayer,
   type PendingConvert,
@@ -83,12 +83,15 @@ import {
   intelliSenseScope,
   isPrimarySoloRaw,
   lineStartOffset,
+  nextCanonicalCursor,
   patchForTargetSource,
   resolveArtifactEditTarget,
   resolveChapterSliceLineMap,
   resolveRawEditTarget,
+  resolveRawLanding,
   scopeDraftKey,
   sliceTextWindow,
+  snapshotCanonicalCursor,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
   trackUserDateRemoval,
@@ -926,6 +929,7 @@ function applyFormattedSource(
     ...targetPatch,
     chapterEditorDraft: null,
     editorCursor: nextCur,
+    rawCanonicalCursor: nextCanonicalCursor($.model, nextCur),
     editorCursors: [],
     openPanel,
     rawFormatNotice: scopeLabel
@@ -1057,6 +1061,7 @@ function applyConvertedDraftBlocks(
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
   const editTarget = resolveRawEditTarget($.model);
   if (!editTarget) return $.model;
+  const savedCanonicalCursor = snapshotCanonicalCursor($.model);
   const prevActive = getActiveEditorText($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const shouldExpandAll =
@@ -1068,8 +1073,15 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     nextScope === "all"
       ? nextSource
       : extractScopedScript(nextSource, nextScope, $.model.currentChapter, viewQuery, $.model.translation).text;
-  const jumpBottom = mode === "recent";
-  const nextCur = jumpBottom ? activeText.length : 0;
+  const landing = resolveRawLanding({
+    isEditableRaw: true,
+    scope: nextScope,
+    orderMode: mode,
+    activeTextLength: activeText.length,
+    savedCanonicalCursor,
+    focus: true,
+  });
+  const nextCur = landing.cursor;
   recordRawHistory(
     $.model,
     prevActive,
@@ -1086,15 +1098,14 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     orderMode: mode,
     scriptScope: nextScope,
     editorCursor: nextCur,
+    rawCanonicalCursor: savedCanonicalCursor,
     editorCursors: [],
     openPanel: openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
     viewMode: openScript ? ("raw" as const) : $.model.viewMode,
   };
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
-    jumpBottom
-      ? ScrollRawToBottom.make({ smooth: false, focus: true })
-      : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    ...(landing.scrollCmd ? [landing.scrollCmd] : []),
   );
 }
 
@@ -1286,6 +1297,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       scriptScope: nextScope,
       chapterEditorDraft: nextDraft,
       editorCursor: offset,
+      rawCanonicalCursor: nextCanonicalCursor($.model, offset, { scriptScope: nextScope }),
       editorFocused: false,
       editorCompleteOpen: false,
       openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
@@ -1408,31 +1420,49 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if ($.model.scriptScope === effectiveScope && effectiveScope !== "view") {
       return $.model.openPanel === "order" ? $.evolve({ openPanel: "none" as const }) : $.model;
     }
-    const jumpBottom = isEditableRaw && $.model.orderMode === "recent";
+    const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+    const wasCanonicalAll =
+      $.model.viewMode === "raw" &&
+      $.model.scriptScope === "all" &&
+      $.model.orderMode === "canonical" &&
+      isEditableRaw;
     const fullSource = editTarget?.source ?? $.model.source;
-    const activeText =
-      !jumpBottom
-        ? ""
+    const activeTextLength =
+      !isEditableRaw
+        ? 0
         : effectiveScope === "all"
-          ? fullSource
-          : extractScopedScript(fullSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
-    return $.evolve({
+          ? fullSource.length
+          : $.model.orderMode === "recent"
+            ? extractScopedScript(fullSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text.length
+            : 0;
+    const landing = resolveRawLanding({
+      isEditableRaw,
+      scope: effectiveScope,
+      orderMode: $.model.orderMode,
+      activeTextLength,
+      savedCanonicalCursor,
+      focus: effectiveScope === "all",
+    });
+    const cmds: AppCmd[] = [];
+    if (wasCanonicalAll && effectiveScope !== "all" && needsCanonicalCursorPersist(savedCanonicalCursor)) {
+      cmds.push(persistCmd({ ...$.model, rawCanonicalCursor: savedCanonicalCursor }));
+    }
+    if (landing.scrollCmd) cmds.push(landing.scrollCmd);
+    const step = $.evolve({
       scriptScope: effectiveScope,
       ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
       openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
       rawWindowStart: 0,
-      editorCursor: jumpBottom ? activeText.length : 0,
+      editorCursor: landing.cursor,
+      rawCanonicalCursor: savedCanonicalCursor,
       editorCursors: [],
       multiBatchNotice: null,
       editorCompleteOpen: false,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
-    }).run(
-      jumpBottom
-        ? ScrollRawToBottom.make({ smooth: false, focus: false })
-        : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
-    );
+    });
+    return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetRawWindowStart: ($, { line }) =>
     $.evolve({
@@ -1532,7 +1562,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     );
     const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
     const nextRev = $.model.syncEditRev + 1;
-    const nextModel: Model = { ...$.model, ...targetPatch, syncEditRev: nextRev };
+    const nextCanonCur = nextCanonicalCursor($.model, effectiveCursor);
+    const nextModel: Model = {
+      ...$.model,
+      ...targetPatch,
+      rawCanonicalCursor: nextCanonCur,
+      syncEditRev: nextRev,
+    };
     const scriptCtx = buildScriptCompleteContext(
       nextModel.source,
       nextModel.layers,
@@ -1573,6 +1609,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           }
         : null,
       editorCursor: effectiveCursor,
+      rawCanonicalCursor: nextCanonCur,
       editorCursors: [],
       multiBatchNotice: null,
       editorFocused: true,
@@ -1611,6 +1648,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     return $.evolve({
       editorCursor: cursor,
+      rawCanonicalCursor: nextCanonicalCursor($.model, cursor),
       editorCompleteOpen: openComplete,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
@@ -1618,12 +1656,22 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   EditorFocusChanged: ($, { focused }) => {
     if (!focused) {
-      return $.evolve({
+      const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+      const wasCanonicalAll =
+        $.model.viewMode === "raw" &&
+        $.model.scriptScope === "all" &&
+        $.model.orderMode === "canonical" &&
+        resolveRawEditTarget($.model) !== null;
+      const step = $.evolve({
+        rawCanonicalCursor: savedCanonicalCursor,
         editorFocused: false,
         editorCompleteOpen: false,
         editorCompleteManual: false,
         editorCompleteIndex: 0,
       });
+      return wasCanonicalAll && needsCanonicalCursorPersist(savedCanonicalCursor)
+        ? step.run(persistCmd({ ...$.model, rawCanonicalCursor: savedCanonicalCursor }))
+        : step;
     }
     let openComplete = $.model.editorCompleteOpen;
     if (!$.model.editorFocused && !openComplete && isPrimarySoloRaw($.model)) {
@@ -2360,8 +2408,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       const nextSource = preserveLines ? editTarget.source : orderDocument(editTarget.source, mode);
       return applyOrderedSource($, nextSource, mode, fromOmni);
     } catch {
+      const savedCanonicalCursor = snapshotCanonicalCursor($.model);
       return $.evolve({
         orderMode: mode,
+        rawCanonicalCursor: savedCanonicalCursor,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
         ...(fromOmni ? { viewMode: "raw" as const } : {}),
       }).run(
@@ -3069,6 +3119,9 @@ function renderRawEditorBody(
               }
               if (!alt && !shift && model.editorCursors.length > 1) {
                 return Msg.ClearMultiCursors({ offset: live?.anchor ?? model.editorCursor });
+              }
+              if (!alt && !shift && !meta && !ctrl && live && live.head !== model.editorCursor) {
+                return Msg.EditorCursorMoved({ cursor: live.head });
               }
               return undefined;
             })
