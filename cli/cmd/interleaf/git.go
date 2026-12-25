@@ -17,7 +17,7 @@ import (
 const (
 	gitMergeDriverName = "Interleaf semantic 3-way merge"
 	gitMergeDriverCmd  = "interleaf merge --git-driver %O %A %B"
-	gitDiffXFuncName   = "^(@.+|chain .+|rule .+)$"
+	gitDiffXFuncName   = "^(@.+|chain .+|rule .+|:::+[[:space:]]+[^[:space:]].*)$"
 	gitAttributesRule  = "*.leaf merge=interleaf diff=interleaf"
 )
 
@@ -125,14 +125,14 @@ func cmdGit(args []string) error {
 }
 
 func printGitUsage() {
-	fmt.Print(`Usage:
+	fmt.Printf(`Usage:
   interleaf git setup [--global] [--no-attributes] [--print]
 
 Configures Git's semantic 3-way merge driver and passage-aware diff headers for *.leaf files:
-  - merge.interleaf.driver  -> interleaf merge --git-driver %O %A %B
-  - diff.interleaf.xfuncname -> ^(@.+|chain .+|rule .+)$
-  - .gitattributes          -> *.leaf merge=interleaf diff=interleaf
-`)
+  - merge.interleaf.driver  -> %s
+  - diff.interleaf.xfuncname -> %s
+  - .gitattributes          -> %s
+`, gitMergeDriverCmd, gitDiffXFuncName, gitAttributesRule)
 }
 
 func cmdGitSetup(args []string) error {

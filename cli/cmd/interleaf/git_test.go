@@ -372,4 +372,96 @@ by human:dylan
 	if strings.Contains(finalStudy, "The LORD is my shepherd") {
 		t.Fatalf("expected phone-sync deletion of @PSA.23.1 mark to be respected:\n%s", finalStudy)
 	}
+
+	// Verify top-level hinted draft fence (`::: Prov 16 #sermon`) shows in `git diff` hunk header
+	// AND a bare closing `:::` never hijacks the hunk header of a subsequent block.
+	draftBase := `title "Draft Diff"
+v11n eng
+by human:dylan
+
+# Old header comment
+
+::: Prov 16 #sermon
+Line 1 of rough sermon notes.
+Line 2 of rough sermon notes.
+Line 3 of rough sermon notes.
+Line 4 of rough sermon notes.
+Line 5 of rough sermon notes.
+:::
+
+@JHN.1.1
+  note:
+    - First line in John 1.
+    - Second line in John 1.
+    - Third line in John 1.
+    - Fourth line in John 1.
+    - Fifth line in John 1.
+`
+	draftPath := filepath.Join(repoDir, "draft.leaf")
+	if err := os.WriteFile(draftPath, []byte(draftBase), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runInRepo("git", "add", "draft.leaf")
+	runInRepo("git", "commit", "-m", "add draft and John 1")
+
+	draftEdited := strings.Replace(
+		strings.Replace(
+			draftBase,
+			"Line 5 of rough sermon notes.",
+			"Line 5 of rough sermon notes.\nLine 6 added inside hinted draft.",
+			1,
+		),
+		"- Fifth line in John 1.",
+		"- Fifth line in John 1.\n    - Sixth line in John 1.",
+		1,
+	)
+	if err := os.WriteFile(draftPath, []byte(draftEdited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	draftDiff := runInRepo("git", "diff", "--", "draft.leaf")
+	hasHintedDraftHunk := false
+	hasJohnHunk := false
+	for _, line := range strings.Split(draftDiff, "\n") {
+		if strings.HasPrefix(line, "@@ ") && strings.Contains(line, "::: Prov 16 #sermon") {
+			hasHintedDraftHunk = true
+		}
+		if strings.HasPrefix(line, "@@ ") && strings.Contains(line, "@JHN.1.1") {
+			hasJohnHunk = true
+		}
+		if strings.HasPrefix(line, "@@ ") && strings.HasSuffix(strings.TrimSpace(line), ":::") {
+			t.Fatalf("bare closing ::: must never become a hunk header:\n%s", draftDiff)
+		}
+	}
+	if !hasHintedDraftHunk || !hasJohnHunk {
+		t.Fatalf("expected both ::: Prov 16 #sermon and @JHN.1.1 hunk headers in diff:\n%s", draftDiff)
+	}
+
+	// Verify 3-way comment deletion via real `git merge` (deleting `# Old header comment` stays deleted)
+	runInRepo("git", "checkout", "--", "draft.leaf")
+	runInRepo("git", "checkout", "-b", "delete-comment")
+	noComment := strings.Replace(draftBase, "# Old header comment\n\n", "", 1)
+	if err := os.WriteFile(draftPath, []byte(noComment), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runInRepo("git", "commit", "-am", "delete old header comment")
+
+	runInRepo("git", "checkout", "main")
+	withExtraMark := draftBase + "\n@JHN.1.14\n  mark gold \"dwelt among us\"\n"
+	if err := os.WriteFile(draftPath, []byte(withExtraMark), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runInRepo("git", "commit", "-am", "add JHN.1.14 mark")
+	runInRepo("git", "merge", "--no-edit", "delete-comment")
+
+	mergedDraftBytes, err := os.ReadFile(draftPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedDraft := string(mergedDraftBytes)
+	if strings.Contains(mergedDraft, "# Old header comment") {
+		t.Fatalf("deleted header comment resurrected during git merge:\n%s", mergedDraft)
+	}
+	if !strings.Contains(mergedDraft, "dwelt among us") {
+		t.Fatalf("expected main's @JHN.1.14 mark preserved:\n%s", mergedDraft)
+	}
 }

@@ -454,12 +454,26 @@ fn extract_doc_comments(source: &str) -> DocComments {
     out
 }
 
-fn push_unique_lines(dst: &mut Vec<String>, src: &[String]) {
-    for line in src {
-        if !dst.iter().any(|existing| existing == line) {
-            dst.push(line.clone());
+fn merge_vec_3way(b_opt: Option<&Vec<String>>, l: &[String], r: &[String]) -> Vec<String> {
+    let base_set: HashSet<&str> = b_opt
+        .map(|v| v.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let remote_set: HashSet<&str> = r.iter().map(String::as_str).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for item in l {
+        let keep = remote_set.contains(item.as_str()) || !base_set.contains(item.as_str());
+        if keep && seen.insert(item.clone()) {
+            out.push(item.clone());
         }
     }
+    for item in r {
+        let keep = !base_set.contains(item.as_str());
+        if keep && seen.insert(item.clone()) {
+            out.push(item.clone());
+        }
+    }
+    out
 }
 
 fn merge_doc_comments_3way(
@@ -467,48 +481,43 @@ fn merge_doc_comments_3way(
     local: &DocComments,
     remote: &DocComments,
 ) -> DocComments {
+    // 3-way set merge for comments and closed draft blocks so deleting, editing, or
+    // converting a comment/draft on one side never resurrects the old copy from the other,
+    // while additions on either side (and 2-way unions when base is None) are preserved.
     let mut merged = DocComments {
-        header: local.header.clone(),
-        by_block: local.by_block.clone(),
-        trailing: local.trailing.clone(),
-        draft_blocks: Vec::new(),
+        header: merge_vec_3way(
+            base.map(|b| &b.header),
+            &local.header,
+            &remote.header,
+        ),
+        by_block: BTreeMap::new(),
+        trailing: merge_vec_3way(
+            base.map(|b| &b.trailing),
+            &local.trailing,
+            &remote.trailing,
+        ),
+        draft_blocks: merge_vec_3way(
+            base.map(|b| &b.draft_blocks),
+            &local.draft_blocks,
+            &remote.draft_blocks,
+        ),
         ref_draft_blocks: BTreeMap::new(),
     };
-    push_unique_lines(&mut merged.header, &remote.header);
-    for (k, lines) in &remote.by_block {
-        let entry = merged.by_block.entry(k.clone()).or_default();
-        push_unique_lines(entry, lines);
-    }
-    push_unique_lines(&mut merged.trailing, &remote.trailing);
 
-    // 3-way set merge for closed draft blocks so converting/deleting a draft on one
-    // device never resurrects it, while adding a new draft on either device keeps it.
-    let merge_draft_vec = |b_opt: Option<&Vec<String>>, l: &[String], r: &[String]| -> Vec<String> {
-        let base_set: HashSet<&str> = b_opt
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let remote_set: HashSet<&str> = r.iter().map(String::as_str).collect();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut out_v = Vec::new();
-        for blk in l {
-            let keep = remote_set.contains(blk.as_str()) || !base_set.contains(blk.as_str());
-            if keep && seen.insert(blk.clone()) {
-                out_v.push(blk.clone());
-            }
+    let mut block_keys: BTreeSet<&String> = BTreeSet::new();
+    for k in local.by_block.keys().chain(remote.by_block.keys()) {
+        block_keys.insert(k);
+    }
+    for k in block_keys {
+        let l = local.by_block.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let r = remote.by_block.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let b = base.and_then(|bm| bm.by_block.get(k));
+        let mv = merge_vec_3way(b, l, r);
+        if !mv.is_empty() {
+            merged.by_block.insert(k.clone(), mv);
         }
-        for blk in r {
-            let keep = !base_set.contains(blk.as_str());
-            if keep && seen.insert(blk.clone()) {
-                out_v.push(blk.clone());
-            }
-        }
-        out_v
-    };
-    merged.draft_blocks = merge_draft_vec(
-        base.map(|b| &b.draft_blocks),
-        &local.draft_blocks,
-        &remote.draft_blocks,
-    );
+    }
+
     let mut ref_keys: BTreeSet<&String> = BTreeSet::new();
     for k in local.ref_draft_blocks.keys().chain(remote.ref_draft_blocks.keys()) {
         ref_keys.insert(k);
@@ -517,7 +526,7 @@ fn merge_doc_comments_3way(
         let l = local.ref_draft_blocks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let r = remote.ref_draft_blocks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let b = base.and_then(|bm| bm.ref_draft_blocks.get(k));
-        let mv = merge_draft_vec(b, l, r);
+        let mv = merge_vec_3way(b, l, r);
         if !mv.is_empty() {
             merged.ref_draft_blocks.insert(k.clone(), mv);
         }

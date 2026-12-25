@@ -1752,6 +1752,31 @@ rule "Tag Romans 8 marks"
             "Recent order from local must survive sync merge"
         );
 
+        // 2b. 3-way comment deletion and in-place comment edit stay deleted/replaced across header, block, and trailing slots
+        let local_comment_edits = base
+            .replace("# Master study archive\n", "")
+            .replace("# --- Fall Romans Seminar ---\n", "# --- Spring Romans Seminar ---\n");
+        let remote_comment_edits = base
+            .replace("# End of file note\n", "# Fresh footer note\n");
+        let merged_comments = merge_leaf_for_sync(&local_comment_edits, &remote_comment_edits, Some(base));
+        assert!(
+            !merged_comments.merged.contains("# Master study archive"),
+            "deleted header comment must not resurrect:\n{}",
+            merged_comments.merged
+        );
+        assert!(
+            !merged_comments.merged.contains("# --- Fall Romans Seminar ---")
+                && merged_comments.merged.contains("# --- Spring Romans Seminar ---"),
+            "edited block comment must replace old comment cleanly:\n{}",
+            merged_comments.merged
+        );
+        assert!(
+            !merged_comments.merged.contains("# End of file note")
+                && merged_comments.merged.contains("# Fresh footer note"),
+            "remote deleted/replaced trailing comment must not resurrect:\n{}",
+            merged_comments.merged
+        );
+
         // 3. 2-way merge coalesces near-identical typo edit but keeps genuinely distinct notes
         let local_typo = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Forensic acquittal shifts Paul out of ch. 7 defeat into union with Christ.\n";
         let remote_typo = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note: #justification\n    Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ!\n";
