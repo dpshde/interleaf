@@ -37,13 +37,6 @@ Browse or mount 24 validated open-licensed commentaries, Church Fathers, histori
 - **In Web & iOS Reader:** Open **Spaces → Library** (`⌘L`), or link straight to any pack and passage via `/?library=<id>&ref=<REF>` (e.g. [Romans 8 + Matthew Henry](/?library=matthew-henry&ref=ROM.8), [Psalms 23 + Spurgeon](/?library=treasury-of-david&ref=PSA.23), [Mark 1 + Aquinas](/?library=catena&ref=MRK.1), [Romans 8 + TSK](/?library=tsk&ref=ROM.8)). Pass `&mode=overlay` to layer beside **My notes**.
 - **For CLI, Git & AI pipelines:** Clone [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library), fetch [`/library/catalog.json`](/library/catalog.json) (Brotli-11), or query Parquet tables on Hugging Face ([`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries)).
 
-## Live Spaces (Followable `.leaf` URLs)
-
-A **Live Space** is a read-only overlay Space backed by any HTTPS `.leaf` URL—an unlisted Interleaf `/live/lf1.<userId>.<secret>` link (from **Share → Live** on full study, book, chapter, or `#tag`/query slice) or any static `.leaf` file on GitHub Raw, Cloudflare R2, or a church website.
-
-- **Share:** Pick a scope (e.g. `#romans-2027` or `Romans`) in **Share → Live** to mint a revocable capability link. Rust slices only matching artifacts and strips `:::` drafts; private notes on the same verse never leave your study.
-- **Follow:** Open `/live/<token>` or `/?follow=<https-url>` (or paste a URL in **Spaces → Follow URL**) across Web and iOS. Followed spaces cache offline under **Following**, refresh via `ETag` (`304 Not Modified`), toggle cleanly beside **My notes**, and can be duplicated into **My Spaces** anytime.
-
 ## Git Backup, Study Garden, Semantic Merge & Offline `.bundle`
 
 - **1-click public Study Garden template:** Start from [`dpshde/interleaf-study-garden`](https://github.com/dpshde/interleaf-study-garden) to validate `study.leaf` with `interleaf check` on every push and publish an archival HTML reader + raw `.leaf` file to GitHub Pages automatically.

@@ -59,14 +59,12 @@ import {
   ExportLeafFile,
   ExportMarkdownFile,
   FetchLibraryLeaf,
-  FetchLiveSpace,
   ImportLeafFile,
   ImportWithWasm,
   LoadLibraryCatalog,
   LoadStudyTools,
   StartYouVersionOAuth,
 } from "../storage";
-import { deriveLiveLayerIdentity } from "../core/live-spaces";
 import { getStudyTools } from "../study-tools-loader";
 import type { StudyTools } from "../study-tools-types";
 import {
@@ -74,7 +72,6 @@ import {
   type AppCmd,
   type AppHandlerMap,
   findFirstChapterInSource,
-  FollowSpaceInputRef,
   I,
   icon,
   initialStreamFor,
@@ -130,13 +127,6 @@ export type ScriptImportExportMsgTag =
   | "CloseNewSpace"
   | "NewSpaceInput"
   | "CreateSpace"
-  | "OpenFollowSpace"
-  | "CloseFollowSpace"
-  | "FollowSpaceInput"
-  | "SubmitFollowSpace"
-  | "RefreshLiveSpace"
-  | "DuplicateLiveSpace"
-  | "LiveSpaceFetched"
   | "SetActiveWriteSpace"
   | "SetSpacesTab"
   | "ToggleSpacesGroup"
@@ -351,8 +341,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       renameSpaceTitleDraft: "",
       renameSpaceFileDraft: "",
       renameSpaceFileTouched: false,
-      followSpaceOpen: false,
-      followSpaceError: null,
       pendingDeleteSpaceId: null,
       libraryQuery: "",
       libraryLoading: !hasCatalog,
@@ -405,194 +393,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     };
     return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
-  OpenFollowSpace: ($) =>
-    $.evolve({
-      openPanel: "spaces-sheet",
-      spacesTab: "spaces",
-      newSpaceOpen: false,
-      renamingSpaceId: null,
-      renameSpaceTitleDraft: "",
-      renameSpaceFileDraft: "",
-      renameSpaceFileTouched: false,
-      followSpaceOpen: true,
-      followSpaceError: null,
-      pendingDeleteSpaceId: null,
-    }).run(HtmlCommand.focus(FollowSpaceInputRef, () => Msg.Noop())),
-  CloseFollowSpace: ($) =>
-    $.evolve({ followSpaceOpen: false, followSpaceDraft: "", followSpaceBusy: false, followSpaceError: null }),
-  FollowSpaceInput: ($, { value }) => $.evolve({ followSpaceDraft: value, followSpaceError: null }),
-  SubmitFollowSpace: ($) => {
-    const raw = $.model.followSpaceDraft.trim();
-    if (!raw || $.model.followSpaceBusy) return $.model;
-    return $.evolve({ followSpaceBusy: true, followSpaceError: null }).run(
-      FetchLiveSpace.make({
-        url: raw,
-        prevEtag: null,
-        intent: "follow",
-        layerId: null,
-      }).pipe(Command.map((res) => Msg.LiveSpaceFetched(res))),
-    );
-  },
-  RefreshLiveSpace: ($, { id }) => {
-    const layer = $.model.layers.find((l) => l.id === id);
-    if (!layer?.feedUrl || $.model.refreshingLayerId === id) return $.model;
-    return $.evolve({ refreshingLayerId: id, followSpaceError: null }).run(
-      FetchLiveSpace.make({
-        url: layer.feedUrl,
-        prevEtag: layer.feedEtag ?? null,
-        intent: "refresh",
-        layerId: id,
-      }).pipe(Command.map((res) => Msg.LiveSpaceFetched(res))),
-    );
-  },
-  DuplicateLiveSpace: ($, { id }) => {
-    const layer = $.model.layers.find((l) => l.id === id);
-    if (!layer) return $.model;
-    const baseTitle = extractSpaceTitleFromSource(layer.source) ?? spaceDisplayName(layer.name);
-    const filename = uniqueSpaceFilename(`${baseTitle} copy`, $.model.layers.map((l) => l.name));
-    const nextId = `layer:${filename}`;
-    const copyLayer = {
-      id: nextId,
-      name: filename,
-      source: layer.source,
-      enabled: true,
-      editable: true,
-    };
-    const nextLayers = [
-      copyLayer,
-      ...$.model.layers.map((l) => (l.id === id ? { ...l, enabled: false } : l)),
-    ];
-    const patch = {
-      layers: nextLayers,
-      activeWriteSpaceId: nextId,
-      rawWindowStart: 0,
-      dataRev: $.model.dataRev + 1,
-    };
-    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
-  },
-  LiveSpaceFetched: ($, res) => {
-    if (res.intent === "preview") {
-      if (!res.ok) {
-        return $.evolve({
-          pendingFollowBanner: {
-            feedUrl: res.feedUrl,
-            host: res.host,
-            title: "Live Space",
-            author: "",
-            artifactCount: 0,
-            bookCount: 0,
-            firstChapter: null,
-            source: "",
-            etag: null,
-            loading: false,
-            error: res.error ?? "Could not load Live Space.",
-          },
-        });
-      }
-      return $.evolve({
-        pendingFollowBanner: {
-          feedUrl: res.feedUrl,
-          host: res.host,
-          title: res.title,
-          author: res.author,
-          artifactCount: res.artifactCount,
-          bookCount: res.bookCount,
-          firstChapter: res.firstChapter,
-          source: res.source,
-          etag: res.etag,
-          loading: false,
-          error: null,
-        },
-      });
-    }
-
-    if (res.intent === "refresh") {
-      if (!res.ok) {
-        return $.evolve({
-          refreshingLayerId: null,
-          followSpaceError: res.error ?? "Could not refresh Live Space.",
-        });
-      }
-      if (res.status === "not_modified" || !res.layerId) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const nextLayers = $.model.layers.map((l) =>
-          l.id === res.layerId ? { ...l, feedSyncedAt: nowSec } : l,
-        );
-        const patch = { layers: nextLayers, refreshingLayerId: null, followSpaceError: null };
-        return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
-      }
-      const nowSec = Math.floor(Date.now() / 1000);
-      const nextLayers = $.model.layers.map((l) =>
-        l.id === res.layerId
-          ? {
-              ...l,
-              source: res.source,
-              ...(res.etag ? { feedEtag: res.etag } : {}),
-              feedSyncedAt: nowSec,
-            }
-          : l,
-      );
-      const patch = {
-        layers: nextLayers,
-        refreshingLayerId: null,
-        followSpaceError: null,
-        dataRev: $.model.dataRev + 1,
-      };
-      return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
-    }
-
-    // intent === "follow" (submitted from Spaces sheet Follow URL input)
-    if (!res.ok || !res.source.trim()) {
-      return $.evolve({
-        followSpaceBusy: false,
-        followSpaceError: res.error ?? "Could not follow Live Space URL.",
-      });
-    }
-    const { id, filename } = deriveLiveLayerIdentity(res.title, res.feedUrl);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const nextLayer = {
-      id,
-      name: filename,
-      source: res.source,
-      enabled: true,
-      feedUrl: res.feedUrl,
-      ...(res.etag ? { feedEtag: res.etag } : {}),
-      feedSyncedAt: nowSec,
-    };
-    const otherLayers = $.model.layers.filter((l) => l.id !== id && l.feedUrl !== res.feedUrl);
-    const nextLayers = [nextLayer, ...otherLayers];
-    const jumpChap = res.firstChapter;
-    const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
-    const patch = {
-      layers: nextLayers,
-      followSpaceOpen: false,
-      followSpaceDraft: "",
-      followSpaceBusy: false,
-      followSpaceError: null,
-      rawWindowStart: 0,
-      openPanel: "none" as const,
-      viewMode: "reader" as const,
-      ...(jumpChap
-        ? {
-            currentChapter: jumpChap,
-            streamAnchorChapter: jumpChap,
-            visibleChapters: nextChapters,
-          }
-        : {}),
-      dataRev: $.model.dataRev + 1,
-    };
-    if (jumpChap) markProgrammaticScroll();
-    const cmds: AppCmd[] = [
-      persistCmd({ ...$.model, ...patch }),
-      ...(jumpChap
-        ? [
-            scrollToChapterCmd(jumpChap, nextChapters),
-            ...loadBooksForChapters(nextChapters, $.model.translation),
-          ]
-        : []),
-    ];
-    return $.evolve(patch).run(...cmds);
-  },
   SetActiveWriteSpace: ($, { id }) => $.evolve({ activeWriteSpaceId: id }),
   SetSpacesTab: ($, { tab }) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
@@ -602,8 +402,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ...(tab === "library"
         ? {
             newSpaceOpen: false,
-            followSpaceOpen: false,
-            followSpaceError: null,
             libraryLoading: !hasCatalog,
             libraryReady: hasCatalog,
             libraryError: null,
@@ -1114,7 +912,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       renameSpaceFileDraft: target.name,
       renameSpaceFileTouched: false,
       newSpaceOpen: false,
-      followSpaceOpen: false,
       pendingDeleteSpaceId: null,
     }).run(HtmlCommand.focus(RenameSpaceInputRef, () => Msg.Noop()));
   },
@@ -1997,13 +1794,6 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
               .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
               .children(icon(h, I.plus, 15)),
             h.button
-              .class("spaces-ico-btn", model.followSpaceOpen && "is-active")
-              .attr("type", "button")
-              .attr("aria-label", "Follow live .leaf URL")
-              .attr("title", "Follow a Live Space or .leaf HTTPS URL")
-              .on("click", model.followSpaceOpen ? Msg.CloseFollowSpace() : Msg.OpenFollowSpace())
-              .children(icon(h, I.link, 15)),
-            h.button
               .class("spaces-ico-btn")
               .attr("type", "button")
               .attr("aria-label", "Import study file")
@@ -2044,9 +1834,9 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
             : null,
         ),
 
-        model.libraryError || model.followSpaceError
+        model.libraryError
           ? h.div.class("spaces-col").children(
-              h.div.class("spaces-error-line").children(model.followSpaceError ?? model.libraryError),
+              h.div.class("spaces-error-line").children(model.libraryError),
             )
           : null,
       ),
@@ -2055,36 +1845,6 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
         h.div.class("spaces-col spaces-content").children(
           model.spacesTab === "spaces"
             ? h.div.class("spaces-body").children(
-                // Inline Follow Live Space URL form (zero nested modals)
-                model.followSpaceOpen
-                  ? h.form
-                      .class("spaces-new-form")
-                      .on("submit", Msg.SubmitFollowSpace())
-                      .children(
-                        h.input
-                          .ref(FollowSpaceInputRef)
-                          .class("spaces-new-input")
-                          .attr("type", "url")
-                          .attr("spellcheck", "false")
-                          .attr("aria-label", "Live Space or .leaf URL")
-                          .attr("placeholder", "https://…/study.leaf")
-                          .value(model.followSpaceDraft)
-                          .on("input", ({ value }) => Msg.FollowSpaceInput({ value }))
-                          .on("keydown", ({ key }) => (key === "Escape" ? Msg.CloseFollowSpace() : undefined)),
-                        h.button
-                          .class("spaces-form-submit")
-                          .attr("type", "submit")
-                          .attr("disabled", model.followSpaceBusy ? "true" : undefined)
-                          .children(model.followSpaceBusy ? "…" : "Follow"),
-                        h.button
-                          .class("space-row-remove")
-                          .attr("type", "button")
-                          .attr("aria-label", "Cancel follow URL")
-                          .on("click", Msg.CloseFollowSpace())
-                          .children(icon(h, I.close, 13)),
-                      )
-                  : null,
-
                 // Inline New .leaf Space creator (zero nested modals)
                 model.newSpaceOpen
                   ? (() => {
@@ -2255,24 +2015,6 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                                             : null,
                                       ),
                                     h.div.class("space-row-tools").children(
-                                      entry.feedUrl
-                                        ? h.button
-                                            .class("space-row-export", model.refreshingLayerId === entry.id && "is-spinning")
-                                            .attr("type", "button")
-                                            .attr("aria-label", `Refresh ${work.title}`)
-                                            .attr("title", `Refresh ${work.title}`)
-                                            .on("click", Msg.RefreshLiveSpace({ id: entry.id }))
-                                            .children(icon(h, I.refresh, 13))
-                                        : null,
-                                      entry.feedUrl
-                                        ? h.button
-                                            .class("space-row-export")
-                                            .attr("type", "button")
-                                            .attr("aria-label", `Duplicate ${work.title} to My Spaces`)
-                                            .attr("title", "Duplicate editable copy to My Spaces")
-                                            .on("click", Msg.DuplicateLiveSpace({ id: entry.id }))
-                                            .children(icon(h, I.copy, 13))
-                                        : null,
                                       canRename
                                         ? h.button
                                             .class("space-row-export")
@@ -2292,8 +2034,8 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                                       h.button
                                         .class("space-row-remove")
                                         .attr("type", "button")
-                                        .attr("aria-label", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
-                                        .attr("title", entry.editable ? `Delete ${work.title}` : entry.feedUrl ? `Unfollow ${work.title}` : `Remove ${work.title}`)
+                                        .attr("aria-label", entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`)
+                                        .attr("title", entry.editable ? `Delete ${work.title}` : `Remove ${work.title}`)
                                         .on("click", Msg.RequestRemoveLayer({ id: entry.id }))
                                         .children(icon(h, I.close, 13)),
                                     ),
@@ -2395,10 +2137,10 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                 ),
 
                 // Quiet gateway when no external spaces are loaded yet
-                model.layers.length === 0 && !q && !model.newSpaceOpen && !model.followSpaceOpen
+                model.layers.length === 0 && !q && !model.newSpaceOpen
                   ? h.div.class("spaces-empty-gateway").children(
                       h.p.class("spaces-empty-copy").children(
-                        "Create a .leaf space for a sermon or class, follow a live link, or browse commentaries and creeds.",
+                        "Create a .leaf space for a sermon or class, or browse commentaries and creeds.",
                       ),
                       h.div.class("spaces-empty-actions").children(
                         h.button

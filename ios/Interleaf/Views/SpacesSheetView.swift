@@ -26,17 +26,12 @@ struct SpacesSheetView: View {
     @State private var exportPayload: LeafExportPayload?
     @State private var isCreatingSpace = false
     @State private var newSpaceName = ""
-    @State private var isFollowingURL = false
-    @State private var followURLDraft = ""
-    @State private var isSubmittingFollow = false
-    @State private var followErrorMessage: String?
     @State private var pendingDeleteSpace: ReaderStore.SpaceDeletionSummary?
     @State private var renamingSpaceId: String?
     @State private var renameSpaceTitle = ""
     @State private var renameSpaceFilename = ""
     @State private var renameFilenameTouched = false
     @FocusState private var newSpaceFocused: Bool
-    @FocusState private var followURLFocused: Bool
 
     private var currentBookCode: String {
         store.currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? "ROM"
@@ -133,16 +128,6 @@ struct SpacesSheetView: View {
 
                     Button {
                         InterleafHaptics.tap()
-                        beginFollowURL()
-                    } label: {
-                        Image(systemName: "link")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(isFollowingURL ? p.accentInk : p.inkSoft)
-                    }
-                    .accessibilityLabel("Follow live .leaf URL")
-
-                    Button {
-                        InterleafHaptics.tap()
                         onRequestImportFile()
                     } label: {
                         Image(systemName: "square.and.arrow.down")
@@ -170,19 +155,6 @@ struct SpacesSheetView: View {
                         Spacer()
                         Button("Create") {
                             commitCreateSpace()
-                        }
-                        .font(InterleafFonts.ui(14, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
-                    } else if followURLFocused {
-                        Button("Cancel") {
-                            InterleafHaptics.soft()
-                            cancelFollowURL()
-                        }
-                        .font(InterleafFonts.ui(14))
-                        .foregroundStyle(p.inkSoft)
-                        Spacer()
-                        Button("Follow") {
-                            commitFollowURL()
                         }
                         .font(InterleafFonts.ui(14, weight: .semibold))
                         .foregroundStyle(p.accentInk)
@@ -315,64 +287,6 @@ struct SpacesSheetView: View {
         let crossSearchPacks = q.isEmpty ? [] : matchingLibraryPacks(category: .all)
 
         List {
-            if isFollowingURL {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            TextField("https://…/study.leaf", text: $followURLDraft)
-                                .font(InterleafFonts.mono(13.5))
-                                .foregroundStyle(p.ink)
-                                .tint(p.accent)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.URL)
-                                .submitLabel(.go)
-                                .focused($followURLFocused)
-                                .onSubmit {
-                                    commitFollowURL()
-                                }
-
-                            Button {
-                                commitFollowURL()
-                            } label: {
-                                Text(isSubmittingFollow ? "…" : "Follow")
-                                    .font(InterleafFonts.ui(13, weight: .semibold))
-                                    .foregroundStyle(p.bg)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 30)
-                                    .background(p.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isSubmittingFollow)
-
-                            Button {
-                                InterleafHaptics.soft()
-                                cancelFollowURL()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(p.inkSoft)
-                                    .frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Cancel follow URL")
-                        }
-                        if let followErrorMessage {
-                            Text(followErrorMessage)
-                                .font(InterleafFonts.ui(12))
-                                .foregroundStyle(p.accentInk)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .listRowBackground(p.cardBg)
-                } header: {
-                    Text("FOLLOW LIVE SPACE")
-                        .font(InterleafFonts.ui(11, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(p.inkFaint)
-                }
-            }
-
             if isCreatingSpace {
                 Section {
                     HStack(spacing: 8) {
@@ -731,20 +645,6 @@ struct SpacesSheetView: View {
             } label: {
                 Label("Focus \(work.title) solo", systemImage: "eye")
             }
-            if entry.feedUrl != nil {
-                Button {
-                    InterleafHaptics.tap()
-                    Task { await store.refreshLiveSpace(id: entry.id) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                Button {
-                    InterleafHaptics.tap()
-                    store.duplicateLiveSpaceToCustom(id: entry.id)
-                } label: {
-                    Label("Duplicate to My Spaces", systemImage: "doc.on.doc")
-                }
-            }
             if canRename {
                 Button {
                     InterleafHaptics.tap()
@@ -768,7 +668,7 @@ struct SpacesSheetView: View {
                 }
             } label: {
                 Label(
-                    entry.editable ? "Delete \(work.title)" : (entry.feedUrl != nil ? "Unfollow \(work.title)" : "Remove \(work.title)"),
+                    entry.editable ? "Delete \(work.title)" : "Remove \(work.title)",
                     systemImage: "trash"
                 )
             }
@@ -793,16 +693,7 @@ struct SpacesSheetView: View {
                     store.removeLayer(entry.id)
                 }
             } label: {
-                Label(entry.editable ? "Delete" : (entry.feedUrl != nil ? "Unfollow" : "Remove"), systemImage: "trash")
-            }
-            if entry.feedUrl != nil {
-                Button {
-                    InterleafHaptics.tap()
-                    Task { await store.refreshLiveSpace(id: entry.id) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .tint(p.accent)
+                Label(entry.editable ? "Delete" : "Remove", systemImage: "trash")
             }
             Button {
                 InterleafHaptics.tap()
@@ -921,7 +812,6 @@ struct SpacesSheetView: View {
 
     private func beginRenameSpace(id: String, title: String, filename: String) {
         isCreatingSpace = false
-        isFollowingURL = false
         renamingSpaceId = id
         renameSpaceTitle = title
         renameSpaceFilename = filename
@@ -1297,45 +1187,5 @@ struct SpacesSheetView: View {
             InterleafHaptics.warning()
         }
         downloadingPackId = nil
-    }
-
-    private func beginFollowURL() {
-        isCreatingSpace = false
-        newSpaceFocused = false
-        followErrorMessage = nil
-        store.spacesTab = .spaces
-        withAnimation(InterleafMotion.snap) {
-            isFollowingURL = true
-            if detent != .large { detent = .large }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            followURLFocused = true
-        }
-    }
-
-    private func cancelFollowURL() {
-        followURLFocused = false
-        withAnimation(InterleafMotion.snap) {
-            isFollowingURL = false
-            followURLDraft = ""
-            followErrorMessage = nil
-        }
-    }
-
-    private func commitFollowURL() {
-        let raw = followURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty, !isSubmittingFollow else { return }
-        isSubmittingFollow = true
-        followErrorMessage = nil
-        Task {
-            let err = await store.followLiveSpace(rawURL: raw)
-            isSubmittingFollow = false
-            if let err {
-                followErrorMessage = err
-            } else {
-                cancelFollowURL()
-                store.openPanel = .none
-            }
-        }
     }
 }

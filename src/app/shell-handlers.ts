@@ -2,10 +2,7 @@ import { Command } from "effect/ui";
 import { HtmlCommand } from "effect/ui/html";
 import {
   BuildShareLink,
-  ClearLiveLocationUrl,
   CopyToClipboard,
-  CreateLiveShare,
-  ListLiveShares,
   LoadFullBsb,
   LoadKjv,
   LoadLibraryCatalog,
@@ -15,9 +12,7 @@ import {
   NavigateToUrl,
   OpenUrlInNewTab,
   OrderWithWasm,
-  RevokeLiveShare,
 } from "../storage";
-import { buildLiveShareUrl, deriveLiveLayerIdentity } from "../core/live-spaces";
 import {
   activeSavedView,
   extractScopedScript,
@@ -147,7 +142,7 @@ function enterReaderFromRaw($: AppUpdate) {
   return cmds.length > 0 ? step.run(...cmds) : step;
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "SetShareMode" | "LiveSharesLoaded" | "CreateLiveShareClick" | "LiveShareCreated" | "CopyLiveShareLink" | "RevokeLiveShareClick" | "LiveShareRevoked" | "ConfirmPendingFollow" | "DismissPendingFollow" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -166,10 +161,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
             spacesExpandedGroups: [],
             newSpaceOpen: false,
             newSpaceDraft: "",
-            followSpaceOpen: false,
-            followSpaceDraft: "",
-            followSpaceBusy: false,
-            followSpaceError: null,
             pendingDeleteSpaceId: null,
             libraryQuery: "",
             libraryLoading: !hasCatalog,
@@ -179,10 +170,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         : {
             newSpaceOpen: false,
             newSpaceDraft: "",
-            followSpaceOpen: false,
-            followSpaceDraft: "",
-            followSpaceBusy: false,
-            followSpaceError: null,
             pendingDeleteSpaceId: null,
           }),
       recordingShortcutId: null,
@@ -376,10 +363,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       renameSpaceTitleDraft: "",
       renameSpaceFileDraft: "",
       renameSpaceFileTouched: false,
-      followSpaceOpen: false,
-      followSpaceDraft: "",
-      followSpaceBusy: false,
-      followSpaceError: null,
       pendingDeleteSpaceId: null,
       libraryDownloadingId: null,
       importConfirmArmed: false,
@@ -727,20 +710,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         translation: $.model.translation,
       }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
     ];
-    if ($.model.accountUserId) {
-      cmds.push(
-        ListLiveShares.make().pipe(
-          Command.map((res) =>
-            Msg.LiveSharesLoaded({ ok: res.ok, shares: [...res.shares], error: res.error }),
-          ),
-        ),
-      );
-    }
     return $.evolve({
       openPanel: "none",
       engraveOpen: false,
       shareModalOpen: true,
-      shareMode: "snapshot",
       shareScope: scope,
       shareQuery: nextQuery,
       shareTitle: nextTitle,
@@ -754,14 +727,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       sharePreviewOpen: false,
       shareError: null,
       shareCopied: false,
-      liveSharesLoading: Boolean($.model.accountUserId),
-      liveShareBusy: false,
-      liveShareCopiedId: null,
-      liveShareError: null,
     }).run(...cmds);
   },
   CloseShareModal: ($) =>
-    $.evolve({ shareModalOpen: false, shareCopied: false, liveShareCopiedId: null, liveShareError: null }),
+    $.evolve({ shareModalOpen: false, shareCopied: false }),
   SetShareScope: ($, { scope }) => {
     const nextQuery =
       scope === "query" && !$.model.shareQuery.trim()
@@ -864,138 +833,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!url || $.model.shareTooLarge) return $.model;
     return $.run(OpenUrlInNewTab.make({ url }));
   },
-  SetShareMode: ($, { mode }) => {
-    const next = $.evolve({ shareMode: mode, liveShareError: null, liveShareCopiedId: null });
-    if (mode === "live" && $.model.accountUserId && !$.model.liveSharesLoading) {
-      return next
-        .evolve({ liveSharesLoading: true })
-        .run(
-          ListLiveShares.make().pipe(
-            Command.map((res) =>
-              Msg.LiveSharesLoaded({ ok: res.ok, shares: [...res.shares], error: res.error }),
-            ),
-          ),
-        );
-    }
-    return next;
-  },
-  LiveSharesLoaded: ($, { ok, shares, error }) =>
-    $.evolve({
-      liveSharesLoading: false,
-      ...(ok ? { liveShares: [...shares] } : {}),
-      liveShareError: ok ? null : error,
-    }),
-  CreateLiveShareClick: ($) => {
-    if (!$.model.accountUserId || $.model.liveShareBusy) return $.model;
-    const scope = $.model.shareScope;
-    const scopeRef =
-      scope === "query"
-        ? $.model.shareQuery.trim()
-        : scope === "chapter"
-          ? $.model.currentChapter
-          : scope === "book"
-            ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
-            : "";
-    return $.evolve({ liveShareBusy: true, liveShareError: null, liveShareCopiedId: null }).run(
-      CreateLiveShare.make({
-        scopeKind: scope,
-        scopeRef,
-        title: $.model.shareTitle.trim(),
-      }).pipe(Command.map((res) => Msg.LiveShareCreated(res))),
-    );
-  },
-  LiveShareCreated: ($, { ok, share, error }) => {
-    if (!ok || !share) {
-      return $.evolve({
-        liveShareBusy: false,
-        liveShareError: error ?? "Could not create Live link.",
-      });
-    }
-    const origin =
-      typeof window !== "undefined" ? window.location.origin : "https://interleaf.bible";
-    const url = buildLiveShareUrl(share.token, origin);
-    const nextShares = [share, ...$.model.liveShares.filter((s) => s.id !== share.id)];
-    return $.evolve({
-      liveShareBusy: false,
-      liveShares: nextShares,
-      liveShareCopiedId: share.id,
-      liveShareError: null,
-    }).run(CopyToClipboard.make({ text: url }));
-  },
-  CopyLiveShareLink: ($, { id, token }) => {
-    const origin =
-      typeof window !== "undefined" ? window.location.origin : "https://interleaf.bible";
-    const url = buildLiveShareUrl(token, origin);
-    return $.evolve({ liveShareCopiedId: id }).run(CopyToClipboard.make({ text: url }));
-  },
-  RevokeLiveShareClick: ($, { id }) =>
-    $.evolve({ liveShareBusy: true, liveShareError: null }).run(
-      RevokeLiveShare.make({ id }).pipe(Command.map((res) => Msg.LiveShareRevoked(res))),
-    ),
-  LiveShareRevoked: ($, { ok, id, error }) => {
-    if (!ok) {
-      return $.evolve({
-        liveShareBusy: false,
-        liveShareError: error ?? "Could not revoke Live link.",
-      });
-    }
-    return $.evolve({
-      liveShareBusy: false,
-      liveShares: $.model.liveShares.filter((s) => s.id !== id),
-      liveShareCopiedId: $.model.liveShareCopiedId === id ? null : $.model.liveShareCopiedId,
-      liveShareError: null,
-    });
-  },
-  ConfirmPendingFollow: ($) => {
-    const pending = $.model.pendingFollowBanner;
-    if (!pending || pending.loading || !pending.source.trim()) return $.model;
-    const { id, filename } = deriveLiveLayerIdentity(pending.title, pending.feedUrl);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const nextLayer = {
-      id,
-      name: filename,
-      source: pending.source,
-      enabled: true,
-      feedUrl: pending.feedUrl,
-      ...(pending.etag ? { feedEtag: pending.etag } : {}),
-      feedSyncedAt: nowSec,
-    };
-    const otherLayers = $.model.layers.filter(
-      (l) => l.id !== id && l.feedUrl !== pending.feedUrl,
-    );
-    const nextLayers = [nextLayer, ...otherLayers];
-    const jumpChap = pending.firstChapter;
-    const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
-    const patch = {
-      layers: nextLayers,
-      pendingFollowBanner: null,
-      welcomeDismissed: true,
-      rawWindowStart: 0,
-      ...(jumpChap
-        ? {
-            currentChapter: jumpChap,
-            streamAnchorChapter: jumpChap,
-            visibleChapters: nextChapters,
-          }
-        : {}),
-      viewMode: "reader" as const,
-      dataRev: $.model.dataRev + 1,
-    };
-    if (jumpChap) markProgrammaticScroll();
-    const cmds: AppCmd[] = [
-      persistCmd({ ...$.model, ...patch }),
-      ClearLiveLocationUrl.make(),
-      ...(jumpChap
-        ? [
-            scrollToChapterCmd(jumpChap, nextChapters),
-            ...loadBooksForChapters(nextChapters, $.model.translation),
-          ]
-        : []),
-    ];
-    return $.evolve(patch).run(...cmds);
-  },
-  DismissPendingFollow: ($) =>
-    $.evolve({ pendingFollowBanner: null }).run(ClearLiveLocationUrl.make()),
   DismissWelcome: ($) => $.evolve({ welcomeDismissed: true }),
   PreviewChapterStarter: ($, { chapter, starterId, ref }) => {
     const cur = $.model.previewedStarter;

@@ -135,7 +135,6 @@ struct RootReaderView: View {
                 store.flushAccountSync()
             case .active:
                 store.refreshAccountConnectionIfNeeded()
-                store.refreshFollowedLiveSpacesIfNeeded()
                 if !store.corpus.isFullCorpusLoaded {
                     store.corpus.loadFullCorpusIfNeeded()
                 }
@@ -152,12 +151,6 @@ struct RootReaderView: View {
                         ref: libReq.ref,
                         overlay: libReq.overlay
                     ) {
-                        store.showToast(err)
-                    }
-                }
-            } else if let feedUrl = LiveSpaceFeedClient.extractIncomingFollowURL(from: url) {
-                Task {
-                    if let err = await store.followLiveSpace(rawURL: feedUrl) {
                         store.showToast(err)
                     }
                 }

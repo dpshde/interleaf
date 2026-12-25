@@ -131,31 +131,6 @@ export const OverlayLayer = Schema.Struct({
 });
 export type OverlayLayer = typeof OverlayLayer.Type;
 
-export const LiveShareItem = Schema.Struct({
-  id: Schema.String,
-  token: Schema.String,
-  title: Schema.String,
-  scopeKind: Schema.Literals(["full", "chapter", "book", "query"]),
-  scopeRef: Schema.String,
-  createdAt: Schema.Number,
-});
-export type LiveShareItem = typeof LiveShareItem.Type;
-
-export const PendingFollowBanner = Schema.Struct({
-  feedUrl: Schema.String,
-  host: Schema.String,
-  title: Schema.String,
-  author: Schema.String,
-  artifactCount: Schema.Number,
-  bookCount: Schema.Number,
-  firstChapter: Schema.NullOr(Schema.String),
-  source: Schema.String,
-  etag: Schema.NullOr(Schema.String),
-  loading: Schema.Boolean,
-  error: Schema.NullOr(Schema.String),
-});
-export type PendingFollowBanner = typeof PendingFollowBanner.Type;
-
 export const StudyCommit = Schema.Struct({
   id: Schema.String,
   message: Schema.String,
@@ -412,12 +387,6 @@ export const Model = Schema.Struct({
   renameSpaceTitleDraft: Schema.String,
   renameSpaceFileDraft: Schema.String,
   renameSpaceFileTouched: Schema.Boolean,
-  followSpaceOpen: Schema.Boolean,
-  followSpaceDraft: Schema.String,
-  followSpaceBusy: Schema.Boolean,
-  followSpaceError: Schema.NullOr(Schema.String),
-  refreshingLayerId: Schema.NullOr(Schema.String),
-  pendingFollowBanner: Schema.NullOr(PendingFollowBanner),
   pendingDeleteSpaceId: Schema.NullOr(Schema.String),
   activeWriteSpaceId: Schema.NullOr(Schema.String),
   libraryLoading: Schema.Boolean,
@@ -428,9 +397,8 @@ export const Model = Schema.Struct({
   librarySelectedBooks: Schema.Record(Schema.String, Schema.String),
   libraryDownloadingId: Schema.NullOr(Schema.String),
   starredLibraryPacks: Schema.Array(Schema.String),
-  // Read-only share link modal (`Snapshot /s#v1.` | `Live /live/lf1...`)
+  // Read-only share link modal (`Snapshot /s#v1.`)
   shareModalOpen: Schema.Boolean,
-  shareMode: Schema.Literals(["snapshot", "live"]),
   shareScope: Schema.Literals(["full", "chapter", "book", "query"]),
   shareQuery: Schema.String,
   shareTitle: Schema.String,
@@ -444,11 +412,6 @@ export const Model = Schema.Struct({
   sharePreviewOpen: Schema.Boolean,
   shareError: Schema.NullOr(Schema.String),
   shareCopied: Schema.Boolean,
-  liveShares: Schema.Array(LiveShareItem),
-  liveSharesLoading: Schema.Boolean,
-  liveShareBusy: Schema.Boolean,
-  liveShareCopiedId: Schema.NullOr(Schema.String),
-  liveShareError: Schema.NullOr(Schema.String),
   // Inline typographic Note & Passage Engraver Studio
   engraveOpen: Schema.Boolean,
   engraveMode: Schema.Literals(["passage", "note", "chapter"]),
@@ -947,27 +910,6 @@ export const Msg = UiSchema.TaggedEnum({
   },
   CopyShareLink: {},
   OpenSharePreview: {},
-  SetShareMode: { mode: Schema.Literals(["snapshot", "live"]) },
-  LiveSharesLoaded: {
-    ok: Schema.Boolean,
-    shares: Schema.Array(LiveShareItem),
-    error: Schema.NullOr(Schema.String),
-  },
-  CreateLiveShareClick: {},
-  LiveShareCreated: {
-    ok: Schema.Boolean,
-    share: Schema.NullOr(LiveShareItem),
-    error: Schema.NullOr(Schema.String),
-  },
-  CopyLiveShareLink: { id: Schema.String, token: Schema.String },
-  RevokeLiveShareClick: { id: Schema.String },
-  LiveShareRevoked: {
-    ok: Schema.Boolean,
-    id: Schema.String,
-    error: Schema.NullOr(Schema.String),
-  },
-  ConfirmPendingFollow: {},
-  DismissPendingFollow: {},
   // Inline Note & Passage Engraver Studio
   OpenEngraver: {
     mode: Schema.optional(Schema.Literals(["passage", "note", "chapter"])),
@@ -1114,38 +1056,6 @@ export const Msg = UiSchema.TaggedEnum({
   CloseNewSpace: {},
   NewSpaceInput: { value: Schema.String },
   CreateSpace: { name: Schema.optional(Schema.String) },
-  OpenFollowSpace: {},
-  CloseFollowSpace: {},
-  FollowSpaceInput: { value: Schema.String },
-  SubmitFollowSpace: {},
-  RefreshLiveSpace: { id: Schema.String },
-  DuplicateLiveSpace: { id: Schema.String },
-  LiveSpaceFetched: {
-    ok: Schema.Boolean,
-    status: Schema.Literals(["updated", "not_modified", "error"]),
-    intent: Schema.Literals(["preview", "follow", "refresh"]),
-    layerId: Schema.NullOr(Schema.String),
-    feedUrl: Schema.String,
-    host: Schema.String,
-    etag: Schema.NullOr(Schema.String),
-    source: Schema.String,
-    title: Schema.String,
-    author: Schema.String,
-    artifactCount: Schema.Number,
-    bookCount: Schema.Number,
-    firstChapter: Schema.NullOr(Schema.String),
-    error: Schema.NullOr(Schema.String),
-  },
-  FollowedSpacesRefreshed: {
-    updates: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        source: Schema.String,
-        etag: Schema.NullOr(Schema.String),
-        syncedAt: Schema.Number,
-      }),
-    ),
-  },
   SetActiveWriteSpace: { id: Schema.String },
   SetSpacesTab: { tab: SpacesTab },
   ToggleSpacesGroup: { group: Schema.String },
@@ -1366,7 +1276,6 @@ export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
 export const PassageRawEditorRef = Html.ref("PassageRawEditor", "textarea");
 export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
 export const RenameSpaceInputRef = Html.ref("RenameSpaceInput", "input");
-export const FollowSpaceInputRef = Html.ref("FollowSpaceInput", "input");
 export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");
 export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");

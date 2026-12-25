@@ -2,14 +2,12 @@ import { Command, Subscription } from "effect/ui";
 import { HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
   type AccountEvent,
-  FetchLiveSpace,
   HydrateVault,
   LoadRouteBibleSuggestions,
   LoadStudyTools,
   loadSavedWorkspace,
   normalizeSavedOrderMode,
 } from "./storage";
-import { detectIncomingLiveSpaceUrl } from "./core/live-spaces";
 import { normalizeStarredLibraryPacks, parseIncomingLibraryLink } from "./core/leaf-library";
 import {
   eventToShortcutCombo,
@@ -165,8 +163,6 @@ const allHandlers: AppHandlerMap = {
 export const App = AppDef.make({
   init: ($) => {
     const saved = loadSavedWorkspace();
-    const incomingLive =
-      typeof window !== "undefined" ? detectIncomingLiveSpaceUrl(window.location) : null;
     const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const urlRefParam = urlParams?.get("ref") ?? null;
     const urlOpenLayerRaw = urlParams?.get("openLayer")?.trim() || null;
@@ -261,26 +257,6 @@ export const App = AppDef.make({
       renameSpaceTitleDraft: "",
       renameSpaceFileDraft: "",
       renameSpaceFileTouched: false,
-      followSpaceOpen: false,
-      followSpaceDraft: "",
-      followSpaceBusy: false,
-      followSpaceError: null,
-      refreshingLayerId: null,
-      pendingFollowBanner: incomingLive
-        ? {
-            feedUrl: incomingLive.feedUrl,
-            host: incomingLive.host,
-            title: "Live Space",
-            author: "",
-            artifactCount: 0,
-            bookCount: 0,
-            firstChapter: null,
-            source: "",
-            etag: null,
-            loading: true,
-            error: null,
-          }
-        : null,
       pendingDeleteSpaceId: null,
       activeWriteSpaceId: null,
       libraryLoading: false,
@@ -292,7 +268,6 @@ export const App = AppDef.make({
       libraryDownloadingId: null,
       starredLibraryPacks: normalizeStarredLibraryPacks(saved?.starredLibraryPacks),
       shareModalOpen: false,
-      shareMode: "snapshot",
       shareScope: "full",
       shareQuery: "",
       shareTitle: "",
@@ -306,11 +281,6 @@ export const App = AppDef.make({
       sharePreviewOpen: false,
       shareError: null,
       shareCopied: false,
-      liveShares: [],
-      liveSharesLoading: false,
-      liveShareBusy: false,
-      liveShareCopiedId: null,
-      liveShareError: null,
       engraveOpen: false,
       engraveMode: "note",
       engraveNoteId: null,
@@ -549,16 +519,6 @@ export const App = AppDef.make({
     if (startLayers.length > 0 || urlTarget?.vStart) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
-    if (incomingLive) {
-      cmds.push(
-        FetchLiveSpace.make({
-          url: incomingLive.feedUrl,
-          prevEtag: null,
-          intent: "preview",
-          layerId: null,
-        }).pipe(Command.map((res) => Msg.LiveSpaceFetched(res))),
-      );
-    }
 
     return cmds.length > 0 ? $.set(initialModel).run(...cmds) : $.set(initialModel);
   },
@@ -694,8 +654,6 @@ export const App = AppDef.make({
                                       ? Msg.CancelRenameSpace()
                                       : model.openPanel === "spaces-sheet" && model.newSpaceOpen
                                         ? Msg.CloseNewSpace()
-                                      : model.openPanel === "spaces-sheet" && model.followSpaceOpen
-                                        ? Msg.CloseFollowSpace()
                                         : model.importConfirmArmed
                                           ? Msg.SetImportConfirmArmed({ armed: false })
                                           : model.mergeConfirmArmed
@@ -1639,46 +1597,6 @@ export const App = AppDef.make({
                     ),
                   )
                 : null,
-              hostTopBanners && model.pendingFollowBanner
-                ? h.div
-                    .class("live-follow-banner", model.pendingFollowBanner.error && "is-err")
-                    .attr("role", "region")
-                    .attr("aria-label", "Follow Live Space")
-                    .children(
-                      h.div.class("live-follow-meta").children(
-                        icon(h, I.link, 13),
-                        model.pendingFollowBanner.loading
-                          ? h.span.class("live-follow-title").children("Loading Live Space…")
-                          : model.pendingFollowBanner.error
-                            ? h.span.class("live-follow-title").children(model.pendingFollowBanner.error)
-                            : h.span.class("live-follow-title").children(model.pendingFollowBanner.title),
-                        !model.pendingFollowBanner.loading &&
-                        !model.pendingFollowBanner.error &&
-                        model.pendingFollowBanner.author
-                          ? h.span.class("live-follow-sub").children(
-                              model.pendingFollowBanner.artifactCount > 0
-                                ? `${model.pendingFollowBanner.author} · ${model.pendingFollowBanner.artifactCount} ${model.pendingFollowBanner.artifactCount === 1 ? "artifact" : "artifacts"}`
-                                : model.pendingFollowBanner.author,
-                            )
-                          : null,
-                      ),
-                      h.div.class("live-follow-actions").children(
-                        !model.pendingFollowBanner.loading && !model.pendingFollowBanner.error
-                          ? h.button
-                              .class("drop-pill is-active")
-                              .attr("type", "button")
-                              .on("click", Msg.ConfirmPendingFollow())
-                              .children("Follow")
-                          : null,
-                        h.button
-                          .class("migration-dismiss-btn")
-                          .attr("type", "button")
-                          .attr("aria-label", "Dismiss Live Space banner")
-                          .on("click", Msg.DismissPendingFollow())
-                          .children(icon(h, I.close, 13)),
-                      ),
-                    )
-                : null,
               h.div.class("chapter-head-row").children(
                 h.h1
                   .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
@@ -2441,9 +2359,7 @@ export const App = AppDef.make({
                   .children(
                     h.div.class("share-modal-head").children(
                       h.div.class("share-modal-title-group").children(
-                        h.h2.class("share-modal-title").children(
-                          model.shareMode === "live" ? "Live Space link" : "Share study",
-                        ),
+                        h.h2.class("share-modal-title").children("Share study"),
                       ),
                       h.button
                         .class("nav-ico-btn")
@@ -2452,26 +2368,6 @@ export const App = AppDef.make({
                         .on("click", Msg.CloseShareModal())
                         .children(icon(h, I.close, 16)),
                     ),
-                    h.div
-                      .class("share-mode-seg")
-                      .attr("role", "tablist")
-                      .attr("aria-label", "Share link mode")
-                      .children(
-                        h.button
-                          .class("share-scope-btn", model.shareMode === "snapshot" && "is-active")
-                          .attr("type", "button")
-                          .attr("role", "tab")
-                          .attr("aria-selected", model.shareMode === "snapshot" ? "true" : "false")
-                          .on("click", Msg.SetShareMode({ mode: "snapshot" }))
-                          .children("Snapshot"),
-                        h.button
-                          .class("share-scope-btn", model.shareMode === "live" && "is-active")
-                          .attr("type", "button")
-                          .attr("role", "tab")
-                          .attr("aria-selected", model.shareMode === "live" ? "true" : "false")
-                          .on("click", Msg.SetShareMode({ mode: "live" }))
-                          .children("Live"),
-                      ),
                     h.div
                       .class("share-scope-seg")
                       .attr("role", "group")
@@ -2497,9 +2393,7 @@ export const App = AppDef.make({
                             .attr("spellcheck", "false")
                             .attr(
                               "placeholder",
-                              model.shareMode === "live"
-                                ? "#question, #romans-2027, Romans 8, or notes where tag = #sermon"
-                                : 'Romans 8, #question, #justification, verses where text ~ "grace", or G4151',
+                              'Romans 8, #question, #justification, verses where text ~ "grace", or G4151',
                             )
                             .value(model.shareQuery)
                             .on("input", ({ value }) => Msg.SetShareQuery({ value })),
@@ -2515,110 +2409,37 @@ export const App = AppDef.make({
                         .value(model.shareTitle)
                         .on("input", ({ value }) => Msg.SetShareTitle({ value })),
                     ),
-                    model.shareMode === "live"
-                      ? h.div.class("share-live-panel").children(
-                          model.liveShareError
-                            ? h.div.class("share-status is-err").attr("role", "alert").children(model.liveShareError)
-                            : null,
-                          !model.accountUserId
-                            ? h.div.class("share-modal-actions").children(
-                                h.button
-                                  .class("share-cta-primary")
+                    model.shareError
+                      ? h.div.class("share-status is-err").attr("role", "alert").children(model.shareError)
+                      : model.shareTooLarge
+                        ? h.div.class("share-status is-err").children(
+                            h.span.children(
+                              `Too large for a share link (${sizeKb}). Narrow the scope or export HTML.`,
+                            ),
+                            h.button
+                              .class("drop-pill")
+                              .attr("type", "button")
+                              .on("click", Msg.ExportHtml())
+                              .children(".html"),
+                          )
+                        : h.div.class("share-status").children(
+                            h.span.class("share-status-meta").children(
+                              model.shareBuilding
+                                ? "Preparing link…"
+                                : `${model.shareSummary}${sizeKb ? ` · ${sizeKb}` : ""}`,
+                            ),
+                            model.sharePreviewLeaf
+                              ? h.button
+                                  .class("ico-pill share-preview-ico", model.sharePreviewOpen && "is-active")
                                   .attr("type", "button")
-                                  .on("click", Msg.AccountStartSignIn())
-                                  .children(
-                                    isRouteBibleHosted()
-                                      ? "Sign in with route.bible"
-                                      : "Sign in to create Live link",
-                                  ),
-                              )
-                            : h.div.class("share-modal-actions").children(
-                                h.button
-                                  .class("share-cta-primary")
-                                  .attr("type", "button")
-                                  .attr("disabled", model.liveShareBusy ? "true" : undefined)
-                                  .attr("title", "Create a live updating .leaf link")
-                                  .on("click", Msg.CreateLiveShareClick())
-                                  .children(
-                                    icon(h, I.link, 13),
-                                    model.liveShareBusy ? "Creating…" : "Create",
-                                  ),
-                              ),
-                          model.accountUserId && (model.liveSharesLoading || model.liveShares.length > 0)
-                            ? h.div.class("share-live-list").children(
-                                model.liveSharesLoading && model.liveShares.length === 0
-                                  ? h.div.class("share-status").children("Loading Live links…")
-                                  : null,
-                                ...model.liveShares.map((item) =>
-                                  h.div.key(item.id).class("share-live-row").children(
-                                    h.div.class("share-live-row-main").children(
-                                      h.span.class("share-live-row-title").children(item.title),
-                                      h.span.class("share-live-row-scope").children(
-                                        item.scopeKind === "full"
-                                          ? "Full"
-                                          : item.scopeRef || item.scopeKind,
-                                      ),
-                                    ),
-                                    h.div.class("share-live-row-actions").children(
-                                      h.button
-                                        .class("space-row-export")
-                                        .attr("type", "button")
-                                        .attr("aria-label", `Copy ${item.title} Live link`)
-                                        .attr("title", model.liveShareCopiedId === item.id ? "Copied" : "Copy Live link")
-                                        .on("click", Msg.CopyLiveShareLink({ id: item.id, token: item.token }))
-                                        .children(icon(h, model.liveShareCopiedId === item.id ? I.check : I.copy, 12)),
-                                      h.button
-                                        .class("space-row-remove")
-                                        .attr("type", "button")
-                                        .attr("aria-label", `Revoke ${item.title}`)
-                                        .attr("title", "Revoke Live link")
-                                        .on("click", Msg.RevokeLiveShareClick({ id: item.id }))
-                                        .children(icon(h, I.close, 12)),
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : null,
-                        )
-                      : null,
-                    model.shareMode === "snapshot"
-                      ? model.shareError
-                        ? h.div.class("share-status is-err").attr("role", "alert").children(model.shareError)
-                        : model.shareTooLarge
-                          ? h.div.class("share-status is-err").children(
-                              h.span.children(
-                                `Too large for a snapshot link (${sizeKb}). Use Live, narrow the scope, or export HTML.`,
-                              ),
-                              h.button
-                                .class("drop-pill")
-                                .attr("type", "button")
-                                .on("click", Msg.SetShareMode({ mode: "live" }))
-                                .children("Live"),
-                              h.button
-                                .class("drop-pill")
-                                .attr("type", "button")
-                                .on("click", Msg.ExportHtml())
-                                .children(".html"),
-                            )
-                          : h.div.class("share-status").children(
-                              h.span.class("share-status-meta").children(
-                                model.shareBuilding
-                                  ? "Preparing link…"
-                                  : `${model.shareSummary}${sizeKb ? ` · ${sizeKb}` : ""}`,
-                              ),
-                              model.sharePreviewLeaf
-                                ? h.button
-                                    .class("ico-pill share-preview-ico", model.sharePreviewOpen && "is-active")
-                                    .attr("type", "button")
-                                    .attr("aria-expanded", model.sharePreviewOpen ? "true" : "false")
-                                    .attr("aria-label", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
-                                    .attr("title", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
-                                    .on("click", Msg.ToggleSharePreview())
-                                    .children(icon(h, I.code, 14))
-                                : null,
-                            )
-                      : null,
-                    model.shareMode === "snapshot" && model.sharePreviewOpen && model.sharePreviewLeaf
+                                  .attr("aria-expanded", model.sharePreviewOpen ? "true" : "false")
+                                  .attr("aria-label", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
+                                  .attr("title", model.sharePreviewOpen ? "Hide .leaf source" : "Inspect .leaf source")
+                                  .on("click", Msg.ToggleSharePreview())
+                                  .children(icon(h, I.code, 14))
+                              : null,
+                          ),
+                    model.sharePreviewOpen && model.sharePreviewLeaf
                       ? h.pre.class("share-raw-preview").children(model.sharePreviewLeaf)
                       : null,
                     !ws.allNotes.some((n) => {
@@ -2640,28 +2461,26 @@ export const App = AppDef.make({
                             icon(h, I.chevRight, 12),
                           )
                       : null,
-                    model.shareMode === "snapshot"
-                      ? h.div.class("share-modal-actions").children(
-                          h.button
-                            .class("share-cta-primary")
-                            .attr("type", "button")
-                            .attr("disabled", canCopy ? undefined : "true")
-                            .attr("title", "Copy shareable link")
-                            .on("click", Msg.CopyShareLink())
-                            .children(
-                              icon(h, model.shareCopied ? I.check : I.copy, 13),
-                              model.shareCopied ? "Copied" : "Copy",
-                            ),
-                          h.button
-                            .class("share-cta-ico")
-                            .attr("type", "button")
-                            .attr("disabled", canCopy ? undefined : "true")
-                            .attr("aria-label", "Open link preview")
-                            .attr("title", "Open link preview")
-                            .on("click", Msg.OpenSharePreview())
-                            .children(icon(h, I.arrowUpRight, 15)),
-                        )
-                      : null,
+                    h.div.class("share-modal-actions").children(
+                      h.button
+                        .class("share-cta-primary")
+                        .attr("type", "button")
+                        .attr("disabled", canCopy ? undefined : "true")
+                        .attr("title", "Copy shareable link")
+                        .on("click", Msg.CopyShareLink())
+                        .children(
+                          icon(h, model.shareCopied ? I.check : I.copy, 13),
+                          model.shareCopied ? "Copied" : "Copy",
+                        ),
+                      h.button
+                        .class("share-cta-ico")
+                        .attr("type", "button")
+                        .attr("disabled", canCopy ? undefined : "true")
+                        .attr("aria-label", "Open link preview")
+                        .attr("title", "Open link preview")
+                        .on("click", Msg.OpenSharePreview())
+                        .children(icon(h, I.arrowUpRight, 15)),
+                    ),
                   ),
               );
           })()
