@@ -303,6 +303,7 @@ export type SyncMsgTag =
   | "GitHubStartOAuth"
   | "GitHubOAuthFailed"
   | "GitHubOAuthCompleted"
+  | "OAuthConfigsLoaded"
   | "GitHubSelectBackupRepo"
   | "GitHubCancelPicker"
   | "EmailIngestAction"
@@ -1043,6 +1044,10 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         Command.map((res) => (res.error ? Msg.GitHubOAuthFailed({ error: res.error }) : Msg.Noop())),
       ),
     ),
+  OAuthConfigsLoaded: ($, { oauthEnabled, yvOAuthEnabled }) =>
+    $.model.ghOAuthEnabled === oauthEnabled && $.model.yvOAuthEnabled === yvOAuthEnabled
+      ? $.model
+      : $.evolve({ ghOAuthEnabled: oauthEnabled, yvOAuthEnabled }),
   GitHubOAuthFailed: ($, { error }) =>
     $.evolve({ ghOAuthStep: "idle", ghError: error }),
   GitHubOAuthCompleted: ($, { ok, login, repos, error }) => {

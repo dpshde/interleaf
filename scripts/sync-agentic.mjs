@@ -103,14 +103,14 @@ fs.writeFileSync(
   JSON.stringify(agentSkillsIndex, null, 2) + "\n",
 );
 
-// 3. Emit robots.txt (permissive, clean sitemap pointer)
+// 3. Emit robots.txt (permissive, RFC 9309 absolute sitemap URL)
+const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
 fs.writeFileSync(
   path.join(PUBLIC, "robots.txt"),
-  `User-agent: *\nAllow: /\n\nSitemap: /sitemap.xml\n`,
+  `User-agent: *\nAllow: /\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
 );
 
 // 4. Emit openapi.json and sitemap.xml
-const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
 fs.writeFileSync(
   path.join(PUBLIC, "openapi.json"),
   JSON.stringify(buildOpenApiSpec(SITE_ORIGIN), null, 2) + "\n",

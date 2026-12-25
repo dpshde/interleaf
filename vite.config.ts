@@ -177,22 +177,46 @@ function wasmPreloadHtml(): Plugin {
   const wasmHref = `/interleaf_wasm.wasm?v=${WASM_HASH}`;
   return {
     name: "interleaf-wasm-preload",
-    transformIndexHtml(_html, ctx) {
+    enforce: "post",
+    transformIndexHtml(html, ctx) {
       // Do not preload the 2.2 MB WASM binary on /landing — landing is pre-rendered
       // at build time so 100% of first-100ms bandwidth goes to hero fonts & plates.
-      if (ctx.path.includes("landing")) return [];
-      return [
-        {
-          tag: "link",
-          attrs: {
-            rel: "preload",
-            href: wasmHref,
-            as: "fetch",
-            crossorigin: "",
-          },
-          injectTo: "head",
-        },
+      if (ctx.path.includes("landing")) return html;
+
+      let out = html;
+      const headTags: string[] = [
+        `<link rel="preload" href="${wasmHref}" as="fetch" crossorigin />`,
       ];
+
+      if (ctx.bundle) {
+        // 1. Preload the Reader App chunk so JS downloads in parallel with WASM on RTT #1
+        //    (modulepreload fetches + compiles without executing until import("./App") runs).
+        for (const fileName of Object.keys(ctx.bundle)) {
+          if (/^assets\/App-[^/]+\.js$/.test(fileName)) {
+            headTags.push(`<link rel="modulepreload" href="/${fileName}" />`);
+            break;
+          }
+        }
+
+        // 2. Inline the tiny minified critical Layer 0 Reader CSS into <head> so first paint
+        //    has ZERO render-blocking CSS RTT (matches /landing's zero-RTT CSS strategy).
+        out = out.replace(
+          /<link\s+rel="stylesheet"[^>]*href="\/([^"]+\.css)"[^>]*>/g,
+          (match, cssPath: string) => {
+            const asset = ctx.bundle?.[cssPath];
+            if (asset && asset.type === "asset") {
+              const cssSource =
+                typeof asset.source === "string"
+                  ? asset.source
+                  : Buffer.from(asset.source).toString("utf8");
+              return `<style id="il-reader-css">${cssSource}</style>`;
+            }
+            return match;
+          },
+        );
+      }
+
+      return out.replace("</head>", `    ${headTags.join("\n    ")}\n  </head>`);
     },
   };
 }

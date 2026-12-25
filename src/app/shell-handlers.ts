@@ -6,6 +6,8 @@ import {
   LoadFullBsb,
   LoadKjv,
   LoadLibraryCatalog,
+  LoadOAuthConfigs,
+  LoadRouteBibleSuggestions,
   LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
@@ -35,6 +37,7 @@ import {
   isFullBsbLoaded,
   isKjvLoaded,
   isSearchPackLoaded,
+  isSuggestionsLoaded,
   nextLoadedChapter,
   prevLoadedChapter,
   VERSE_BY_REF,
@@ -183,6 +186,11 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterSearch: "",
     });
     const cmds: AppCmd[] = [];
+    if (next === "spaces-sheet" || next === "omni" || next === "script") {
+      if (!$.model.ghOAuthEnabled && !$.model.yvOAuthEnabled) {
+        cmds.push(LoadOAuthConfigs.make().pipe(Command.map((res) => Msg.OAuthConfigsLoaded(res))));
+      }
+    }
     if (next === "spaces-sheet" && !hasCatalog) {
       cmds.push(
         LoadLibraryCatalog.make({}).pipe(
@@ -584,6 +592,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!next || $.model.visibleChapters.includes(next)) return $.model;
     let nextVisible = [...$.model.visibleChapters, next];
     const cmds: AppCmd[] = [...loadBooksForChapters([next], $.model.translation)];
+    if (!isSuggestionsLoaded()) {
+      cmds.push(LoadRouteBibleSuggestions.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
     const curIdx = nextVisible.indexOf($.model.currentChapter);
     if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 3) {
       const activeTarget = $.model.viewMode === "reader" ? getActiveScrollTarget() : null;
@@ -620,6 +631,9 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const step = $.evolve({ visibleChapters: nextVisible });
     const cmds: AppCmd[] = [
       ...loadBooksForChapters([prev], $.model.translation),
+      ...(!isSuggestionsLoaded()
+        ? [LoadRouteBibleSuggestions.make().pipe(Command.map(() => Msg.DataHydrated()))]
+        : []),
       ...(prevTop !== null ? [RestoreScrollAnchor.make({ chapter: anchorChapter, prevTop })] : []),
     ];
     return cmds.length > 0 ? step.run(...cmds) : step;

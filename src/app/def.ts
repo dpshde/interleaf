@@ -5,7 +5,6 @@ import {
   isReaderViewActive,
   LoadBookBsb,
   LoadBookKjv,
-  LoadFullBsb,
   LoadStudyTools,
   type ObsidianSyncOutcome,
   SaveWorkspace,
@@ -30,7 +29,6 @@ import {
   getProviderRevision,
   isBookBsbLoaded,
   isBookKjvLoaded,
-  isBookStrongsLoaded,
   isChapterHydrated,
   LOADED_CHAPTER_SET,
   nextLoadedChapter,
@@ -1193,6 +1191,10 @@ export const Msg = UiSchema.TaggedEnum({
   },
   GitHubSelectBackupRepo: { fullName: Schema.String, branch: Schema.String },
   GitHubCancelPicker: {},
+  OAuthConfigsLoaded: {
+    oauthEnabled: Schema.Boolean,
+    yvOAuthEnabled: Schema.Boolean,
+  },
   StartBlankStudy: {},
   // Reading prefs & async lazy loaders
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
@@ -2935,27 +2937,20 @@ export function suggestSavedViewName(query: string): string {
 export function loadBooksForChapters(chapters: readonly string[], translation: Translation): AppCmd[] {
   const seen = new Set<string>();
   const cmds: AppCmd[] = [];
-  let queuedFullPack = false;
+  let queuedKjvPack = false;
   for (const ch of chapters) {
     const book = ch.split(".")[0];
     if (!book || seen.has(book)) continue;
     seen.add(book);
     if (translation === "KJV") {
-      if (!isBookKjvLoaded(book) && !queuedFullPack) {
-        queuedFullPack = true;
+      if (!isBookKjvLoaded(book) && !queuedKjvPack) {
+        queuedKjvPack = true;
         cmds.push(LoadBookKjv.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }
     } else {
       const needsBsb = !isChapterHydrated(ch) || !isBookBsbLoaded(book);
-      const needsStrongs = !isBookStrongsLoaded(book);
-      if (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8")) {
-        if (needsBsb) {
-          cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
-        }
-        if (needsStrongs && !queuedFullPack) {
-          queuedFullPack = true;
-          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
+      if (needsBsb && (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8"))) {
+        cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }
     }
   }

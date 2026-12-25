@@ -24,6 +24,7 @@ import {
 } from "../core/bible";
 import {
   demoStudyProvider,
+  isBookStrongsLoaded,
   isChapterHydrated,
   isFullBsbLoaded,
   isSearchPackLoaded,
@@ -751,8 +752,19 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     });
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
-  ToggleStrongsExpand: ($, { ref }) =>
-    $.evolve({ strongsExpandedRef: $.model.strongsExpandedRef === ref ? null : ref }),
+  ToggleStrongsExpand: ($, { ref }) => {
+    const nextRef = $.model.strongsExpandedRef === ref ? null : ref;
+    const step = $.evolve({ strongsExpandedRef: nextRef });
+    if (!nextRef || isFullBsbLoaded()) return step;
+    const parsed = parseRef(nextRef);
+    if (!parsed) return step;
+    const isSeededRom8 =
+      parsed.book === "ROM" &&
+      parsed.chapter === 8 &&
+      (parsed.endChapter === null || parsed.endChapter === 8);
+    if (isSeededRom8 || isBookStrongsLoaded(parsed.book)) return step;
+    return step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+  },
   StartEditNote: ($, { startLine, endLine, text, sourceFile }) =>
     $.evolve({
       xrefPreview: null,

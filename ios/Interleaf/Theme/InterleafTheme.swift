@@ -353,7 +353,7 @@ struct ThemePalette: Sendable {
         hoverHex: 0xEBEBEA,
         inkHex: 0x18181A,
         inkSoftHex: 0x575654,
-        inkFaintHex: 0x7D7C78,
+        inkFaintHex: 0x6B6A65,
         accentHex: 0xC33D29,
         accentInkHex: 0x9D2B1B,
         aiHex: 0x683EA1,

@@ -3,7 +3,6 @@ import { HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
   type AccountEvent,
   HydrateVault,
-  LoadRouteBibleSuggestions,
   LoadStudyTools,
   loadSavedWorkspace,
   normalizeSavedOrderMode,
@@ -37,7 +36,6 @@ import {
 import {
   getChapterNoteStarters,
   isChapterHydrated,
-  isSuggestionsLoaded,
   layoutForChapter,
   LOADED_CHAPTER_SET,
   LOADED_CHAPTERS,
@@ -94,7 +92,7 @@ import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { renderTriageModal, triageHandlers } from "./app/triage-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
-import "./engrave/engraver.css";
+import { ensurePanelStyles } from "./panel-styles";
 
 import {
   checkScrollPosition,
@@ -112,12 +110,23 @@ import { shellHandlers } from "./app/shell-handlers";
 
 export { resolveDockPos, resolveNearestDockEdge };
 
-const CHAPTERS_BY_BOOK: ReadonlyArray<{
+interface ChapterPickerBook {
   readonly code: string;
   readonly name: string;
   readonly testament: "OT" | "NT" | "DC";
   readonly chapters: readonly { readonly ref: string; readonly num: number }[];
-}> = (() => {
+}
+
+interface ChapterPickerIndex {
+  readonly byCode: ReadonlyMap<string, ChapterPickerBook>;
+  readonly ot: readonly ChapterPickerBook[];
+  readonly nt: readonly ChapterPickerBook[];
+}
+
+let cachedChapterPickerIndex: ChapterPickerIndex | null = null;
+
+function getChapterPickerIndex(): ChapterPickerIndex {
+  if (cachedChapterPickerIndex) return cachedChapterPickerIndex;
   const map = new Map<string, Array<{ ref: string; num: number }>>();
   for (const ch of LOADED_CHAPTERS) {
     const [code, numStr] = ch.split(".");
@@ -125,17 +134,19 @@ const CHAPTERS_BY_BOOK: ReadonlyArray<{
     list.push({ ref: ch, num: Number(numStr) });
     map.set(code, list);
   }
-  return Array.from(map.entries()).map(([code, chapters]) => ({
+  const all: ChapterPickerBook[] = Array.from(map.entries()).map(([code, chapters]) => ({
     code,
     name: BOOK_BY_CODE.get(code)?.name ?? code,
     testament: BOOK_BY_CODE.get(code)?.testament ?? "OT",
     chapters,
   }));
-})();
-
-const CHAPTERS_BY_BOOK_MAP = new Map(CHAPTERS_BY_BOOK.map((b) => [b.code, b]));
-const OT_BOOKS = CHAPTERS_BY_BOOK.filter((b) => b.testament === "OT");
-const NT_BOOKS = CHAPTERS_BY_BOOK.filter((b) => b.testament === "NT");
+  cachedChapterPickerIndex = {
+    byCode: new Map(all.map((b) => [b.code, b])),
+    ot: all.filter((b) => b.testament === "OT"),
+    nt: all.filter((b) => b.testament === "NT"),
+  };
+  return cachedChapterPickerIndex;
+}
 
 
 function parseUrlTranslationParam(params: URLSearchParams): Translation | null {
@@ -513,9 +524,6 @@ export const App = AppDef.make({
       }
     }
     cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
-    if (!isSuggestionsLoaded()) {
-      cmds.push(LoadRouteBibleSuggestions.make().pipe(Command.map(() => Msg.DataHydrated())));
-    }
     if (startLayers.length > 0 || urlTarget?.vStart) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
@@ -858,6 +866,21 @@ export const App = AppDef.make({
   update: dispatchMsg,
 
   view: (h, model) => {
+    if (
+      model.openPanel !== "none" ||
+      model.selAnchor !== null ||
+      model.viewMode === "raw" ||
+      model.shareModalOpen ||
+      model.engraveOpen ||
+      model.pendingImport !== null ||
+      model.pendingConvert !== null ||
+      model.importError !== null ||
+      model.mergeConfig !== null ||
+      model.autoImportNotice !== null ||
+      model.fileDropActive
+    ) {
+      void ensurePanelStyles();
+    }
     const tools = getStudyTools();
     const ws = getDerivedWorkspace(
       model.source,
@@ -1022,7 +1045,7 @@ export const App = AppDef.make({
                 h.button
                   .class("pill-passage-btn", model.openPanel === "chapter" && "is-open")
                   .attr("type", "button")
-                  .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
+                  .attr("aria-label", `${humanRefLabel(model.currentChapter)} — choose book and chapter`)
                   .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
                   .attr(
                     "title",
@@ -1147,11 +1170,12 @@ export const App = AppDef.make({
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
         model.openPanel === "chapter"
           ? (() => {
+              const picker = getChapterPickerIndex();
               const currentBookCode = model.currentChapter.split(".")[0] ?? "";
               const pickedBook = model.chapterPickerBook
-                ? CHAPTERS_BY_BOOK_MAP.get(model.chapterPickerBook) ?? null
+                ? picker.byCode.get(model.chapterPickerBook) ?? null
                 : null;
-              const renderBookGroup = (label: string, books: typeof CHAPTERS_BY_BOOK) =>
+              const renderBookGroup = (label: string, books: readonly ChapterPickerBook[]) =>
                 h.div.key(`grp:${label}`).class("nav-testament-group").children(
                   h.div.class("nav-testament-label").children(label),
                   h.div.class("nav-book-grid").children(
@@ -1216,8 +1240,8 @@ export const App = AppDef.make({
                         ),
                       )
                     : h.div.class("nav-pop-list nav-pop-books").children(
-                        renderBookGroup("Old Testament", OT_BOOKS),
-                        renderBookGroup("New Testament", NT_BOOKS),
+                        renderBookGroup("Old Testament", picker.ot),
+                        renderBookGroup("New Testament", picker.nt),
                       ),
                   h.button
                     .class("nav-pop-foot")
@@ -1677,11 +1701,11 @@ export const App = AppDef.make({
                     .attr(
                       "aria-label",
                       chapReadToday
-                        ? chapReads.length > 1
-                          ? `${humanRefLabel(chapKey)} read today (${chapReads.length} times)`
+                        ? chapReads.length > 0
+                          ? `${chapReads.length}× — ${humanRefLabel(chapKey)} read today`
                           : `${humanRefLabel(chapKey)} read today`
                         : chapReads.length > 0
-                          ? `Mark ${humanRefLabel(chapKey)} read (${chapReads.length} previous)`
+                          ? `${chapReads.length}× — mark ${humanRefLabel(chapKey)} read`
                           : `Mark ${humanRefLabel(chapKey)} read`,
                     )
                     .attr(

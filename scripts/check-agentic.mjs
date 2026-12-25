@@ -21,6 +21,7 @@ function readDist(rel) {
 
 // 1. Homepage HTML must NOT be an empty SPA shell — fetch-only agents must read real content!
 const html = readDist("index.html");
+assert(html.includes('<style id="il-reader-css">'), "index.html missing inlined critical Reader CSS");
 assert(html.includes("<h1"), "index.html missing semantic <h1> for no-JS fetch agents");
 assert(html.includes('name="description"'), "index.html missing meta description");
 assert(html.includes('name="is-agentic-site-type"'), "index.html missing is-agentic-site-type declaration");
@@ -97,7 +98,10 @@ for (const rule of context7.rules) {
 }
 
 const robots = readDist("robots.txt");
-assert(robots.includes("Allow: /") && robots.includes("Sitemap:"), "robots.txt incomplete");
+assert(
+  robots.includes("Allow: /") && /^Sitemap:\s+https?:\/\/.+\/sitemap\.xml$/m.test(robots),
+  "robots.txt incomplete or using relative Sitemap URL",
+);
 
 const sitemap = readDist("sitemap.xml");
 assert(sitemap.includes("<urlset") && sitemap.includes("/llms.txt") && sitemap.includes("/openapi.json"), "sitemap.xml incomplete");

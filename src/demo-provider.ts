@@ -459,7 +459,7 @@ export function loadStrongsLexicon(): Promise<boolean> {
 export function loadBookBsb(book: string): Promise<boolean> {
   if (!isBrowserRuntime) return Promise.resolve(false);
   if (loadedBsbBooks.has(book)) {
-    return loadedStrongsBooks.has(book) ? Promise.resolve(false) : loadFullCorpusPack();
+    return Promise.resolve(false);
   }
   const existing = pendingBsbBookPromises.get(book);
   if (existing) return existing;

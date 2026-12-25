@@ -2,7 +2,19 @@ import { Effect, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { initInterleafWasm } from "./core/wasm-bridge";
 import { handleEarlyYouVersionHandoff } from "./core/youversion-import";
+import { ensurePanelStyles } from "./panel-styles";
 import "./styles.css";
+
+function installPanelStylesPrewarm(): void {
+  if (typeof window === "undefined") return;
+  const trigger = (): void => {
+    window.removeEventListener("pointerdown", trigger, true);
+    window.removeEventListener("keydown", trigger, true);
+    void ensurePanelStyles();
+  };
+  window.addEventListener("pointerdown", trigger, { capture: true, passive: true, once: true });
+  window.addEventListener("keydown", trigger, { capture: true, passive: true, once: true });
+}
 
 const READER_TITLE = "Interleaf | Plain-Text Bible Study Language & Reader";
 
@@ -128,9 +140,29 @@ function registerPwaServiceWorker(): void {
   const host = window.location.hostname;
   if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0") return;
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
-      // Ignore restricted or private browsing contexts
-    });
+    void navigator.serviceWorker
+      .register("/sw.js", { scope: "/" })
+      .then(() => {
+        const conn = (navigator as { connection?: { saveData?: boolean } }).connection;
+        if (conn?.saveData) return;
+        let warmed = false;
+        const warm = (): void => {
+          if (warmed) return;
+          warmed = true;
+          window.removeEventListener("pointerdown", warm, true);
+          window.removeEventListener("keydown", warm, true);
+          window.removeEventListener("scroll", warm, true);
+          void navigator.serviceWorker.ready
+            .then((reg) => reg.active?.postMessage({ type: "interleaf:warm-offline" }))
+            .catch(() => undefined);
+        };
+        window.addEventListener("pointerdown", warm, { capture: true, passive: true, once: true });
+        window.addEventListener("keydown", warm, { capture: true, passive: true, once: true });
+        window.addEventListener("scroll", warm, { capture: true, passive: true, once: true });
+      })
+      .catch(() => {
+        // Ignore restricted or private browsing contexts
+      });
   });
 }
 
@@ -199,6 +231,7 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
         attributeFilter: ["class"],
       });
       host.innerHTML = "";
+      installPanelStylesPrewarm();
       Effect.runFork(Layer.launch(BrowserHost.mount(appModule.App, {}, host)));
     },
   };
@@ -277,6 +310,7 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
         readerHost.inert = false;
         window.scrollTo({ top: 0, behavior: "instant" });
         document.documentElement.dataset.ilActiveView = "reader";
+        void ensurePanelStyles();
         ensureReaderMounted();
         landingHandle?.pause();
         queueMicrotask(() => {
@@ -354,14 +388,20 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
       });
     } else if (pathname === "/graph" || pathname === "/preview/graph") {
       document.title = "Interleaf | Graph View";
+      void ensurePanelStyles();
       void loadChunkWithRecovery(() => import("./extensions/graph-view"), root).then((mod) => {
         mod?.mountGraphView?.(root);
       });
     } else {
+      installPanelStylesPrewarm();
       void loadChunkWithRecovery(() => import("./App"), root).then((mod) => {
         if (!mod?.App) return;
-        root.innerHTML = "";
-        Effect.runFork(Layer.launch(BrowserHost.mount(mod.App, {}, root)));
+        // Yield a macrotask after App module evaluation so eval + initial DOM mount
+        // never coalesce into a single blocking task on slower mobile CPUs.
+        window.setTimeout(() => {
+          root.innerHTML = "";
+          Effect.runFork(Layer.launch(BrowserHost.mount(mod.App, {}, root)));
+        }, 0);
       });
     }
   });

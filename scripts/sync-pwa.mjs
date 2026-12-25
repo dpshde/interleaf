@@ -83,6 +83,7 @@ for (const file of [
   path.join(ROOT, "src", "main.ts"),
   path.join(ROOT, "src", "App.ts"),
   path.join(ROOT, "src", "styles.css"),
+  path.join(ROOT, "src", "styles-panels.css"),
   path.join(ROOT, "src", "core", "interleaf_wasm.wasm"),
   path.join(PUBLIC_DIR, "manifest.webmanifest"),
   path.join(PUBLIC_DIR, "favicon.svg"),
@@ -104,14 +105,19 @@ const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
   "/favicon.svg?v=9i",
-  "/favicon-32.png?v=9i",
-  "/apple-touch-icon.png?v=9i",
-  "/icon-192.png",
-  "/icon-512.png",
   "/fonts/Newsreader-Variable.woff2",
   "/fonts/Newsreader-Italic-Variable.woff2",
   "/fonts/SourceSans3-Variable.woff2",
   "/fonts/HelixMono-Regular.woff2",
+];
+const OFFLINE_DATA_URLS = [
+  "/pack/corpus-web.ilpack?v=${corpusVersion}",
+  "/data/rb-suggestions.json",
+  "/SPEC.md",
+  "/favicon-32.png?v=9i",
+  "/apple-touch-icon.png?v=9i",
+  "/icon-192.png",
+  "/icon-512.png",
   "/fonts/HelixMono-Medium.woff2",
   "/fonts/HelixMono-SemiBold.woff2",
   "/fonts/HelixMono-Bold.woff2",
@@ -120,24 +126,42 @@ const PRECACHE_URLS = [
   "/fonts/Literata-Variable.woff2",
   "/fonts/Literata-Italic.woff2",
 ];
-const OFFLINE_DATA_URLS = [
-  "/pack/corpus-web.ilpack?v=${corpusVersion}",
-  "/data/rb-suggestions.json",
-  "/SPEC.md",
-];
+
+let offlineWarmPromise = null;
+
+function warmOfflineCache() {
+  if (offlineWarmPromise) return offlineWarmPromise;
+  offlineWarmPromise = caches
+    .open(CACHE_NAME)
+    .then(async (cache) => {
+      for (const url of OFFLINE_DATA_URLS) {
+        try {
+          const hit = await cache.match(url);
+          if (!hit) await cache.add(url);
+        } catch {
+          // Ignore individual offline warm-up failures
+        }
+      }
+    })
+    .catch(() => {
+      offlineWarmPromise = null;
+    });
+  return offlineWarmPromise;
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then(async (cache) => {
-        await cache.addAll(PRECACHE_URLS).catch(() => undefined);
-        await Promise.all(
-          OFFLINE_DATA_URLS.map((url) => cache.add(url).catch(() => undefined)),
-        );
-      })
+      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => undefined))
       .then(() => self.skipWaiting()),
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "interleaf:warm-offline") {
+    event.waitUntil(warmOfflineCache());
+  }
 });
 
 self.addEventListener("activate", (event) => {

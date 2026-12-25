@@ -311,7 +311,7 @@ const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
   "/privacy/": "/privacy.md",
 };
 
-const HSTS_VALUE = "max-age=31536000; includeSubDomains";
+const HSTS_VALUE = "max-age=31536000; includeSubDomains; preload";
 
 function escapeHtml(value: string): string {
   return value
@@ -464,6 +464,9 @@ function withApiSecurityHeaders(request: Request, response: Response): Response 
   if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
   if (!headers.has("referrer-policy")) headers.set("referrer-policy", "no-referrer");
   if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
+  if (!headers.has("cross-origin-opener-policy")) {
+    headers.set("cross-origin-opener-policy", "same-origin");
+  }
   try {
     if (new URL(request.url).protocol === "https:" && !headers.has("strict-transport-security")) {
       headers.set("strict-transport-security", HSTS_VALUE);
@@ -484,6 +487,9 @@ function withPageSecurityHeaders(request: Request, response: Response): Response
   if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
   if (!headers.has("referrer-policy")) headers.set("referrer-policy", "strict-origin-when-cross-origin");
   if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
+  if (!headers.has("cross-origin-opener-policy")) {
+    headers.set("cross-origin-opener-policy", "same-origin");
+  }
   try {
     if (new URL(request.url).protocol === "https:" && !headers.has("strict-transport-security")) {
       headers.set("strict-transport-security", HSTS_VALUE);

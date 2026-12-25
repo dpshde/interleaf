@@ -554,10 +554,14 @@ export interface VaultHydrationResult {
 export const HydrateVault = Command.make("HydrateVault", {}, () =>
   Effect.promise<VaultHydrationResult>(async () => {
     ensureFileDropBridge();
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    const hasOAuthCallback =
+      search.length > 1 &&
+      /(?:^|[?&])(?:code|state|installation_id|granted_permissions|rb_auth|error)=/.test(search);
     const [idb, serverCfg, yvCfg] = await Promise.all([
       loadIdbVault(),
-      fetchGitHubOAuthConfig(),
-      fetchYouVersionConfig(),
+      hasOAuthCallback ? fetchGitHubOAuthConfig() : Promise.resolve(cachedOAuthServerCfg),
+      hasOAuthCallback ? fetchYouVersionConfig() : Promise.resolve(cachedYouVersionCfg),
     ]);
     cachedOAuthServerCfg = serverCfg;
     cachedYouVersionCfg = yvCfg;
@@ -719,6 +723,26 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
       yvOAuthEnabled: yvCfg.enabled,
       yvCallback,
       yvError,
+    };
+  }),
+);
+
+let oauthConfigsLoaded = false;
+
+export const LoadOAuthConfigs = Command.make("LoadOAuthConfigs", {}, () =>
+  Effect.promise<{ readonly oauthEnabled: boolean; readonly yvOAuthEnabled: boolean }>(async () => {
+    if (!oauthConfigsLoaded) {
+      oauthConfigsLoaded = true;
+      const [serverCfg, yvCfg] = await Promise.all([
+        fetchGitHubOAuthConfig(),
+        fetchYouVersionConfig(),
+      ]);
+      cachedOAuthServerCfg = serverCfg;
+      cachedYouVersionCfg = yvCfg;
+    }
+    return {
+      oauthEnabled: cachedOAuthServerCfg.oauthEnabled,
+      yvOAuthEnabled: cachedYouVersionCfg.enabled,
     };
   }),
 );

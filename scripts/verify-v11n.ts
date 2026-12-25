@@ -210,10 +210,10 @@ assert(
   scriptDrawerTs.includes("renderIntelliSensePopover") && !scriptDrawerTs.includes("ac-bottom"),
   "src/app/script-drawer.ts must render caret-anchored IntelliSense popover (never legacy ac-bottom)",
 );
-const stylesCss = readRepoFile("src/styles.css");
+const stylesCss = readRepoFile("src/styles.css") + "\n" + readRepoFile("src/styles-panels.css");
 assert(
   stylesCss.includes(".intellisense-pop") && !stylesCss.includes(".script-legend-bar"),
-  "src/styles.css must define .intellisense-pop and never re-introduce legacy .script-legend-bar",
+  "src/styles*.css must define .intellisense-pop and never re-introduce legacy .script-legend-bar",
 );
 const pkgJson = readRepoFile("package.json");
 const miseToml = readRepoFile("mise.toml");
@@ -452,6 +452,7 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
   const dynPrefixList = [...dynPrefixes];
   for (const cssRel of [
     "src/styles.css",
+    "src/styles-panels.css",
     "src/landing/landing.css",
     "src/extensions/graph-view.css",
     "src/share/share-view.css",
