@@ -655,48 +655,6 @@ struct ReaderStreamView: View {
             Spacer(minLength: 6)
 
             HStack(alignment: .center, spacing: 10) {
-                if chapIdx == 0, let prevChap = BibleCanon.prevChapter(before: chapKey) {
-                    let prevFull = BibleCanon.humanRefLabel(prevChap)
-                    let prevParts = prevChap.split(separator: ".")
-                    let sameBook = prevParts.first.map(String.init) == bookCode
-                    let compactLabel: String? = if sameBook, let num = prevParts.dropFirst().first {
-                        String(num)
-                    } else if prevFull.count <= 8 {
-                        prevFull
-                    } else {
-                        nil
-                    }
-                    Button {
-                        InterleafHaptics.soft()
-                        dockHidden = false
-                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                            store.stepChapter(to: prevChap, direction: -1)
-                        }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 11, weight: .semibold))
-                            if let compactLabel {
-                                Text(compactLabel)
-                                    .font(InterleafFonts.ui(12.5, weight: .medium))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
-                        .foregroundStyle(p.inkFaint)
-                        .frame(minWidth: 26, minHeight: 30)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help("Previous chapter — \(prevFull)")
-                    .accessibilityLabel("Previous chapter, \(prevFull)")
-
-                    Rectangle()
-                        .fill(p.border)
-                        .frame(width: 0.5, height: 12)
-                }
-
                 if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
                     Button {
                         InterleafHaptics.tap()

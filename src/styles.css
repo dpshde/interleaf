@@ -1826,25 +1826,6 @@ body.is-dock-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
-.chapter-head-actions .chapter-prev-btn {
-  padding: 0 7px 0 5px;
-  gap: 2px;
-}
-
-.chapter-head-actions .chapter-prev-btn:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.chapter-head-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--border);
-  margin: 0 3px;
-  flex-shrink: 0;
-}
-
 .chapter-meta-btn:hover,
 .chapter-read-btn:hover {
   background: var(--subtle);
@@ -8418,10 +8399,6 @@ body.is-dock-dragging * {
     row-gap: 6px;
   }
 
-  .chapter-prev-label.is-cross-book {
-    display: none;
-  }
-
   .chapter-heading {
     font-size: 30px;
   }
@@ -12445,8 +12422,6 @@ body.is-dock-dragging * {
   .popover,
   .popover-backdrop,
   .file-drop-scrim,
-  .chapter-prev-btn,
-  .chapter-head-sep,
   .chapter-foot-nav,
   .float-dock,
   .raw-pill-dock,

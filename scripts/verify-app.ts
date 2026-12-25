@@ -1201,14 +1201,14 @@ assert(
 assert(
   ssr.html.includes("pill-step-prev") &&
     ssr.html.includes("pill-step-next") &&
-    ssr.html.includes("chapter-prev-btn") &&
     ssr.html.includes("chapter-foot-nav") &&
     ssr.html.includes("chapter-foot-btn is-prev") &&
     ssr.html.includes("chapter-foot-btn is-next") &&
     !ssr.html.includes("chapter-edge-bar") &&
+    !ssr.html.includes("chapter-prev-btn") &&
     !ssr.html.includes("prev-chapter-wrap") &&
     !ssr.html.includes("prev-chap-inline-btn"),
-  "Reader renders pill prev/next chevrons, quiet inline header prev button, and per-chapter footer nav without full-row top chrome",
+  "Reader renders pill prev/next chevrons and per-chapter footer nav without top-of-chapter prev chrome",
 );
 
 // Verify draggable 4-edge + continuous X/Y dock placement & SetDockEdge state transitions
