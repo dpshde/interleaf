@@ -1574,24 +1574,6 @@ export const App = AppDef.make({
           return Msg.ClearArrivalSpotlight();
         })
         .children(
-        prevChap
-          ? h.div
-              .key("edge-top")
-              .class("chapter-edge-bar is-top")
-              .children(
-                h.button
-                  .class("chapter-edge-btn")
-                  .attr("type", "button")
-                  .attr("aria-label", `Previous chapter: ${humanRefLabel(prevChap)}`)
-                  .attr("title", `Go to ${humanRefLabel(prevChap)}`)
-                  .on("click", Msg.SelectChapter({ chapter: prevChap, recordHistory: false, slide: -1 }))
-                  .children(
-                    icon(h, I.chevLeft, 13),
-                    h.span.children(humanRefLabel(prevChap)),
-                  ),
-              )
-          : null,
-
         ...(firstVisible && layoutForChapter(firstVisible).length === 0 && !isChapterHydrated(firstVisible)
           ? model.visibleChapters.slice(0, 1)
           : model.visibleChapters
@@ -1707,6 +1689,29 @@ export const App = AppDef.make({
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
                 h.div.class("chapter-head-actions").children(
+                  ...(chapIdx === 0 && prevChap
+                    ? (() => {
+                        const prevParts = prevChap.split(".");
+                        const sameBookPrev = prevParts[0] === chapBookCode;
+                        const prevFullLabel = humanRefLabel(prevChap);
+                        const prevCompactLabel = sameBookPrev && prevParts[1] ? prevParts[1] : prevFullLabel;
+                        return [
+                          h.button
+                            .class("chapter-meta-btn chapter-prev-btn")
+                            .attr("type", "button")
+                            .attr("aria-label", `Previous chapter: ${prevFullLabel}`)
+                            .attr("title", `Previous chapter — ${prevFullLabel} ([)`)
+                            .on("click", Msg.SelectChapter({ chapter: prevChap, recordHistory: false, slide: -1 }))
+                            .children(
+                              icon(h, I.chevLeft, 12),
+                              h.span
+                                .class("chapter-prev-label", !sameBookPrev && "is-cross-book")
+                                .children(prevCompactLabel),
+                            ),
+                          h.span.class("chapter-head-sep").attr("aria-hidden", "true"),
+                        ];
+                      })()
+                    : []),
                   isFirstChapOfBook && visibleBookNotes.length > 0
                     ? h.button
                         .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")

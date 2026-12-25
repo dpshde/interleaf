@@ -329,9 +329,7 @@ struct ReaderStreamView: View {
     var body: some View {
         let p = store.palette
         let todayIso = LeafMutations.todayISO()
-        let firstVisible = store.visibleChapters.first
         let lastVisible = store.visibleChapters.last
-        let prevChap = firstVisible.flatMap { BibleCanon.prevChapter(before: $0) }
         let nextChap = lastVisible.flatMap { BibleCanon.nextChapter(after: $0) }
         let selectedSet = dragSelectedVerses.isEmpty
             ? Set(store.selection?.verses ?? [])
@@ -340,46 +338,6 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // Quiet top chapter bar (normal tap-to-turn + smooth upward infinite scroll)
-                    if let prevChap {
-                        HStack {
-                            Spacer()
-                            Button {
-                                InterleafHaptics.soft()
-                                dockHidden = false
-                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                    store.stepChapter(to: prevChap, direction: -1)
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "chevron.left")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text(BibleCanon.humanRefLabel(prevChap))
-                                        .font(InterleafFonts.ui(13, weight: .semibold))
-                                }
-                                .foregroundStyle(p.inkSoft)
-                                .padding(.horizontal, 14)
-                                .frame(height: 34)
-                                .background(p.subtle.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .stroke(p.border, lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                            .accessibilityLabel("Previous chapter, \(BibleCanon.humanRefLabel(prevChap))")
-                            Spacer()
-                        }
-                        .padding(.bottom, 22)
-                        .overlay(alignment: .bottom) {
-                            Rectangle()
-                                .fill(p.border)
-                                .frame(height: 0.5)
-                        }
-                        .padding(.bottom, 24)
-                    }
-
                     // Flowing visible chapters (flattened directly into LazyVStack for true paragraph-level laziness)
                     ForEach(Array(store.visibleChapters.enumerated()), id: \.element) { chapIdx, chapKey in
                         chapterSection(
@@ -697,6 +655,48 @@ struct ReaderStreamView: View {
             Spacer(minLength: 6)
 
             HStack(alignment: .center, spacing: 10) {
+                if chapIdx == 0, let prevChap = BibleCanon.prevChapter(before: chapKey) {
+                    let prevFull = BibleCanon.humanRefLabel(prevChap)
+                    let prevParts = prevChap.split(separator: ".")
+                    let sameBook = prevParts.first.map(String.init) == bookCode
+                    let compactLabel: String? = if sameBook, let num = prevParts.dropFirst().first {
+                        String(num)
+                    } else if prevFull.count <= 8 {
+                        prevFull
+                    } else {
+                        nil
+                    }
+                    Button {
+                        InterleafHaptics.soft()
+                        dockHidden = false
+                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                            store.stepChapter(to: prevChap, direction: -1)
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .semibold))
+                            if let compactLabel {
+                                Text(compactLabel)
+                                    .font(InterleafFonts.ui(12.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(p.inkFaint)
+                        .frame(minWidth: 26, minHeight: 30)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Previous chapter — \(prevFull)")
+                    .accessibilityLabel("Previous chapter, \(prevFull)")
+
+                    Rectangle()
+                        .fill(p.border)
+                        .frame(width: 0.5, height: 12)
+                }
+
                 if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
                     Button {
                         InterleafHaptics.tap()
