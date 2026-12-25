@@ -3,7 +3,7 @@
   "name": "io.github.dpshde/interleaf",
   "title": "Interleaf (.leaf) Bible Study",
   "description": "Read, query, validate, and propose plain-text .leaf Bible study notes with strict human/AI blame.",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "websiteUrl": "https://interleaf.bible",
   "repository": {
     "url": "https://github.com/dpshde/interleaf",
