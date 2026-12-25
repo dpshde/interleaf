@@ -387,6 +387,7 @@ func cmdConvert(g globalOpts, args []string) error {
 
 func cmdMerge(args []string) error {
 	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
+	gitDriver := fs.Bool("git-driver", false, "Git custom 3-way merge driver mode: merge --git-driver <base:%O> <ours:%A> <theirs:%B>")
 	byFlag := fs.String("by", "", "Override header actor (e.g. human:reader)")
 	titleFlag := fs.String("title", "", "Set merged document title")
 	dateFlag := fs.String("date", "", "Set merged document header date (YYYY-MM-DD)")
@@ -400,8 +401,14 @@ func cmdMerge(args []string) error {
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
+	if *gitDriver {
+		if fs.NArg() < 3 {
+			return errors.New("usage: interleaf merge --git-driver <base:%O> <ours:%A> <theirs:%B>")
+		}
+		return runGitMergeDriver(fs.Arg(0), fs.Arg(1), fs.Arg(2))
+	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: leaf merge <path...> [--by <actor>] [--title \"<t>\"] [--tag <#t>] [--tag-from-file] [--order <mode>] [--out <file.leaf>]")
+		return errors.New("usage: interleaf merge <path...> [--by <actor>] [--title \"<t>\"] [--tag <#t>] [--tag-from-file] [--order <mode>] [--out <file.leaf>]")
 	}
 	files, err := loadLeafSources(fs.Args())
 	if err != nil {

@@ -129,6 +129,8 @@ doneGlobal:
 		return cmdConvert(g, args)
 	case "merge":
 		return cmdMerge(args)
+	case "git":
+		return cmdGit(args)
 	case "import":
 		return cmdImport(args)
 	case "stamp":
@@ -1402,7 +1404,8 @@ Usage:
                                                          Canonicalize & optionally reorder .leaf file(s), directories, or one chapter/book scope
   interleaf convert [--write] [--scope <REF>] [--hint <text>] [--keep-note] [path...]
                                                          Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
-  interleaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
+  interleaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs (or --git-driver %O %A %B for Git 3-way merge)
+  interleaf git setup [--global|--print]                 Configure Git semantic 3-way merge driver and @REF diff headers for *.leaf
   interleaf import <path... | -> [options]               Import .leaf, stamped .png/.pdf, route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
   interleaf stamp <file.png|file.pdf> [study.leaf]       Embed a .leaf study file inside a PNG (iTXt) or PDF (/EmbeddedFiles) container
   interleaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON

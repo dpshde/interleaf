@@ -57,6 +57,7 @@ interleaf bench                                                                 
 
 ```bash
 interleaf merge personal.leaf sermons.leaf --tag-from-file --out master.leaf
+interleaf git setup --global          # semantic 3-way git merge + @REF git diff headers for *.leaf
 interleaf import route-bible-vault.jsonl --into master.leaf
 pbpaste | interleaf import - --into master.leaf
 interleaf export master.leaf --format html --out study.html
