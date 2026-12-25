@@ -8763,9 +8763,13 @@ body.is-dock-dragging * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 15px 0;
+  gap: 16px;
+  padding: 13px 0;
   border-bottom: 1px solid var(--border);
+}
+
+.library-pack-row:last-child {
+  border-bottom: none;
 }
 
 .library-pack-info {
@@ -8928,14 +8932,15 @@ body.is-dock-dragging * {
 }
 
 .library-footer-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 16px;
-  margin-top: 14px;
-  padding-top: 12px;
+  padding: 10px 20px;
   border-top: 1px solid var(--border);
+  background: var(--subtle);
 }
 
 .library-footer-links {
@@ -10096,7 +10101,7 @@ body.is-dock-dragging * {
   color: var(--ink);
 }
 
-/* Full-screen Washi Spaces & Library Ledger (1-click from Interleaf pill icon) */
+/* Centered Washi Spaces & Library Modal (matches ⌘K Omnibox & Triage modals) */
 @keyframes spaces-sheet-in {
   from {
     opacity: 0;
@@ -10106,27 +10111,49 @@ body.is-dock-dragging * {
   }
 }
 
-.spaces-sheet {
+.spaces-backdrop {
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  animation: spaces-sheet-in var(--dur-fast) var(--ease);
+}
+
+.spaces-sheet {
+  width: 780px;
+  max-width: 100%;
+  height: min(640px, 84dvh);
+  max-height: min(680px, 86dvh);
   display: flex;
   flex-direction: column;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
-  animation: spaces-sheet-in var(--dur-fast) var(--ease);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  contain: layout style paint;
+}
+
+.theme-ink .spaces-sheet {
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
 .spaces-header {
   flex: 0 0 auto;
   background: var(--bg);
-  padding-top: calc(10px + env(safe-area-inset-top, 0px));
 }
 
 .spaces-col {
-  width: min(720px, calc(100% - 48px));
-  margin: 0 auto;
+  width: 100%;
+  padding: 0 20px;
 }
 
 .spaces-topbar {
@@ -10134,7 +10161,7 @@ body.is-dock-dragging * {
   align-items: stretch;
   justify-content: space-between;
   gap: 12px;
-  min-height: 52px;
+  min-height: 48px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -10315,8 +10342,8 @@ body.is-dock-dragging * {
 }
 
 .spaces-content {
-  padding-top: 6px;
-  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  padding-top: 4px;
+  padding-bottom: 16px;
 }
 
 .spaces-new-form {
@@ -11022,8 +11049,33 @@ body.is-dock-dragging * {
 }
 
 @media (max-width: 640px) {
+  .spaces-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .spaces-sheet {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .spaces-header {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
   .spaces-col {
-    width: calc(100% - 32px);
+    padding: 0 16px;
+  }
+
+  .spaces-content {
+    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .library-footer-bar {
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   .spaces-search-input,
@@ -12376,6 +12428,7 @@ body.is-dock-dragging * {
   .topbar,
   .drawer,
   .omni-backdrop,
+  .spaces-backdrop,
   .migration-ribbon,
   .popover,
   .popover-backdrop,

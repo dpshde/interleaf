@@ -1762,84 +1762,114 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
   const crossSearchLibraryPacks = model.spacesTab === "spaces" && q ? filterCatalogPacks("all") : [];
 
   return h.div
-    .class("spaces-sheet")
-    .attr("role", "dialog")
-    .attr("aria-modal", "true")
-    .attr("aria-label", "Spaces and Library")
+    .class("spaces-backdrop")
+    .on("mousedown", Msg.ClosePanels())
     .children(
-      h.header.class("spaces-header").children(
-        h.div.class("spaces-col spaces-topbar").children(
-          h.div.class("spaces-tabs").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
-            h.button
-              .class("spaces-tab", model.spacesTab === "spaces" && "is-active")
-              .attr("type", "button")
-              .attr("role", "tab")
-              .attr("aria-selected", model.spacesTab === "spaces" ? "true" : "false")
-              .on("click", Msg.SetSpacesTab({ tab: "spaces" }))
-              .children("Spaces"),
-            h.button
-              .class("spaces-tab", model.spacesTab === "library" && "is-active")
-              .attr("type", "button")
-              .attr("role", "tab")
-              .attr("aria-selected", model.spacesTab === "library" ? "true" : "false")
-              .on("click", Msg.SetSpacesTab({ tab: "library" }))
-              .children("Library"),
-          ),
-          h.div.class("spaces-topbar-actions").children(
-            h.button
-              .class("spaces-ico-btn", model.newSpaceOpen && "is-active")
-              .attr("type", "button")
-              .attr("aria-label", "New .leaf space")
-              .attr("title", "Create a new .leaf space")
-              .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
-              .children(icon(h, I.plus, 15)),
-            h.button
-              .class("spaces-ico-btn")
-              .attr("type", "button")
-              .attr("aria-label", "Import study file")
-              .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
-              .on("click", Msg.ImportLeaf())
-              .children(icon(h, I.upload, 15)),
-            h.button
-              .class("spaces-close-btn")
-              .attr("type", "button")
-              .attr("aria-label", "Close spaces")
-              .attr("title", "Close (Esc)")
-              .on("click", Msg.ClosePanels())
-              .children(icon(h, I.close, 16)),
-          ),
-        ),
+      h.div
+        .class("spaces-sheet")
+        .attr("role", "dialog")
+        .attr("aria-modal", "true")
+        .attr("aria-label", "Spaces and Library")
+        .on("mousedown", Msg.Noop())
+        .children(
+          h.header.class("spaces-header").children(
+            h.div.class("spaces-col spaces-topbar").children(
+              h.div.class("spaces-tabs").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
+                h.button
+                  .class("spaces-tab", model.spacesTab === "spaces" && "is-active")
+                  .attr("type", "button")
+                  .attr("role", "tab")
+                  .attr("aria-selected", model.spacesTab === "spaces" ? "true" : "false")
+                  .on("click", Msg.SetSpacesTab({ tab: "spaces" }))
+                  .children("Spaces"),
+                h.button
+                  .class("spaces-tab", model.spacesTab === "library" && "is-active")
+                  .attr("type", "button")
+                  .attr("role", "tab")
+                  .attr("aria-selected", model.spacesTab === "library" ? "true" : "false")
+                  .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                  .children("Library"),
+              ),
+              h.div.class("spaces-topbar-actions").children(
+                h.button
+                  .class("spaces-ico-btn", model.newSpaceOpen && "is-active")
+                  .attr("type", "button")
+                  .attr("aria-label", "New .leaf space")
+                  .attr("title", "Create a new .leaf space")
+                  .on("click", model.newSpaceOpen ? Msg.CloseNewSpace() : Msg.OpenNewSpace())
+                  .children(icon(h, I.plus, 15)),
+                h.button
+                  .class("spaces-ico-btn")
+                  .attr("type", "button")
+                  .attr("aria-label", "Import study file")
+                  .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
+                  .on("click", Msg.ImportLeaf())
+                  .children(icon(h, I.upload, 15)),
+                h.button
+                  .class("spaces-close-btn")
+                  .attr("type", "button")
+                  .attr("aria-label", "Close spaces")
+                  .attr("title", "Close (Esc)")
+                  .on("click", Msg.ClosePanels())
+                  .children(icon(h, I.close, 16)),
+              ),
+            ),
 
-        h.div.class("spaces-col spaces-search-bar").children(
-          h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 14)),
-          h.input
-            .class("spaces-search-input")
-            .attr("type", "search")
-            .attr("aria-label", "Search spaces and open .leaf library")
-            .attr(
-              "placeholder",
-              model.spacesTab === "library"
-                ? "Filter commentaries, creeds, cross-references…"
-                : "Search spaces & open library…",
-            )
-            .value(model.libraryQuery)
-            .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
-          model.libraryQuery
-            ? h.button
-                .class("spaces-search-clear")
-                .attr("type", "button")
-                .attr("aria-label", "Clear search")
-                .on("click", Msg.SetLibraryQuery({ query: "" }))
-                .children(icon(h, I.close, 13))
-            : null,
-        ),
+            h.div.class("spaces-col spaces-search-bar").children(
+              h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 14)),
+              h.input
+                .class("spaces-search-input")
+                .attr("type", "search")
+                .attr("aria-label", "Search spaces and open .leaf library")
+                .attr(
+                  "placeholder",
+                  model.spacesTab === "library"
+                    ? "Filter commentaries, creeds, cross-references…"
+                    : "Search spaces & open library…",
+                )
+                .value(model.libraryQuery)
+                .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
+              model.libraryQuery
+                ? h.button
+                    .class("spaces-search-clear")
+                    .attr("type", "button")
+                    .attr("aria-label", "Clear search")
+                    .on("click", Msg.SetLibraryQuery({ query: "" }))
+                    .children(icon(h, I.close, 13))
+                : null,
+            ),
 
-        model.libraryError
-          ? h.div.class("spaces-col").children(
-              h.div.class("spaces-error-line").children(model.libraryError),
-            )
-          : null,
-      ),
+            model.spacesTab === "library"
+              ? h.div.class("spaces-col spaces-cat-bar").children(
+                  h.div
+                    .class("spaces-cat-links")
+                    .attr("role", "group")
+                    .attr("aria-label", "Library categories")
+                    .children(
+                      ...LIBRARY_CATEGORIES.map((cat) =>
+                        h.button
+                          .key(`lcat:${cat.id}`)
+                          .class("spaces-cat-link", model.libraryCategory === cat.id && "is-active")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.libraryCategory === cat.id ? "true" : "false")
+                          .on("click", Msg.SetLibraryCategory({ category: cat.id }))
+                          .children(cat.label),
+                      ),
+                    ),
+                  !model.libraryLoading && catalog
+                    ? h.span.class("spaces-cat-count").children(
+                        `${libraryTabPacks.length} ${libraryTabPacks.length === 1 ? "work" : "works"}`,
+                      )
+                    : null,
+                )
+              : null,
+
+            model.libraryError
+              ? h.div.class("spaces-col").children(
+                  h.div.class("spaces-error-line").children(model.libraryError),
+                )
+              : null,
+          ),
 
       h.div.class("spaces-scroll").children(
         h.div.class("spaces-col spaces-content").children(
@@ -2185,30 +2215,8 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                   ? h.div.class("library-empty-state").children(`No spaces or library works match “${model.libraryQuery.trim()}”.`)
                   : null,
               )
-            : // Library tab (single-row inline category links + hairline-separated catalog ledger)
+            : // Library tab (hairline-separated catalog ledger inside scrollable modal body)
               h.div.class("spaces-library-panel").children(
-                h.div.class("spaces-cat-bar").children(
-                  h.div
-                    .class("spaces-cat-links")
-                    .attr("role", "group")
-                    .attr("aria-label", "Library categories")
-                    .children(
-                      ...LIBRARY_CATEGORIES.map((cat) =>
-                        h.button
-                          .key(`lcat:${cat.id}`)
-                          .class("spaces-cat-link", model.libraryCategory === cat.id && "is-active")
-                          .attr("type", "button")
-                          .attr("aria-pressed", model.libraryCategory === cat.id ? "true" : "false")
-                          .on("click", Msg.SetLibraryCategory({ category: cat.id }))
-                          .children(cat.label),
-                      ),
-                    ),
-                  !model.libraryLoading && catalog
-                    ? h.span.class("spaces-cat-count").children(
-                        `${libraryTabPacks.length} ${libraryTabPacks.length === 1 ? "work" : "works"}`,
-                      )
-                    : null,
-                ),
                 model.libraryLoading
                   ? h.div.class("library-empty-state").children("Loading open .leaf library…")
                   : libraryTabPacks.length === 0
@@ -2218,34 +2226,38 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                           renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
                         ),
                       ),
-                h.div.class("library-footer-bar").children(
-                  h.a
-                    .class("library-footer-link is-repo")
-                    .attr("href", LIBRARY_GITHUB_REPO_URL)
-                    .attr("target", "_blank")
-                    .attr("rel", "noreferrer")
-                    .attr("title", "Canonical Open .leaf Library on GitHub")
-                    .children("dpshde/interleaf-library", icon(h, I.arrowUpRight, 11)),
-                  h.div.class("library-footer-links").children(
-                    h.a
-                      .class("library-footer-link")
-                      .attr("href", LIBRARY_GITHUB_REQUESTS_URL)
-                      .attr("target", "_blank")
-                      .attr("rel", "noreferrer")
-                      .attr("title", "Upvote open work requests on GitHub")
-                      .children("Requests", icon(h, I.arrowUpRight, 11)),
-                    h.a
-                      .class("library-footer-link")
-                      .attr("href", LIBRARY_GITHUB_SUBMIT_URL)
-                      .attr("target", "_blank")
-                      .attr("rel", "noreferrer")
-                      .attr("title", "Request a work or submit a .leaf on GitHub")
-                      .children("Submit .leaf", icon(h, I.arrowUpRight, 11)),
-                  ),
-                ),
               ),
         ),
       ),
+
+      model.spacesTab === "library"
+        ? h.footer.class("library-footer-bar").children(
+            h.a
+              .class("library-footer-link is-repo")
+              .attr("href", LIBRARY_GITHUB_REPO_URL)
+              .attr("target", "_blank")
+              .attr("rel", "noreferrer")
+              .attr("title", "Canonical Open .leaf Library on GitHub")
+              .children("dpshde/interleaf-library", icon(h, I.arrowUpRight, 11)),
+            h.div.class("library-footer-links").children(
+              h.a
+                .class("library-footer-link")
+                .attr("href", LIBRARY_GITHUB_REQUESTS_URL)
+                .attr("target", "_blank")
+                .attr("rel", "noreferrer")
+                .attr("title", "Upvote open work requests on GitHub")
+                .children("Requests", icon(h, I.arrowUpRight, 11)),
+              h.a
+                .class("library-footer-link")
+                .attr("href", LIBRARY_GITHUB_SUBMIT_URL)
+                .attr("target", "_blank")
+                .attr("rel", "noreferrer")
+                .attr("title", "Request a work or submit a .leaf on GitHub")
+                .children("Submit .leaf", icon(h, I.arrowUpRight, 11)),
+            ),
+          )
+        : null,
+        ),
     );
 }
 
