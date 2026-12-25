@@ -49,7 +49,7 @@ struct SpacesSheetView: View {
     private func matchingLibraryPacks(category: LeafLibraryCategory) -> [LeafLibraryPack] {
         guard let catalog else { return [] }
         let q = trimmedQuery
-        return catalog.packs.filter { pack in
+        let filtered = catalog.packs.filter { pack in
             if category != .all && pack.category != category.rawValue {
                 return false
             }
@@ -60,6 +60,7 @@ struct SpacesSheetView: View {
                 || pack.description.lowercased().contains(q)
                 || pack.by.lowercased().contains(q)
         }
+        return LeafLibraryClient.sortPacks(filtered, starredIds: store.starredLibraryPacks)
     }
 
     var body: some View {
@@ -1037,6 +1038,8 @@ struct SpacesSheetView: View {
                         ForEach(filteredPacks) { pack in
                             packRow(pack, palette: p)
                         }
+
+                        libraryGitHubFooter(palette: p)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -1044,6 +1047,48 @@ struct SpacesSheetView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
+    }
+
+    @ViewBuilder
+    private func libraryGitHubFooter(palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(p.border)
+            HStack(spacing: 12) {
+                Link(destination: LeafLibraryClient.githubRepoURL) {
+                    HStack(spacing: 3) {
+                        Text("dpshde/interleaf-library")
+                            .font(InterleafFonts.mono(11))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkFaint)
+                }
+
+                Spacer(minLength: 0)
+
+                Link(destination: LeafLibraryClient.githubRequestsURL) {
+                    HStack(spacing: 3) {
+                        Text("Requests")
+                            .font(InterleafFonts.ui(12, weight: .medium))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkSoft)
+                }
+
+                Link(destination: LeafLibraryClient.githubSubmitURL) {
+                    HStack(spacing: 3) {
+                        Text("Submit .leaf")
+                            .font(InterleafFonts.ui(12, weight: .medium))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkSoft)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .padding(.top, 6)
     }
 
     @ViewBuilder
@@ -1135,6 +1180,23 @@ struct SpacesSheetView: View {
                     }
 
                     Spacer(minLength: 0)
+
+                    let isStarred = store.isLibraryPackStarred(pack.id)
+                    Button {
+                        InterleafHaptics.select()
+                        store.toggleStarredLibraryPack(pack.id)
+                    } label: {
+                        Image(systemName: isStarred ? "star.fill" : "star")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(isStarred ? p.accentInk : p.inkFaint)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                isStarred ? p.accentSoft : p.subtle,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isStarred ? "Unstar \(pack.shortTitle)" : "Star \(pack.shortTitle)")
 
                     Button {
                         InterleafHaptics.tap()

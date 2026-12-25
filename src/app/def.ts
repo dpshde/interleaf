@@ -427,6 +427,7 @@ export const Model = Schema.Struct({
   libraryQuery: Schema.String,
   librarySelectedBooks: Schema.Record(Schema.String, Schema.String),
   libraryDownloadingId: Schema.NullOr(Schema.String),
+  starredLibraryPacks: Schema.Array(Schema.String),
   // Read-only share link modal (`Snapshot /s#v1.` | `Live /live/lf1...`)
   shareModalOpen: Schema.Boolean,
   shareMode: Schema.Literals(["snapshot", "live"]),
@@ -1152,6 +1153,7 @@ export const Msg = UiSchema.TaggedEnum({
   SetLibraryCategory: { category: Schema.String },
   SetLibraryQuery: { query: Schema.String },
   SetLibraryBook: { packId: Schema.String, book: Schema.String },
+  ToggleStarLibraryPack: { packId: Schema.String },
   DownloadLibraryPack: {
     packId: Schema.String,
     relPath: Schema.String,
@@ -1541,6 +1543,10 @@ export const I = {
     "M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Zm0,177.57-51.77-32.35a8,8,0,0,0-8.48,0L72,209.57V48H184Z",
   bookmarkFill:
     "M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Z",
+  star:
+    "M239.18,97.26A16.38,16.38,0,0,0,224.92,86l-59-4.76L143.14,26.15a16.36,16.36,0,0,0-30.27,0L90.11,81.23,31.08,86a16.46,16.46,0,0,0-9.37,28.86l45,38.83L53,211.75a16.38,16.38,0,0,0,24.5,17.82L128,198.49l50.53,31.08A16.4,16.4,0,0,0,203,211.75l-13.76-58.07,45-38.83A16.43,16.43,0,0,0,239.18,97.26Zm-15.34,5.47-48.7,42a8,8,0,0,0-2.56,7.91l14.88,62.8a.37.37,0,0,1-.17.48c-.18.14-.23.11-.38,0l-54.72-33.65a8,8,0,0,0-8.38,0L69.09,215.94c-.15.09-.19.12-.38,0a.37.37,0,0,1-.17-.48l14.88-62.8a8,8,0,0,0-2.56-7.91l-48.7-42c-.12-.1-.23-.19-.13-.5s.18-.27.33-.29l63.92-5.16A8,8,0,0,0,103,91.86l24.62-59.61c.08-.17.11-.25.35-.25s.27.08.35.25L153,91.86a8,8,0,0,0,6.75,4.92l63.92,5.16c.15,0,.24,0,.33.29S224,102.63,223.84,102.73Z",
+  starFill:
+    "M234.29,114.85l-45,38.83L203,211.75a16.4,16.4,0,0,1-24.5,17.82L128,198.49,77.47,229.57A16.4,16.4,0,0,1,53,211.75l13.76-58.07-45-38.83A16.46,16.46,0,0,1,31.08,86l59-4.76,22.76-55.08a16.36,16.36,0,0,1,30.27,0l22.75,55.08,59,4.76a16.46,16.46,0,0,1,9.37,28.86Z",
   sun:
     "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
   moon:
@@ -2966,6 +2972,7 @@ export function persistCmd(m: {
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
   readonly savedViews?: readonly SavedQueryView[];
+  readonly starredLibraryPacks?: readonly string[];
 }) {
   const persistedCanonicalCursor =
     typeof m.rawCanonicalCursor === "number" && Number.isFinite(m.rawCanonicalCursor)
@@ -2994,6 +3001,7 @@ export function persistCmd(m: {
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
     ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
     ...(m.savedViews ? { savedViews: m.savedViews.map((v) => ({ id: v.id, name: v.name, query: v.query })) } : {}),
+    ...(m.starredLibraryPacks ? { starredLibraryPacks: [...m.starredLibraryPacks] } : {}),
   });
 }
 

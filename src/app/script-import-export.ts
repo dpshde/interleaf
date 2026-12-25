@@ -11,14 +11,20 @@ import {
   fullWorkOptionLabel,
   getCachedLibraryCatalog,
   groupLoadedSpaces,
+  isLibraryPackStarred,
   LIBRARY_CATEGORIES,
+  LIBRARY_GITHUB_REPO_URL,
+  LIBRARY_GITHUB_REQUESTS_URL,
+  LIBRARY_GITHUB_SUBMIT_URL,
   type LibraryPack,
   makeCustomSpaceLeafSource,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   resolveLibraryUrl,
   resolvePackSelection,
+  sortLibraryPacksWithStarred,
   SPACE_GROUP_PREVIEW_LIMIT,
+  toggleStarredLibraryPack,
   uniqueSpaceFilename,
 } from "../core/leaf-library";
 import {
@@ -138,6 +144,7 @@ export type ScriptImportExportMsgTag =
   | "SetLibraryCategory"
   | "SetLibraryQuery"
   | "SetLibraryBook"
+  | "ToggleStarLibraryPack"
   | "DownloadLibraryPack"
   | "LibraryPackDownloaded"
   | "LoadedLeafFile"
@@ -629,6 +636,12 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     $.evolve({
       librarySelectedBooks: { ...$.model.librarySelectedBooks, [packId]: book },
     }),
+  ToggleStarLibraryPack: ($, { packId }) => {
+    const nextStarred = toggleStarredLibraryPack($.model.starredLibraryPacks, packId);
+    return $.evolve({ starredLibraryPacks: nextStarred }).run(
+      persistCmd({ ...$.model, starredLibraryPacks: nextStarred }),
+    );
+  },
   DownloadLibraryPack: ($, { packId, relPath, filename, label, mode }) =>
     $.evolve({
       libraryDownloadingId: packId,
@@ -1317,6 +1330,7 @@ function renderLibraryPackRow(
   if (!sel) return null;
   const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
   const isBusy = model.libraryDownloadingId === pack.id;
+  const isStarred = isLibraryPackStarred(model.starredLibraryPacks, pack.id);
   const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
   const isViewingSolo = Boolean(
     existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
@@ -1352,6 +1366,14 @@ function renderLibraryPackRow(
             )
         : null,
       h.div.class("library-pack-actions").children(
+        h.button
+          .class("library-star-btn", isStarred && "is-starred")
+          .attr("type", "button")
+          .attr("aria-pressed", isStarred ? "true" : "false")
+          .attr("aria-label", isStarred ? `Unstar ${pack.shortTitle}` : `Star ${pack.shortTitle}`)
+          .attr("title", isStarred ? `Remove ${pack.shortTitle} from starred` : `Pin ${pack.shortTitle} to top of Library`)
+          .on("click", Msg.ToggleStarLibraryPack({ packId: pack.id }))
+          .children(icon(h, isStarred ? I.starFill : I.star, 14)),
         h.a
           .class("library-dl-btn")
           .attr("href", resolveLibraryUrl(sel.path, true))
@@ -1923,17 +1945,20 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
 
   const filterCatalogPacks = (categoryFilter: string) =>
     catalog
-      ? catalog.packs.filter((p) => {
-          if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
-          if (!q) return true;
-          return (
-            p.shortTitle.toLowerCase().includes(q) ||
-            p.title.toLowerCase().includes(q) ||
-            p.author.toLowerCase().includes(q) ||
-            p.description.toLowerCase().includes(q) ||
-            p.by.toLowerCase().includes(q)
-          );
-        })
+      ? sortLibraryPacksWithStarred(
+          catalog.packs.filter((p) => {
+            if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
+            if (!q) return true;
+            return (
+              p.shortTitle.toLowerCase().includes(q) ||
+              p.title.toLowerCase().includes(q) ||
+              p.author.toLowerCase().includes(q) ||
+              p.description.toLowerCase().includes(q) ||
+              p.by.toLowerCase().includes(q)
+            );
+          }),
+          model.starredLibraryPacks,
+        )
       : [];
 
   const libraryTabPacks = model.spacesTab === "library" ? filterCatalogPacks(model.libraryCategory) : [];
@@ -2451,6 +2476,31 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
                           renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
                         ),
                       ),
+                h.div.class("library-footer-bar").children(
+                  h.a
+                    .class("library-footer-link is-repo")
+                    .attr("href", LIBRARY_GITHUB_REPO_URL)
+                    .attr("target", "_blank")
+                    .attr("rel", "noreferrer")
+                    .attr("title", "Canonical Open .leaf Library on GitHub")
+                    .children("dpshde/interleaf-library", icon(h, I.arrowUpRight, 11)),
+                  h.div.class("library-footer-links").children(
+                    h.a
+                      .class("library-footer-link")
+                      .attr("href", LIBRARY_GITHUB_REQUESTS_URL)
+                      .attr("target", "_blank")
+                      .attr("rel", "noreferrer")
+                      .attr("title", "Upvote open work requests on GitHub")
+                      .children("Requests", icon(h, I.arrowUpRight, 11)),
+                    h.a
+                      .class("library-footer-link")
+                      .attr("href", LIBRARY_GITHUB_SUBMIT_URL)
+                      .attr("target", "_blank")
+                      .attr("rel", "noreferrer")
+                      .attr("title", "Request a work or submit a .leaf on GitHub")
+                      .children("Submit .leaf", icon(h, I.arrowUpRight, 11)),
+                  ),
+                ),
               ),
         ),
       ),

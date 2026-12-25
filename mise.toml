@@ -153,12 +153,12 @@ depends = ["wasm"]
 run = "bun run scripts/pipe-commentaries.ts"
 
 [tasks."pipe:publish"]
-description = "Build, compress (Brotli-11 text + Gzip-9), verify, and incrementally upload the Open .leaf Library to Cloudflare R2 (interleaf-library)"
+description = "Compile canonical dpshde/interleaf-library (Brotli-11 text + Gzip-9 + Graph Atlases), verify via WASM, and incrementally upload to Cloudflare R2 (interleaf-library) (supports --source-dir=<path>, --build-only, --force, --from-pipes)"
 depends = ["wasm"]
 run = "bun run scripts/publish-library-r2.ts"
 
 [tasks."pipe:sync-mirrors"]
-description = "Sync live R2 Open .leaf Library (single source of truth) to GitHub (dpshde/interleaf-library) and Hugging Face (dpshade22/open-bible-commentaries) with 3-way parity verification (supports --dry-run, --check, --github-only, --hf-only, --tag=vYYYY.MM.N)"
+description = "Sync canonical GitHub Open .leaf Library (dpshde/interleaf-library) downstream to Cloudflare R2, GitHub Releases, and Hugging Face (dpshade22/open-bible-commentaries) with 3-way parity verification (supports --check, --dry-run, --r2-only, --hf-only, --tag=vYYYY.MM.N, --source-dir=<path>)"
 depends = ["wasm"]
 run = "bun run scripts/sync-library-mirrors.ts"
 

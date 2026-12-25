@@ -39,12 +39,18 @@ import {
   fullWorkOptionLabel,
   getCachedLibraryCatalog,
   groupLoadedSpaces,
+  isLibraryPackStarred,
   LIBRARY_CATEGORIES,
+  LIBRARY_GITHUB_REPO_URL,
+  LIBRARY_GITHUB_REQUESTS_URL,
+  LIBRARY_GITHUB_SUBMIT_URL,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   resolveLibraryUrl,
   resolvePackSelection,
+  sortLibraryPacksWithStarred,
   SPACE_GROUP_PREVIEW_LIMIT,
+  toggleStarredLibraryPack,
   type LibraryCatalog,
   type LibraryCategory,
   type LibraryPack,
@@ -236,12 +242,12 @@ function btn(className: string, label: string, onClick: () => void, title?: stri
   return b;
 }
 
-function svgIcon(pathD: string, size = 14): SVGSVGElement {
+function svgIcon(pathD: string, size = 14, filled = false): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
+  svg.setAttribute("fill", filled ? "currentColor" : "none");
   svg.setAttribute("stroke", "currentColor");
   svg.setAttribute("stroke-width", "1.5");
   svg.setAttribute("stroke-linecap", "round");
@@ -1922,6 +1928,22 @@ export function mountGraphView(root: HTMLElement): void {
       }
 
       const actions = el("div", "gp-lib-actions");
+      const starredIds = state.savedWorkspace?.starredLibraryPacks ?? [];
+      const isStarred = isLibraryPackStarred(starredIds, pack.id);
+      const starBtn = el("button", `gp-pill-btn gp-lib-dl-btn gp-lib-star-btn${isStarred ? " is-starred" : ""}`);
+      starBtn.type = "button";
+      starBtn.setAttribute("aria-pressed", isStarred ? "true" : "false");
+      starBtn.setAttribute("aria-label", isStarred ? `Unstar ${pack.shortTitle}` : `Star ${pack.shortTitle}`);
+      starBtn.title = isStarred ? `Remove ${pack.shortTitle} from starred` : `Pin ${pack.shortTitle} to top of Library`;
+      starBtn.append(
+        svgIcon("M8 2.2l1.75 3.55 3.92.57-2.83 2.76.67 3.9L8 11.14 4.49 12.98l.67-3.9L2.33 6.32l3.92-.57L8 2.2z", 12, isStarred),
+      );
+      starBtn.onclick = () => {
+        const nextStarred = toggleStarredLibraryPack(state.savedWorkspace?.starredLibraryPacks ?? [], pack.id);
+        patchWorkspace({ starredLibraryPacks: nextStarred });
+        renderSpacesSheetBody();
+      };
+
       const shareBtn = el("button", "gp-pill-btn gp-lib-dl-btn");
       shareBtn.type = "button";
       shareBtn.setAttribute("aria-label", `Copy shareable link for ${sel.label}`);
@@ -1975,7 +1997,7 @@ export function mountGraphView(root: HTMLElement): void {
         sel.isFull ? `Open full ${pack.shortTitle} Atlas` : `Graph ${sel.label}`,
       );
       openBtn.disabled = isBusy;
-      actions.append(shareBtn, dl, openBtn);
+      actions.append(starBtn, shareBtn, dl, openBtn);
       foot.append(actions);
       row.append(top, desc, meta, foot);
       return row;
@@ -2248,10 +2270,13 @@ export function mountGraphView(root: HTMLElement): void {
         // Inline Open Library cross-search while typing in Spaces
         const crossLibrary =
           q && catalog
-            ? catalog.packs.filter((pack) =>
-                `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
-                  .toLowerCase()
-                  .includes(q),
+            ? sortLibraryPacksWithStarred(
+                catalog.packs.filter((pack) =>
+                  `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
+                    .toLowerCase()
+                    .includes(q),
+                ),
+                state.savedWorkspace?.starredLibraryPacks ?? [],
               )
             : [];
         if (crossLibrary.length > 0) {
@@ -2380,13 +2405,16 @@ export function mountGraphView(root: HTMLElement): void {
           );
           panel.append(retryWrap);
         } else {
-          const filteredPacks = catalog.packs.filter((pack) => {
-            if (state.libraryCategory !== "all" && pack.category !== state.libraryCategory) return false;
-            if (!q) return true;
-            return `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
-              .toLowerCase()
-              .includes(q);
-          });
+          const filteredPacks = sortLibraryPacksWithStarred(
+            catalog.packs.filter((pack) => {
+              if (state.libraryCategory !== "all" && pack.category !== state.libraryCategory) return false;
+              if (!q) return true;
+              return `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
+                .toLowerCase()
+                .includes(q);
+            }),
+            state.savedWorkspace?.starredLibraryPacks ?? [],
+          );
           if (filteredPacks.length === 0) {
             panel.append(el("div", "gp-spaces-empty", "No matching library packs."));
           } else {
@@ -2397,6 +2425,23 @@ export function mountGraphView(root: HTMLElement): void {
             }
             panel.append(list);
           }
+          const foot = el("div", "gp-lib-footer");
+          const repoLink = el("a", "gp-lib-footer-link is-repo", "dpshde/interleaf-library");
+          repoLink.href = LIBRARY_GITHUB_REPO_URL;
+          repoLink.target = "_blank";
+          repoLink.rel = "noreferrer";
+          const rightLinks = el("div", "gp-lib-footer-links");
+          const reqLink = el("a", "gp-lib-footer-link", "Requests");
+          reqLink.href = LIBRARY_GITHUB_REQUESTS_URL;
+          reqLink.target = "_blank";
+          reqLink.rel = "noreferrer";
+          const subLink = el("a", "gp-lib-footer-link", "Submit .leaf");
+          subLink.href = LIBRARY_GITHUB_SUBMIT_URL;
+          subLink.target = "_blank";
+          subLink.rel = "noreferrer";
+          rightLinks.append(reqLink, subLink);
+          foot.append(repoLink, rightLinks);
+          panel.append(foot);
         }
         bodyHost.append(panel);
       }

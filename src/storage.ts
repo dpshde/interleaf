@@ -154,6 +154,7 @@ export interface SavedWorkspace {
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
   readonly savedViews?: readonly SavedQueryView[];
+  readonly starredLibraryPacks?: readonly string[];
 }
 
 // Linked Obsidian folder handle, hydrated account grant & pending GitHub OAuth session
@@ -512,6 +513,7 @@ export const SaveWorkspace = Command.make(
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),
       savedViews: Schema.optional(Schema.Array(SavedQueryViewStorageSchema)),
+      starredLibraryPacks: Schema.optional(Schema.Array(Schema.String)),
     },
   },
   (args) =>

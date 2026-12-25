@@ -90,6 +90,52 @@ export const LIBRARY_CATEGORIES: readonly { readonly id: "all" | LibraryCategory
 
 export const DEFAULT_LIBRARY_ORIGIN = "https://interleaf.bible";
 
+export const LIBRARY_GITHUB_REPO_URL = "https://github.com/dpshde/interleaf-library";
+export const LIBRARY_GITHUB_REQUESTS_URL =
+  "https://github.com/dpshde/interleaf-library/issues?q=is%3Aissue+is%3Aopen+label%3Arequest+sort%3Areactions-%2B1-desc";
+export const LIBRARY_GITHUB_SUBMIT_URL = "https://github.com/dpshde/interleaf-library/issues/new/choose";
+
+export function normalizeStarredLibraryPacks(ids: readonly string[] | null | undefined): string[] {
+  if (!ids || ids.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function isLibraryPackStarred(starred: readonly string[], packId: string): boolean {
+  const key = packId.trim().toLowerCase();
+  if (!key) return false;
+  return starred.some((id) => id.trim().toLowerCase() === key);
+}
+
+export function toggleStarredLibraryPack(starred: readonly string[], packId: string): string[] {
+  const key = packId.trim().toLowerCase();
+  const normalized = normalizeStarredLibraryPacks(starred);
+  if (!key) return normalized;
+  return normalized.includes(key) ? normalized.filter((id) => id !== key) : [key, ...normalized];
+}
+
+export function sortLibraryPacksWithStarred<T extends Pick<LibraryPack, "id">>(
+  packs: readonly T[],
+  starred: readonly string[],
+): T[] {
+  if (starred.length === 0 || packs.length <= 1) return [...packs];
+  const starredSet = new Set(normalizeStarredLibraryPacks(starred));
+  const pinned: T[] = [];
+  const rest: T[] = [];
+  for (const pack of packs) {
+    if (starredSet.has(pack.id.toLowerCase())) pinned.push(pack);
+    else rest.push(pack);
+  }
+  return [...pinned, ...rest];
+}
+
 let cachedCatalog: LibraryCatalog | null = null;
 let cachedCatalogOrigin = "";
 let inflightCatalog: Promise<LibraryCatalog> | null = null;

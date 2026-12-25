@@ -32,6 +32,7 @@ import {
   splitTextWithUrls,
 } from "../src/app/def";
 import { checkScrollPosition } from "../src/app/gestures";
+import { sortLibraryPacksWithStarred } from "../src/core/leaf-library";
 import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
@@ -5116,6 +5117,33 @@ date 2026-12-18
   assert(
     dupSentRuleModel.source === sentRuleModel.source,
     "Sending the same curated rule a second time is idempotent",
+  );
+
+  // Personal Library starring + GitHub canonical library links
+  const lastLensId = CURATED_LENS_PACKS[CURATED_LENS_PACKS.length - 1]!.id;
+  const libOpen = step(baseLensModel, { _tag: "SetSpacesTab", tab: "library" }).model;
+  const starred1 = step(libOpen, { _tag: "ToggleStarLibraryPack", packId: lastLensId }).model;
+  assert(
+    starred1.starredLibraryPacks.length === 1 && starred1.starredLibraryPacks[0] === lastLensId,
+    "ToggleStarLibraryPack adds a pack id to starredLibraryPacks",
+  );
+  const sortedLenses = sortLibraryPacksWithStarred(CURATED_LENS_PACKS, starred1.starredLibraryPacks);
+  assert(
+    sortedLenses[0]!.id === lastLensId && sortedLenses.length === CURATED_LENS_PACKS.length,
+    "sortLibraryPacksWithStarred floats starred packs to the top while preserving count",
+  );
+  const libOpenPanel = { ...starred1, openPanel: "spaces-sheet" as const };
+  const libViewJson = JSON.stringify(App.view(libOpenPanel, {}));
+  assert(
+    libViewJson.includes("dpshde/interleaf-library") &&
+      libViewJson.includes("label%3Arequest") &&
+      libViewJson.includes("issues/new/choose"),
+    "Library tab renders canonical GitHub repo, request-voting, and submit footer links",
+  );
+  const unstarred1 = step(starred1, { _tag: "ToggleStarLibraryPack", packId: lastLensId }).model;
+  assert(
+    unstarred1.starredLibraryPacks.length === 0,
+    "ToggleStarLibraryPack toggles back off cleanly",
   );
 }
 

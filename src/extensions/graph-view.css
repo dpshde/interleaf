@@ -792,6 +792,50 @@
   padding: 0;
 }
 
+.gp-lib-star-btn {
+  color: var(--ink-faint);
+}
+
+.gp-lib-star-btn.is-starred {
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.gp-lib-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.gp-lib-footer-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gp-lib-footer-link {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.gp-lib-footer-link.is-repo {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.gp-lib-footer-link:hover {
+  color: var(--ink);
+}
+
 /* Stage scope notice strip for budgeted / Rust-indexed / annotated-only views */
 .gp-scope-notice {
   display: flex;

@@ -1,15 +1,19 @@
 #!/usr/bin/env bun
 /**
- * Syncs Interleaf's live Cloudflare R2 Open `.leaf` Library (single source of truth)
- * to its public external mirrors so R2, GitHub (`dpshde/interleaf-library`), and
- * Hugging Face (`dpshade22/open-bible-commentaries`) stay in exact 3-way parity.
+ * Syncs Interleaf's canonical Open `.leaf` Library on GitHub (`dpshde/interleaf-library`,
+ * single source of truth) downstream to Cloudflare R2 (`interleaf.bible/library/*`),
+ * GitHub Release tarballs (`--tag=vYYYY.MM.N`), and Hugging Face (`dpshade22/open-bible-commentaries`)
+ * with 3-way parity verification.
+ *
+ * NEVER overwrites or wipes `dpshde/interleaf-library` from R2.
  *
  * Usage:
- *   mise run pipe:sync-mirrors -- --check             # read-only 3-way parity check
- *   mise run pipe:sync-mirrors -- --dry-run           # download, WASM-verify & stage Parquet locally without pushing
- *   mise run pipe:sync-mirrors -- --tag=v2026.12.2    # sync both GitHub (+ release) & Hugging Face
- *   mise run pipe:sync-mirrors -- --github-only       # sync GitHub mirror only
- *   mise run pipe:sync-mirrors -- --hf-only           # sync Hugging Face Parquet + .leaf only
+ *   mise run pipe:sync-mirrors -- --check             # read-only 3-way parity check (GitHub <-> R2 <-> HF)
+ *   mise run pipe:sync-mirrors -- --dry-run           # WASM-verify & stage locally without uploading
+ *   mise run pipe:sync-mirrors -- --r2-only           # compile & upload GitHub -> R2 edge cache only
+ *   mise run pipe:sync-mirrors -- --hf-only           # sync GitHub -> Hugging Face Parquet + .leaf only
+ *   mise run pipe:sync-mirrors -- --tag=v2026.12.3    # also cut GitHub Release tarballs on dpshde/interleaf-library
+ *   mise run pipe:sync-mirrors -- --source-dir=../interleaf-library # use a local clone instead of cloning
  */
 
 import { execFileSync } from "node:child_process";
@@ -18,22 +22,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseDocument } from "../src/core/parser";
-import { initInterleafWasm } from "../src/core/wasm-bridge";
+import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 
 const R2_BASE = "https://interleaf.bible/library";
 const GH_REPO = "dpshde/interleaf-library";
 const HF_REPO = "dpshade22/open-bible-commentaries";
 
-interface R2BookShard {
-  readonly path: string;
-  readonly notes: number;
-  readonly xrefs: number;
-  readonly chains: number;
-  readonly rawBytes: number;
-  readonly sha256: string;
-}
-
-interface R2Pack {
+interface CanonicalPackSpec {
   readonly id: string;
   readonly category: string;
   readonly title: string;
@@ -45,31 +40,24 @@ interface R2Pack {
   readonly licenseUrl: string | null;
   readonly upstreamUrl: string;
   readonly kind: "single" | "sharded";
+  readonly path?: string;
+  readonly dir?: string;
+  readonly r2Path?: string;
+  readonly r2Dir?: string;
+  readonly r2FullPath?: string;
+}
+
+interface CatalogTotals {
+  readonly packs: number;
+  readonly files: number;
   readonly notes: number;
   readonly xrefs: number;
   readonly chains: number;
   readonly rawBytes: number;
-  readonly path?: string;
-  readonly sha256?: string;
-  readonly books?: Record<string, R2BookShard>;
-}
-
-interface R2Catalog {
-  readonly version: number;
-  readonly updatedAt: string;
-  readonly totals: {
-    readonly packs: number;
-    readonly files: number;
-    readonly notes: number;
-    readonly xrefs: number;
-    readonly chains: number;
-    readonly rawBytes: number;
-  };
-  readonly packs: readonly R2Pack[];
 }
 
 function isPublicDomain(license: string): boolean {
-  return /(?:public domain|\bcc0\b)/i.test(license) && !/cc by/i.test(license);
+  return /(?:public domain|\bcc0\b)/i.test(license) && !/cc[- ]by/i.test(license);
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -78,84 +66,94 @@ async function fetchJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function mapConcurrent<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
-  let cursor = 0;
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
-      while (true) {
-        const i = cursor++;
-        if (i >= items.length) return;
-        await fn(items[i]);
-      }
-    }),
+function extractLeafBody(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const startIdx = lines.findIndex(
+    (line) => line.startsWith("@") || line.startsWith("chain ") || line.startsWith("rule "),
   );
+  if (startIdx < 0) return "";
+  return lines.slice(startIdx).join("\n").trim();
+}
+
+function assembleFullPackLeaf(
+  spec: CanonicalPackSpec,
+  orderedShards: readonly { readonly bookCode: string; readonly rawText: string }[],
+): string {
+  const licenseLine = spec.licenseUrl ? `${spec.license} (${spec.licenseUrl})` : spec.license;
+  const escapedTitle = spec.title.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const headerLines = [
+    `# Source: ${spec.title}`,
+    `# Upstream: ${spec.upstreamUrl}`,
+    `# License: ${licenseLine}`,
+    `title "${escapedTitle}"`,
+    `v11n eng`,
+    `by ${spec.by}`,
+  ];
+  const bodies = orderedShards.map((s) => extractLeafBody(s.rawText)).filter((b) => b.length > 0);
+  return `${headerLines.join("\n")}\n\n${bodies.join("\n\n")}\n`;
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const checkOnly = args.includes("--check");
   const dryRun = args.includes("--dry-run");
-  const githubOnly = args.includes("--github-only");
+  const r2Only = args.includes("--r2-only");
   const hfOnly = args.includes("--hf-only");
+  const skipR2 = args.includes("--skip-r2") || hfOnly;
+  const skipHf = args.includes("--skip-hf") || r2Only;
   const tagArg = args.find((a) => a.startsWith("--tag="))?.slice("--tag=".length) ?? null;
+  const sourceDirArg = args.find((a) => a.startsWith("--source-dir="))?.slice("--source-dir=".length) ?? null;
 
-  const r2 = await fetchJson<R2Catalog>(`${R2_BASE}/catalog.json`);
-  const [ghCat, hfCat] = await Promise.all([
-    fetchJson<{ totals?: R2Catalog["totals"] }>(`https://raw.githubusercontent.com/${GH_REPO}/main/catalog.json`).catch(() => null),
-    fetchJson<{ totals?: R2Catalog["totals"] }>(`https://huggingface.co/datasets/${HF_REPO}/raw/main/catalog.json`).catch(() => null),
+  const [ghCat, r2Cat, hfCat] = await Promise.all([
+    fetchJson<{ totals?: CatalogTotals }>(`https://raw.githubusercontent.com/${GH_REPO}/main/catalog.json`).catch(() => null),
+    fetchJson<{ totals?: CatalogTotals }>(`${R2_BASE}/catalog.json`).catch(() => null),
+    fetchJson<{ totals?: CatalogTotals }>(`https://huggingface.co/datasets/${HF_REPO}/raw/main/catalog.json`).catch(() => null),
   ]);
 
-  const sig = (t?: Partial<R2Catalog["totals"]> | null): string =>
+  const sig = (t?: Partial<CatalogTotals> | null): string =>
     t ? `${t.packs}p/${t.notes}n/${t.xrefs}x/${t.chains}c` : "missing";
-  const r2Sig = sig(r2.totals);
   const ghSig = sig(ghCat?.totals);
+  const r2Sig = sig(r2Cat?.totals);
   const hfSig = sig(hfCat?.totals);
 
-  console.log(`Live mirror parity: R2=${r2Sig} | GitHub=${ghSig} | HuggingFace=${hfSig}`);
+  console.log(`Live mirror parity: GitHub(canonical)=${ghSig} | R2=${r2Sig} | HuggingFace=${hfSig}`);
   if (checkOnly) {
-    if (r2Sig !== ghSig || r2Sig !== hfSig) {
-      console.error("DRIFT DETECTED across Open .leaf Library mirrors. Run `mise run pipe:sync-mirrors` to reconcile.");
+    if (ghSig === "missing" || ghSig !== r2Sig || ghSig !== hfSig) {
+      console.error("DRIFT DETECTED across Open .leaf Library mirrors. Run `mise run pipe:sync-mirrors` to reconcile from GitHub.");
       process.exit(1);
     }
-    console.log("All 3 Open .leaf Library mirrors are in exact parity.");
+    console.log("All 3 Open .leaf Library surfaces are in exact parity with GitHub canonical upstream.");
     return;
   }
 
   await initInterleafWasm();
+  const canonicalOrder = new Map<string, number>();
+  getBooksCatalog().forEach((b, idx) => canonicalOrder.set(b.code, idx));
+
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-mirror-sync-"));
-  const rawDir = path.join(workDir, "raw");
-  const stageDir = path.join(workDir, "stage");
   const pdDir = path.join(workDir, "pd");
   const fullDir = path.join(workDir, "full");
   const hfDir = path.join(workDir, "hf");
-  fs.mkdirSync(rawDir, { recursive: true });
-  fs.mkdirSync(stageDir, { recursive: true });
   fs.mkdirSync(pdDir, { recursive: true });
   fs.mkdirSync(fullDir, { recursive: true });
   fs.mkdirSync(path.join(hfDir, "data"), { recursive: true });
 
   try {
-    // 1. Download and SHA-256 verify every file from live R2
-    const jobs: Array<{ rel: string; sha256?: string }> = [];
-    for (const p of r2.packs) {
-      if (p.path) jobs.push({ rel: p.path, sha256: p.sha256 });
-      if (p.books) {
-        for (const info of Object.values(p.books)) jobs.push({ rel: info.path, sha256: info.sha256 });
-      }
+    // 1. Read canonical upstream GitHub repo dpshde/interleaf-library
+    const ghDir = sourceDirArg ? path.resolve(process.cwd(), sourceDirArg) : path.join(workDir, "gh-clone");
+    if (!sourceDirArg) {
+      execFileSync("gh", ["repo", "clone", GH_REPO, ghDir, "--", "--depth", "1"], { stdio: "inherit" });
     }
-    await mapConcurrent(jobs, 12, async (job) => {
-      const res = await fetch(`${R2_BASE}/${job.rel}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${job.rel}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      const sha = crypto.createHash("sha256").update(buf).digest("hex");
-      if (job.sha256 && sha !== job.sha256) throw new Error(`SHA-256 mismatch for ${job.rel}`);
-      const dest = path.join(rawDir, job.rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, buf);
-    });
-    console.log(`Downloaded and SHA-256 verified ${jobs.length} files from R2.`);
 
-    // 2. Stage canonical layout + WASM parse verification + JSONL extraction for Parquet
+    const packsManifest = JSON.parse(fs.readFileSync(path.join(ghDir, "packs.json"), "utf8")) as {
+      readonly version: number;
+      readonly packs: readonly CanonicalPackSpec[];
+    };
+    if (!packsManifest || packsManifest.version !== 1 || !Array.isArray(packsManifest.packs)) {
+      throw new Error(`Invalid packs.json in ${ghDir}`);
+    }
+
+    // 2. WASM-verify every .leaf file and extract JSONL for Hugging Face Parquet + release subsets
     const shaLines: string[] = [];
     const outPacks: Array<Record<string, unknown>> = [];
     const jsonlDir = path.join(workDir, "jsonl");
@@ -169,44 +167,73 @@ async function main(): Promise<void> {
     let chainRows = 0;
     const extractBook = (r: string): string => /^([1-4A-Z]{3})\b/.exec(r || "")?.[1] ?? "";
 
-    for (const p of r2.packs) {
+    for (const p of packsManifest.packs) {
       const pd = isPublicDomain(p.license);
-      if (p.path) fs.copyFileSync(path.join(rawDir, p.path), path.join(fullDir, `${p.id}.leaf`));
+      const entries: Array<{ src: string; rel: string; bk: string | null; r2Path: string }> = [];
 
-      const entries: Array<{ src: string; rel: string; bk: string | null; r2Path: string; notes: number; xrefs: number; chains: number }> =
-        p.kind === "single"
-          ? [{ src: path.join(rawDir, p.path!), rel: `leaf/${p.id}.leaf`, bk: null, r2Path: p.path!, notes: p.notes, xrefs: p.xrefs, chains: p.chains }]
-          : Object.entries(p.books ?? {}).map(([bk, info]) => ({
-              src: path.join(rawDir, info.path),
-              rel: `leaf/${p.id}/${bk}.leaf`,
-              bk,
-              r2Path: info.path,
-              notes: info.notes,
-              xrefs: info.xrefs,
-              chains: info.chains,
-            }));
+      if (p.kind === "single") {
+        const rel = p.path ?? `leaf/${p.id}.leaf`;
+        entries.push({
+          src: path.join(ghDir, rel),
+          rel,
+          bk: null,
+          r2Path: p.r2Path ?? `${p.id}.leaf`,
+        });
+      } else {
+        const dirRel = (p.dir ?? `leaf/${p.id}`).replace(/\/+$/, "");
+        const dirAbs = path.join(ghDir, dirRel);
+        const r2Dir = (p.r2Dir ?? p.id).replace(/^\/+|\/+$/g, "");
+        const shardFiles = fs
+          .readdirSync(dirAbs)
+          .filter((f) => f.endsWith(".leaf"))
+          .map((file) => ({ file, bk: path.basename(file, ".leaf").toUpperCase() }))
+          .sort(
+            (a, b) =>
+              (canonicalOrder.get(a.bk) ?? 999) - (canonicalOrder.get(b.bk) ?? 999) ||
+              a.bk.localeCompare(b.bk),
+          );
+        for (const sf of shardFiles) {
+          entries.push({
+            src: path.join(dirAbs, sf.file),
+            rel: `${dirRel}/${sf.file}`,
+            bk: sf.bk,
+            r2Path: `${r2Dir}/${sf.file}`,
+          });
+        }
+      }
 
       const booksOut: Record<string, unknown> = {};
+      const orderedShards: Array<{ bookCode: string; rawText: string }> = [];
+      let pNotes = 0;
+      let pXrefs = 0;
+      let pChains = 0;
       let packBytes = 0;
+      let singleSha = "";
+
       for (const e of entries) {
         const buf = fs.readFileSync(e.src);
+        const text = buf.toString("utf8");
         const sha = crypto.createHash("sha256").update(buf).digest("hex");
         shaLines.push(`${sha}  ${e.rel}`);
         packBytes += buf.length;
         totalFiles++;
 
-        for (const base of [stageDir, hfDir, ...(pd ? [pdDir] : [])]) {
+        for (const base of [hfDir, ...(pd ? [pdDir] : [])]) {
           const dst = path.join(base, e.rel);
           fs.mkdirSync(path.dirname(dst), { recursive: true });
           fs.writeFileSync(dst, buf);
         }
 
-        const doc = parseDocument(buf.toString("utf8"));
+        const doc = parseDocument(text);
         const errs = doc.diagnostics.filter((d) => d.severity === "error");
         if (errs.length > 0) throw new Error(`Parse error in ${e.rel}: ${errs[0].message}`);
 
+        let fNotes = 0;
+        let fXrefs = 0;
+        const fChains = doc.chains.length;
         for (const a of doc.artifacts) {
           if (a.kind === "note") {
+            fNotes++;
             notesOut.write(JSON.stringify({
               pack_id: p.id, category: p.category, work_title: p.shortTitle,
               book: extractBook(a.ref) || e.bk || "", ref: a.ref, by: a.blame.by,
@@ -215,6 +242,7 @@ async function main(): Promise<void> {
             }) + "\n");
             noteRows++;
           } else if (a.kind === "xref") {
+            fXrefs++;
             xrefsOut.write(JSON.stringify({
               pack_id: p.id, category: p.category, work_title: p.shortTitle,
               from_book: extractBook(a.from) || e.bk || "", from_ref: a.from, to_ref: a.to,
@@ -233,19 +261,31 @@ async function main(): Promise<void> {
           chainRows++;
         }
 
+        pNotes += fNotes;
+        pXrefs += fXrefs;
+        pChains += fChains;
+
         if (e.bk) {
-          booksOut[e.bk] = { path: e.rel, r2Path: e.r2Path, notes: e.notes, xrefs: e.xrefs, chains: e.chains, rawBytes: buf.length, sha256: sha };
+          orderedShards.push({ bookCode: e.bk, rawText: text });
+          booksOut[e.bk] = { path: e.rel, r2Path: e.r2Path, notes: fNotes, xrefs: fXrefs, chains: fChains, rawBytes: buf.length, sha256: sha };
+        } else {
+          singleSha = sha;
+          fs.writeFileSync(path.join(fullDir, `${p.id}.leaf`), buf);
         }
+      }
+
+      if (p.kind === "sharded" && orderedShards.length > 0) {
+        fs.writeFileSync(path.join(fullDir, `${p.id}.leaf`), assembleFullPackLeaf(p, orderedShards), "utf8");
       }
 
       outPacks.push({
         id: p.id, category: p.category, title: p.title, shortTitle: p.shortTitle,
         author: p.author, by: p.by, description: p.description, license: p.license,
         licenseUrl: p.licenseUrl, publicDomain: pd, upstreamUrl: p.upstreamUrl,
-        kind: p.kind, notes: p.notes, xrefs: p.xrefs, chains: p.chains, rawBytes: packBytes,
+        kind: p.kind, notes: pNotes, xrefs: pXrefs, chains: pChains, rawBytes: packBytes,
         ...(p.kind === "single"
-          ? { path: `leaf/${p.id}.leaf`, r2Path: p.path, sha256: p.sha256 }
-          : { bookCount: Object.keys(booksOut).length, r2FullPath: p.path, books: booksOut }),
+          ? { path: p.path ?? `leaf/${p.id}.leaf`, r2Path: p.r2Path ?? `${p.id}.leaf`, sha256: singleSha }
+          : { bookCount: Object.keys(booksOut).length, r2FullPath: p.r2FullPath ?? `${p.id}.leaf`, books: booksOut }),
       });
     }
 
@@ -260,7 +300,7 @@ async function main(): Promise<void> {
     const mirrorCatalog = {
       version: 1,
       release: releaseTag,
-      sourceSnapshot: r2.updatedAt,
+      sourceSnapshot: new Date().toISOString(),
       format: "interleaf (.leaf) Part I v1.0-rc1",
       specUrl: "https://github.com/dpshde/interleaf/blob/main/SPEC.md",
       totals: {
@@ -277,78 +317,66 @@ async function main(): Promise<void> {
 
     const catText = `${JSON.stringify(mirrorCatalog, null, 2)}\n`;
     const shaText = `${shaLines.join("\n")}\n`;
-    for (const dir of [stageDir, hfDir]) {
-      fs.writeFileSync(path.join(dir, "catalog.json"), catText);
-      fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), shaText);
+    fs.writeFileSync(path.join(hfDir, "catalog.json"), catText);
+    fs.writeFileSync(path.join(hfDir, "SHA256SUMS.txt"), shaText);
+
+    console.log(`WASM-verified ${totalFiles} files from ${GH_REPO} (${noteRows} notes, ${xrefRows} xrefs, ${chainRows} chains; 0 errors).`);
+
+    // 3. Compile and publish canonical GitHub -> Cloudflare R2 edge cache (Brotli-11 / Gzip-9 / Graph Atlases)
+    if (!skipR2) {
+      const pubArgs = ["run", "scripts/publish-library-r2.ts", `--source-dir=${ghDir}`];
+      if (dryRun) pubArgs.push("--build-only");
+      execFileSync("bun", pubArgs, { stdio: "inherit" });
     }
 
-    console.log(`WASM-verified ${totalFiles} files (${noteRows} notes, ${xrefRows} xrefs, ${chainRows} chains; 0 errors).`);
     if (dryRun) {
-      console.log("--dry-run complete; skipping GitHub and Hugging Face pushes.");
+      console.log("--dry-run complete; skipping GitHub Release creation and Hugging Face push.");
       return;
     }
 
-    // 3. Sync GitHub repo dpshde/interleaf-library
-    if (!hfOnly) {
-      const ghDir = path.join(workDir, "gh-clone");
-      execFileSync("gh", ["repo", "clone", GH_REPO, ghDir, "--", "--depth", "1"], { stdio: "inherit" });
-      fs.rmSync(path.join(ghDir, "leaf"), { recursive: true, force: true });
-      fs.cpSync(path.join(stageDir, "leaf"), path.join(ghDir, "leaf"), { recursive: true });
-      fs.writeFileSync(path.join(ghDir, "catalog.json"), catText);
-      fs.writeFileSync(path.join(ghDir, "SHA256SUMS.txt"), shaText);
-      const status = execFileSync("git", ["-C", ghDir, "status", "--porcelain"], { encoding: "utf8" }).trim();
-      if (status) {
-        execFileSync("git", ["-C", ghDir, "add", "leaf", "catalog.json", "SHA256SUMS.txt"], { stdio: "inherit" });
-        execFileSync("git", ["-C", ghDir, "commit", "-m", `Sync Open .leaf Library from R2 (${outPacks.length} packs, ${noteRows} notes, ${xrefRows} xrefs)`], { stdio: "inherit" });
-        execFileSync("git", ["-C", ghDir, "push", "origin", "main"], { stdio: "inherit" });
-      } else {
-        console.log(`GitHub ${GH_REPO} already up to date.`);
-      }
-      if (tagArg) {
-        const relDir = path.join(workDir, "rel");
-        fs.mkdirSync(relDir, { recursive: true });
-        for (const f of ["LICENSE", "LICENSES.md", "CITATION.cff", "README.md"]) {
-          const src = path.join(ghDir, f);
-          if (fs.existsSync(src)) {
-            if (f !== "README.md") {
-              fs.copyFileSync(src, path.join(pdDir, f));
-              fs.copyFileSync(src, path.join(fullDir, f));
-            }
-          }
+    // 4. Optional GitHub Release tarballs built directly from canonical dpshde/interleaf-library
+    if (tagArg) {
+      const relDir = path.join(workDir, "rel");
+      fs.mkdirSync(relDir, { recursive: true });
+      for (const f of ["LICENSE", "LICENSES.md", "CITATION.cff", "README.md"]) {
+        const src = path.join(ghDir, f);
+        if (fs.existsSync(src) && f !== "README.md") {
+          fs.copyFileSync(src, path.join(pdDir, f));
+          fs.copyFileSync(src, path.join(fullDir, f));
         }
-        fs.writeFileSync(path.join(fullDir, "catalog.json"), catText);
-        fs.writeFileSync(
-          path.join(pdDir, "catalog.json"),
-          `${JSON.stringify({ ...mirrorCatalog, subset: "public-domain", packs: outPacks.filter((p) => p.publicDomain) }, null, 2)}\n`,
-        );
-        const env = { ...process.env, COPYFILE_DISABLE: "1" };
-        const extraGhFiles = fs.existsSync(path.join(ghDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
-        const extraPdFiles = fs.existsSync(path.join(pdDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
-        execFileSync("tar", ["-C", ghDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`), "README.md", "LICENSE", "LICENSES.md", ...extraGhFiles, "catalog.json", "SHA256SUMS.txt", "leaf"], { env });
-        execFileSync("tar", ["-C", pdDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`), "LICENSE", "LICENSES.md", ...extraPdFiles, "catalog.json", "leaf"], { env });
-        execFileSync("tar", ["-C", fullDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-full-works.tar.gz`), "."], { env });
-        const sums = ["all", "public-domain", "full-works"].map((k) => {
-          const fname = `interleaf-library-${tagArg}-${k}.tar.gz`;
-          const h = crypto.createHash("sha256").update(fs.readFileSync(path.join(relDir, fname))).digest("hex");
-          return `${h}  ${fname}`;
-        });
-        fs.writeFileSync(path.join(relDir, "SHA256SUMS.txt"), `${sums.join("\n")}\n`);
-        execFileSync("gh", [
-          "release", "create", tagArg,
-          path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`),
-          path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`),
-          path.join(relDir, `interleaf-library-${tagArg}-full-works.tar.gz`),
-          path.join(relDir, "SHA256SUMS.txt"),
-          "--repo", GH_REPO, "--title", `Open .leaf Library ${tagArg}`,
-          "--notes", `Synced from live R2 snapshot (${outPacks.length} packs, ${totalFiles} files, ${noteRows} notes, ${xrefRows} xrefs, ${chainRows} chains).`,
-        ], { stdio: "inherit" });
       }
+      fs.writeFileSync(path.join(fullDir, "catalog.json"), catText);
+      fs.writeFileSync(
+        path.join(pdDir, "catalog.json"),
+        `${JSON.stringify({ ...mirrorCatalog, subset: "public-domain", packs: outPacks.filter((p) => p.publicDomain) }, null, 2)}\n`,
+      );
+      const env = { ...process.env, COPYFILE_DISABLE: "1" };
+      const extraGhFiles = fs.existsSync(path.join(ghDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
+      const extraPdFiles = fs.existsSync(path.join(pdDir, "CITATION.cff")) ? ["CITATION.cff"] : [];
+      execFileSync("tar", ["-C", ghDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`), "README.md", "LICENSE", "LICENSES.md", ...extraGhFiles, "packs.json", "catalog.json", "SHA256SUMS.txt", "leaf"], { env });
+      execFileSync("tar", ["-C", pdDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`), "LICENSE", "LICENSES.md", ...extraPdFiles, "catalog.json", "leaf"], { env });
+      execFileSync("tar", ["-C", fullDir, "-czf", path.join(relDir, `interleaf-library-${tagArg}-full-works.tar.gz`), "."], { env });
+      const sums = ["all", "public-domain", "full-works"].map((k) => {
+        const fname = `interleaf-library-${tagArg}-${k}.tar.gz`;
+        const h = crypto.createHash("sha256").update(fs.readFileSync(path.join(relDir, fname))).digest("hex");
+        return `${h}  ${fname}`;
+      });
+      fs.writeFileSync(path.join(relDir, "SHA256SUMS.txt"), `${sums.join("\n")}\n`);
+      execFileSync("gh", [
+        "release", "create", tagArg,
+        path.join(relDir, `interleaf-library-${tagArg}-all.tar.gz`),
+        path.join(relDir, `interleaf-library-${tagArg}-public-domain.tar.gz`),
+        path.join(relDir, `interleaf-library-${tagArg}-full-works.tar.gz`),
+        path.join(relDir, "SHA256SUMS.txt"),
+        "--repo", GH_REPO, "--title", `Open .leaf Library ${tagArg}`,
+        "--notes", `Built from canonical ${GH_REPO} (${outPacks.length} packs, ${totalFiles} files, ${noteRows} notes, ${xrefRows} xrefs, ${chainRows} chains).`,
+      ], { stdio: "inherit" });
     }
 
-    // 4. Sync Hugging Face dataset dpshade22/open-bible-commentaries (Parquet + .leaf)
-    if (!githubOnly) {
+    // 5. Sync Hugging Face dataset dpshade22/open-bible-commentaries (Parquet + .leaf) from GitHub
+    if (!skipHf) {
       if (!process.env.HF_TOKEN && !fs.existsSync(path.join(os.homedir(), ".cache/huggingface/token"))) {
-        throw new Error("Hugging Face sync requires HF_TOKEN env var or `hf auth login` (~/.cache/huggingface/token). Pass --github-only to skip HF.");
+        throw new Error("Hugging Face sync requires HF_TOKEN env var or `hf auth login` (~/.cache/huggingface/token). Pass --r2-only to skip HF.");
       }
       const pyScript = `
 import json, os, sys, tempfile
@@ -391,7 +419,7 @@ with tempfile.TemporaryDirectory() as tmp_cache:
     for cfg, exp in [("notes", exp_n), ("xrefs", exp_x), ("chains", exp_c)]:
         ds = load_dataset(hf_dir, cfg, split="train", cache_dir=tmp_cache)
         assert len(ds) == exp, f"{cfg}: expected {exp}, got {len(ds)}"
-commit = api.upload_folder(folder_path=hf_dir, repo_id=repo_id, repo_type="dataset", commit_message=f"Sync Open .leaf Library from R2 ({exp_n} notes, {exp_x} xrefs, {exp_c} chains)")
+commit = api.upload_folder(folder_path=hf_dir, repo_id=repo_id, repo_type="dataset", commit_message=f"Sync Open .leaf Library from GitHub (${GH_REPO}: {exp_n} notes, {exp_x} xrefs, {exp_c} chains)")
 print("HF synced:", commit.commit_url)
 `;
       execFileSync(

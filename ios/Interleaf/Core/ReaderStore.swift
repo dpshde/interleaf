@@ -499,6 +499,7 @@ final class ReaderStore {
     var rawScope: RawScope = .chapter
     var savedViews: [SavedQueryView] = []
     var activeViewId: String? = nil
+    var starredLibraryPacks: [String] = []
     var orderMode: OrderMode = .recent { didSet { if !isHydratingPersistedState { persistState() } } }
     var rawCanonicalCursor: Int? = nil {
         didSet {
@@ -543,6 +544,24 @@ final class ReaderStore {
     var activeSavedView: SavedQueryView? {
         guard let id = activeViewId else { return nil }
         return savedViews.first(where: { $0.id == id })
+    }
+
+    func isLibraryPackStarred(_ packId: String) -> Bool {
+        let key = packId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return false }
+        return starredLibraryPacks.contains { $0.lowercased() == key }
+    }
+
+    func toggleStarredLibraryPack(_ packId: String) {
+        let key = packId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        let normalized = LeafLibraryClient.normalizeStarredPackIds(starredLibraryPacks)
+        if normalized.contains(key) {
+            starredLibraryPacks = normalized.filter { $0 != key }
+        } else {
+            starredLibraryPacks = [key] + normalized
+        }
+        persistPrefsNow()
     }
     var chapterPickerBook: String?
 
@@ -4759,6 +4778,7 @@ final class ReaderStore {
         var authorId: String
         var omniHistory: [String]
         var savedViews: [SavedQueryView]?
+        var starredLibraryPacks: [String]?
         var isAccountWorkspace: Bool?
         var orderMode: OrderMode?
         var rawCanonicalCursor: Int?
@@ -4815,6 +4835,7 @@ final class ReaderStore {
             authorId: authorId,
             omniHistory: omniHistory,
             savedViews: savedViews,
+            starredLibraryPacks: starredLibraryPacks,
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode,
             rawCanonicalCursor: rawCanonicalCursor,
@@ -4882,6 +4903,7 @@ final class ReaderStore {
             self.authorId = prefs.authorId
             self.omniHistory = prefs.omniHistory
             self.savedViews = (prefs.savedViews ?? []).filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            self.starredLibraryPacks = LeafLibraryClient.normalizeStarredPackIds(prefs.starredLibraryPacks ?? [])
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
             self.orderMode = prefs.orderMode ?? .recent
             self.rawCanonicalCursor = prefs.rawCanonicalCursor.map { max(0, $0) }

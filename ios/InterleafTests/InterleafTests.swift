@@ -2580,6 +2580,28 @@ by human:dylan
     }
 
     @MainActor
+    func testLibraryPackStarringSortsStarredFirstAndPersists() throws {
+        let store = ReaderStore()
+        store.starredLibraryPacks = []
+        XCTAssertFalse(store.isLibraryPackStarred("john-calvin"))
+
+        store.toggleStarredLibraryPack("john-calvin")
+        XCTAssertTrue(store.isLibraryPackStarred("john-calvin"))
+        XCTAssertEqual(store.starredLibraryPacks, ["john-calvin"])
+
+        let merged = LeafLibraryClient.mergeBuiltInLenses(nil)
+        let targetId = try XCTUnwrap(merged.packs.last?.id)
+        store.toggleStarredLibraryPack(targetId)
+        let sorted = LeafLibraryClient.sortPacks(merged.packs, starredIds: store.starredLibraryPacks)
+        XCTAssertEqual(sorted.first?.id, targetId, "Starred library pack must float to the top")
+
+        store.toggleStarredLibraryPack(targetId)
+        XCTAssertFalse(store.isLibraryPackStarred(targetId))
+        store.toggleStarredLibraryPack("john-calvin")
+        XCTAssertTrue(store.starredLibraryPacks.isEmpty)
+    }
+
+    @MainActor
     func testOpenLeafLibraryCatalogDecodeAndLayerMount() throws {
         let catalogJSON = """
         {

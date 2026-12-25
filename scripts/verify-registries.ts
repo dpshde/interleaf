@@ -288,9 +288,10 @@ interface MirrorTotals {
 }
 
 async function checkLibraryMirrors(): Promise<ChannelCheck> {
-  const [r2, gh, hf] = await Promise.all([
-    fetchJson("https://interleaf.bible/library/catalog.json"),
+  const [gh, ghPacks, r2, hf] = await Promise.all([
     fetchJson("https://raw.githubusercontent.com/dpshde/interleaf-library/main/catalog.json"),
+    fetchJson("https://raw.githubusercontent.com/dpshde/interleaf-library/main/packs.json"),
+    fetchJson("https://interleaf.bible/library/catalog.json"),
     fetchJson("https://huggingface.co/datasets/dpshade22/open-bible-commentaries/raw/main/catalog.json"),
   ]);
   const extract = (res: { ok: boolean; status: number; data: unknown }, label: string): string | MirrorTotals => {
@@ -299,40 +300,36 @@ async function checkLibraryMirrors(): Promise<ChannelCheck> {
     if (!t || typeof t.packs !== "number") return `${label}=missing totals`;
     return t;
   };
-  const r2t = extract(r2, "R2");
   const ght = extract(gh, "GH");
+  const r2t = extract(r2, "R2");
   const hft = extract(hf, "HF");
-  if (typeof r2t === "string" || typeof ght === "string" || typeof hft === "string") {
-    const errs = [r2t, ght, hft].filter((x): x is string => typeof x === "string").join(", ");
-    return { channel: "Library Mirrors", target: "R2 <-> GitHub <-> HF", status: "drift", detail: errs };
+  if (typeof ght === "string" || typeof r2t === "string" || typeof hft === "string") {
+    const errs = [ght, r2t, hft].filter((x): x is string => typeof x === "string").join(", ");
+    return { channel: "Library Mirrors", target: "GitHub -> R2 + HF", status: "drift", detail: errs };
   }
   const sig = (t: MirrorTotals): string => `${t.packs}p/${t.notes}n/${t.xrefs}x/${t.chains}c`;
-  const [sR2, sGh, sHf] = [sig(r2t), sig(ght), sig(hft)];
+  const [sGh, sR2, sHf] = [sig(ght), sig(r2t), sig(hft)];
 
-  // Also check local publish-library-r2.ts LIBRARY_SPECS count matches live R2
-  let localSpecCount: number | null = null;
-  const pubPath = path.join(ROOT, "scripts/publish-library-r2.ts");
-  if (fs.existsSync(pubPath)) {
-    const src = fs.readFileSync(pubPath, "utf8");
-    const m = /const\s+LIBRARY_SPECS[\s\S]*?=\s*\[([\s\S]*?)\n\];/.exec(src);
-    if (m) localSpecCount = (m[1].match(/\bmanifestKey:\s*"/g) ?? []).length;
-  }
+  const manifestCount =
+    ghPacks.ok && ghPacks.data && typeof ghPacks.data === "object" && Array.isArray((ghPacks.data as { packs?: unknown[] }).packs)
+      ? (ghPacks.data as { packs: unknown[] }).packs.length
+      : null;
 
-  const mirrorsMatch = sR2 === sGh && sR2 === sHf;
-  const localMatch = localSpecCount === null || localSpecCount === r2t.packs;
-  if (mirrorsMatch && localMatch) {
+  const mirrorsMatch = sGh === sR2 && sGh === sHf;
+  const manifestMatch = manifestCount === null || manifestCount === ght.packs;
+  if (mirrorsMatch && manifestMatch) {
     return {
       channel: "Library Mirrors",
-      target: "R2 <-> GitHub <-> HF",
+      target: "GitHub -> R2 + HF",
       status: "ok",
-      detail: `${r2t.packs} packs · ${r2t.notes} notes · ${r2t.xrefs} xrefs · ${r2t.chains} chains synced`,
+      detail: `${ght.packs} packs · ${ght.notes} notes · ${ght.xrefs} xrefs · ${ght.chains} chains synced`,
     };
   }
   return {
     channel: "Library Mirrors",
-    target: "R2 <-> GitHub <-> HF",
+    target: "GitHub -> R2 + HF",
     status: "drift",
-    detail: `R2=${sR2}, GH=${sGh}, HF=${sHf}${!localMatch ? `, localSpecs=${localSpecCount}` : ""}`,
+    detail: `GH=${sGh}, R2=${sR2}, HF=${sHf}${!manifestMatch ? `, packs.json=${manifestCount}` : ""}`,
   };
 }
 

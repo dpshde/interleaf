@@ -3,23 +3,56 @@
  * Builds, compresses (Brotli-11 text mode LGWIN=24 + deterministic Gzip-9), verifies,
  * and incrementally uploads Interleaf's Open `.leaf` Library to Cloudflare R2 (`interleaf-library`).
  *
+ * Canonical source of truth is `dpshde/interleaf-library` (`packs.json` + `leaf/`).
+ *
  * Served by Worker at:
  *   GET /library/catalog.json   (Brotli-11 / Gzip-9 / plain JSON via Accept-Encoding)
  *   GET /library/<path>.leaf    (Brotli-11 / Gzip-9 / plain UTF-8 .leaf via Accept-Encoding)
+ *   GET /library/graphs/<id>.graph.json (Pre-computed whole-work Rust Atlas JSON)
  *
  * Usage:
- *   mise run pipe:publish                    # export missing/all packs, compress, upload to R2
- *   mise run pipe:publish -- --build-only    # export & compress locally into exports/r2-stage/
- *   mise run pipe:publish -- --skip-export   # compress & upload existing exports/leaf/
- *   mise run pipe:publish -- --force         # re-upload all objects ignoring local hash cache
+ *   mise run pipe:publish                           # clone dpshde/interleaf-library, verify, compress, upload to R2
+ *   mise run pipe:publish -- --source-dir=../interleaf-library # publish from a local clone of dpshde/interleaf-library
+ *   mise run pipe:publish -- --build-only           # verify & compress locally into exports/r2-stage/ without uploading
+ *   mise run pipe:publish -- --force                # re-upload all objects ignoring local hash cache
+ *   mise run pipe:publish -- --from-pipes           # run legacy local pipe-commentaries.ts scrapers into exports/leaf/
+ *   mise run pipe:publish -- --from-pipes --skip-export # compress & upload existing exports/leaf/
  */
 
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { buildLeafAtlas, parseDocument } from "../src/core/parser";
 import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
+
+const GH_LIBRARY_REPO = "dpshde/interleaf-library";
+
+interface CanonicalPackSpec {
+  readonly id: string;
+  readonly category: LibraryCategory;
+  readonly title: string;
+  readonly shortTitle: string;
+  readonly author: string;
+  readonly by: string;
+  readonly description: string;
+  readonly license: string;
+  readonly licenseUrl: string | null;
+  readonly upstreamUrl: string;
+  readonly kind: "single" | "sharded";
+  readonly path?: string;
+  readonly dir?: string;
+  readonly r2Path?: string;
+  readonly r2Dir?: string;
+  readonly r2FullPath?: string;
+}
+
+interface CanonicalPacksManifest {
+  readonly version: number;
+  readonly packs: readonly CanonicalPackSpec[];
+}
 
 export type LibraryCategory =
   | "study-notes"
@@ -423,7 +456,13 @@ function escapeQuotedTitle(title: string): string {
 }
 
 function assembleFullPackLeaf(
-  rec: PipePackRecord,
+  rec: {
+    readonly title: string;
+    readonly upstreamUrl: string;
+    readonly license: string;
+    readonly licenseUrl: string | null;
+    readonly by: string;
+  },
   orderedShards: readonly { readonly bookCode: string; readonly rawText: string }[],
 ): string {
   const licenseLine = rec.licenseUrl ? `${rec.license} (${rec.licenseUrl})` : rec.license;
@@ -497,9 +536,15 @@ async function uploadR2Object(bucket: string, key: string, filePath: string, con
 async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   const buildOnly = args.has("--build-only");
+  const fromPipes = args.has("--from-pipes") || args.has("--skip-export");
   const skipExport = args.has("--skip-export");
   const graphsOnly = args.has("--graphs-only");
   const forceUpload = args.has("--force");
+  const sourceDirArg =
+    process.argv
+      .slice(2)
+      .find((a) => a.startsWith("--source-dir="))
+      ?.slice("--source-dir=".length) ?? null;
   const bucket =
     process.argv
       .slice(2)
@@ -632,7 +677,366 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 1. Run pipe:leaf for every spec in LIBRARY_SPECS unless --skip-export
+  // 1. Canonical upstream path: build directly from dpshde/interleaf-library (packs.json + leaf/)
+  if (!fromPipes) {
+    await initInterleafWasm();
+    const canonicalOrder = new Map<string, number>();
+    getBooksCatalog().forEach((b, idx) => canonicalOrder.set(b.code, idx));
+
+    let tempCloneDir: string | null = null;
+    let ghRoot: string;
+    if (sourceDirArg) {
+      ghRoot = path.resolve(root, sourceDirArg);
+    } else {
+      tempCloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-library-pub-"));
+      ghRoot = path.join(tempCloneDir, "repo");
+      console.log(`Cloning canonical upstream ${GH_LIBRARY_REPO}...`);
+      execFileSync("gh", ["repo", "clone", GH_LIBRARY_REPO, ghRoot, "--", "--depth", "1"], { stdio: "inherit" });
+    }
+
+    try {
+      const packsPath = path.join(ghRoot, "packs.json");
+      if (!fs.existsSync(packsPath)) {
+        throw new Error(`Missing ${packsPath}. Ensure ${GH_LIBRARY_REPO} has packs.json at its root.`);
+      }
+      const manifest = JSON.parse(fs.readFileSync(packsPath, "utf8")) as CanonicalPacksManifest;
+      if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.packs)) {
+        throw new Error(`Invalid packs.json in ${ghRoot}`);
+      }
+
+      fs.mkdirSync(stageDir, { recursive: true });
+      const uploadQueue: Array<{ key: string; filePath: string; contentType: string; sha256: string }> = [];
+      const catalogPacks: CatalogPack[] = [];
+
+      let totalFiles = 0;
+      let totalNotes = 0;
+      let totalXrefs = 0;
+      let totalChains = 0;
+      let totalRaw = 0;
+      let totalBr = 0;
+      let totalGz = 0;
+
+      console.log(
+        `\nCompiling ${manifest.packs.length} packs from ${ghRoot} with Brotli-11 (TEXT, LGWIN=24) + deterministic Gzip-9...`,
+      );
+
+      for (const spec of manifest.packs) {
+        let pNotes = 0;
+        let pXrefs = 0;
+        let pChains = 0;
+        let pRaw = 0;
+        let pBr = 0;
+        let pGz = 0;
+
+        const booksMap: Record<string, CatalogBookShard> = {};
+        const shardTexts: Array<{ bookCode: string; rawText: string }> = [];
+        let singleR2Path: string | undefined;
+        let singleSha: string | undefined;
+        let singleText = "";
+
+        if (spec.kind === "single") {
+          const relFile = spec.path ?? `leaf/${spec.id}.leaf`;
+          const absLeaf = path.join(ghRoot, relFile);
+          const rawBuf = fs.readFileSync(absLeaf);
+          const rawText = rawBuf.toString("utf8");
+          const parsed = parseDocument(rawText);
+          const errCount = parsed.diagnostics.filter((d) => d.severity === "error").length;
+          if (errCount > 0) {
+            throw new Error(`Parse error in ${relFile}: ${parsed.diagnostics[0]?.message ?? "invalid .leaf"}`);
+          }
+          for (const a of parsed.artifacts) {
+            if (a.kind === "note") pNotes++;
+            else if (a.kind === "xref") pXrefs++;
+          }
+          pChains = parsed.chains.length;
+
+          const r2KeyBase = spec.r2Path ?? `${spec.id}.leaf`;
+          const rawSha = crypto.createHash("sha256").update(rawBuf).digest("hex");
+          const brBuf = compressBrotli11Text(rawBuf);
+          const gzBuf = compressGzip9Deterministic(rawBuf);
+          const brStage = path.join(stageDir, `${r2KeyBase}.br`);
+          const gzStage = path.join(stageDir, `${r2KeyBase}.gz`);
+          fs.mkdirSync(path.dirname(brStage), { recursive: true });
+          fs.writeFileSync(brStage, brBuf);
+          fs.writeFileSync(gzStage, gzBuf);
+
+          uploadQueue.push({
+            key: `${r2KeyBase}.br`,
+            filePath: brStage,
+            contentType: "text/plain; charset=utf-8",
+            sha256: crypto.createHash("sha256").update(brBuf).digest("hex"),
+          });
+          uploadQueue.push({
+            key: `${r2KeyBase}.gz`,
+            filePath: gzStage,
+            contentType: "text/plain; charset=utf-8",
+            sha256: crypto.createHash("sha256").update(gzBuf).digest("hex"),
+          });
+
+          singleR2Path = r2KeyBase;
+          singleSha = rawSha;
+          singleText = rawText;
+          pRaw = rawBuf.length;
+          pBr = brBuf.length;
+          pGz = gzBuf.length;
+          totalFiles++;
+        } else {
+          const dirRel = (spec.dir ?? `leaf/${spec.id}`).replace(/\/+$/, "");
+          const dirAbs = path.join(ghRoot, dirRel);
+          const r2Dir = (spec.r2Dir ?? spec.id).replace(/^\/+|\/+$/g, "");
+          const shardFiles = fs
+            .readdirSync(dirAbs)
+            .filter((f) => f.endsWith(".leaf"))
+            .map((file) => ({ file, bookCode: path.basename(file, ".leaf").toUpperCase() }))
+            .sort(
+              (a, b) =>
+                (canonicalOrder.get(a.bookCode) ?? 999) - (canonicalOrder.get(b.bookCode) ?? 999) ||
+                a.bookCode.localeCompare(b.bookCode),
+            );
+
+          for (const sf of shardFiles) {
+            const absLeaf = path.join(dirAbs, sf.file);
+            const rawBuf = fs.readFileSync(absLeaf);
+            const rawText = rawBuf.toString("utf8");
+            const parsed = parseDocument(rawText);
+            const errCount = parsed.diagnostics.filter((d) => d.severity === "error").length;
+            if (errCount > 0) {
+              throw new Error(`Parse error in ${dirRel}/${sf.file}: ${parsed.diagnostics[0]?.message ?? "invalid .leaf"}`);
+            }
+            let fNotes = 0;
+            let fXrefs = 0;
+            const fChains = parsed.chains.length;
+            for (const a of parsed.artifacts) {
+              if (a.kind === "note") fNotes++;
+              else if (a.kind === "xref") fXrefs++;
+            }
+
+            const r2KeyBase = `${r2Dir}/${sf.file}`;
+            const rawSha = crypto.createHash("sha256").update(rawBuf).digest("hex");
+            const brBuf = compressBrotli11Text(rawBuf);
+            const gzBuf = compressGzip9Deterministic(rawBuf);
+            const brStage = path.join(stageDir, `${r2KeyBase}.br`);
+            const gzStage = path.join(stageDir, `${r2KeyBase}.gz`);
+            fs.mkdirSync(path.dirname(brStage), { recursive: true });
+            fs.writeFileSync(brStage, brBuf);
+            fs.writeFileSync(gzStage, gzBuf);
+
+            uploadQueue.push({
+              key: `${r2KeyBase}.br`,
+              filePath: brStage,
+              contentType: "text/plain; charset=utf-8",
+              sha256: crypto.createHash("sha256").update(brBuf).digest("hex"),
+            });
+            uploadQueue.push({
+              key: `${r2KeyBase}.gz`,
+              filePath: gzStage,
+              contentType: "text/plain; charset=utf-8",
+              sha256: crypto.createHash("sha256").update(gzBuf).digest("hex"),
+            });
+
+            pNotes += fNotes;
+            pXrefs += fXrefs;
+            pChains += fChains;
+            pRaw += rawBuf.length;
+            pBr += brBuf.length;
+            pGz += gzBuf.length;
+            totalFiles++;
+
+            shardTexts.push({ bookCode: sf.bookCode, rawText });
+            booksMap[sf.bookCode] = {
+              path: r2KeyBase,
+              notes: fNotes,
+              xrefs: fXrefs,
+              chains: fChains,
+              rawBytes: rawBuf.length,
+              brBytes: brBuf.length,
+              gzBytes: gzBuf.length,
+              sha256: rawSha,
+            };
+          }
+        }
+
+        const isSingle = spec.kind === "single";
+        let fullPath = singleR2Path;
+        let fullSha = singleSha;
+        let fullRawBytes = pRaw;
+        let fullBrBytes = pBr;
+        let fullGzBytes = pGz;
+        let fullLeafTextForGraph = singleText;
+
+        if (!isSingle && shardTexts.length > 0) {
+          const fullText = assembleFullPackLeaf(spec, shardTexts);
+          fullLeafTextForGraph = fullText;
+          const tParse = Date.now();
+          const parsed = parseDocument(fullText);
+          const parseMs = Date.now() - tParse;
+          const errCount = parsed.diagnostics.filter((d) => d.severity === "error").length;
+          if (errCount > 0) {
+            throw new Error(`Assembled full .leaf for '${spec.id}' has ${errCount} parse error(s)!`);
+          }
+
+          const relFullPath = spec.r2FullPath ?? `${spec.id}.leaf`;
+          const fullRawBuf = Buffer.from(fullText, "utf8");
+          const fullBrBuf = compressBrotli11Text(fullRawBuf);
+          const fullGzBuf = compressGzip9Deterministic(fullRawBuf);
+          const fullBrStage = path.join(stageDir, `${relFullPath}.br`);
+          const fullGzStage = path.join(stageDir, `${relFullPath}.gz`);
+          fs.mkdirSync(path.dirname(fullBrStage), { recursive: true });
+          fs.writeFileSync(fullBrStage, fullBrBuf);
+          fs.writeFileSync(fullGzStage, fullGzBuf);
+
+          uploadQueue.push({
+            key: `${relFullPath}.br`,
+            filePath: fullBrStage,
+            contentType: "text/plain; charset=utf-8",
+            sha256: crypto.createHash("sha256").update(fullBrBuf).digest("hex"),
+          });
+          uploadQueue.push({
+            key: `${relFullPath}.gz`,
+            filePath: fullGzStage,
+            contentType: "text/plain; charset=utf-8",
+            sha256: crypto.createHash("sha256").update(fullGzBuf).digest("hex"),
+          });
+
+          fullPath = relFullPath;
+          fullSha = crypto.createHash("sha256").update(fullRawBuf).digest("hex");
+          fullRawBytes = fullRawBuf.length;
+          fullBrBytes = fullBrBuf.length;
+          fullGzBytes = fullGzBuf.length;
+          totalFiles++;
+
+          const fullPct = ((1 - fullBrBytes / Math.max(1, fullRawBytes)) * 100).toFixed(1);
+          console.log(
+            `  [FULL] ${relFullPath.padEnd(32)} ${String(shardTexts.length).padStart(2)} books  | raw=${formatBytes(fullRawBytes).padStart(8)} -> br11=${formatBytes(fullBrBytes).padStart(8)} (-${fullPct}%) | wasmParse=${parseMs}ms`,
+          );
+        }
+
+        totalNotes += pNotes;
+        totalXrefs += pXrefs;
+        totalChains += pChains;
+        totalRaw += fullRawBytes;
+        totalBr += fullBrBytes;
+        totalGz += fullGzBytes;
+
+        const pct = ((1 - fullBrBytes / Math.max(1, fullRawBytes)) * 100).toFixed(1);
+        console.log(
+          `  [PACK] ${spec.id.padEnd(32)} ${String(isSingle ? 1 : shardTexts.length).padStart(2)} file(s) | raw=${formatBytes(fullRawBytes).padStart(8)} -> br11=${formatBytes(fullBrBytes).padStart(8)} (-${pct}%)`,
+        );
+
+        const gMeta = fullLeafTextForGraph
+          ? stagePackGraph(spec.id, fullLeafTextForGraph, uploadQueue)
+          : {};
+
+        catalogPacks.push({
+          id: spec.id,
+          category: spec.category,
+          title: spec.title,
+          shortTitle: spec.shortTitle,
+          author: spec.author,
+          by: spec.by,
+          description: spec.description,
+          license: spec.license,
+          licenseUrl: spec.licenseUrl,
+          upstreamUrl: spec.upstreamUrl,
+          kind: isSingle ? "single" : "sharded",
+          notes: pNotes,
+          xrefs: pXrefs,
+          chains: pChains,
+          rawBytes: fullRawBytes,
+          brBytes: fullBrBytes,
+          gzBytes: fullGzBytes,
+          path: fullPath,
+          sha256: fullSha,
+          ...gMeta,
+          ...(isSingle ? {} : { books: booksMap }),
+        });
+      }
+
+      const catalog: LibraryCatalog = {
+        version: 1,
+        bucket,
+        updatedAt: new Date().toISOString(),
+        totals: {
+          packs: catalogPacks.length,
+          files: totalFiles,
+          notes: totalNotes,
+          xrefs: totalXrefs,
+          chains: totalChains,
+          rawBytes: totalRaw,
+          brBytes: totalBr,
+          gzBytes: totalGz,
+        },
+        packs: catalogPacks,
+      };
+
+      const catalogRaw = Buffer.from(`${JSON.stringify(catalog)}\n`, "utf8");
+      const catalogBr = compressBrotli11Text(catalogRaw);
+      const catalogGz = compressGzip9Deterministic(catalogRaw);
+      const catRawPath = path.join(stageDir, "catalog.json");
+      const catBrPath = path.join(stageDir, "catalog.json.br");
+      const catGzPath = path.join(stageDir, "catalog.json.gz");
+      fs.writeFileSync(catRawPath, catalogRaw);
+      fs.writeFileSync(catBrPath, catalogBr);
+      fs.writeFileSync(catGzPath, catalogGz);
+      uploadQueue.push({
+        key: "catalog.json.br",
+        filePath: catBrPath,
+        contentType: "application/json; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(catalogBr).digest("hex"),
+      });
+      uploadQueue.push({
+        key: "catalog.json.gz",
+        filePath: catGzPath,
+        contentType: "application/json; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(catalogGz).digest("hex"),
+      });
+
+      const savingsPct = ((1 - totalBr / Math.max(1, totalRaw)) * 100).toFixed(1);
+      console.log(
+        `\nCatalog ready from ${GH_LIBRARY_REPO}: ${catalogPacks.length} packs, ${totalFiles} .leaf files | ` +
+          `raw=${formatBytes(totalRaw)} -> br11=${formatBytes(totalBr)} (-${savingsPct}%), gz9=${formatBytes(totalGz)} | ` +
+          `catalog.json=${formatBytes(catalogRaw.length)} -> ${formatBytes(catalogBr.length)} br11`,
+      );
+
+      if (buildOnly) {
+        console.log(`--build-only set; staged ${uploadQueue.length} objects in ${stageDir}.`);
+        return;
+      }
+
+      let uploadedHashes: Record<string, string> = {};
+      if (!forceUpload && fs.existsSync(hashCachePath)) {
+        try {
+          uploadedHashes = JSON.parse(fs.readFileSync(hashCachePath, "utf8")) as Record<string, string>;
+        } catch {
+          uploadedHashes = {};
+        }
+      }
+
+      const pending = uploadQueue.filter((item) => uploadedHashes[item.key] !== item.sha256);
+      console.log(
+        `\nUploading ${pending.length}/${uploadQueue.length} objects to R2 bucket '${bucket}' (skipping ${uploadQueue.length - pending.length} unchanged)...`,
+      );
+      const tUp = Date.now();
+      let done = 0;
+      await mapConcurrent(pending, 12, async (item) => {
+        await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
+        uploadedHashes[item.key] = item.sha256;
+        done++;
+        if (done % 50 === 0 || done === pending.length) {
+          const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
+          console.log(`  uploaded ${done}/${pending.length} (${elapsed}s)`);
+        }
+      });
+
+      fs.writeFileSync(hashCachePath, `${JSON.stringify(uploadedHashes, null, 2)}\n`, "utf8");
+      console.log(`\nPublished Open .leaf Library from ${GH_LIBRARY_REPO} to R2 bucket '${bucket}' cleanly.`);
+      return;
+    } finally {
+      if (tempCloneDir) fs.rmSync(tempCloneDir, { recursive: true, force: true });
+    }
+  }
+
+  // 1b. Legacy scraper path (--from-pipes / --skip-export): Run pipe:leaf for LIBRARY_SPECS
   if (!skipExport) {
     console.log(`Exporting ${LIBRARY_SPECS.length} curated library packs into ${leafDir}...`);
     for (const spec of LIBRARY_SPECS) {

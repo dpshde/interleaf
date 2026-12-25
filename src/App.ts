@@ -10,7 +10,7 @@ import {
   normalizeSavedOrderMode,
 } from "./storage";
 import { detectIncomingLiveSpaceUrl } from "./core/live-spaces";
-import { parseIncomingLibraryLink } from "./core/leaf-library";
+import { normalizeStarredLibraryPacks, parseIncomingLibraryLink } from "./core/leaf-library";
 import {
   eventToShortcutCombo,
   formatShortcutCombo,
@@ -290,6 +290,7 @@ export const App = AppDef.make({
       libraryQuery: "",
       librarySelectedBooks: {},
       libraryDownloadingId: null,
+      starredLibraryPacks: normalizeStarredLibraryPacks(saved?.starredLibraryPacks),
       shareModalOpen: false,
       shareMode: "snapshot",
       shareScope: "full",

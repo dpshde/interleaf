@@ -324,8 +324,40 @@ enum LeafLibraryClientError: LocalizedError {
 final class LeafLibraryClient {
     static let shared = LeafLibraryClient()
     static let baseOrigin = "https://interleaf.bible"
+    static let githubRepoURL = URL(string: "https://github.com/dpshde/interleaf-library")!
+    static let githubRequestsURL = URL(string: "https://github.com/dpshde/interleaf-library/issues?q=is%3Aissue+is%3Aopen+label%3Arequest+sort%3Areactions-%2B1-desc")!
+    static let githubSubmitURL = URL(string: "https://github.com/dpshde/interleaf-library/issues/new/choose")!
 
     private var cachedCatalog: LeafLibraryCatalog?
+
+    nonisolated static func normalizeStarredPackIds(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in ids {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if clean.isEmpty || seen.contains(clean) { continue }
+            seen.insert(clean)
+            out.append(clean)
+        }
+        return out
+    }
+
+    nonisolated static func sortPacks(_ packs: [LeafLibraryPack], starredIds: [String]) -> [LeafLibraryPack] {
+        guard !starredIds.isEmpty, packs.count > 1 else { return packs }
+        let starredSet = Set(normalizeStarredPackIds(starredIds))
+        var pinned: [LeafLibraryPack] = []
+        var rest: [LeafLibraryPack] = []
+        pinned.reserveCapacity(starredSet.count)
+        rest.reserveCapacity(packs.count)
+        for pack in packs {
+            if starredSet.contains(pack.id.lowercased()) {
+                pinned.append(pack)
+            } else {
+                rest.append(pack)
+            }
+        }
+        return pinned + rest
+    }
 
     nonisolated static func mergeBuiltInLenses(_ catalog: LeafLibraryCatalog?) -> LeafLibraryCatalog {
         let existingIds = Set((catalog?.packs ?? []).map { $0.id.lowercased() })
