@@ -33,6 +33,21 @@ by human:dylan
 
 The raw `.leaf` text lives in light DOM so it remains readable with JavaScript off, in RSS feeds, or decades from now.
 
+## Drop-In Auto-Linker (`autolinkScripture`)
+
+Turn bare Scripture references (`Romans 8:1-2`, `Isa. 52:13–53:12`, `1 Cor 13:4-7`) anywhere in a blog post into progressive-enhancement links with hover/click Uncut Washi passage previews and one-click `.leaf` anchor copy—powered by Rust `booksCatalog()` + `parseRef()` with zero duplicated book tables:
+
+```js
+import { autolinkScripture } from "interleaf-embed";
+
+const handle = await autolinkScripture({
+  root: document.querySelector("article"),
+  version: "BSB",
+  theme: "auto",
+  matchChapters: true, // optional: also link `Psalm 23`, `Romans 8`
+});
+```
+
 ## Customization
 
 - **Attributes:** `version`, `theme` (`light | dark | auto`), `expand` (`notes | xrefs | reads | chains | raw`), `editable`, `source`, `verse-numbers` (`show | hide`), `headings` (`show | hide`), `red-letter` (`on | off`), `publisher-notes` (`show | hide`)

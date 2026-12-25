@@ -13,7 +13,9 @@ _setDefaultEngineLoader(() => import("interleaf").then((mod) => mod.loadInterlea
 export {
   INTERLEAF_PASSAGE_TAG,
   InterleafPassageElement,
+  autolinkScripture,
   createBibleSdkSource,
   defineInterleafPassage,
+  findScriptureRefs,
   splitRefForBibleSdk,
 } from "./core.js";

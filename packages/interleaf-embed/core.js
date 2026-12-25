@@ -1791,3 +1791,613 @@ export function defineInterleafPassage(options = {}) {
     customElements.define(tag, InterleafPassageElement);
   }
 }
+
+// --- Drop-in Scripture auto-linker (`autolinkScripture` + `findScriptureRefs`) ---
+// Builds its matcher dynamically from `engine.booksCatalog()` and validates every
+// candidate through Rust `engine.parseRef()` — zero duplicated book tables or v11n bounds.
+
+const AUTOLINK_SKIP_SELECTOR =
+  "a, button, code, pre, script, style, textarea, input, select, noscript, svg, [contenteditable], interleaf-passage, bible-sdk-passage, [data-interleaf-ignore], [data-interleaf-popover]";
+
+const ICON_COPY_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.25"/><path d="M3.5 10.5H3A1.25 1.25 0 0 1 1.75 9.25V3A1.25 1.25 0 0 1 3 1.75h6.25A1.25 1.25 0 0 1 10.5 3v.5"/></svg>`;
+const ICON_CHECK_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>`;
+const ICON_EXTERNAL_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h6v6M12.5 3.5 6 10"/><path d="M10.5 9.5v2.25A1.25 1.25 0 0 1 9.25 13H4.25A1.25 1.25 0 0 1 3 11.75V6.75A1.25 1.25 0 0 1 4.25 5.5H6.5"/></svg>`;
+const ICON_CLOSE_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
+
+const POPOVER_STYLES = `
+:host {
+  --bg: var(--il-popover-bg, #fdfcf9);
+  --ink: var(--il-ink, #18181a);
+  --ink-soft: var(--il-ink-soft, #575654);
+  --ink-faint: var(--il-ink-faint, #7d7c78);
+  --hover: var(--il-hover, #ebebea);
+  --border: var(--il-border, rgba(24, 24, 26, 0.11));
+  --border-strong: var(--il-border-strong, rgba(24, 24, 26, 0.22));
+  --accent: var(--il-accent, #c33d29);
+  --accent-ink: var(--il-accent-ink, #9d2b1b);
+  --ok: var(--il-ok, #1d6840);
+  --red-letter: var(--il-red-letter, #9e3124);
+  position: fixed;
+  z-index: 2147483000;
+  pointer-events: none;
+  font-family: var(--il-font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
+:host([theme="dark"]) {
+  --bg: var(--il-popover-bg, #1b1a18);
+  --ink: var(--il-ink, #f2ede2);
+  --ink-soft: var(--il-ink-soft, #a8a094);
+  --ink-faint: var(--il-ink-faint, #787167);
+  --hover: var(--il-hover, #2c2925);
+  --border: var(--il-border, rgba(242, 237, 226, 0.13));
+  --border-strong: var(--il-border-strong, rgba(242, 237, 226, 0.24));
+  --accent: var(--il-accent, #f07867);
+  --accent-ink: var(--il-accent-ink, #f07867);
+  --ok: var(--il-ok, #6cd09a);
+  --red-letter: var(--il-red-letter, #f08a7e);
+}
+@media (prefers-color-scheme: dark) {
+  :host([theme="auto"]) {
+    --bg: var(--il-popover-bg, #1b1a18);
+    --ink: var(--il-ink, #f2ede2);
+    --ink-soft: var(--il-ink-soft, #a8a094);
+    --ink-faint: var(--il-ink-faint, #787167);
+    --hover: var(--il-hover, #2c2925);
+    --border: var(--il-border, rgba(242, 237, 226, 0.13));
+    --border-strong: var(--il-border-strong, rgba(242, 237, 226, 0.24));
+    --accent: var(--il-accent, #f07867);
+    --accent-ink: var(--il-accent-ink, #f07867);
+    --ok: var(--il-ok, #6cd09a);
+    --red-letter: var(--il-red-letter, #f08a7e);
+  }
+}
+.il-pop {
+  pointer-events: auto;
+  width: min(26rem, calc(100vw - 24px));
+  max-height: min(24rem, calc(100vh - 24px));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+}
+.il-pop[hidden] { display: none; }
+.il-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.7rem 0.5rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+.il-pop-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.il-pop-ref {
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.il-pop-ver {
+  font-size: 0.69rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.il-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex-shrink: 0;
+}
+.il-pop-btn {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.65rem;
+  height: 1.65rem;
+  border-radius: 3px;
+  color: var(--ink-soft);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.il-pop-btn:hover { background: var(--hover); color: var(--ink); }
+.il-pop-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.il-pop-btn[data-copied="true"] { color: var(--ok); }
+.il-pop-btn svg { width: 0.92rem; height: 0.92rem; display: block; }
+.il-pop-body {
+  padding: 0.7rem 0.85rem;
+  overflow-y: auto;
+  font-family: var(--il-font-serif, "Literata", "Newsreader", Georgia, serif);
+  font-size: 0.96rem;
+  line-height: 1.62;
+  color: var(--ink);
+}
+.il-pop-body .scripture-verse-number,
+.il-pop-body sup[data-v] {
+  font-family: var(--il-font-sans, system-ui, sans-serif);
+  font-size: 0.64em;
+  font-weight: 500;
+  color: var(--ink-faint);
+  vertical-align: super;
+  line-height: 1;
+  margin-inline-end: 0.16em;
+  user-select: none;
+}
+.il-pop-body .scripture-heading {
+  display: block;
+  margin: 0.65em 0 0.25em;
+  font-family: var(--il-font-sans, system-ui, sans-serif);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.il-pop-body > .scripture-heading:first-child { margin-top: 0; }
+.il-pop-body .scripture-subtitle { margin: 0 0 0.4em; font-style: italic; font-size: 0.9em; color: var(--ink-soft); }
+.il-pop-body .scripture-jesus, .il-pop-body .fb-wj { color: var(--red-letter); }
+.il-pop-body .scripture-poetry { display: block; padding-inline-start: calc(var(--indent, 1) * 1.25em); }
+.il-pop-body .scripture-note { display: none; }
+.il-pop-body .il-ch-break {
+  margin: 0.7rem 0 0.35rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
+  font-family: var(--il-font-sans, system-ui, sans-serif);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.il-pop-status {
+  font-family: var(--il-font-sans, system-ui, sans-serif);
+  font-size: 0.82rem;
+  color: var(--ink-faint);
+}
+.il-pop-foot {
+  padding: 0.38rem 0.85rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.69rem;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.il-pop-foot:empty { display: none; }
+.il-pop-foot a { color: var(--ink-soft); text-decoration: none; }
+.il-pop-foot a:hover { color: var(--accent-ink); }
+`;
+
+const refScannerCache = new WeakMap();
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildRefScanners(engine) {
+  let cached = refScannerCache.get(engine);
+  if (cached) return cached;
+  if (typeof engine?.booksCatalog !== "function") {
+    throw new Error("findScriptureRefs requires an Interleaf engine with booksCatalog() and parseRef().");
+  }
+  const seen = new Set();
+  const tokens = [];
+  for (const book of engine.booksCatalog()) {
+    const rawList = [book.name, book.code, ...(book.aliases ?? [])];
+    for (const raw of rawList) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (trimmed.length < 2) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tokens.push(trimmed);
+    }
+  }
+  // Sort longest-first so multi-word names match before abbreviations
+  tokens.sort((a, b) => b.length - a.length);
+  const bookAlt = tokens
+    .map((t) => escapeRegex(t).replace(/\s+/g, "\\s+"))
+    .join("|");
+
+  // Verse/range/cross-chapter pericope pattern (e.g. `Romans 8:1-2`, `Isa. 52:13–53:12`, `1 Cor 13:4-7`)
+  const versePat = `(?:${bookAlt})\\.?\\s+\\d{1,3}:\\d{1,3}(?:\\s*[-\\u2013\\u2014]\\s*(?:\\d{1,3}:)?\\d{1,3})?`;
+  // Optional chapter-only pattern (e.g. `Psalm 23`, `Romans 8`, `Isaiah 52-53`)
+  const chapPat = `(?:${bookAlt})\\.?\\s+\\d{1,3}(?::\\d{1,3}(?:\\s*[-\\u2013\\u2014]\\s*(?:\\d{1,3}:)?\\d{1,3})?|\\s*[-\\u2013\\u2014]\\s*\\d{1,3})?`;
+
+  cached = {
+    verseOnly: new RegExp(`(?<![A-Za-z0-9_/.:])(${versePat})(?![A-Za-z0-9_:])`, "gi"),
+    withChapters: new RegExp(`(?<![A-Za-z0-9_/.:])(${chapPat})(?![A-Za-z0-9_:])`, "gi"),
+  };
+  refScannerCache.set(engine, cached);
+  return cached;
+}
+
+function isLikelyProseBookToken(rawMatch) {
+  // Split leading book phrase before the trailing chapter/verse numbers
+  const split = /^(.*?)\s+\d/.exec(rawMatch);
+  if (!split) return false;
+  const bookPart = split[1].trim();
+  // Require TitleCase or uppercase initial (after optional leading ordinal digit) to avoid
+  // lowercase English word collisions (`mark 2:1`, `job 3`, `acts 2`).
+  if (!/^(?:[1-4]\s*)?[A-Z]/.test(bookPart)) return false;
+  const hasDot = bookPart.endsWith(".");
+  const bare = hasDot ? bookPart.slice(0, -1) : bookPart;
+  // Two-letter alphabetic tokens containing a vowel (e.g. `Is`, `Re`, `Ex`, `Ge`) require a
+  // trailing period (`Is. 53:5`, `Ex. 20:1`) so prose like `Is 3:15 good?` never false-positives.
+  if (bare.length === 2 && /^[A-Za-z]{2}$/.test(bare) && /[aeiou]/i.test(bare) && !hasDot) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Finds and validates Scripture references in plain prose using Rust `engine.booksCatalog()`
+ * and `engine.parseRef()` (`v11n: eng` chapter/verse bounds — zero duplicated book tables).
+ */
+export function findScriptureRefs(engine, text, options = {}) {
+  if (!text || typeof text !== "string") return [];
+  const scanners = buildRefScanners(engine);
+  const re = options.matchChapters ? scanners.withChapters : scanners.verseOnly;
+  re.lastIndex = 0;
+
+  const matches = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[1];
+    if (!isLikelyProseBookToken(raw)) continue;
+    // Normalize typographic dashes and trailing abbreviation periods before Rust parseRef()
+    const normalizedInput = raw.replace(/\.\s+/, " ").replace(/[\u2013\u2014]/g, "-");
+    const parsed = engine.parseRef(normalizedInput);
+    if (!parsed || parsed.chapter === null || parsed.chapter === undefined) continue;
+    matches.push({
+      start: m.index,
+      end: m.index + raw.length,
+      raw,
+      canonical: parsed.canonical,
+      label: engine.humanRefLabel(parsed.canonical),
+    });
+  }
+  return matches;
+}
+
+function ensureAutolinkPageStyles() {
+  if (typeof document === "undefined") return;
+  if (document.querySelector("style[data-interleaf-autolink]")) return;
+  const st = document.createElement("style");
+  st.setAttribute("data-interleaf-autolink", "");
+  st.textContent =
+    `a.il-autolink-ref{color:inherit;text-decoration:underline;text-decoration-color:rgba(195,61,41,0.45);text-decoration-thickness:1px;text-underline-offset:2px;transition:text-decoration-color 120ms ease,color 120ms ease}` +
+    `a.il-autolink-ref:hover,a.il-autolink-ref:focus-visible{text-decoration-color:#c33d29;color:var(--il-accent-ink,#9d2b1b)}`;
+  (document.head || document.documentElement).append(st);
+}
+
+function createAutolinkPopover(engine, source, opts) {
+  const host = document.createElement("div");
+  host.setAttribute("data-interleaf-popover", "");
+  if (opts.theme) host.setAttribute("theme", opts.theme);
+  const shadow = host.attachShadow({ mode: "open" });
+
+  const styleEl = document.createElement("style");
+  styleEl.textContent = POPOVER_STYLES;
+
+  const card = document.createElement("div");
+  card.className = "il-pop";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-label", "Scripture passage preview");
+  card.hidden = true;
+
+  const head = document.createElement("div");
+  head.className = "il-pop-head";
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "il-pop-title";
+  const refEl = document.createElement("span");
+  refEl.className = "il-pop-ref";
+  const verEl = document.createElement("span");
+  verEl.className = "il-pop-ver";
+  titleWrap.append(refEl, verEl);
+
+  const actions = document.createElement("div");
+  actions.className = "il-pop-actions";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "il-pop-btn";
+  copyBtn.setAttribute("aria-label", "Copy .leaf anchor");
+  copyBtn.title = "Copy .leaf anchor";
+  copyBtn.innerHTML = ICON_COPY_SVG;
+
+  const openLink = document.createElement("a");
+  openLink.className = "il-pop-btn";
+  openLink.target = "_blank";
+  openLink.rel = "noopener";
+  openLink.setAttribute("aria-label", "Open in Interleaf");
+  openLink.title = "Open in Interleaf";
+  openLink.innerHTML = ICON_EXTERNAL_SVG;
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "il-pop-btn";
+  closeBtn.setAttribute("aria-label", "Close");
+  closeBtn.title = "Close (Esc)";
+  closeBtn.innerHTML = ICON_CLOSE_SVG;
+
+  actions.append(copyBtn, openLink, closeBtn);
+  head.append(titleWrap, actions);
+
+  const body = document.createElement("div");
+  body.className = "il-pop-body";
+  const foot = document.createElement("div");
+  foot.className = "il-pop-foot";
+
+  card.append(head, body, foot);
+  shadow.append(styleEl, card);
+  document.body.append(host);
+
+  let activeAnchor = null;
+  let activeCanon = "";
+  let hideTimer = null;
+  let reqGen = 0;
+
+  const cancelHide = () => {
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  };
+
+  const hide = () => {
+    cancelHide();
+    activeAnchor = null;
+    card.hidden = true;
+  };
+
+  const scheduleHide = () => {
+    cancelHide();
+    hideTimer = setTimeout(hide, 180);
+  };
+
+  const positionFor = (anchor) => {
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const popW = Math.min(416, vw - 24);
+    const left = Math.max(12, Math.min(rect.left, vw - popW - 12));
+    const spaceBelow = vh - rect.bottom - 12;
+    const placeAbove = spaceBelow < 220 && rect.top > spaceBelow;
+    host.style.left = `${left}px`;
+    if (placeAbove) {
+      host.style.top = "auto";
+      host.style.bottom = `${Math.max(12, vh - rect.top + 6)}px`;
+    } else {
+      host.style.bottom = "auto";
+      host.style.top = `${Math.max(12, rect.bottom + 6)}px`;
+    }
+  };
+
+  const show = async (anchor, canonRef) => {
+    cancelHide();
+    activeAnchor = anchor;
+    activeCanon = canonRef;
+    const gen = ++reqGen;
+    const label = engine.humanRefLabel(canonRef);
+    const ver = opts.version || source.defaultVersionId || "BSB";
+    const origin = (opts.readerOrigin || "https://interleaf.bible").replace(/\/$/, "");
+
+    refEl.textContent = label;
+    verEl.textContent = ver;
+    openLink.href = `${origin}/?ref=${encodeURIComponent(canonRef)}`;
+    copyBtn.removeAttribute("data-copied");
+    copyBtn.innerHTML = ICON_COPY_SVG;
+    card.hidden = false;
+    positionFor(anchor);
+
+    const cached = source.peek?.(canonRef, ver);
+    if (cached) {
+      verEl.textContent = cached.versionAbbreviation;
+      body.dir = cached.direction;
+      body.innerHTML = cached.html;
+      foot.innerHTML = cached.attributionHtml || "";
+      if (!cached.attributionHtml) foot.textContent = cached.attributionText || "";
+      return;
+    }
+
+    const statusEl = document.createElement("div");
+    statusEl.className = "il-pop-status";
+    statusEl.textContent = `Loading ${label}…`;
+    body.replaceChildren(statusEl);
+    foot.textContent = "";
+    try {
+      const fetched = await source.getPassage(canonRef, ver);
+      if (gen !== reqGen) return;
+      verEl.textContent = fetched.versionAbbreviation;
+      body.dir = fetched.direction;
+      body.innerHTML = fetched.html;
+      foot.innerHTML = fetched.attributionHtml || "";
+      if (!fetched.attributionHtml) foot.textContent = fetched.attributionText || "";
+    } catch {
+      if (gen !== reqGen) return;
+      const errEl = document.createElement("div");
+      errEl.className = "il-pop-status";
+      errEl.textContent = `Could not load ${label}.`;
+      body.replaceChildren(errEl);
+    }
+  };
+
+  copyBtn.addEventListener("click", () => {
+    if (!activeCanon || typeof navigator === "undefined" || !navigator.clipboard) return;
+    navigator.clipboard.writeText(`@${activeCanon}\n`).then(
+      () => {
+        copyBtn.setAttribute("data-copied", "true");
+        copyBtn.innerHTML = ICON_CHECK_SVG;
+        setTimeout(() => {
+          copyBtn.removeAttribute("data-copied");
+          copyBtn.innerHTML = ICON_COPY_SVG;
+        }, 1200);
+      },
+      () => {},
+    );
+  });
+  closeBtn.addEventListener("click", hide);
+  card.addEventListener("pointerenter", cancelHide);
+  card.addEventListener("pointerleave", scheduleHide);
+
+  const onKeyDown = (e) => {
+    if (e.key === "Escape" && !card.hidden) hide();
+  };
+  const onDocPointerDown = (e) => {
+    if (card.hidden) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (path.includes(host) || (activeAnchor && path.includes(activeAnchor))) return;
+    hide();
+  };
+  const onScrollOrResize = () => {
+    if (!card.hidden && activeAnchor) positionFor(activeAnchor);
+  };
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("pointerdown", onDocPointerDown);
+  window.addEventListener("scroll", onScrollOrResize, { passive: true });
+  window.addEventListener("resize", onScrollOrResize, { passive: true });
+
+  return {
+    show,
+    scheduleHide,
+    hide,
+    destroy() {
+      hide();
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+      window.removeEventListener("scroll", onScrollOrResize);
+      window.removeEventListener("resize", onScrollOrResize);
+      host.remove();
+    },
+  };
+}
+
+/**
+ * Drop-in Scripture auto-linker (`RefTagger` alternative): scans a DOM subtree for bare
+ * Bible references via Rust `booksCatalog()` + `parseRef()`, wraps them in progressive-enhancement
+ * links, and attaches an Uncut Washi Shadow-DOM hover/click passage card with one-click `.leaf` copy.
+ */
+export async function autolinkScripture(options = {}) {
+  if (typeof document === "undefined") {
+    return { count: 0, refs: [], disconnect() {} };
+  }
+  const engine = options.engine || (await resolveDefaultEngine());
+  const source =
+    options.source ||
+    (options.provider ? createBibleSdkSource(engine, options.provider) : null) ||
+    defaults.source ||
+    createBibleSdkSource(engine, defaults.provider);
+  const root = options.root || document.body;
+  if (!root) return { count: 0, refs: [], disconnect() {} };
+
+  ensureAutolinkPageStyles();
+  const skipSel = options.skipSelector
+    ? `${AUTOLINK_SKIP_SELECTOR}, ${options.skipSelector}`
+    : AUTOLINK_SKIP_SELECTOR;
+  const readerOrigin = (options.readerOrigin || "https://interleaf.bible").replace(/\/$/, "");
+  const popover = createAutolinkPopover(engine, source, {
+    version: options.version,
+    theme: options.theme || "light",
+    readerOrigin,
+  });
+
+  const foundRefs = [];
+  let linkCount = 0;
+
+  const isSkippedElement = (node) => {
+    let cur = node.parentNode;
+    while (cur && cur !== root) {
+      if (cur instanceof Element && cur.matches(skipSel)) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  };
+
+  const scanNode = (container) => {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const pending = [];
+    let cur = walker.nextNode();
+    while (cur) {
+      if (cur.data && cur.data.length >= 4 && !isSkippedElement(cur)) {
+        const matches = findScriptureRefs(engine, cur.data, {
+          matchChapters: Boolean(options.matchChapters),
+        });
+        if (matches.length > 0) pending.push({ node: cur, matches });
+      }
+      cur = walker.nextNode();
+    }
+
+    for (const { node, matches } of pending) {
+      const parent = node.parentNode;
+      if (!parent) continue;
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+      for (const m of matches) {
+        if (m.start > cursor) {
+          frag.append(document.createTextNode(node.data.slice(cursor, m.start)));
+        }
+        const a = document.createElement("a");
+        a.className = "il-autolink-ref";
+        a.href = `${readerOrigin}/?ref=${encodeURIComponent(m.canonical)}`;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.setAttribute("data-interleaf-ref", m.canonical);
+        a.textContent = m.raw;
+        a.addEventListener("pointerenter", () => popover.show(a, m.canonical));
+        a.addEventListener("pointerleave", () => popover.scheduleHide());
+        a.addEventListener("focus", () => popover.show(a, m.canonical));
+        a.addEventListener("blur", () => popover.scheduleHide());
+        a.addEventListener("click", (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+          e.preventDefault();
+          popover.show(a, m.canonical);
+        });
+        frag.append(a);
+        foundRefs.push(m.canonical);
+        linkCount++;
+        cursor = m.end;
+      }
+      if (cursor < node.data.length) {
+        frag.append(document.createTextNode(node.data.slice(cursor)));
+      }
+      parent.replaceChild(frag, node);
+    }
+  };
+
+  scanNode(root);
+
+  let observer = null;
+  if (options.observe && typeof MutationObserver !== "undefined") {
+    observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const added of rec.addedNodes) {
+          if (added.nodeType === Node.ELEMENT_NODE && !added.matches?.(skipSel)) {
+            scanNode(added);
+          }
+        }
+      }
+    });
+    observer.observe(root, { childList: true, subtree: true });
+  }
+
+  return {
+    count: linkCount,
+    refs: foundRefs,
+    disconnect() {
+      observer?.disconnect();
+      popover.destroy();
+    },
+  };
+}

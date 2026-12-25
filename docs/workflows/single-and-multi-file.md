@@ -44,8 +44,9 @@ A **Live Space** is a read-only overlay Space backed by any HTTPS `.leaf` URL—
 - **Share:** Pick a scope (e.g. `#romans-2027` or `Romans`) in **Share → Live** to mint a revocable capability link. Rust slices only matching artifacts and strips `:::` drafts; private notes on the same verse never leave your study.
 - **Follow:** Open `/live/<token>` or `/?follow=<https-url>` (or paste a URL in **Spaces → Follow URL**) across Web and iOS. Followed spaces cache offline under **Following**, refresh via `ETag` (`304 Not Modified`), toggle cleanly beside **My notes**, and can be duplicated into **My Spaces** anytime.
 
-## Git Backup, Semantic Merge & Offline `.bundle`
+## Git Backup, Study Garden, Semantic Merge & Offline `.bundle`
 
+- **1-click public Study Garden template:** Start from [`dpshde/interleaf-study-garden`](https://github.com/dpshde/interleaf-study-garden) to validate `study.leaf` with `interleaf check` on every push and publish an archival HTML reader + raw `.leaf` file to GitHub Pages automatically.
 - **Automatic 1-way GitHub backup:** Connect a private repo in **Sync & History** to commit canonical `.leaf` changes incrementally in the background (`UserLeafDO` remains the live sync primary; files > 1 MB stream via Git Blobs API).
 - **Semantic Git merge & `@REF` diff headers:** Enable artifact-level 3-way `.leaf` merges (so multi-device or family branches never hit spurious `<<<<<<<` conflicts) and passage headers (`@@ ... @@ @ROM.8.1-2`) in `git diff`:
 

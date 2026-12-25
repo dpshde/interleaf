@@ -115,7 +115,12 @@ assert(
 
 // 3. Test splitRefForBibleSdk + createBibleSdkSource with real Rust WASM engine, vectors/v0.1.json & mock BibleProvider
 const { loadInterleaf } = await import("../packages/interleaf/index.js");
-const { createBibleSdkSource, splitRefForBibleSdk, INTERLEAF_PASSAGE_TAG } = await import("../packages/interleaf-embed/index.js");
+const {
+  createBibleSdkSource,
+  findScriptureRefs,
+  splitRefForBibleSdk,
+  INTERLEAF_PASSAGE_TAG,
+} = await import("../packages/interleaf-embed/index.js");
 
 assert(INTERLEAF_PASSAGE_TAG === "interleaf-passage", "INTERLEAF_PASSAGE_TAG mismatch");
 const engine = await loadInterleaf();
@@ -188,6 +193,24 @@ assert(isa.ref === "ISA.52.13-53.5", `unexpected canonical ref ${isa.ref}`);
 assert(isa.html.includes("ISA.52.13-15") && isa.html.includes("Chapter 53") && isa.html.includes("ISA.53.1-5"), "stitched HTML missing chapter break or segments");
 assert(source.peek?.("ISA.52.13-53.5", "BSB")?.ref === "ISA.52.13-53.5", "peek after fetch must return cached passage");
 
+// 3b. Test findScriptureRefs (Rust booksCatalog + parseRef validation, zero false positives)
+const prose =
+  "See Romans 8:1-2, Isa. 52:13–53:12, 1 Cor 13:4-7, Ps 23:1, Jn 3:16, Wisdom 2:23, and Ex. 20:1. " +
+  "Ignore out-of-bounds Romans 13:15, lowercase mark 2:1, and prose Is 3:15 good?";
+const verseMatches = findScriptureRefs(engine, prose);
+assert(
+  JSON.stringify(verseMatches.map((m) => m.canonical)) ===
+    JSON.stringify(["ROM.8.1-2", "ISA.52.13-53.12", "1CO.13.4-7", "PSA.23.1", "JHN.3.16", "WIS.2.23", "EXO.20.1"]),
+  `findScriptureRefs verse matches drifted: ${JSON.stringify(verseMatches.map((m) => m.canonical))}`,
+);
+const chProse = "Read Psalm 23 and Romans 8 alongside Isaiah 52-53, not Romans 17 or mark 2.";
+assert(findScriptureRefs(engine, chProse).length === 0, "default findScriptureRefs must not match bare chapters");
+const chMatches = findScriptureRefs(engine, chProse, { matchChapters: true });
+assert(
+  JSON.stringify(chMatches.map((m) => m.canonical)) === JSON.stringify(["PSA.23", "ROM.8", "ISA.52-53"]),
+  `findScriptureRefs chapter matches drifted: ${JSON.stringify(chMatches.map((m) => m.canonical))}`,
+);
+
 // 4. Verify strict TypeScript consumer checks (NodeNext + Bundler) and `npm pack --dry-run`
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-embed-ts-"));
 try {
@@ -203,12 +226,17 @@ try {
     `import { loadInterleaf } from "interleaf";
 import { aoLabProvider } from "@faith-tools/bible-sdk/providers/ao-lab";
 import {
+  autolinkScripture,
   createBibleSdkSource,
   defineInterleafPassage,
+  findScriptureRefs,
   splitRefForBibleSdk,
   type InterleafPassageElement,
 } from "interleaf-embed";
-import { defineInterleafPassage as defineInterleafPassageCore } from "interleaf-embed/core";
+import {
+  autolinkScripture as autolinkScriptureCore,
+  defineInterleafPassage as defineInterleafPassageCore,
+} from "interleaf-embed/core";
 
 export async function run(): Promise<readonly string[]> {
   const engine = await loadInterleaf();
@@ -216,6 +244,10 @@ export async function run(): Promise<readonly string[]> {
   defineInterleafPassageCore({ engine, provider: aoLabProvider });
   const src = createBibleSdkSource(engine, aoLabProvider);
   void src;
+  void autolinkScripture;
+  void autolinkScriptureCore;
+  const refs = findScriptureRefs(engine, "See Romans 8:1-2.");
+  void refs;
   const el = document.createElement("interleaf-passage") as InterleafPassageElement;
   el.editable = true;
   el.leafSource = "by human:dylan\\n@ROM.8.1-2\\n  mark blue \\"no condemnation\\"\\n";

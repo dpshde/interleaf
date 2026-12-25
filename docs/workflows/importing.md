@@ -44,3 +44,9 @@ interleaf export study.leaf --format html --out study.html
 interleaf export study.leaf --format obsidian --out ~/Vault/Bible/
 interleaf sync study.leaf ~/Vault/Bible/
 ```
+
+## Dedicated Migration Guides
+
+- [Export YouVersion Notes to Plain Text](/docs/workflows/export-youversion) — OAuth sync, clipboard, and `.json`/`.txt` backup
+- [Backup Logos Bible Notes to Plain Text](/docs/workflows/export-logos) — `Print/Export -> Web Page (HTML)`, `ref.ly` anchors, and AndBible Study Pads
+- [Obsidian Bible Study Without 31,102 Files](/docs/workflows/obsidian) — Native `.leaf` plugin, benchmark vs. 31k-file vaults, and two-way folder sync

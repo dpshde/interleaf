@@ -1,5 +1,5 @@
 import type { BibleProvider } from "@faith-tools/bible-sdk";
-import type { LeafHighlightToken, ParsedDocument, ParsedRef, PhraseSpan } from "interleaf";
+import type { BookMeta, LeafHighlightToken, ParsedDocument, ParsedRef, PhraseSpan } from "interleaf";
 
 export const INTERLEAF_PASSAGE_TAG: "interleaf-passage";
 
@@ -11,6 +11,7 @@ export interface InterleafEmbedEngine {
   engMaxVerse(book: string, chapter: number): number | null;
   findPhraseSpan(text: string, quote: string): PhraseSpan | null;
   tokenizeScript?(source: string): ReadonlyArray<readonly LeafHighlightToken[]>;
+  booksCatalog?(): readonly BookMeta[];
 }
 
 export interface FetchedPassage {
@@ -80,3 +81,59 @@ export declare class InterleafPassageElement extends HTMLElement {
 
 /** Configures defaults and registers `<interleaf-passage>` (idempotent). */
 export function defineInterleafPassage(options?: DefineInterleafPassageOptions): void;
+
+export interface ScriptureRefMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly raw: string;
+  readonly canonical: string;
+  readonly label: string;
+}
+
+export interface FindScriptureRefsOptions {
+  /** Also match bare chapter references like `Psalm 23` or `Romans 8` (default `false`). */
+  readonly matchChapters?: boolean;
+}
+
+export interface AutolinkScriptureOptions {
+  /** Root element to scan (defaults to `document.body`). */
+  readonly root?: ParentNode;
+  /** Pre-loaded `InterleafEngine` (defaults to shared `loadInterleaf()` instance). */
+  readonly engine?: Pick<InterleafEmbedEngine, "parseRef" | "humanRefLabel" | "engMaxVerse"> & {
+    booksCatalog(): readonly BookMeta[];
+  };
+  /** `@faith-tools/bible-sdk` provider (defaults to AO Lab Free Use Bible API). */
+  readonly provider?: BibleProvider;
+  /** Custom `ScriptureSource` adapter (overrides `provider`). */
+  readonly source?: ScriptureSource;
+  /** Active translation ID (defaults to `"BSB"`). */
+  readonly version?: string;
+  /** Popover theme (`"light"`, `"dark"`, or `"auto"`). */
+  readonly theme?: "light" | "dark" | "auto";
+  /** Also link bare chapter references like `Psalm 23` or `Romans 8` (default `false`). */
+  readonly matchChapters?: boolean;
+  /** Additional CSS selector of containers to skip when scanning text nodes. */
+  readonly skipSelector?: string;
+  /** Reader origin used by the popover's "Open in Interleaf" link (defaults to `"https://interleaf.bible"`). */
+  readonly readerOrigin?: string;
+  /** Watch for dynamically added DOM subtrees via `MutationObserver` (default `false`). */
+  readonly observe?: boolean;
+}
+
+export interface AutolinkHandle {
+  readonly count: number;
+  readonly refs: readonly string[];
+  disconnect(): void;
+}
+
+/** Finds and validates Scripture references in plain prose via Rust `booksCatalog()` + `parseRef()` (`v11n: eng`). */
+export function findScriptureRefs(
+  engine: Pick<InterleafEmbedEngine, "parseRef" | "humanRefLabel"> & {
+    booksCatalog(): readonly BookMeta[];
+  },
+  text: string,
+  options?: FindScriptureRefsOptions,
+): readonly ScriptureRefMatch[];
+
+/** Scans a DOM subtree for bare Bible references and attaches hover/click Uncut Washi passage cards with `.leaf` copy. */
+export function autolinkScripture(options?: AutolinkScriptureOptions): Promise<AutolinkHandle>;

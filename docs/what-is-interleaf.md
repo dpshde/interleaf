@@ -43,6 +43,21 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 | **Strict human–AI boundary** | `ai:*` and `tool:*` entries stay `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`, preserving origin forever. |
 | **Split by change rate** | **Part I** (core data format) needs no Bible corpus and can be parsed in a weekend; **Part II** (`rule` + `where` queries) is optional and never invalidates Part I files ([`/SPEC.md`](/SPEC.md)). |
 
+## Where Interleaf Fits
+
+Interleaf does not try to replace general note-taking workspaces or commercial commentary libraries. Think of `.leaf` the way academics use BibTeX (`.bib`) or engineers use plain-text accounting: **Markdown (`.md`) is for sermons, essays, and synthesis; `.leaf` is the plain-text ledger for Scripture.**
+
+| Dimension | YouVersion | Logos | Obsidian (`.md` Bible kit) | Interleaf (`.leaf`) |
+| --- | --- | --- | --- | --- |
+| **Best at** | Social reading plans, publisher audio & translations | Licensed commentaries, paid lexicons, syntax search | Sermons, essays, topical synthesis, life wiki | Lifelong Scripture ledger & calm interleaved reader |
+| **Where notes live** | Proprietary cloud account | Proprietary local/cloud DB | 1,189–31,102 `.md` files | 1 plain-text UTF-8 `.leaf` file (~1–3 MB) |
+| **Translation independence** | Tied to selected version | Cross-version inside Logos | Baked into whichever `.md` text was imported | Canonical `v11n: eng` anchors (`@ROM.8.1-2`) across any text |
+| **Cross-chapter pericopes** | Limited | Supported inside Logos | Splits across files (`@ISA.52.13-53.12`) | First-class coordinate validated across 85 books |
+| **Human / AI / family blame** | Single user | Single user | Manual conventions only | Structural (`by human:*`, `by source:*`, `by ai:*` → `verified`) |
+| **Query across decades** | Basic search | Powerful (proprietary) | YAML frontmatter + Dataview scripts | Built-in `where` (`has no read`, `has question`, `NT -> OT`) |
+| **Readable in 2086 without app** | No | No | Yes (plain `.md`) | Yes (plain UTF-8 `.leaf`) |
+| **Pairs cleanly via** | [Export guide](/docs/workflows/export-youversion) | [Backup guide](/docs/workflows/export-logos) | [Obsidian guide](/docs/workflows/obsidian) + plugin | Web, iOS, CLI/TUI, VS Code, Obsidian, Git |
+
 ## Architecture
 
 | Piece | Role |

@@ -66,6 +66,23 @@ const provider = createYouVersionProvider({ yvpPublicAppKey: "your-public-key" }
 defineInterleafPassage({ engine, provider });
 ```
 
+## Drop-In Auto-Linker (`autolinkScripture`)
+
+For essays, church sites, and blogs with bare prose references (`Romans 8:1-2`, `Isa. 52:13–53:12`, `1 Cor 13:4-7`), `autolinkScripture()` scans a DOM subtree via Rust `booksCatalog()` + `parseRef()` (validating all 85 canonical books without duplicating `v11n` tables) and attaches hover/click Uncut Washi passage cards with one-click `.leaf` anchor copy:
+
+```js
+import { autolinkScripture } from "interleaf-embed";
+
+await autolinkScripture({
+  root: document.querySelector("article"),
+  version: "BSB",
+  theme: "auto",
+  matchChapters: true, // optional: also link bare chapters like `Psalm 23`
+});
+```
+
+Use `findScriptureRefs(engine, text, { matchChapters })` directly when scanning text on the server or inside static site generators.
+
 ## Attributes & Events
 
 | Attribute / Event | Default | Purpose |
