@@ -487,6 +487,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       engraveSlides: [],
       engraveError: null,
       engraveNotice: null,
+      engraveLabelDropActive: false,
       shareModalOpen: false,
       inlineDraft: prefill,
       inlineCursor: caret,

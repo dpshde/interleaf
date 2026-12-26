@@ -304,10 +304,3 @@ export const PickNutritionLeafFileCmd = Command.make("PickNutritionLeafFileCmd",
     });
   }),
 );
-
-export const FlashNutritionNotice = Command.make("FlashNutritionNotice", {}, () =>
-  Effect.promise(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 2200));
-    return null;
-  }),
-);

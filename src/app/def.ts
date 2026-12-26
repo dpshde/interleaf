@@ -64,7 +64,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage", "nutrition"]);
+export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);
@@ -410,9 +410,9 @@ export const Model = Schema.Struct({
   sharePreviewOpen: Schema.Boolean,
   shareError: Schema.NullOr(Schema.String),
   shareCopied: Schema.Boolean,
-  // Inline typographic Note & Passage Engraver Studio
+  // Unified typographic Engraver Studio (`Passage | Note | Chapter | Label`)
   engraveOpen: Schema.Boolean,
-  engraveMode: Schema.Literals(["passage", "note", "chapter"]),
+  engraveMode: Schema.Literals(["passage", "note", "chapter", "label"]),
   engraveNoteId: Schema.NullOr(Schema.String),
   engraveChapter: Schema.String,
   engravePassageRef: Schema.NullOr(Schema.String),
@@ -428,20 +428,18 @@ export const Model = Schema.Struct({
   engraveStats: Schema.String,
   engraveError: Schema.NullOr(Schema.String),
   engraveNotice: Schema.NullOr(Schema.String),
-  // Scripture Label micro-app (lazy zero-import WASM + QL subset slicing)
-  nutritionTheme: Schema.Literals(["paper", "ink", "vermilion"]),
-  nutritionEmbed: Schema.Boolean,
-  nutritionTitleOverride: Schema.String,
-  nutritionQuery: Schema.String,
-  nutritionExternalName: Schema.NullOr(Schema.String),
-  nutritionExternalSource: Schema.NullOr(Schema.String),
-  nutritionDropActive: Schema.Boolean,
-  nutritionReqSeq: Schema.Number,
-  nutritionRendering: Schema.Boolean,
-  nutritionSvgUrl: Schema.NullOr(Schema.String),
-  nutritionStats: Schema.String,
-  nutritionError: Schema.NullOr(Schema.String),
-  nutritionNotice: Schema.NullOr(Schema.String),
+  // Label scope state (lazy zero-import WASM + QL subset slicing inside Engrave)
+  engraveLabelEmbed: Schema.Boolean,
+  engraveLabelTitle: Schema.String,
+  engraveLabelQuery: Schema.String,
+  engraveLabelExternalName: Schema.NullOr(Schema.String),
+  engraveLabelExternalSource: Schema.NullOr(Schema.String),
+  engraveLabelDropActive: Schema.Boolean,
+  engraveLabelReqSeq: Schema.Number,
+  engraveLabelRendering: Schema.Boolean,
+  engraveLabelSvgUrl: Schema.NullOr(Schema.String),
+  engraveLabelStats: Schema.String,
+  engraveLabelError: Schema.NullOr(Schema.String),
   // Proposal Triage session state (queue is derived purely from primaryDoc)
   triageSkippedKeys: Schema.Array(Schema.String),
   triageUndoStack: Schema.Array(TriageUndoEntry),
@@ -773,6 +771,7 @@ export const Msg = UiSchema.TaggedEnum({
   OmniClearHistory: {},
   OmniPickComplete: { index: Schema.Number },
   OmniToggleFilterPicker: {},
+  OmniToggleCommandMode: {},
   OmniFilterSearch: { value: Schema.String },
   OmniSetTarget: { target: Schema.String },
   OmniToggleClause: { clause: Schema.String, defaultTarget: Schema.NullOr(Schema.String) },
@@ -922,15 +921,16 @@ export const Msg = UiSchema.TaggedEnum({
   },
   CopyShareLink: {},
   OpenSharePreview: {},
-  // Inline Note & Passage Engraver Studio
+  // Unified Note, Passage & Scripture Label Engraver Studio
   OpenEngraver: {
-    mode: Schema.optional(Schema.Literals(["passage", "note", "chapter"])),
+    mode: Schema.optional(Schema.Literals(["passage", "note", "chapter", "label"])),
     noteId: Schema.optional(Schema.NullOr(Schema.String)),
     chapter: Schema.optional(Schema.String),
     passageRef: Schema.optional(Schema.NullOr(Schema.String)),
+    query: Schema.optional(Schema.String),
   },
   CloseEngraver: {},
-  SetEngraveMode: { mode: Schema.Literals(["passage", "note", "chapter"]) },
+  SetEngraveMode: { mode: Schema.Literals(["passage", "note", "chapter", "label"]) },
   SetEngraveNote: { noteId: Schema.String },
   SetEngraveChapter: { chapter: Schema.String },
   SetEngravePassageRef: { ref: Schema.String },
@@ -951,29 +951,24 @@ export const Msg = UiSchema.TaggedEnum({
   NativeShareEngrave: { title: Schema.String },
   EngraveNoticed: { message: Schema.String },
   ClearEngraveNotice: {},
-  // Scripture Label micro-app
-  OpenNutritionLabel: { query: Schema.optional(Schema.String) },
-  CloseNutritionLabel: {},
-  SetNutritionTheme: { theme: Schema.Literals(["paper", "ink", "vermilion"]) },
-  ToggleNutritionEmbed: {},
-  SetNutritionTitleOverride: { value: Schema.String },
-  SetNutritionQuery: { value: Schema.String },
-  PickNutritionFile: {},
-  SetNutritionExternalFile: { filename: Schema.String, content: Schema.String },
-  ClearNutritionExternalFile: {},
-  NutritionDropHover: { active: Schema.Boolean },
-  NutritionLabelRendered: {
+  // Label scope inside unified Engraver Studio
+  ToggleEngraveLabelEmbed: {},
+  SetEngraveLabelTitle: { value: Schema.String },
+  SetEngraveLabelQuery: { value: Schema.String },
+  PickEngraveLabelFile: {},
+  SetEngraveLabelExternalFile: { filename: Schema.String, content: Schema.String },
+  ClearEngraveLabelExternalFile: {},
+  EngraveLabelDropHover: { active: Schema.Boolean },
+  EngraveLabelRendered: {
     ok: Schema.Boolean,
     requestSeq: Schema.Number,
     url: Schema.NullOr(Schema.String),
     stats: Schema.String,
     error: Schema.NullOr(Schema.String),
   },
-  DownloadNutritionSvg: {},
-  DownloadNutritionPng: {},
-  CopyNutritionSvg: {},
-  NutritionNoticed: { message: Schema.String },
-  ClearNutritionNotice: {},
+  DownloadEngraveLabelSvg: {},
+  DownloadEngraveLabelPng: {},
+  CopyEngraveLabelSvg: {},
   ObsidianLinkFolder: {},
   ObsidianSyncNow: {},
   ObsidianUnlinkFolder: {},
@@ -2890,7 +2885,7 @@ export function withActiveActor(ctx: QueryCompleteContext, activeActor: string):
 
 export function pushOmniHistory(history: readonly string[], raw: string): string[] {
   const trimmed = raw.trim();
-  if (trimmed.length < 2) return [...history];
+  if (trimmed.length < 2 || trimmed.startsWith(">")) return [...history];
   const low = trimmed.toLowerCase();
   const rest = history.filter((item) => item.toLowerCase() !== low);
   return [trimmed, ...rest].slice(0, 8);

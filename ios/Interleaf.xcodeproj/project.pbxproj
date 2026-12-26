@@ -22,6 +22,7 @@
 		903A30A317025FE461CA6B74 /* PngLeafMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */; };
 		CE156980328AE58EDFF4C08C /* OfflineVisionOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47295DFC54715122E853155E /* OfflineVisionOCR.swift */; };
 		33E296E0AEAD834026EBD68B /* NoteEngraver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86FDC8F14D95968350419E15 /* NoteEngraver.swift */; };
+		1942A029BB61F6CAB2FE0FF3 /* ScriptureLabelEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A456E730E356DE53B0F4BFE /* ScriptureLabelEngine.swift */; };
 		CB8AC31EF2ABCAEFE503994D /* CuratedLenses.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */; };
 		987F3E1121D8719802D12AA9 /* LeafLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */; };
 		4651DF68664B220C73F33886 /* ReaderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E02F967D28F2FDA445C5E212 /* ReaderStore.swift */; };
@@ -51,6 +52,7 @@
 		C433415D58F83E69E665D099 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = E2B2C7855E31CD4CD630CB02 /* SKILL.md */; };
 		1774C3C0DA9F2C5B3D3679FC /* washi-cream.webp in Resources */ = {isa = PBXBuildFile; fileRef = 78FF4045545DA16E1E98933E /* washi-cream.webp */; };
 		C613764850ABFB2AA1FF2A3E /* vermilion-kozo.webp in Resources */ = {isa = PBXBuildFile; fileRef = 5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */; };
+		9F3A9E956D124E5A888A4240 /* scripture-label.wasm in Resources */ = {isa = PBXBuildFile; fileRef = 364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */; };
 		88E8B6B46173DFFD8B2BCAAD /* InterleafCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */; };
 /* End PBXBuildFile section */
 
@@ -80,6 +82,7 @@
 		682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PngLeafMeta.swift"; path = "Interleaf/Core/PngLeafMeta.swift"; sourceTree = "<group>"; };
 		47295DFC54715122E853155E /* OfflineVisionOCR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OfflineVisionOCR.swift"; path = "Interleaf/Core/OfflineVisionOCR.swift"; sourceTree = "<group>"; };
 		86FDC8F14D95968350419E15 /* NoteEngraver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NoteEngraver.swift"; path = "Interleaf/Core/NoteEngraver.swift"; sourceTree = "<group>"; };
+		7A456E730E356DE53B0F4BFE /* ScriptureLabelEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScriptureLabelEngine.swift"; path = "Interleaf/Core/ScriptureLabelEngine.swift"; sourceTree = "<group>"; };
 		5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CuratedLenses.generated.swift"; path = "Interleaf/Core/CuratedLenses.generated.swift"; sourceTree = "<group>"; };
 		3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafLibrary.swift"; path = "Interleaf/Core/LeafLibrary.swift"; sourceTree = "<group>"; };
 		E02F967D28F2FDA445C5E212 /* ReaderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReaderStore.swift"; path = "Interleaf/Core/ReaderStore.swift"; sourceTree = "<group>"; };
@@ -110,6 +113,7 @@
 		E2B2C7855E31CD4CD630CB02 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = "SKILL.md"; path = "../skills/interleaf/SKILL.md"; sourceTree = "<group>"; };
 		78FF4045545DA16E1E98933E /* washi-cream.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; name = "washi-cream.webp"; path = "../assets/plates/washi-cream.webp"; sourceTree = "<group>"; };
 		5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; name = "vermilion-kozo.webp"; path = "../assets/plates/vermilion-kozo.webp"; sourceTree = "<group>"; };
+		364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */ = {isa = PBXFileReference; lastKnownFileType = file; name = "scripture-label.wasm"; path = "../src/engrave/scripture-label.wasm"; sourceTree = "<group>"; };
 		5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = InterleafCore.xcframework; path = Frameworks/InterleafCore.xcframework; sourceTree = "<group>"; };
 		A574263A5DF0A56EF53F018D /* Interleaf.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Interleaf.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D998C0ABE780D24D69FAB2B6 /* InterleafTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InterleafTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -162,6 +166,7 @@
 				682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */,
 				47295DFC54715122E853155E /* OfflineVisionOCR.swift */,
 				86FDC8F14D95968350419E15 /* NoteEngraver.swift */,
+				7A456E730E356DE53B0F4BFE /* ScriptureLabelEngine.swift */,
 				5B7473EF23ED695914EF28BE /* CuratedLenses.generated.swift */,
 				3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */,
 				E02F967D28F2FDA445C5E212 /* ReaderStore.swift */,
@@ -207,6 +212,7 @@
 				E2B2C7855E31CD4CD630CB02 /* SKILL.md */,
 				78FF4045545DA16E1E98933E /* washi-cream.webp */,
 				5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */,
+				364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */,
 			);
 			name = Data;
 			sourceTree = "<group>";
@@ -328,6 +334,7 @@
 				C433415D58F83E69E665D099 /* SKILL.md */,
 				1774C3C0DA9F2C5B3D3679FC /* washi-cream.webp */,
 				C613764850ABFB2AA1FF2A3E /* vermilion-kozo.webp */,
+				9F3A9E956D124E5A888A4240 /* scripture-label.wasm */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -353,6 +360,7 @@
 				903A30A317025FE461CA6B74 /* PngLeafMeta.swift */,
 				CE156980328AE58EDFF4C08C /* OfflineVisionOCR.swift */,
 				33E296E0AEAD834026EBD68B /* NoteEngraver.swift */,
+				1942A029BB61F6CAB2FE0FF3 /* ScriptureLabelEngine.swift */,
 				CB8AC31EF2ABCAEFE503994D /* CuratedLenses.generated.swift */,
 				987F3E1121D8719802D12AA9 /* LeafLibrary.swift */,
 				4651DF68664B220C73F33886 /* ReaderStore.swift */,

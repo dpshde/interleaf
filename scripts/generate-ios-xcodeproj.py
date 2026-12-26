@@ -43,6 +43,7 @@ APP_SOURCES = [
     ("Interleaf/Core/PngLeafMeta.swift", "PngLeafMeta.swift"),
     ("Interleaf/Core/OfflineVisionOCR.swift", "OfflineVisionOCR.swift"),
     ("Interleaf/Core/NoteEngraver.swift", "NoteEngraver.swift"),
+    ("Interleaf/Core/ScriptureLabelEngine.swift", "ScriptureLabelEngine.swift"),
     ("Interleaf/Core/CuratedLenses.generated.swift", "CuratedLenses.generated.swift"),
     ("Interleaf/Core/LeafLibrary.swift", "LeafLibrary.swift"),
     ("Interleaf/Core/ReaderStore.swift", "ReaderStore.swift"),
@@ -75,6 +76,7 @@ DATA_RESOURCES = [
     ("../skills/interleaf/SKILL.md", "SKILL.md", "net.daringfireball.markdown"),
     ("../assets/plates/washi-cream.webp", "washi-cream.webp", "image.webp"),
     ("../assets/plates/vermilion-kozo.webp", "vermilion-kozo.webp", "image.webp"),
+    ("../src/engrave/scripture-label.wasm", "scripture-label.wasm", "file"),
 ]
 
 

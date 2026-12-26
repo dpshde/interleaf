@@ -270,6 +270,7 @@ interface OmniEntriesResult {
   readonly entries: readonly OmniEntry[];
   readonly queryGuide: GuidedQuery | null;
   readonly isGrouped: boolean;
+  readonly isCommandMode: boolean;
   readonly resultCount: number;
   readonly isEmpty: boolean;
 }
@@ -299,6 +300,7 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
     firstVis,
     lastVis,
     model.theme,
+    model.viewMode,
     model.layout,
     model.marginNotes,
     model.font,
@@ -341,7 +343,8 @@ function getCachedOmniCompletions(
   model: Model,
   tools: StudyTools | null,
 ): readonly CompletionItem[] {
-  if (!value.trim() || !tools) return [];
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith(">") || !tools) return [];
   const actor = activeHumanActor(model);
   const firstVis = model.visibleChapters[0] ?? "";
   const lastVis = model.visibleChapters[model.visibleChapters.length - 1] ?? "";
@@ -407,7 +410,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     badge: "",
     icon: "arrowsLeftRight",
     ctaLabel: "Switch",
-    section: "Actions",
+    section: "View",
     shortcut: trKey || undefined,
     title: `Switch translation to ${nextTr}`,
     subtitle: `Currently reading ${model.translation}`,
@@ -419,7 +422,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     badge: "",
     icon: "code",
     ctaLabel: model.viewMode === "raw" ? "Reader" : "Raw",
-    section: "Actions",
+    section: "View",
     shortcut: rawKey || undefined,
     title: model.viewMode === "raw" ? "Switch to Reader view" : "Switch to Raw .leaf view",
     subtitle:
@@ -434,145 +437,879 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     badge: "",
     icon: "sliders",
     ctaLabel: "Open",
-    section: "Actions",
+    section: "Spaces & Sync",
     shortcut: scriptKey || undefined,
     title: "Study controls",
     subtitle: "Files, import/export, sync, history, JSON & skill",
     action: Msg.TogglePanel({ panel: "script" }),
   };
-  const nutritionLabelEntry: OmniEntry = {
-    id: "a:nutrition-label",
-    kind: "action",
-    badge: "",
-    icon: "label",
-    ctaLabel: "Open",
-    section: "Actions",
-    title: SCRIPTURE_LABEL_TITLE,
-    subtitle: "Canonical diet, coverage & provenance nutrition label",
-    action: Msg.OpenNutritionLabel({}),
-  };
 
+  // Empty state: calm Study Index (Inbox only when pending + Study counts; zero duplicated chrome)
   if (!raw) {
     const aiUnverifiedCount = doc.artifacts.filter((a) => isUnverifiedAi(a.blame)).length;
-    const humanArtCount = doc.artifacts.filter((a) => a.blame.by.startsWith("human:")).length;
+    const noteCount = doc.artifacts.filter((a) => a.kind === "note").length;
     const xrefCount = doc.artifacts.filter((a) => a.kind === "xref").length;
-
-    const firstTutorialEntry: OmniEntry =
-      primaryProposalCount > 0
-        ? {
-            id: "q:ai",
-            kind: "action",
-            badge: "",
-            icon: "sparkles",
-            ctaLabel: "Triage",
-            tone: "ai",
-            shortcut: triageKey || undefined,
-            title: `Triage proposed AI (${primaryProposalCount})`,
-            subtitle: "Review, verify, or dismiss AI suggestions one by one",
-            action: Msg.OpenTriage(),
-          }
-        : aiUnverifiedCount > 0
-          ? {
-              id: "q:ai",
-              kind: "query",
-              badge: "",
-              icon: "sparkles",
-              ctaLabel: "Review",
-              tone: "ai",
-              title: "Unverified AI suggestions",
-              subtitle: "artifacts where by = ai:* and verified = none",
-              action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
-            }
-        : humanArtCount > 0
-          ? {
-              id: "q:human",
-              kind: "query",
-              badge: "",
-              icon: "note",
-              ctaLabel: "Browse",
-              title: "My notes & highlights",
-              subtitle: "artifacts where by = human:*",
-              action: Msg.OmniSetQuery({ query: "artifacts where by = human:*" }),
-            }
-          : {
-              id: "q:grace",
-              kind: "query",
-              badge: "",
-              icon: "sparkles",
-              ctaLabel: "Search",
-              title: 'Trace "grace" (G5485) across Scripture',
-              subtitle: "verses where strongs = G5485",
-              action: Msg.OmniSetQuery({ query: "verses where strongs = G5485" }),
-            };
-
-    const secondTutorialEntry: OmniEntry =
-      xrefCount > 0
-        ? {
-            id: "q:nt-ot",
-            kind: "query",
-            badge: "",
-            icon: "link",
-            ctaLabel: "Search",
-            title: "Cross-references: NT → OT",
-            subtitle: "xrefs where NT -> OT",
-            action: Msg.OmniSetQuery({ query: "xrefs where NT -> OT" }),
-          }
-        : {
-            id: "q:chesed",
-            kind: "query",
-            badge: "",
-            icon: "link",
-            ctaLabel: "Search",
-            title: 'Trace "chesed" (H2617) in the OT',
-            subtitle: "verses where strongs = H2617",
-            action: Msg.OmniSetQuery({ query: "verses where strongs = H2617" }),
-          };
-
+    const markCount = doc.artifacts.filter((a) => a.kind === "mark").length;
+    const readCount = doc.artifacts.filter((a) => a.kind === "read").length;
     const openDraftCount = doc.drafts.length;
-    const openDraftEntry: OmniEntry | null =
-      openDraftCount > 0
-        ? {
-            id: "q:drafts",
-            kind: openDraftCount === 1 ? "action" : "query",
-            badge: "draft",
-            icon: "note",
-            ctaLabel: openDraftCount === 1 ? "Evidence" : "Browse",
-            tone: "ai",
-            title: `Open drafts (${openDraftCount})`,
-            subtitle:
-              openDraftCount === 1
-                ? `${doc.drafts[0].tags.length > 0 ? `${doc.drafts[0].tags.join(" ")} · ` : ""}${doc.drafts[0].text}`
-                : "Unanchored ::: thoughts waiting for Scripture evidence",
-            sourceLine: doc.drafts[0]?.line,
-            sourceFile: doc.drafts[0]?.sourceFile,
-            action:
-              openDraftCount === 1
-                ? Msg.OpenDraftConvert({ line: doc.drafts[0].line })
-                : Msg.OmniSetQuery({ query: "drafts" }),
-          }
-        : null;
 
-    entries.push(
-      firstTutorialEntry,
-      ...(openDraftEntry ? [openDraftEntry] : []),
-      secondTutorialEntry,
-      nutritionLabelEntry,
-      switchTrEntry,
-      openScriptEntry,
-    );
-    const featured = ["ROM.8", "PSA.51", "ISA.53", "GEN.3", "JHN.1", "GAL.4"];
-    for (const ch of featured) {
+    if (primaryProposalCount > 0) {
       entries.push({
-        id: `ch:${ch}`,
-        kind: "jump",
-        badge: "Passage",
-        icon: "book",
-        ctaLabel: "Go",
-        title: humanRefLabel(ch),
-        action: Msg.SelectChapter({ chapter: ch }),
+        id: "q:ai",
+        kind: "action",
+        badge: "",
+        icon: "sparkles",
+        ctaLabel: "Triage",
+        tone: "ai",
+        section: "Inbox",
+        meta: String(primaryProposalCount),
+        shortcut: triageKey || undefined,
+        title: "Triage proposed AI",
+        subtitle: "Review, verify, or dismiss AI suggestions one by one",
+        action: Msg.OpenTriage(),
+      });
+    } else if (aiUnverifiedCount > 0) {
+      entries.push({
+        id: "q:ai",
+        kind: "query",
+        badge: "",
+        icon: "sparkles",
+        ctaLabel: "Review",
+        tone: "ai",
+        section: "Inbox",
+        meta: String(aiUnverifiedCount),
+        title: "Unverified AI suggestions",
+        subtitle: "artifacts where by = ai:* and verified = none",
+        action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
       });
     }
-    return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: true };
+
+    if (openDraftCount > 0) {
+      entries.push({
+        id: "q:drafts",
+        kind: openDraftCount === 1 ? "action" : "query",
+        badge: "",
+        icon: "note",
+        ctaLabel: openDraftCount === 1 ? "Evidence" : "Browse",
+        tone: "ai",
+        section: "Inbox",
+        meta: String(openDraftCount),
+        title: "Open drafts",
+        subtitle:
+          openDraftCount === 1
+            ? `${doc.drafts[0].tags.length > 0 ? `${doc.drafts[0].tags.join(" ")} · ` : ""}${doc.drafts[0].text}`
+            : "Unanchored ::: thoughts waiting for Scripture evidence",
+        sourceLine: doc.drafts[0]?.line,
+        sourceFile: doc.drafts[0]?.sourceFile,
+        action:
+          openDraftCount === 1
+            ? Msg.OpenDraftConvert({ line: doc.drafts[0].line })
+            : Msg.OmniSetQuery({ query: "drafts" }),
+      });
+    }
+
+    if (noteCount + xrefCount + markCount + readCount > 0) {
+      entries.push(
+        {
+          id: "q:notes",
+          kind: "query",
+          badge: "",
+          icon: "note",
+          ctaLabel: "Browse",
+          section: "Study",
+          meta: String(noteCount),
+          title: "Notes",
+          subtitle: "notes",
+          action: Msg.OmniSetQuery({ query: "notes" }),
+        },
+        {
+          id: "q:nt-ot",
+          kind: "query",
+          badge: "",
+          icon: "link",
+          ctaLabel: "Browse",
+          section: "Study",
+          meta: String(xrefCount),
+          title: "Cross-references",
+          subtitle: xrefCount > 0 ? "xrefs where NT -> OT" : "xrefs",
+          action: Msg.OmniSetQuery({ query: xrefCount > 0 ? "xrefs where NT -> OT" : "xrefs" }),
+        },
+        {
+          id: "q:marks",
+          kind: "query",
+          badge: "",
+          icon: "pencil",
+          ctaLabel: "Browse",
+          section: "Study",
+          meta: String(markCount),
+          title: "Highlights",
+          subtitle: "marks",
+          action: Msg.OmniSetQuery({ query: "marks" }),
+        },
+        {
+          id: "q:reads",
+          kind: "query",
+          badge: "",
+          icon: "check",
+          ctaLabel: "Browse",
+          section: "Study",
+          meta: String(readCount),
+          title: "Reading log",
+          subtitle: "reads",
+          action: Msg.OmniSetQuery({ query: "reads" }),
+        },
+      );
+    } else {
+      entries.push(
+        {
+          id: "q:grace",
+          kind: "query",
+          badge: "",
+          icon: "sparkles",
+          ctaLabel: "Search",
+          section: "Study",
+          title: 'Trace "grace" (G5485) across Scripture',
+          subtitle: "verses where strongs = G5485",
+          action: Msg.OmniSetQuery({ query: "verses where strongs = G5485" }),
+        },
+        {
+          id: "q:chesed",
+          kind: "query",
+          badge: "",
+          icon: "link",
+          ctaLabel: "Search",
+          section: "Study",
+          title: 'Trace "chesed" (H2617) in the OT',
+          subtitle: "verses where strongs = H2617",
+          action: Msg.OmniSetQuery({ query: "verses where strongs = H2617" }),
+        },
+      );
+    }
+
+    return {
+      entries,
+      queryGuide: null,
+      isGrouped: false,
+      isCommandMode: false,
+      resultCount: 0,
+      isEmpty: true,
+    };
+  }
+
+  // Unified 4-section Command Catalog (`Study`, `Engrave & Share`, `View`, `Spaces & Sync`).
+  // `match` applies in `>` Command Mode; `directMatch` holds unambiguous command keywords
+  // for non-hijacking bottom discovery during normal search (zero common biblical-word collisions).
+  const isCommandMode = raw.startsWith(">");
+  const cmdQuery = isCommandMode ? raw.slice(1).trim().toLowerCase() : lower;
+  const labelSpecificKeywords = [
+    "nutrition",
+    "nutrition label",
+    "nutrition facts",
+    "label",
+    "scripture label",
+    "leaf label",
+    "facts",
+    "diet",
+    "coverage",
+    "stats",
+    "canon",
+    "blind spots",
+  ];
+  const wantsLabelTab =
+    cmdQuery.length >= 2 &&
+    labelSpecificKeywords.some((k) =>
+      cmdQuery.length < 4 ? k.startsWith(cmdQuery) : k.includes(cmdQuery) || cmdQuery === k,
+    );
+
+  const buildCommandCatalog = (): ReadonlyArray<{
+    readonly match: readonly string[];
+    readonly directMatch: readonly string[];
+    readonly entry: OmniEntry;
+  }> => {
+    const currentPair = getChapterComparePair(model.currentChapter);
+    const currentChapNotes = (ws.chapterNotesByChapter.get(model.currentChapter) ?? []).filter(
+      (n) => !isUnverifiedAi(n.blame),
+    );
+    const rbUrl = routeBibleUrl(model.currentChapter);
+    return [
+      // 1. Study
+      {
+        match: ["add note", "new note", "write note", "annotate", "comment", "study"],
+        directMatch: ["add note", "new note", "write note", "annotate"],
+        entry: {
+          id: "a:new-note",
+          kind: "action",
+          badge: "",
+          icon: "note",
+          ctaLabel: "Write",
+          section: "Study",
+          title: `Add note on ${humanRefLabel(model.currentChapter)}`,
+          subtitle: "Open the inline note composer on the current passage",
+          action: Msg.QuickAddChapterNote(),
+        },
+      },
+      {
+        match: ["read", "mark read", "log", "check", "done", "complete", "study"],
+        directMatch: ["mark read"],
+        entry: {
+          id: "a:mark-read",
+          kind: "action",
+          badge: "",
+          icon: "check",
+          ctaLabel: "Mark",
+          section: "Study",
+          shortcut: markReadKey || undefined,
+          title: `Mark ${humanRefLabel(model.currentChapter)} read`,
+          subtitle: "Log today's read date on the current chapter",
+          action: Msg.MarkReadToday({ ref: model.currentChapter }),
+        },
+      },
+      {
+        match: ["triage", "propose", "proposed", "review", "verify", "ai", "study"],
+        directMatch: ["triage", "proposed", "unverified ai"],
+        entry: {
+          id: "a:triage",
+          kind: "action",
+          badge: "",
+          icon: "sparkles",
+          ctaLabel: "Triage",
+          tone: "ai",
+          section: "Study",
+          shortcut: triageKey || undefined,
+          title: primaryProposalCount > 0 ? `Triage proposed AI (${primaryProposalCount})` : "Triage AI proposals",
+          subtitle:
+            primaryProposalCount > 0
+              ? "Review, verify, or dismiss unverified AI suggestions"
+              : "All AI proposals in your .leaf file are verified",
+          action: Msg.OpenTriage(),
+        },
+      },
+      ...(currentPair
+        ? [
+            {
+              match: ["echo", "key verse", "pair", "compare", "study"],
+              directMatch: ["echo", "key verse"],
+              entry: {
+                id: `a:pair:${currentPair.chapterKey}`,
+                kind: "action" as const,
+                badge: currentPair.targetRole,
+                icon: "arrowsLeftRight" as const,
+                ctaLabel: "Compare",
+                section: "Study",
+                title: `${currentPair.anchorLabel} ↔ ${currentPair.targetLabel}`,
+                subtitle: `Compare ${humanRefLabel(currentPair.chapterKey)} key verse & ${currentPair.targetRole}`,
+                action: Msg.OpenStarterCompare({
+                  chapterRef: currentPair.chapterRef,
+                  anchorRef: currentPair.anchorRef,
+                  targetRef: currentPair.targetRef,
+                  targetRole: currentPair.targetRole,
+                  prefill: currentPair.prefill,
+                }),
+              },
+            },
+          ]
+        : []),
+      ...(currentChapNotes.length === 0 && model.dismissedChapterStarters.includes(model.currentChapter)
+        ? [
+            {
+              match: ["echo", "key verse", "pair", "suggestions", "starters", "restore"],
+              directMatch: ["restore starter", "starters"],
+              entry: {
+                id: `a:restore-starter:${model.currentChapter}`,
+                kind: "action" as const,
+                badge: "",
+                icon: "arrowsLeftRight" as const,
+                ctaLabel: "Show",
+                section: "Study",
+                title: `Show ${humanRefLabel(model.currentChapter)} key verse & echo`,
+                subtitle: "Restore the dismissed chapter suggestions card",
+                action: Msg.RestoreChapterStarter({ chapter: model.currentChapter }),
+              },
+            },
+          ]
+        : []),
+      {
+        match: ["graph", "xref", "xrefs", "network", "canvas", "mermaid", "map", "visual", "history", "timeline"],
+        directMatch: ["graph", "graph view"],
+        entry: {
+          id: "a:graph-xrefs",
+          kind: "action",
+          badge: "",
+          icon: "graph",
+          ctaLabel: "Open",
+          section: "Study",
+          shortcut: graphKey || undefined,
+          title: "Graph View",
+          subtitle: "Cross-reference network & version history (/graph)",
+          action: Msg.OpenGraphView({ tab: "xrefs" }),
+        },
+      },
+      ...(rbUrl
+        ? [
+            {
+              match: ["route", "route.bible", "rb", "open", "external", "browser"],
+              directMatch: ["route.bible"],
+              entry: {
+                id: `a:open-rb:${model.currentChapter}`,
+                kind: "action" as const,
+                badge: "",
+                icon: "routeBible" as const,
+                ctaLabel: "route.bible",
+                section: "Study",
+                title: `Open ${humanRefLabel(model.currentChapter)} in route.bible`,
+                subtitle: rbUrl.replace(/^https?:\/\//, ""),
+                action: Msg.OpenExternalUrl({ url: rbUrl }),
+              },
+            },
+          ]
+        : []),
+
+      // 2. Engrave & Share (ONE unified Engrave studio across Passage | Note | Chapter | Label)
+      {
+        match: [
+          "engrave",
+          "card",
+          "image",
+          "png",
+          "svg",
+          "share",
+          "notes",
+          "chapter",
+          "passage",
+          "verse",
+          "sheet",
+          "carousel",
+          "zip",
+          ...labelSpecificKeywords,
+        ],
+        directMatch: ["engrave", "carousel", ...labelSpecificKeywords],
+        entry: wantsLabelTab
+          ? {
+              id: "a:engrave",
+              kind: "action",
+              badge: "",
+              icon: "label",
+              ctaLabel: "Engrave",
+              section: "Engrave & Share",
+              title: `Engrave · ${SCRIPTURE_LABEL_TITLE}`,
+              subtitle: "Canonical diet, coverage & provenance SVG or 2× PNG",
+              action: Msg.OpenEngraver({ mode: "label" }),
+            }
+          : {
+              id: "a:engrave",
+              kind: "action",
+              badge: "",
+              icon: "export",
+              ctaLabel: "Engrave",
+              section: "Engrave & Share",
+              title: "Engrave",
+              subtitle: "Passage, note, chapter cards, or Scripture Label",
+              action: Msg.OpenEngraver({ chapter: model.currentChapter }),
+            },
+      },
+      {
+        match: ["share", "link", "preview", "send", "readonly", "read-only", "url"],
+        directMatch: ["share link", "readonly", "read-only"],
+        entry: {
+          id: "a:share-link",
+          kind: "action",
+          badge: "",
+          icon: "arrowUpRight",
+          ctaLabel: "Share",
+          section: "Engrave & Share",
+          title: "Share read-only link",
+          subtitle: "Preview full study or any query subsection with pretty/raw toggle — zero accounts",
+          action: Msg.OpenShareModal({}),
+        },
+      },
+      {
+        match: [
+          "export",
+          "download",
+          "backup",
+          "html",
+          "print",
+          "pdf",
+          "markdown",
+          "md",
+          "obsidian",
+          "csv",
+          "excel",
+          "anki",
+          "json",
+          "git",
+          "bundle",
+          "leaf",
+        ],
+        directMatch: ["export", "download", "backup"],
+        entry: {
+          id: "a:export-menu",
+          kind: "action",
+          badge: "",
+          icon: "download",
+          ctaLabel: "Choose",
+          section: "Engrave & Share",
+          title: "Export study…",
+          subtitle: "Choose .leaf, printable HTML, Markdown, Obsidian, CSV, JSON, or Git bundle",
+          action: Msg.OpenExportMenu(),
+        },
+      },
+
+      // 3. View
+      {
+        match: ["raw", "reader", "leaf", "source", "plain", "text", "view"],
+        directMatch: ["raw", ".leaf"],
+        entry: toggleRawEntry,
+      },
+      {
+        match: ["kjv", "king james", "translation", "view"],
+        directMatch: ["kjv", "king james"],
+        entry:
+          nextTr === "KJV"
+            ? switchTrEntry
+            : {
+                id: "a:kjv",
+                kind: "action",
+                badge: "",
+                icon: "arrowsLeftRight",
+                ctaLabel: "Switch",
+                section: "View",
+                shortcut: trKey || undefined,
+                title: "Switch translation to KJV",
+                subtitle: `Currently reading ${model.translation}`,
+                action: Msg.SetTranslation({ translation: "KJV" }),
+              },
+      },
+      {
+        match: ["bsb", "berean", "translation", "view"],
+        directMatch: ["bsb", "berean"],
+        entry:
+          nextTr === "BSB"
+            ? switchTrEntry
+            : {
+                id: "a:bsb",
+                kind: "action",
+                badge: "",
+                icon: "arrowsLeftRight",
+                ctaLabel: "Switch",
+                section: "View",
+                shortcut: trKey || undefined,
+                title: "Switch translation to BSB",
+                subtitle: `Currently reading ${model.translation}`,
+                action: Msg.SetTranslation({ translation: "BSB" }),
+              },
+      },
+      {
+        match: ["dark", "light", "theme", "ink", "paper", "view"],
+        directMatch: ["dark mode", "light mode", "theme", "ink theme", "paper theme"],
+        entry: {
+          id: "a:theme",
+          kind: "action",
+          badge: "",
+          icon: model.theme === "paper" ? "moon" : "sun",
+          ctaLabel: "Switch",
+          section: "View",
+          shortcut: themeKey || undefined,
+          title: `Switch to ${model.theme === "paper" ? "Ink (dark)" : "Paper (light)"} theme`,
+          action: Msg.ToggleTheme(),
+        },
+      },
+      {
+        match: ["vbv", "verse by verse", "paragraph", "prose", "layout", "view"],
+        directMatch: ["vbv", "verse by verse", "paragraphs"],
+        entry: {
+          id: "a:layout",
+          kind: "action",
+          badge: "",
+          icon: model.layout === "paragraph" ? "layout" : "prose",
+          ctaLabel: "Switch",
+          section: "View",
+          shortcut: layoutKey || undefined,
+          title: `Switch layout to ${model.layout === "paragraph" ? "Verse-by-Verse (VBV)" : "Paragraphs"}`,
+          action: Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" }),
+        },
+      },
+      {
+        match: ["display", "settings", "appearance", "preferences", "aa", "options", "view"],
+        directMatch: ["display", "settings", "preferences", "appearance"],
+        entry: {
+          id: "a:display",
+          kind: "action",
+          badge: "",
+          icon: "sliders",
+          ctaLabel: "Open",
+          section: "View",
+          shortcut: displayKey || undefined,
+          title: "Display settings",
+          subtitle: "Translation, layout, margins, typeface & theme",
+          action: Msg.TogglePanel({ panel: "display" }),
+        },
+      },
+      {
+        match: ["chapter", "chapters", "book", "books", "picker", "choose", "passage", "view"],
+        directMatch: ["chapter picker", "choose passage"],
+        entry: {
+          id: "a:chapters",
+          kind: "action",
+          badge: "",
+          icon: "book",
+          ctaLabel: "Open",
+          section: "View",
+          shortcut: chaptersKey || undefined,
+          title: "Choose passage",
+          subtitle: "Browse all 66 books & chapters",
+          action: Msg.TogglePanel({ panel: "chapter" }),
+        },
+      },
+      {
+        match: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybind", "keybinding", "keys", "keyboard", "?"],
+        directMatch: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybind", "keybinding"],
+        entry: {
+          id: "a:shortcuts",
+          kind: "action",
+          badge: "",
+          icon: "keyboard",
+          ctaLabel: "Customize",
+          section: "View",
+          shortcut: shortcutsKey || undefined,
+          title: "Keyboard shortcuts",
+          subtitle: "View & customize all built-in shortcuts",
+          action: Msg.TogglePanel({ panel: "shortcuts" }),
+        },
+      },
+
+      // 4. Spaces & Sync
+      {
+        match: ["new", "space", "create", "leaf", "layer", "notebook", "study", "file"],
+        directMatch: ["new space", "spaces"],
+        entry: {
+          id: "a:new-space",
+          kind: "action",
+          badge: "",
+          icon: "plus",
+          ctaLabel: "New",
+          section: "Spaces & Sync",
+          title: "New .leaf space",
+          subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
+          action: Msg.OpenNewSpace(),
+        },
+      },
+      {
+        match: [
+          "library",
+          "commentary",
+          "commentaries",
+          "calvin",
+          "geneva",
+          "tyndale",
+          "creed",
+          "creeds",
+          "westminster",
+          "heidelberg",
+          "catena",
+          "aquinas",
+          "patristic",
+          "fathers",
+          "unfoldingword",
+          "keil",
+          "luther",
+          "quoting",
+          "pack",
+          "import",
+        ],
+        directMatch: [
+          "library",
+          "commentary",
+          "commentaries",
+          "calvin",
+          "geneva",
+          "tyndale",
+          "westminster",
+          "heidelberg",
+          "catena",
+          "aquinas",
+          "patristic",
+          "unfoldingword",
+          "luther",
+        ],
+        entry: {
+          id: "a:open-library",
+          kind: "action",
+          badge: "",
+          icon: "book",
+          ctaLabel: "Library",
+          section: "Spaces & Sync",
+          title: "Import from Open .leaf Library",
+          subtitle: "Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds, Church Fathers & typed xrefs",
+          action: Msg.OpenLibraryImport(),
+        },
+      },
+      {
+        match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "bible-rs", "simplymybible", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
+        directMatch: ["import", "bible-rs", "logos", "readwise"],
+        entry: {
+          id: "a:import",
+          kind: "action",
+          badge: "",
+          icon: "upload",
+          ctaLabel: "Import",
+          section: "Spaces & Sync",
+          title: "Import study file",
+          subtitle: "route.bible, bible-rs, .leaf, Obsidian/MD, HTML, Olive Tree/Readwise CSV, Logos, YouVersion, TSK, JSON",
+          action: Msg.ImportLeaf(),
+        },
+      },
+      {
+        match: ["paste", "clipboard", "import", "youversion", "biblegateway", "esv", "accordance", "logos", "text"],
+        directMatch: ["paste import", "clipboard"],
+        entry: {
+          id: "a:paste-import",
+          kind: "action",
+          badge: "",
+          icon: "upload",
+          ctaLabel: "Paste",
+          section: "Spaces & Sync",
+          title: "Paste text to import",
+          subtitle: "Paste notes or highlights from YouVersion, Bible Gateway, ESV.org, Accordance, or Logos",
+          action: Msg.OpenPasteImport(),
+        },
+      },
+      ...(model.yvOAuthEnabled ||
+      (typeof window !== "undefined" &&
+        (window.location.hostname.toLowerCase() === "localhost" ||
+          window.location.hostname === "127.0.0.1" ||
+          window.location.hostname === "[::1]"))
+        ? [
+            {
+              match: ["youversion", "oauth", "import", "bible.com", "highlights", "notes", "connect"],
+              directMatch: ["youversion", "bible.com"],
+              entry: {
+                id: "a:import-youversion",
+                kind: "action" as const,
+                badge: "",
+                icon: "upload" as const,
+                ctaLabel: "Connect",
+                section: "Spaces & Sync",
+                title: "Import from YouVersion",
+                subtitle: "One-time OAuth import of your YouVersion notes and chapter highlights",
+                action: Msg.ImportYouVersion(),
+              },
+            },
+          ]
+        : []),
+      ...(model.layers.length > 0
+        ? [
+            {
+              match: ["merge", "combine", "leaf", "files", "layers", "dedupe", "tag", "youversion"],
+              directMatch: ["merge"],
+              entry: {
+                id: "a:merge-leaf-files",
+                kind: "action" as const,
+                badge: "",
+                icon: "gitMerge" as const,
+                ctaLabel: "Merge",
+                section: "Spaces & Sync",
+                title: "Merge .leaf files",
+                subtitle: "Combine any .leaf file into another with custom tags, dedupe, and order",
+                action: Msg.OpenMergeLeafPanel({}),
+              },
+            },
+          ]
+        : []),
+      {
+        match: ["format", "pretty", "clean", "tidy", "canonical", "leaf"],
+        directMatch: ["format"],
+        entry: {
+          id: "a:format",
+          kind: "action",
+          badge: "",
+          icon: "format",
+          ctaLabel: "Format",
+          section: "Spaces & Sync",
+          title: "Format study script",
+          subtitle: "Normalize .leaf indentation, anchors & order",
+          action: Msg.FormatSource(),
+        },
+      },
+      {
+        match: ["route", "account", "live", "sync", "sign", "login", "devices", "phone"],
+        directMatch: ["sync", "sign in", "login", "account"],
+        entry: model.accountUserId
+          ? {
+              id: "a:account-sync",
+              kind: "action",
+              badge: "Live",
+              icon: "refresh",
+              ctaLabel: "Sync",
+              section: "Spaces & Sync",
+              title: `${accountProviderLabel()} · ${model.accountUserName || "Personal"} (Live)`,
+              subtitle: isRouteBibleHosted()
+                ? "Your personal .leaf file is always live across route.bible and Interleaf"
+                : "Your personal .leaf file stays live across synced devices",
+              action: Msg.OpenSyncPanel(),
+            }
+          : {
+              id: "a:account-signin",
+              kind: "action",
+              badge: "Live",
+              icon: "refresh",
+              ctaLabel: "Sign in",
+              section: "Spaces & Sync",
+              title: isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync",
+              subtitle: isRouteBibleHosted()
+                ? "Sync highlights, notes, and reading schedule live automatically"
+                : "Sync your personal .leaf study live across devices",
+              action: Msg.AccountStartSignIn(),
+            },
+      },
+      {
+        match: ["obsidian", "folder", "vault", "sync", "local", "disk"],
+        directMatch: ["obsidian", "vault"],
+        entry: model.obsFolderName
+          ? {
+              id: "a:obsidian-sync",
+              kind: "action",
+              badge: "",
+              icon: "refresh",
+              ctaLabel: "Sync",
+              section: "Spaces & Sync",
+              title: `Sync Obsidian folder (${model.obsFolderName})`,
+              subtitle: "Merge study.leaf + write Index.md and Books/*.md locally",
+              action: Msg.ObsidianSyncNow(),
+            }
+          : {
+              id: "a:obsidian-link",
+              kind: "action",
+              badge: "",
+              icon: "download",
+              ctaLabel: "Link",
+              section: "Spaces & Sync",
+              title: "Sync with Obsidian / local folder",
+              subtitle: "Zero accounts — sync study.leaf and clean Books/*.md directly to a folder",
+              action: supportsLocalFolderSync() ? Msg.ObsidianLinkFolder() : Msg.OpenSyncPanel(),
+            },
+      },
+      {
+        match: ["github", "backup", "git", "repo", "history"],
+        directMatch: ["github"],
+        entry:
+          model.coldBackupConnected && model.coldBackupOwner && model.coldBackupRepo
+            ? {
+                id: "a:github-backup",
+                kind: "action",
+                badge: "",
+                icon: "gitBranch",
+                ctaLabel: "History",
+                section: "Spaces & Sync",
+                title: `GitHub backup (${model.coldBackupOwner}/${model.coldBackupRepo})`,
+                subtitle: "Automatic incremental backup — open history log",
+                action: Msg.OpenSyncPanel(),
+              }
+            : {
+                id: "a:github-connect",
+                kind: "action",
+                badge: "",
+                icon: "gitBranch",
+                ctaLabel: "Backup",
+                section: "Spaces & Sync",
+                title: "GitHub backup",
+                subtitle: "Connect a private GitHub repository for automatic incremental backup",
+                action: Msg.OpenSyncPanel(),
+              },
+      },
+      {
+        match: ["controls", "files", "export", "import", "sync", "history", "script", "agent", "spec", "json"],
+        directMatch: ["study controls"],
+        entry: openScriptEntry,
+      },
+      {
+        match: ["blank", "new", "reset", "empty", "fresh", "study"],
+        directMatch: ["blank study", "new blank"],
+        entry: {
+          id: "a:blank",
+          kind: "action",
+          badge: "",
+          icon: "plus",
+          ctaLabel: "Create",
+          section: "Spaces & Sync",
+          title: "New blank study",
+          subtitle: "Start a fresh empty .leaf file",
+          action: Msg.StartBlankStudy(),
+        },
+      },
+      {
+        match: ["export leaf", "download leaf", "save leaf", ".leaf"],
+        directMatch: ["export leaf"],
+        entry: {
+          id: "a:export",
+          kind: "action",
+          badge: "",
+          icon: "download",
+          ctaLabel: "Export",
+          section: "Engrave & Share",
+          title: "Export study file (.leaf)",
+          subtitle: "Download your canonical plain-text .leaf archive directly",
+          action: Msg.ExportLeaf(),
+        },
+      },
+      {
+        match: ["docs", "documentation", "manual", "reference", "syntax", "guide", "help"],
+        directMatch: ["docs", "documentation"],
+        entry: {
+          id: "a:docs",
+          kind: "action",
+          badge: "",
+          icon: "book",
+          ctaLabel: "Open",
+          section: "Spaces & Sync",
+          title: "Documentation",
+          subtitle: "Language spec, query guide, CLI & API reference (/docs)",
+          action: Msg.OpenRoute({ url: "/docs" }),
+        },
+      },
+      {
+        match: ["landing", "overview", "home", "about", "intro"],
+        directMatch: ["landing"],
+        entry: {
+          id: "a:landing",
+          kind: "action",
+          badge: "",
+          icon: "arrowUpRight",
+          ctaLabel: "Open",
+          section: "Spaces & Sync",
+          title: "Interleaf landing page",
+          subtitle: "Interactive overview & live .leaf workbench (/landing)",
+          action: Msg.OpenRoute({ url: "/landing" }),
+        },
+      },
+    ];
+  };
+
+  // Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note noise
+  if (isCommandMode) {
+    const catalog = buildCommandCatalog();
+    for (const cmd of catalog) {
+      if (!cmdQuery) {
+        // Keep the browse list clean: hide redundant direct `.leaf` export when `Export study…` is already listed
+        if (cmd.entry.id === "a:export") continue;
+        entries.push(cmd.entry);
+      } else if (
+        cmd.entry.title.toLowerCase().includes(cmdQuery) ||
+        (cmd.entry.subtitle?.toLowerCase().includes(cmdQuery) ?? false) ||
+        (cmd.entry.section?.toLowerCase().includes(cmdQuery) ?? false) ||
+        cmd.match.some((k) => k.includes(cmdQuery) || cmdQuery.includes(k))
+      ) {
+        entries.push(cmd.entry);
+      }
+    }
+    return {
+      entries,
+      queryGuide: null,
+      isGrouped: false,
+      isCommandMode: true,
+      resultCount: entries.length,
+      isEmpty: false,
+    };
   }
 
   const isAtRef = raw.startsWith("@");
@@ -591,12 +1328,50 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.SelectChapter({ chapter: ch }),
       });
     }
-    return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+    return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
   }
 
-  // Direct `label <ql>` / `scripture label <ql>` / `nutrition [label|facts] <ql>` prefix command -> open Scripture Label pre-scoped to any QL subset
+  // Direct `engrave <ref|ql>` / `label <ql>` / `scripture label <ql>` / `nutrition [label|facts] <ql>` prefix command
   const isBareLabelPhrase =
-    /^(?:nutrition(?:\s+(?:label|facts))?|(?:scripture|leaf)\s+label|label)$/i.test(raw);
+    /^(?:nutrition(?:\s+(?:label|facts))?|(?:scripture|leaf)\s+label|label|engrave)$/i.test(raw);
+  const engraveCmdMatch = !isBareLabelPhrase ? /^engrave\s+@?(.+)$/i.exec(raw) : null;
+  if (engraveCmdMatch) {
+    const arg = engraveCmdMatch[1].trim();
+    const argRef = parseRef(arg);
+    if (argRef && argRef.chapter !== null) {
+      const chapKey = `${argRef.book}.${argRef.chapter}`;
+      const isVerseRange = argRef.verseStart !== null;
+      entries.push({
+        id: `engrave:cmd:${argRef.canonical}`,
+        kind: "action",
+        badge: isVerseRange ? "Passage" : "Chapter",
+        icon: "export",
+        ctaLabel: "Engrave",
+        section: "Engrave",
+        title: `Engrave ${humanRefLabel(argRef.canonical)}`,
+        subtitle: isVerseRange
+          ? "Open Engrave studio on this Scripture passage"
+          : "Open Engrave studio on this chapter",
+        action: isVerseRange
+          ? Msg.OpenEngraver({ mode: "passage", chapter: chapKey, passageRef: argRef.canonical })
+          : Msg.OpenEngraver({ chapter: chapKey }),
+      });
+      return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
+    }
+    entries.push({
+      id: `label:cmd:${arg}`,
+      kind: "action",
+      badge: "Label",
+      icon: "label",
+      ctaLabel: "Engrave",
+      section: "Engrave",
+      title: `Engrave · ${SCRIPTURE_LABEL_TITLE} · ${arg}`,
+      subtitle: `Canonical diet, coverage & provenance for ${arg}`,
+      action: Msg.OpenEngraver({ mode: "label", query: arg }),
+    });
+    return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
+  }
+
   const labelCmdMatch = !isBareLabelPhrase
     ? /^(?:(?:scripture|nutrition|leaf)\s+label|nutrition\s+facts|nutrition|label)\s+(.+)$/i.exec(raw)
     : null;
@@ -605,15 +1380,15 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     entries.push({
       id: `label:cmd:${scopeQ}`,
       kind: "action",
-      badge: "QL",
+      badge: "Label",
       icon: "label",
-      ctaLabel: "Open",
-      section: "Actions",
-      title: `${SCRIPTURE_LABEL_TITLE} · ${scopeQ}`,
+      ctaLabel: "Engrave",
+      section: "Engrave",
+      title: `Engrave · ${SCRIPTURE_LABEL_TITLE} · ${scopeQ}`,
       subtitle: `Canonical diet, coverage & provenance for ${scopeQ}`,
-      action: Msg.OpenNutritionLabel({ query: scopeQ }),
+      action: Msg.OpenEngraver({ mode: "label", query: scopeQ }),
     });
-    return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+    return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
   }
 
   // Direct `route <ref>` / `rb <ref>` / `route.bible <ref>` prefix command -> open any passage/chapter/book in route.bible on Enter
@@ -646,11 +1421,53 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         subtitle: `Open ${label} in Interleaf reader`,
         action: Msg.JumpToRef({ ref: routeCmdRef.canonical }),
       });
-      return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+      return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
     }
   }
 
-  // Instant Key Verse <-> OT/NT Echo pair lookup for any chapter (e.g. `echo Rom 8`, `pair Gen 1`, `key Ps 51`)
+  // Instant Key Verse <-> OT/NT Echo pair lookup (`echo Gen 1`, or bare `echo` / `key verse` on current chapter)
+  const isBareEchoCmd = /^(?:echo|key\s+verse)$/i.test(raw);
+  if (isBareEchoCmd) {
+    const currentPair = getChapterComparePair(model.currentChapter);
+    if (currentPair) {
+      entries.push({
+        id: `a:pair:${currentPair.chapterKey}`,
+        kind: "action",
+        badge: currentPair.targetRole,
+        icon: "arrowsLeftRight",
+        ctaLabel: "Compare",
+        section: "Passages",
+        title: `${currentPair.anchorLabel} ↔ ${currentPair.targetLabel}`,
+        subtitle: `Compare ${humanRefLabel(currentPair.chapterKey)} key verse & ${currentPair.targetRole}`,
+        action: Msg.OpenStarterCompare({
+          chapterRef: currentPair.chapterRef,
+          anchorRef: currentPair.anchorRef,
+          targetRef: currentPair.targetRef,
+          targetRole: currentPair.targetRole,
+          prefill: currentPair.prefill,
+        }),
+      });
+    }
+    const currentChapNotes = (ws.chapterNotesByChapter.get(model.currentChapter) ?? []).filter(
+      (n) => !isUnverifiedAi(n.blame),
+    );
+    if (currentChapNotes.length === 0 && model.dismissedChapterStarters.includes(model.currentChapter)) {
+      entries.push({
+        id: `a:restore-starter:${model.currentChapter}`,
+        kind: "action",
+        badge: "",
+        icon: "arrowsLeftRight",
+        ctaLabel: "Show",
+        section: "Passages",
+        title: `Show ${humanRefLabel(model.currentChapter)} key verse & echo`,
+        subtitle: "Restore the dismissed chapter suggestions card",
+        action: Msg.RestoreChapterStarter({ chapter: model.currentChapter }),
+      });
+    }
+    if (entries.length > 0) {
+      return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
+    }
+  }
   const pairCmdMatch = /^(?:echo|pair|compare|key(?:\s+verse)?)\s+@?(.+)$/i.exec(raw);
   const pairCmdRef = pairCmdMatch ? parseRef(pairCmdMatch[1].trim()) : null;
   if (pairCmdRef) {
@@ -690,7 +1507,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           `Open ${humanRefLabel(pairCmdRef.canonical)} in reader`,
         action: Msg.JumpToRef({ ref: pairCmdRef.canonical }),
       });
-      return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+      return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
     }
   }
 
@@ -856,585 +1673,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     }
   }
 
-  const actions: Array<{ match: string[]; entry: OmniEntry }> = [
-    {
-      match: ["triage", "propose", "proposed", "review", "verify", "ai"],
-      entry: {
-        id: "a:triage",
-        kind: "action",
-        badge: "",
-        icon: "sparkles",
-        ctaLabel: "Triage",
-        tone: "ai",
-        section: "Actions",
-        shortcut: triageKey || undefined,
-        title: primaryProposalCount > 0 ? `Triage proposed AI (${primaryProposalCount})` : "Triage AI proposals",
-        subtitle:
-          primaryProposalCount > 0
-            ? "Review, verify, or dismiss unverified AI suggestions"
-            : "All AI proposals in your .leaf file are verified",
-        action: Msg.OpenTriage(),
-      },
-    },
-    {
-      match: ["kjv", "king james", "translation"],
-      entry:
-        nextTr === "KJV"
-          ? switchTrEntry
-          : {
-              id: "a:kjv",
-              kind: "action",
-              badge: "",
-              icon: "arrowsLeftRight",
-              ctaLabel: "Switch",
-              section: "Actions",
-              shortcut: trKey || undefined,
-              title: "Switch translation to KJV",
-              subtitle: `Currently reading ${model.translation}`,
-              action: Msg.SetTranslation({ translation: "KJV" }),
-            },
-    },
-    {
-      match: ["bsb", "berean", "translation"],
-      entry:
-        nextTr === "BSB"
-          ? switchTrEntry
-          : {
-              id: "a:bsb",
-              kind: "action",
-              badge: "",
-              icon: "arrowsLeftRight",
-              ctaLabel: "Switch",
-              section: "Actions",
-              shortcut: trKey || undefined,
-              title: "Switch translation to BSB",
-              subtitle: `Currently reading ${model.translation}`,
-              action: Msg.SetTranslation({ translation: "BSB" }),
-            },
-    },
-    {
-      match: ["display", "settings", "appearance", "preferences", "aa", "options"],
-      entry: {
-        id: "a:display",
-        kind: "action",
-        badge: "",
-        icon: "sliders",
-        ctaLabel: "Open",
-        section: "Actions",
-        shortcut: displayKey || undefined,
-        title: "Display settings",
-        subtitle: "Translation, layout, margins, typeface & theme",
-        action: Msg.TogglePanel({ panel: "display" }),
-      },
-    },
-    {
-      match: ["chapter", "chapters", "book", "books", "picker", "choose", "passage"],
-      entry: {
-        id: "a:chapters",
-        kind: "action",
-        badge: "",
-        icon: "book",
-        ctaLabel: "Open",
-        section: "Actions",
-        shortcut: chaptersKey || undefined,
-        title: "Choose passage",
-        subtitle: "Browse all 66 books & chapters",
-        action: Msg.TogglePanel({ panel: "chapter" }),
-      },
-    },
-    {
-      match: ["vbv", "verse by verse", "paragraph", "prose", "layout"],
-      entry: {
-        id: "a:layout",
-        kind: "action",
-        badge: "",
-        icon: model.layout === "paragraph" ? "layout" : "prose",
-        ctaLabel: "Switch",
-        section: "Actions",
-        shortcut: layoutKey || undefined,
-        title: `Switch layout to ${model.layout === "paragraph" ? "Verse-by-Verse (VBV)" : "Paragraphs"}`,
-        action: Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" }),
-      },
-    },
-    {
-      match: ["dark", "light", "theme", "ink", "paper"],
-      entry: {
-        id: "a:theme",
-        kind: "action",
-        badge: "",
-        icon: model.theme === "paper" ? "moon" : "sun",
-        ctaLabel: "Switch",
-        section: "Actions",
-        shortcut: themeKey || undefined,
-        title: `Switch to ${model.theme === "paper" ? "Ink (dark)" : "Paper (light)"} theme`,
-        action: Msg.ToggleTheme(),
-      },
-    },
-    {
-      match: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybind", "keybinding", "keys", "keyboard", "?"],
-      entry: {
-        id: "a:shortcuts",
-        kind: "action",
-        badge: "",
-        icon: "keyboard",
-        ctaLabel: "Customize",
-        section: "Actions",
-        shortcut: shortcutsKey || undefined,
-        title: "Keyboard shortcuts",
-        subtitle: "View & customize all built-in shortcuts",
-        action: Msg.TogglePanel({ panel: "shortcuts" }),
-      },
-    },
-    {
-      match: ["add note", "new note", "write note", "annotate", "comment"],
-      entry: {
-        id: "a:new-note",
-        kind: "action",
-        badge: "",
-        icon: "note",
-        ctaLabel: "Write",
-        section: "Actions",
-        title: `Add note on ${humanRefLabel(model.currentChapter)}`,
-        subtitle: "Open the inline note composer on the current passage",
-        action: Msg.QuickAddChapterNote(),
-      },
-    },
-    ...(() => {
-      const currentPair = getChapterComparePair(model.currentChapter);
-      const currentChapNotes = (ws.chapterNotesByChapter.get(model.currentChapter) ?? []).filter(
-        (n) => !isUnverifiedAi(n.blame),
-      );
-      const extra: Array<{ match: string[]; entry: OmniEntry }> = [];
-      if (currentPair) {
-        extra.push({
-          match: ["echo", "key verse", "pair", "compare"],
-          entry: {
-            id: `a:pair:${currentPair.chapterKey}`,
-            kind: "action",
-            badge: currentPair.targetRole,
-            icon: "arrowsLeftRight",
-            ctaLabel: "Compare",
-            section: "Actions",
-            title: `${currentPair.anchorLabel} ↔ ${currentPair.targetLabel}`,
-            subtitle: `Compare ${humanRefLabel(currentPair.chapterKey)} key verse & ${currentPair.targetRole}`,
-            action: Msg.OpenStarterCompare({
-              chapterRef: currentPair.chapterRef,
-              anchorRef: currentPair.anchorRef,
-              targetRef: currentPair.targetRef,
-              targetRole: currentPair.targetRole,
-              prefill: currentPair.prefill,
-            }),
-          },
-        });
-      }
-      if (
-        currentChapNotes.length === 0 &&
-        model.dismissedChapterStarters.includes(model.currentChapter)
-      ) {
-        extra.push({
-          match: ["echo", "key verse", "pair", "suggestions", "starters", "restore"],
-          entry: {
-            id: `a:restore-starter:${model.currentChapter}`,
-            kind: "action",
-            badge: "",
-            icon: "arrowsLeftRight",
-            ctaLabel: "Show",
-            section: "Actions",
-            title: `Show ${humanRefLabel(model.currentChapter)} key verse & echo`,
-            subtitle: "Restore the dismissed chapter suggestions card",
-            action: Msg.RestoreChapterStarter({ chapter: model.currentChapter }),
-          },
-        });
-      }
-      return extra;
-    })(),
-    {
-      match: ["read", "mark read", "log", "check", "done", "complete"],
-      entry: {
-        id: "a:mark-read",
-        kind: "action",
-        badge: "",
-        icon: "check",
-        ctaLabel: "Mark",
-        section: "Actions",
-        shortcut: markReadKey || undefined,
-        title: `Mark ${humanRefLabel(model.currentChapter)} read`,
-        subtitle: "Log today's read date on the current chapter",
-        action: Msg.MarkReadToday({ ref: model.currentChapter }),
-      },
-    },
-    {
-      match: ["format", "pretty", "clean", "tidy", "canonical", "leaf"],
-      entry: {
-        id: "a:format",
-        kind: "action",
-        badge: "",
-        icon: "format",
-        ctaLabel: "Format",
-        section: "Actions",
-        title: "Format study script",
-        subtitle: "Normalize .leaf indentation, anchors & order",
-        action: Msg.FormatSource(),
-      },
-    },
-    {
-      match: ["route", "account", "live", "sync", "sign", "login", "devices", "phone"],
-      entry: model.accountUserId
-        ? {
-            id: "a:account-sync",
-            kind: "action",
-            badge: "Live",
-            icon: "refresh",
-            ctaLabel: "Sync",
-            section: "Actions",
-            title: `${accountProviderLabel()} · ${model.accountUserName || "Personal"} (Live)`,
-            subtitle: isRouteBibleHosted()
-              ? "Your personal .leaf file is always live across route.bible and Interleaf"
-              : "Your personal .leaf file stays live across synced devices",
-            action: Msg.OpenSyncPanel(),
-          }
-        : {
-            id: "a:account-signin",
-            kind: "action",
-            badge: "Live",
-            icon: "refresh",
-            ctaLabel: "Sign in",
-            section: "Actions",
-            title: isRouteBibleHosted() ? "Sign in with route.bible" : "Sign in to sync",
-            subtitle: isRouteBibleHosted()
-              ? "Sync highlights, notes, and reading schedule live automatically"
-              : "Sync your personal .leaf study live across devices",
-            action: Msg.AccountStartSignIn(),
-          },
-    },
-    {
-      match: ["blank", "new", "reset", "empty", "fresh", "study"],
-      entry: {
-        id: "a:blank",
-        kind: "action",
-        badge: "",
-        icon: "plus",
-        ctaLabel: "Create",
-        section: "Actions",
-        title: "New blank study",
-        subtitle: "Start a fresh empty .leaf file",
-        action: Msg.StartBlankStudy(),
-      },
-    },
-    {
-      match: [
-        "nutrition",
-        "nutrition label",
-        "nutrition facts",
-        "label",
-        "scripture label",
-        "leaf label",
-        "facts",
-        "diet",
-        "coverage",
-        "stats",
-        "canon",
-        "blind spots",
-        "profile",
-      ],
-      entry: nutritionLabelEntry,
-    },
-    {
-      match: ["engrave", "card", "image", "png", "share", "notes", "chapter", "passage", "verse", "sheet", "carousel", "zip"],
-      entry: {
-        id: "a:engrave-notes",
-        kind: "action",
-        badge: "",
-        icon: "export",
-        ctaLabel: "Engrave",
-        section: "Actions",
-        title: "Engrave passage or notes",
-        subtitle: "Turn a passage, one note, or a chapter's notes into shareable image cards",
-        action: Msg.OpenEngraver({ chapter: model.currentChapter }),
-      },
-    },
-    ...(routeBibleUrl(model.currentChapter)
-      ? [
-          {
-            match: ["route", "route.bible", "rb", "open", "external", "browser"],
-            entry: {
-              id: `a:open-rb:${model.currentChapter}`,
-              kind: "action" as const,
-              badge: "",
-              icon: "routeBible" as const,
-              ctaLabel: "route.bible",
-              section: "Actions",
-              title: `Open ${humanRefLabel(model.currentChapter)} in route.bible`,
-              subtitle: (routeBibleUrl(model.currentChapter) ?? "").replace(/^https?:\/\//, ""),
-              action: Msg.OpenExternalUrl({ url: routeBibleUrl(model.currentChapter)! }),
-            },
-          },
-        ]
-      : []),
-    {
-      match: ["share", "link", "preview", "send", "readonly", "read-only", "url", "export"],
-      entry: {
-        id: "a:share-link",
-        kind: "action",
-        badge: "",
-        icon: "arrowUpRight",
-        ctaLabel: "Share",
-        section: "Actions",
-        title: "Share read-only link",
-        subtitle: "Preview full study or any query subsection with pretty/raw toggle — zero accounts",
-        action: Msg.OpenShareModal({}),
-      },
-    },
-    {
-      match: ["export", "download", "backup", "html", "print", "pdf", "markdown", "md", "obsidian", "csv", "excel", "anki", "json", "git", "bundle"],
-      entry: {
-        id: "a:export-menu",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Choose",
-        section: "Actions",
-        title: "Export study…",
-        subtitle: "Choose .leaf, printable HTML, Markdown, Obsidian, CSV, JSON, or Git bundle",
-        action: Msg.OpenExportMenu(),
-      },
-    },
-    {
-      match: ["export", "download", "save", "leaf", "backup"],
-      entry: {
-        id: "a:export",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export study file (.leaf)",
-        subtitle: "Download your canonical plain-text .leaf archive directly",
-        action: Msg.ExportLeaf(),
-      },
-    },
-    {
-      match: ["obsidian", "folder", "vault", "sync", "local", "disk"],
-      entry: model.obsFolderName
-        ? {
-            id: "a:obsidian-sync",
-            kind: "action",
-            badge: "",
-            icon: "refresh",
-            ctaLabel: "Sync",
-            section: "Actions",
-            title: `Sync Obsidian folder (${model.obsFolderName})`,
-            subtitle: "Merge study.leaf + write Index.md and Books/*.md locally",
-            action: Msg.ObsidianSyncNow(),
-          }
-        : {
-            id: "a:obsidian-link",
-            kind: "action",
-            badge: "",
-            icon: "download",
-            ctaLabel: "Link",
-            section: "Actions",
-            title: "Sync with Obsidian / local folder",
-            subtitle: "Zero accounts — sync study.leaf and clean Books/*.md directly to a folder",
-            action: supportsLocalFolderSync() ? Msg.ObsidianLinkFolder() : Msg.OpenSyncPanel(),
-          },
-    },
-    {
-      match: ["github", "backup", "git", "repo", "history"],
-      entry:
-        model.coldBackupConnected && model.coldBackupOwner && model.coldBackupRepo
-          ? {
-              id: "a:github-backup",
-              kind: "action",
-              badge: "",
-              icon: "gitBranch",
-              ctaLabel: "History",
-              section: "Actions",
-              title: `GitHub backup (${model.coldBackupOwner}/${model.coldBackupRepo})`,
-              subtitle: "Automatic incremental backup — open history log",
-              action: Msg.OpenSyncPanel(),
-            }
-          : {
-              id: "a:github-connect",
-              kind: "action",
-              badge: "",
-              icon: "gitBranch",
-              ctaLabel: "Backup",
-              section: "Actions",
-              title: "GitHub backup",
-              subtitle: "Connect a private GitHub repository for automatic incremental backup",
-              action: Msg.OpenSyncPanel(),
-            },
-    },
-    {
-      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "bible-rs", "simplymybible", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
-      entry: {
-        id: "a:import",
-        kind: "action",
-        badge: "",
-        icon: "upload",
-        ctaLabel: "Import",
-        section: "Actions",
-        title: "Import study file",
-        subtitle: "route.bible, bible-rs, .leaf, Obsidian/MD, HTML, Olive Tree/Readwise CSV, Logos, YouVersion, TSK, JSON",
-        action: Msg.ImportLeaf(),
-      },
-    },
-    {
-      match: ["paste", "clipboard", "import", "youversion", "biblegateway", "esv", "accordance", "logos", "text"],
-      entry: {
-        id: "a:paste-import",
-        kind: "action",
-        badge: "",
-        icon: "upload",
-        ctaLabel: "Paste",
-        section: "Actions",
-        title: "Paste text to import",
-        subtitle: "Paste notes or highlights from YouVersion, Bible Gateway, ESV.org, Accordance, or Logos",
-        action: Msg.OpenPasteImport(),
-      },
-    },
-    {
-      match: [
-        "library",
-        "commentary",
-        "commentaries",
-        "calvin",
-        "geneva",
-        "tyndale",
-        "creed",
-        "creeds",
-        "westminster",
-        "heidelberg",
-        "catena",
-        "aquinas",
-        "patristic",
-        "fathers",
-        "unfoldingword",
-        "keil",
-        "luther",
-        "quoting",
-        "pack",
-        "import",
-      ],
-      entry: {
-        id: "a:open-library",
-        kind: "action",
-        badge: "",
-        icon: "book",
-        ctaLabel: "Library",
-        section: "Actions",
-        title: "Import from Open .leaf Library",
-        subtitle: "Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds, Church Fathers & typed xrefs",
-        action: Msg.OpenLibraryImport(),
-      },
-    },
-    {
-      match: ["new", "space", "create", "leaf", "layer", "notebook", "study", "file"],
-      entry: {
-        id: "a:new-space",
-        kind: "action",
-        badge: "",
-        icon: "plus",
-        ctaLabel: "New",
-        section: "Actions",
-        title: "New .leaf space",
-        subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
-        action: Msg.OpenNewSpace(),
-      },
-    },
-    ...(model.yvOAuthEnabled ||
-    (typeof window !== "undefined" &&
-      (window.location.hostname.toLowerCase() === "localhost" ||
-        window.location.hostname === "127.0.0.1" ||
-        window.location.hostname === "[::1]"))
-      ? [
-          {
-            match: ["youversion", "oauth", "import", "bible.com", "highlights", "notes", "connect"],
-            entry: {
-              id: "a:import-youversion",
-              kind: "action" as const,
-              badge: "",
-              icon: "upload" as const,
-              ctaLabel: "Connect",
-              section: "Actions",
-              title: "Import from YouVersion",
-              subtitle: "One-time OAuth import of your YouVersion notes and chapter highlights",
-              action: Msg.ImportYouVersion(),
-            },
-          },
-        ]
-      : []),
-    ...(model.layers.length > 0
-      ? [
-          {
-            match: ["merge", "combine", "leaf", "files", "layers", "dedupe", "tag", "youversion"],
-            entry: {
-              id: "a:merge-leaf-files",
-              kind: "action" as const,
-              badge: "",
-              icon: "gitMerge" as const,
-              ctaLabel: "Merge",
-              section: "Actions",
-              title: "Merge .leaf files",
-              subtitle: "Combine any .leaf file into another with custom tags, dedupe, and order",
-              action: Msg.OpenMergeLeafPanel({}),
-            },
-          },
-        ]
-      : []),
-    {
-      match: ["graph", "xref", "xrefs", "network", "canvas", "mermaid", "map", "visual", "history", "timeline"],
-      entry: {
-        id: "a:graph-xrefs",
-        kind: "action",
-        badge: "",
-        icon: "graph",
-        ctaLabel: "Open",
-        section: "Actions",
-        shortcut: graphKey || undefined,
-        title: "Graph View",
-        subtitle: "Cross-reference network & version history (/graph)",
-        action: Msg.OpenGraphView({ tab: "xrefs" }),
-      },
-    },
-    {
-      match: ["raw", "reader", "leaf", "source", "plain", "text"],
-      entry: toggleRawEntry,
-    },
-    {
-      match: ["controls", "files", "export", "import", "sync", "history", "script", "agent", "spec", "json"],
-      entry: openScriptEntry,
-    },
-    {
-      match: ["docs", "documentation", "manual", "reference", "syntax", "guide", "help"],
-      entry: {
-        id: "a:docs",
-        kind: "action",
-        badge: "",
-        icon: "book",
-        ctaLabel: "Open",
-        section: "Actions",
-        title: "Documentation",
-        subtitle: "Language spec, query guide, CLI & API reference (/docs)",
-        action: Msg.OpenRoute({ url: "/docs" }),
-      },
-    },
-    {
-      match: ["landing", "overview", "home", "about", "intro"],
-      entry: {
-        id: "a:landing",
-        kind: "action",
-        badge: "",
-        icon: "arrowUpRight",
-        ctaLabel: "Open",
-        section: "Actions",
-        title: "Interleaf landing page",
-        subtitle: "Interactive overview & live .leaf workbench (/landing)",
-        action: Msg.OpenRoute({ url: "/landing" }),
-      },
-    },
-  ];
   const isStructuredTarget = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|drafts)\b/i.test(raw);
   const liftedTargetless = !isStructuredTarget && tools ? tools.liftTargetlessQuery(raw) : null;
   const isStructured =
@@ -1444,17 +1682,25 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   const isTag = raw.startsWith("#");
   const isStrongs = /^[GH]\d+$/i.test(raw);
 
-  // Never match app commands when the user is querying #tags, @refs, Strong's codes, BCV refs, or structured QL
-  if (!isStructured && !isTag && !isAtRef && !isStrongs && !parsedRef) {
-    let actionHits = 0;
-    const maxActionHits = lower.length <= 1 ? 4 : 8;
-    for (const a of actions) {
-      if (a.match.some((k) => k.includes(lower) || lower.includes(k))) {
-        entries.push(a.entry);
-        if (++actionHits >= maxActionHits) break;
+  // Collect unambiguous command matches (never pushed above Scripture/Notes; zero common biblical-word collisions).
+  // Multi-word aliases (e.g. "light mode", "new space", "sign in") only match once the user types into the phrase,
+  // so searching single biblical words like "light", "dark", "new", or "sign" never triggers app commands.
+  const collectDirectCommands = (): OmniEntry[] => {
+    if (isStructured || isTag || isAtRef || isStrongs || parsedRef || lower.length < 3) return [];
+    const matched: OmniEntry[] = [];
+    for (const cmd of buildCommandCatalog()) {
+      const hits = cmd.directMatch.some((k) =>
+        k.includes(" ")
+          ? lower.includes(" ") && (k.startsWith(lower) || lower === k)
+          : k.startsWith(lower) || lower === k,
+      );
+      if (hits) {
+        matched.push({ ...cmd.entry, section: "Commands" });
+        if (matched.length >= 4) break;
       }
     }
-  }
+    return matched;
+  };
 
   // Instant Strong's autosuggest results by English gloss, transliteration, lemma, or code
   // so users never have to memorize Strong's numbers (e.g. typing "spirit", "agape", "love in romans").
@@ -1672,13 +1918,22 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     if (stageEntry && !raw.includes("#")) {
       entries.push(stageEntry);
     }
+    const directCommands = collectDirectCommands();
+    if (directCommands.length > 0) {
+      entries.push(...directCommands);
+    }
     return {
       entries,
       queryGuide: null,
       isGrouped: false,
+      isCommandMode: false,
       resultCount: Math.max(det.totalCount, noteHits + det.items.length),
       isEmpty: false,
     };
+  }
+  if (isPlainTextSearch && !tools) {
+    const directCommands = collectDirectCommands();
+    if (directCommands.length > 0) entries.push(...directCommands);
   }
 
   const effectiveQuery = isStructured
@@ -1719,6 +1974,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         entries,
         queryGuide: tools.guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags, activeActor: meActor }),
         isGrouped: false,
+        isCommandMode: false,
         resultCount: 0,
         isEmpty: false,
       };
@@ -1788,20 +2044,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             : Msg.JumpToRef({ ref: item.ref }),
       });
     }
-    if (!res.groupBy && res.target !== "drafts") {
-      entries.push({
-        id: "a:nutrition-query",
-        kind: "action",
-        badge: "QL",
-        icon: "label",
-        ctaLabel: "Open",
-        section: "Actions",
-        compact: true,
-        title: `${SCRIPTURE_LABEL_TITLE} · ${effectiveQuery}`,
-        subtitle: "Open canonical nutrition label for this query subset",
-        action: Msg.OpenNutritionLabel({ query: effectiveQuery }),
-      });
-    }
     const zeroMatchGuide =
       res.items.length === 0 && res.hint && res.hintQuery
         ? {
@@ -1810,10 +2052,10 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             chips: [{ label: res.hintQuery, query: res.hintQuery }],
           }
         : null;
-    return { entries, queryGuide: zeroMatchGuide, isGrouped: res.groupBy !== null, resultCount: res.items.length, isEmpty: false };
+    return { entries, queryGuide: zeroMatchGuide, isGrouped: res.groupBy !== null, isCommandMode: false, resultCount: res.items.length, isEmpty: false };
   }
 
-  return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+  return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
 }
 
 function renderOmniText(
@@ -1997,7 +2239,9 @@ function renderOmniPreviewPane(
     h.span.children("Up/Down Navigate"),
     ...(hasCompletions
       ? [h.span.class("omni-preview-sep").children("·"), h.span.children("Tab Complete")]
-      : []),
+      : !omniData.isCommandMode
+        ? [h.span.class("omni-preview-sep").children("·"), h.span.children("> Commands")]
+        : []),
   );
 
   if (!active) {
@@ -2090,6 +2334,19 @@ function renderOmniPreviewPane(
       active.id === "q:grace"
         ? "Search every occurrence of Greek charis (G5485) and pin a live highlight rule."
         : "Search every occurrence of Hebrew chesed (H2617) across the Old Testament.";
+  } else if (active.id === "q:notes" || active.id === "q:marks" || active.id === "q:reads") {
+    const targetKind = active.id === "q:notes" ? "note" : active.id === "q:marks" ? "mark" : "read";
+    const kindLabel = active.id === "q:notes" ? "NOTE" : active.id === "q:marks" ? "HIGHLIGHT" : "READ";
+    const matching = doc.artifacts.filter((a) => a.kind === targetKind);
+    kicker = `PREVIEW · ${matching.length} ${kindLabel}${matching.length === 1 ? "" : "S"}`;
+    const sample = matching[0];
+    if (sample) {
+      codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
+      verseRef = firstVerseOfRef(artifactRef(sample));
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else {
+      secondaryText = `Browse ${active.title.toLowerCase()} across your active .leaf study.`;
+    }
   } else if (active.id === "q:nt-ot") {
     const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
     kicker = `PREVIEW · ${xrefs.length} CROSS-REFERENCE${xrefs.length === 1 ? "" : "S"}`;
@@ -2120,20 +2377,21 @@ function renderOmniPreviewPane(
     verseText = VERSE_BY_REF.get(curVerseRef)?.text[nextTr] ?? null;
     secondaryText = `Currently reading ${model.translation}. Highlights and notes remain anchored to canonical verse coordinates across translations.`;
   } else if (
-    active.id === "a:nutrition-label" ||
-    active.id === "a:nutrition-query" ||
-    active.id.startsWith("label:cmd:")
+    active.id === "a:engrave" ||
+    active.id.startsWith("label:cmd:") ||
+    active.id.startsWith("engrave:cmd:")
   ) {
-    const scopedQ =
-      active.action._tag === "OpenNutritionLabel" && active.action.query
-        ? active.action.query.trim()
-        : "";
+    const engraveAct = active.action._tag === "OpenEngraver" ? active.action : null;
+    const scopedQ = engraveAct?.query?.trim() ?? "";
+    const isLabel = engraveAct?.mode === "label";
     const directCount = doc.artifacts.filter(
       (a) => !(a.kind === "xref" && a.id.startsWith("chain:")),
     ).length;
-    kicker = scopedQ
-      ? `PREVIEW · ${SCRIPTURE_LABEL_TITLE.toUpperCase()} · QL`
-      : `PREVIEW · ${SCRIPTURE_LABEL_TITLE.toUpperCase()}`;
+    kicker = isLabel
+      ? scopedQ
+        ? `PREVIEW · ENGRAVE · ${SCRIPTURE_LABEL_TITLE.toUpperCase()} · QL`
+        : `PREVIEW · ENGRAVE · ${SCRIPTURE_LABEL_TITLE.toUpperCase()}`
+      : "PREVIEW · ENGRAVE";
     if (scopedQ) {
       codeLines = [
         {
@@ -2143,10 +2401,16 @@ function renderOmniPreviewPane(
             : [{ kind: "plain", text: scopedQ }],
         },
       ];
+    } else if (engraveAct?.passageRef || engraveAct?.chapter) {
+      const targetRef = engraveAct.passageRef ?? engraveAct.chapter ?? model.currentChapter;
+      verseRef = firstVerseOfRef(targetRef);
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     }
-    secondaryText = scopedQ
-      ? `Generate a scoped SVG or 2× PNG nutrition label for ${scopedQ} without altering your study.`
-      : `${directCount} artifact${directCount === 1 ? "" : "s"} in the active study — inspect canonical diet, coverage, hotspots, provenance, or drop any external .leaf file.`;
+    secondaryText = isLabel
+      ? scopedQ
+        ? `Generate a scoped SVG or 2× PNG Scripture Label for ${scopedQ} without altering your study.`
+        : `${directCount} artifact${directCount === 1 ? "" : "s"} in the active study — inspect canonical diet, coverage, provenance, or drop any external .leaf file.`
+      : "Turn a passage, one note, a chapter's notes, or your canonical Scripture Label into shareable Washi cards.";
   } else if (active.id === "a:script") {
     const activeSrc = sourceForFile(null);
     const lineCount = activeSrc.split(/\r?\n/).length;
@@ -2364,7 +2628,7 @@ function confirmOmniAction(
   );
 }
 
-export type OmniboxMsgTag = "OmniInput" | "OmniMove" | "OmniHoverAt" | "OmniConfirm" | "OmniConfirmAt" | "OmniTabComplete" | "OmniCompleteMove" | "OmniPickComplete" | "OmniSetQuery" | "OmniClearHistory" | "OmniToggleFilterPicker" | "OmniFilterSearch" | "OmniSetTarget" | "OmniToggleClause" | "OmniReplaceClause" | "OmniCustomClauseValue" | "OmniSetGroupBy" | "OmniPinAsRule" | "OmniToggleSaveView" | "OmniSaveViewNameInput" | "OmniSaveView" | "OmniDeleteSavedView" | "OpenSavedViewInRaw";
+export type OmniboxMsgTag = "OmniInput" | "OmniMove" | "OmniHoverAt" | "OmniConfirm" | "OmniConfirmAt" | "OmniTabComplete" | "OmniCompleteMove" | "OmniPickComplete" | "OmniSetQuery" | "OmniClearHistory" | "OmniToggleFilterPicker" | "OmniToggleCommandMode" | "OmniFilterSearch" | "OmniSetTarget" | "OmniToggleClause" | "OmniReplaceClause" | "OmniCustomClauseValue" | "OmniSetGroupBy" | "OmniPinAsRule" | "OmniToggleSaveView" | "OmniSaveViewNameInput" | "OmniSaveView" | "OmniDeleteSavedView" | "OpenSavedViewInRaw";
 
 function resolveSaveableQuery(raw: string, tools: StudyTools | null): string | null {
   const trimmed = raw.trim();
@@ -2534,6 +2798,22 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       filterSearch: "",
     });
     return nextOpen ? step.run(HtmlCommand.focus(FilterSearchRef, () => Msg.Noop())) : step;
+  },
+  OmniToggleCommandMode: ($) => {
+    const isCmd = $.model.omniInput.trimStart().startsWith(">");
+    const nextVal = isCmd ? "" : "> ";
+    return $.evolve({
+      omniInput: nextVal,
+      omniCursor: nextVal.length,
+      omniIndex: 0,
+      omniCompleteOpen: false,
+      omniCompleteIndex: 0,
+      filterPickerOpen: false,
+      filterSearch: "",
+    }).run(
+      HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
+      HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextVal.length, end: nextVal.length }),
+    );
   },
   OmniFilterSearch: ($, { value }) => $.evolve({ filterSearch: value }),
   OmniSetTarget: ($, { target }) => {
@@ -2811,13 +3091,22 @@ export function renderOmniboxModal(
                         .attr("aria-hidden", "true")
                         .children(
                           ...(model.omniInput
-                            ? tools
-                              ? tools.tokenizeQueryInput(model.omniInput).map((tok, i) =>
-                                  tok.kind === "plain"
-                                    ? h.text(tok.text)
-                                    : h.span.key(`oq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
-                                )
-                              : [h.text(model.omniInput)]
+                            ? model.omniInput.trimStart().startsWith(">")
+                              ? (() => {
+                                  const gtIdx = model.omniInput.indexOf(">");
+                                  return [
+                                    ...(gtIdx > 0 ? [h.text(model.omniInput.slice(0, gtIdx))] : []),
+                                    h.span.key("oq:cmd").class("tok-op").children(">"),
+                                    h.text(model.omniInput.slice(gtIdx + 1)),
+                                  ];
+                                })()
+                              : tools
+                                ? tools.tokenizeQueryInput(model.omniInput).map((tok, i) =>
+                                    tok.kind === "plain"
+                                      ? h.text(tok.text)
+                                      : h.span.key(`oq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                                  )
+                                : [h.text(model.omniInput)]
                             : []),
                         ),
                       h.input
@@ -2826,7 +3115,7 @@ export function renderOmniboxModal(
                         .attr("type", "text")
                         .attr("spellcheck", "false")
                         .attr("autocomplete", "off")
-                        .attr("placeholder", "rom8:15, 'grace', #tag, or query…")
+                        .attr("placeholder", "rom8:15, 'grace', #tag, or > commands…")
                         .value(model.omniInput)
                         .on("input", ({ value, selectionStart }) =>
                           Msg.OmniInput({ value, cursor: selectionStart ?? value.length }),
@@ -2888,6 +3177,14 @@ export function renderOmniboxModal(
                             .on("click", Msg.OpenTriage())
                             .children(icon(h, I.sparkles, 13), String(primaryProposals.length))
                         : null,
+                      h.button
+                        .class("omni-head-btn omni-mode-btn", omniData.isCommandMode && !model.filterPickerOpen && "is-active")
+                        .attr("type", "button")
+                        .attr("aria-label", "Toggle commands")
+                        .attr("aria-pressed", omniData.isCommandMode && !model.filterPickerOpen ? "true" : "false")
+                        .attr("title", "Commands (type >)")
+                        .on("click", Msg.OmniToggleCommandMode())
+                        .children(icon(h, I.chevRight, 14)),
                       h.button
                         .class("omni-head-btn omni-mode-btn", model.filterPickerOpen && "is-active")
                         .attr("type", "button")
@@ -3184,29 +3481,31 @@ export function renderOmniboxModal(
                                 .children(icon(h, I.bookmark, 13))
                         : null,
                       (canSaveView || (model.omniInput.trim().length > 0 && omniData.resultCount > 0)) &&
+                      !omniData.isCommandMode &&
                       !omniData.queryGuide &&
                       parts?.target !== "drafts"
                         ? h.button
                             .class("qb-share-btn is-ico")
                             .attr("type", "button")
-                            .attr("aria-label", `${SCRIPTURE_LABEL_TITLE} for this query`)
-                            .attr("title", `Open ${SCRIPTURE_LABEL_TITLE} for this query`)
+                            .attr("aria-label", `Engrave ${SCRIPTURE_LABEL_TITLE} for this query`)
+                            .attr("title", `Engrave ${SCRIPTURE_LABEL_TITLE} for this query`)
                             .on(
                               "click",
-                              Msg.OpenNutritionLabel({
+                              Msg.OpenEngraver({
+                                mode: "label",
                                 query: saveableQuery ?? model.omniInput.trim(),
                               }),
                             )
                             .children(icon(h, I.label, 13))
                         : null,
-                      model.omniInput.trim().length > 0 && omniData.resultCount > 0 && parts?.target !== "drafts"
+                      model.omniInput.trim().length > 0 && !omniData.isCommandMode && omniData.resultCount > 0 && parts?.target !== "drafts"
                         ? h.button
                             .class("qb-share-btn is-ico")
                             .attr("type", "button")
                             .attr("aria-label", "Share matching study artifacts")
                             .attr("title", "Share matching study artifacts as a link")
                             .on("click", Msg.OpenShareModal({ scope: "query", query: model.omniInput.trim() }))
-                            .children(icon(h, I.export, 13))
+                            .children(icon(h, I.arrowUpRight, 13))
                         : null,
                     );
                   })(),
@@ -3256,8 +3555,51 @@ export function renderOmniboxModal(
                           omniData.isEmpty
                             ? (() => {
                                 const indexed = omniData.entries.map((entry, idx) => ({ entry, idx }));
-                                const quickActions = indexed.filter(({ entry }) => entry.kind !== "jump");
-                                const passageJumps = indexed.filter(({ entry }) => entry.kind === "jump");
+                                const inboxRows = indexed.filter(({ entry }) => entry.section === "Inbox");
+                                const studyRows = indexed.filter(({ entry }) => entry.section !== "Inbox");
+                                const renderIndexRows = (items: ReadonlyArray<{ readonly entry: OmniEntry; readonly idx: number }>) =>
+                                  h.div.class("omni-action-list").children(
+                                    ...items.map(({ entry, idx }) =>
+                                      h.div
+                                        .key(entry.id)
+                                        .ref(OmniRowRef.at(idx))
+                                        .class(
+                                          "omni-action-row",
+                                          idx === model.omniIndex && "is-active",
+                                          entry.tone && `tone-${entry.tone}`,
+                                        )
+                                        .attr("role", "button")
+                                        .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
+                                        .on("click", Msg.OmniConfirmAt({ index: idx }))
+                                        .children(
+                                          h.span.class("omni-action-lead").children(
+                                            entry.icon
+                                              ? h.span
+                                                  .class("omni-action-ico", entry.tone && `tone-${entry.tone}`)
+                                                  .children(icon(h, I[entry.icon], 15))
+                                              : null,
+                                            h.span.class("omni-action-title").children(entry.title),
+                                            entry.badge
+                                              ? h.span
+                                                  .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
+                                                  .children(entry.badge)
+                                              : null,
+                                          ),
+                                          entry.meta || entry.shortcut
+                                            ? h.span.class("omni-cta-right").children(
+                                                entry.meta
+                                                  ? h.span
+                                                      .class("omni-action-count", entry.tone && `tone-${entry.tone}`)
+                                                      .children(entry.meta)
+                                                  : null,
+                                                entry.shortcut
+                                                  ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
+                                                  : null,
+                                              )
+                                            : null,
+                                        ),
+                                    ),
+                                  );
                                 return h.div.class("omni-launch").children(
                                   model.savedViews.length > 0
                                     ? h.div.class("omni-section").children(
@@ -3298,7 +3640,7 @@ export function renderOmniboxModal(
                                   model.omniHistory.length > 0
                                     ? h.div.class("omni-section").children(
                                         h.div.class("omni-section-head").children(
-                                          h.div.class("omni-section-lbl").children("Recent searches"),
+                                          h.div.class("omni-section-lbl").children("Recent"),
                                           h.button
                                             .class("omni-section-clear")
                                             .attr("type", "button")
@@ -3320,82 +3662,31 @@ export function renderOmniboxModal(
                                         ),
                                       )
                                     : null,
+                                  inboxRows.length > 0
+                                    ? h.div.class("omni-section is-flush").children(
+                                        h.div.class("omni-section-lbl").children("Inbox"),
+                                        renderIndexRows(inboxRows),
+                                      )
+                                    : null,
                                   h.div.class("omni-section is-flush").children(
-                                    h.div.class("omni-section-lbl").children("Quick actions"),
-                                    h.div.class("omni-action-list").children(
-                                      ...quickActions.map(({ entry, idx }) =>
-                                        h.div
-                                          .key(entry.id)
-                                          .ref(OmniRowRef.at(idx))
-                                          .class(
-                                            "omni-action-row",
-                                            idx === model.omniIndex && "is-active",
-                                            entry.tone && `tone-${entry.tone}`,
-                                          )
-                                          .attr("role", "button")
-                                          .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
-                                          .on("click", Msg.OmniConfirmAt({ index: idx }))
-                                          .children(
-                                            h.span.class("omni-action-lead").children(
-                                              entry.icon
-                                                ? h.span
-                                                    .class("omni-action-ico", entry.tone && `tone-${entry.tone}`)
-                                                    .children(icon(h, I[entry.icon], 15))
-                                                : null,
-                                              h.span.class("omni-action-title").children(entry.title),
-                                              entry.badge
-                                                ? h.span
-                                                    .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
-                                                    .children(entry.badge)
-                                                : null,
-                                            ),
-                                            entry.shortcut
-                                              ? h.span.class("omni-cta-right").children(
-                                                  h.kbd.class("omni-kbd-hint").children(entry.shortcut),
-                                                )
-                                              : null,
+                                    h.div.class("omni-section-lbl").children("Study"),
+                                    renderIndexRows(studyRows),
+                                  ),
+                                  allTags.length > 0
+                                    ? h.div.class("omni-section").children(
+                                        h.div.class("omni-section-lbl").children("Tags"),
+                                        h.div.class("omni-chip-strip").children(
+                                          ...allTags.slice(0, 6).map(({ tag }) =>
+                                            h.button
+                                              .key(tag)
+                                              .class("pick-chip")
+                                              .attr("type", "button")
+                                              .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${tag}` }))
+                                              .children(tag),
                                           ),
-                                      ),
-                                    ),
-                                  ),
-                                  h.div.class("omni-section").children(
-                                    h.div.class("omni-section-lbl").children("Passages"),
-                                    h.div.class("omni-jump-strip").children(
-                                      ...passageJumps.map(({ entry, idx }) =>
-                                        h.div
-                                          .key(entry.id)
-                                          .ref(OmniRowRef.at(idx))
-                                          .class(
-                                            "omni-jump-btn",
-                                            idx === model.omniIndex && "is-active",
-                                            entry.id === `ch:${model.currentChapter}` && "is-current",
-                                          )
-                                          .attr("role", "button")
-                                          .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
-                                          .on("click", Msg.OmniConfirmAt({ index: idx }))
-                                          .children(entry.title),
-                                      ),
-                                    ),
-                                  ),
-                                  h.div.class("omni-section").children(
-                                    h.div.class("omni-section-lbl").children("Topics & Strong's"),
-                                    h.div.class("omni-chip-strip").children(
-                                      h.button
-                                        .key("q:chesed")
-                                        .class("pick-chip is-strongs")
-                                        .attr("type", "button")
-                                        .on("click", Msg.OmniSetQuery({ query: "verses where strongs = H2617" }))
-                                        .children("H2617 · chesed"),
-                                      ...allTags.slice(0, 6).map(({ tag }) =>
-                                        h.button
-                                          .key(tag)
-                                          .class("pick-chip")
-                                          .attr("type", "button")
-                                          .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${tag}` }))
-                                          .children(tag),
-                                      ),
-                                    ),
-                                  ),
+                                        ),
+                                      )
+                                    : null,
                                 );
                               })()
                             : null,
@@ -3432,11 +3723,14 @@ export function renderOmniboxModal(
 
                           !omniData.isEmpty && (!omniData.queryGuide || omniData.entries.length > 0)
                             ? (() => {
+                                const first = omniData.entries[0];
                                 const hasHeroCta =
-                                  omniData.entries.length > 0 &&
-                                  omniData.entries[0].kind !== "result" &&
-                                  !omniData.entries[0].id.startsWith("strongs:");
-                                const hero = hasHeroCta ? omniData.entries[0] : null;
+                                  !omniData.isCommandMode &&
+                                  Boolean(first) &&
+                                  first.kind !== "result" &&
+                                  first.section !== "Commands" &&
+                                  !first.id.startsWith("strongs:");
+                                const hero = hasHeroCta ? first : null;
                                 const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
                                 const listOffset = hasHeroCta ? 1 : 0;
                                 const showList =
@@ -3521,7 +3815,9 @@ export function renderOmniboxModal(
                                         const distinctSections = new Set(
                                           listEntries.map((e) => e.section).filter((s): s is string => Boolean(s)),
                                         );
-                                        const showAutoSections = !omniData.isGrouped && distinctSections.size > 1;
+                                        const showAutoSections =
+                                          !omniData.isGrouped &&
+                                          (omniData.isCommandMode || distinctSections.size > 1);
                                         const sectionCounts = new Map<string, number>();
                                         if (showAutoSections) {
                                           for (const e of listEntries) {
@@ -3537,7 +3833,9 @@ export function renderOmniboxModal(
                                             : null,
                                           !omniData.queryGuide && omniData.entries.length === 0
                                             ? h.div.class("omni-empty").children(
-                                                "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click Filter.",
+                                                omniData.isCommandMode
+                                                  ? "No matching commands. Try > engrave, > theme, > export, or > sync."
+                                                  : "No matches. Try 'ps 51 1', 'grace in romans', '> commands', or click Filter.",
                                               )
                                             : null,
                                           ...listEntries.flatMap((entry, i) => {

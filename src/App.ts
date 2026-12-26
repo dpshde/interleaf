@@ -90,7 +90,6 @@ import {
 import { renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
-import { nutritionHandlers, renderNutritionModal } from "./app/nutrition-modal";
 import { renderTriageModal, triageHandlers } from "./app/triage-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
 import { ensurePanelStyles } from "./panel-styles";
@@ -169,7 +168,6 @@ const allHandlers: AppHandlerMap = {
   ...scriptDrawerHandlers,
   ...syncHandlers,
   ...engraverHandlers,
-  ...nutritionHandlers,
   ...triageHandlers,
 };
 
@@ -311,19 +309,17 @@ export const App = AppDef.make({
       engraveStats: "",
       engraveError: null,
       engraveNotice: null,
-      nutritionTheme: saved?.theme === "ink" ? "ink" : "paper",
-      nutritionEmbed: false,
-      nutritionTitleOverride: "",
-      nutritionQuery: "",
-      nutritionExternalName: null,
-      nutritionExternalSource: null,
-      nutritionDropActive: false,
-      nutritionReqSeq: 0,
-      nutritionRendering: false,
-      nutritionSvgUrl: null,
-      nutritionStats: "",
-      nutritionError: null,
-      nutritionNotice: null,
+      engraveLabelEmbed: false,
+      engraveLabelTitle: "",
+      engraveLabelQuery: "",
+      engraveLabelExternalName: null,
+      engraveLabelExternalSource: null,
+      engraveLabelDropActive: false,
+      engraveLabelReqSeq: 0,
+      engraveLabelRendering: false,
+      engraveLabelSvgUrl: null,
+      engraveLabelStats: "",
+      engraveLabelError: null,
       triageSkippedKeys: [],
       triageUndoStack: [],
       triageVerifiedCount: 0,
@@ -627,8 +623,7 @@ export const App = AppDef.make({
                 !model.shareModalOpen &&
                 !model.engraveOpen &&
                 model.pendingConvert === null &&
-                model.openPanel !== "omni" &&
-                model.openPanel !== "nutrition"
+                model.openPanel !== "omni"
                   ? [
                       {
                         key: "h",
@@ -652,7 +647,6 @@ export const App = AppDef.make({
                     model.xrefPreview !== null ||
                     model.shareModalOpen ||
                     model.engraveOpen ||
-                    model.openPanel === "nutrition" ||
                     model.pendingConvert !== null ||
                     model.openPanel === "spaces-sheet" ||
                     isFullScreenScriptPanel(model) ||
@@ -661,10 +655,8 @@ export const App = AppDef.make({
                   message:
                     model.pendingConvert !== null
                       ? Msg.CancelPendingConvert()
-                      : model.openPanel === "nutrition"
-                        ? Msg.CloseNutritionLabel()
-                        : model.engraveOpen
-                          ? Msg.CloseEngraver()
+                      : model.engraveOpen
+                        ? Msg.CloseEngraver()
                         : model.shareModalOpen
                           ? Msg.CloseShareModal()
                           : model.xrefPreview !== null
@@ -784,8 +776,7 @@ export const App = AppDef.make({
                   !model.shareModalOpen &&
                   !model.engraveOpen &&
                   model.openPanel !== "omni" &&
-                  model.openPanel !== "triage" &&
-                  model.openPanel !== "nutrition"
+                  model.openPanel !== "triage"
                 ) {
                   const mod = ev.meta !== ev.ctrl;
                   const low = ev.key.toLowerCase();
@@ -827,8 +818,8 @@ export const App = AppDef.make({
       HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean"
-          ? model.openPanel === "nutrition"
-            ? Msg.NutritionDropHover({ active: detail })
+          ? model.engraveOpen && model.engraveMode === "label"
+            ? Msg.EngraveLabelDropHover({ active: detail })
             : Msg.FileDropHover({ active: detail })
           : undefined,
       ),
@@ -840,8 +831,8 @@ export const App = AppDef.make({
           typeof (detail as { content?: unknown }).content === "string"
         ) {
           const d = detail as { filename: string; content: string };
-          if (model.openPanel === "nutrition") {
-            return Msg.SetNutritionExternalFile({ filename: d.filename, content: d.content });
+          if (model.engraveOpen && model.engraveMode === "label") {
+            return Msg.SetEngraveLabelExternalFile({ filename: d.filename, content: d.content });
           }
           return Msg.LoadedLeafFile({ file: { filename: d.filename, content: d.content } });
         }
@@ -881,11 +872,11 @@ export const App = AppDef.make({
         });
       }),
       ...(!model.shareModalOpen &&
+      !model.engraveOpen &&
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts" &&
-      model.openPanel !== "triage" &&
-      model.openPanel !== "nutrition"
+      model.openPanel !== "triage"
         ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
         : []),
     ];
@@ -2539,14 +2530,9 @@ export const App = AppDef.make({
         : null,
 
       // =====================================================================
-      // INLINE TYPOGRAPHIC WASHI NOTE ENGRAVER STUDIO
+      // UNIFIED TYPOGRAPHIC ENGRAVER STUDIO (PASSAGE · NOTE · CHAPTER · LABEL)
       // =====================================================================
       renderEngraverModal(h, model, ws),
-
-      // =====================================================================
-      // SCRIPTURE LABEL MICRO-APP
-      // =====================================================================
-      renderNutritionModal(h, model),
 
       // =====================================================================
       // PROPOSAL TRIAGE DESK

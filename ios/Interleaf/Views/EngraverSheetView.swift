@@ -2,9 +2,11 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Native iOS 26 Washi Note Engraver sheet — trimmed Old Growth 6-option surface
-/// with live swipeable Washi cards, embedded PNG `iTXt` `.leaf` metadata, native Share Sheet,
-/// raw-PNG clipboard copy, and zero-notes Passage default + quiet "Start notes on XYZ" CTA.
+/// Unified native iOS 26 Washi Engraver sheet (`Passage | Note | Chapter | Label`):
+/// - `Passage` / `Note` / `Chapter`: CoreGraphics Uncut Washi cards with embedded PNG `iTXt` `.leaf`
+/// - `Label`: lazy-loaded zero-import WASM Scripture Label (canonical diet, coverage & provenance)
+///   with QL subset slicing, external `.leaf`/`.png` inspection without mutating `store.source`,
+///   opt-in `Embed .leaf` (default OFF), and 2× Retina PNG / SVG / Copy export.
 struct EngraverSheetView: View {
     @Bindable var store: ReaderStore
     let request: EngraveRequest
@@ -16,11 +18,36 @@ struct EngraverSheetView: View {
     @State private var passageEndVerse: Int?
     @State private var options: EngraveOptions = EngraveOptions.loadSaved()
 
+    // Washi card deck state (Passage / Note / Chapter)
     @State private var slides: [RenderedWashiSlide] = []
     @State private var activeSlideIndex: Int = 0
     @State private var copiedActiveSlide: Bool = false
-    @State private var shareURLs: [URL]?
     @State private var renderTask: Task<Void, Never>?
+
+    // Scripture Label state (Label scope — lazy WKWebView WASM host)
+    @State private var labelHost: ScriptureLabelWebHost?
+    @State private var labelEmbedLeaf: Bool = false
+    @State private var labelTitleOverride: String = ""
+    @State private var labelQuery: String
+    @State private var labelExternalName: String?
+    @State private var labelExternalSource: String?
+    @State private var labelFileImporterPresented: Bool = false
+    @State private var labelRendered: ScriptureLabelRenderResult?
+    @State private var labelRendering: Bool = false
+    @State private var labelError: String?
+    @State private var labelRenderSeq: Int = 0
+    @State private var labelRenderTask: Task<Void, Never>?
+    @State private var labelExportingPng: Bool = false
+    @State private var copiedSvg: Bool = false
+    @State private var noticeMessage: String?
+
+    @State private var shareURLs: [URL]?
+    @FocusState private var focusedField: LabelInputField?
+
+    private enum LabelInputField: Hashable {
+        case ql
+        case title
+    }
 
     init(store: ReaderStore, request: EngraveRequest) {
         self.store = store
@@ -30,6 +57,7 @@ struct EngraverSheetView: View {
         self._selectedNoteId = State(initialValue: request.noteId)
         self._passageStartVerse = State(initialValue: request.passageStartVerse)
         self._passageEndVerse = State(initialValue: request.passageEndVerse)
+        self._labelQuery = State(initialValue: request.labelQuery ?? "")
     }
 
     private var sourceData: EngraveSourceData {
@@ -39,7 +67,7 @@ struct EngraverSheetView: View {
             corpus: store.corpus,
             translation: store.translation,
             v11n: store.v11n,
-            mode: mode,
+            mode: mode == .label ? .chapter : mode,
             chapterKey: chapterKey,
             selectedNoteId: selectedNoteId,
             passageStartVerse: passageStartVerse,
@@ -49,7 +77,18 @@ struct EngraverSheetView: View {
         )
     }
 
-    private var renderFingerprint: String {
+    private var activeLabelSource: (name: String, source: String, isExternal: Bool) {
+        if let extSource = labelExternalSource {
+            return (labelExternalName ?? "external.leaf", extSource, true)
+        }
+        if !store.primaryEnabled, let solo = store.enabledLayers.first {
+            return (solo.name, solo.source, false)
+        }
+        return ("Active study", store.source, false)
+    }
+
+    private var cardRenderFingerprint: String {
+        guard mode != .label else { return "label" }
         let s = sourceData
         let pRef = s.selectedPassage?.ref ?? "-"
         let nId = s.selectedNote?.id ?? "-"
@@ -71,74 +110,150 @@ struct EngraverSheetView: View {
         ].joined(separator: "|")
     }
 
+    private var labelImmediateFingerprint: String {
+        guard mode == .label else { return "cards" }
+        let src = activeLabelSource
+        return [
+            options.theme.rawValue,
+            labelEmbedLeaf ? "1" : "0",
+            src.isExternal ? "ext:\(src.name):\(src.source.count)" : "ws:\(store.workspaceRevision):\(store.primaryEnabled ? 1 : 0)",
+            store.translation.rawValue,
+            String(store.corpus.revision),
+        ].joined(separator: "|")
+    }
+
+    private var labelTextFingerprint: String {
+        "\(labelQuery)|\(labelTitleOverride)"
+    }
+
+    private var canExportLabel: Bool {
+        !labelRendering && !labelExportingPng && labelError == nil && labelRendered != nil
+    }
+
     var body: some View {
         let p = store.palette
+        let isLabel = mode == .label
         let data = sourceData
+        let activeLabel = activeLabelSource
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. Live Washi Card Preview Stage
-                    previewStage(data: data, palette: p)
-
-                    // 2. Controls Card
-                    VStack(alignment: .leading, spacing: 14) {
-                        // Mode: Passage | One note | Chapter
-                        LiquidGlassSegmentedControl(
-                            selection: $mode,
-                            palette: p,
-                            height: 36,
-                            options: EngraveMode.allCases.map { m in
-                                (m, { Text(m.label) })
-                            }
-                        )
-
-                        // Context selector (Passage range / Note picker / Chapter picker)
-                        contextSelector(data: data, palette: p)
-
-                        Rectangle()
-                            .fill(p.border.opacity(0.6))
-                            .frame(height: 0.5)
-
-                        // Theme: Vermilion | Paper | Ink
-                        themeRow(palette: p)
-
-                        // Shape: Fit | 4:5 | 1:1 | Story | Slide
-                        shapeRow(palette: p)
-
-                        // Include chips (only for One note / Chapter modes)
-                        if mode != .passage {
-                            Rectangle()
-                                .fill(p.border.opacity(0.6))
-                                .frame(height: 0.5)
-                            includeRow(data: data, palette: p)
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // 1. Live Preview Stage (Washi Card Deck or Scripture Label SVG)
+                        if isLabel {
+                            labelPreviewStage(palette: p)
+                        } else {
+                            previewStage(data: data, palette: p)
                         }
+
+                        // 2. Unified Controls Card
+                        VStack(alignment: .leading, spacing: 14) {
+                            // Scope: Passage | Note | Chapter | Label
+                            LiquidGlassSegmentedControl(
+                                selection: $mode,
+                                palette: p,
+                                height: 36,
+                                options: EngraveMode.allCases.map { m in
+                                    (m, { Text(m.label) })
+                                }
+                            )
+
+                            if isLabel {
+                                if activeLabel.isExternal || activeLabel.name != "Active study" {
+                                    labelSourceRow(active: activeLabel, palette: p)
+                                    dividerHairline(palette: p)
+                                }
+
+                                qlFilterRow(palette: p)
+
+                                dividerHairline(palette: p)
+
+                                themeRow(palette: p)
+
+                                titleRow(palette: p)
+
+                                dividerHairline(palette: p)
+
+                                embedRow(palette: p)
+                            } else {
+                                contextSelector(data: data, palette: p)
+
+                                dividerHairline(palette: p)
+
+                                themeRow(palette: p)
+
+                                shapeRow(palette: p)
+
+                                if mode != .passage {
+                                    dividerHairline(palette: p)
+                                    includeRow(data: data, palette: p)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(p.cardBg)
+                                .shadow(color: p.cardShadow, radius: 6, y: 2)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(p.cardBorder, lineWidth: 1)
+                        )
+                        .padding(.horizontal, 16)
                     }
-                    .padding(14)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(p.cardBg)
-                            .shadow(color: p.cardShadow, radius: 6, y: 2)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(p.cardBorder, lineWidth: 1)
-                    )
-                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .scrollDismissesKeyboard(.interactively)
+                .background(p.sheetBg.ignoresSafeArea())
+
+                if let notice = noticeMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(p.ok)
+                        Text(notice)
+                            .font(InterleafFonts.ui(13, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
             }
-            .background(p.sheetBg.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) {
-                bottomActionBar(data: data, palette: p)
+                if isLabel {
+                    labelBottomActionBar(palette: p)
+                } else {
+                    bottomActionBar(data: data, palette: p)
+                }
             }
             .navigationTitle("Engrave")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if isLabel {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            InterleafHaptics.tap()
+                            focusedField = nil
+                            labelFileImporterPresented = true
+                        } label: {
+                            Image(systemName: "doc.badge.plus")
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .accessibilityLabel("Open external .leaf file")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         InterleafHaptics.soft()
+                        focusedField = nil
                         store.engraveRequest = nil
                     } label: {
                         Image(systemName: "xmark")
@@ -152,14 +267,49 @@ struct EngraverSheetView: View {
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
-            scheduleRender()
+            if mode == .label {
+                if !labelQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.corpus.isFullCorpusLoaded {
+                    store.corpus.loadFullCorpusIfNeeded()
+                }
+                scheduleLabelRender(debounceMs: 0)
+            } else {
+                scheduleCardRender()
+            }
         }
         .onDisappear {
             renderTask?.cancel()
             renderTask = nil
+            labelRenderTask?.cancel()
+            labelRenderTask = nil
+            cleanupShareFiles()
         }
-        .onChange(of: renderFingerprint) { _, _ in
-            scheduleRender()
+        .onChange(of: mode) { _, next in
+            focusedField = nil
+            if next == .label {
+                if !labelQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.corpus.isFullCorpusLoaded {
+                    store.corpus.loadFullCorpusIfNeeded()
+                }
+                scheduleLabelRender(debounceMs: 0)
+            } else {
+                scheduleCardRender()
+            }
+        }
+        .onChange(of: cardRenderFingerprint) { _, _ in
+            if mode != .label {
+                scheduleCardRender()
+            }
+        }
+        .onChange(of: labelImmediateFingerprint) { _, _ in
+            if mode == .label {
+                scheduleLabelRender(debounceMs: 0)
+            }
+        }
+        .onChange(of: labelTextFingerprint) { _, _ in
+            guard mode == .label else { return }
+            if !labelQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.corpus.isFullCorpusLoaded {
+                store.corpus.loadFullCorpusIfNeeded()
+            }
+            scheduleLabelRender(debounceMs: 140)
         }
         .onChange(of: options) { _, next in
             next.save()
@@ -169,6 +319,13 @@ struct EngraverSheetView: View {
             passageStartVerse = nil
             passageEndVerse = nil
             activeSlideIndex = 0
+        }
+        .fileImporter(
+            isPresented: $labelFileImporterPresented,
+            allowedContentTypes: [.plainText, .png, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            handleExternalFileImport(result)
         }
         .sheet(isPresented: Binding(
             get: { shareURLs != nil },
@@ -183,7 +340,14 @@ struct EngraverSheetView: View {
         }
     }
 
-    // MARK: - Live Preview Stage
+    @ViewBuilder
+    private func dividerHairline(palette p: ThemePalette) -> some View {
+        Rectangle()
+            .fill(p.border.opacity(0.6))
+            .frame(height: 0.5)
+    }
+
+    // MARK: - Live Preview Stage (Cards)
 
     @ViewBuilder
     private func previewStage(data: EngraveSourceData, palette p: ThemePalette) -> some View {
@@ -212,7 +376,6 @@ struct EngraverSheetView: View {
                 .frame(height: previewHeight(for: slides[min(activeSlideIndex, slides.count - 1)]))
             }
 
-            // Quiet metadata bar: dimensions + lossless `.leaf` embedded indicator
             if let current = slides[safe: activeSlideIndex] ?? slides.first {
                 HStack(spacing: 6) {
                     Text("\(current.widthPx) × \(current.heightPx)")
@@ -248,9 +411,89 @@ struct EngraverSheetView: View {
 
     private func previewHeight(for slide: RenderedWashiSlide) -> CGFloat {
         let ratio = slide.logicalHeight / max(1, slide.logicalWidth)
-        if ratio < 0.7 { return 230 } // 16:9 slide
-        if ratio > 1.55 { return 375 } // 9:16 story or tall fit
+        if ratio < 0.7 { return 230 }
+        if ratio > 1.55 { return 375 }
         return 345
+    }
+
+    // MARK: - Live Preview Stage (Scripture Label SVG)
+
+    @ViewBuilder
+    private func labelPreviewStage(palette p: ThemePalette) -> some View {
+        VStack(spacing: 10) {
+            ZStack {
+                if let host = labelHost {
+                    ScriptureLabelPreviewView(webView: host.webView)
+                        .aspectRatio(labelRendered?.aspectRatio ?? (500.0 / 700.0), contentMode: .fit)
+                        .opacity(labelRendered == nil ? 0.001 : (labelRendering || labelError != nil ? 0.45 : 1.0))
+                }
+
+                if labelRendered == nil && labelError == nil {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(p.subtle)
+                        .frame(minHeight: 320)
+                        .overlay {
+                            ProgressView()
+                                .tint(p.inkFaint)
+                        }
+                }
+            }
+            .frame(maxWidth: 420)
+            .shadow(color: Color.black.opacity(p.isDark ? 0.55 : 0.16), radius: 14, y: 6)
+            .overlay(
+                Rectangle()
+                    .stroke(p.cardBorder, lineWidth: 0.5)
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 20)
+
+            if let err = labelError {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ThemePalette.vermilion)
+                        .padding(.top, 1)
+                    Text(err)
+                        .font(InterleafFonts.ui(13, weight: .medium))
+                        .foregroundStyle(p.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(p.cardBg)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(ThemePalette.vermilion.opacity(0.45), lineWidth: 1)
+                )
+                .padding(.horizontal, 16)
+            }
+
+            HStack(spacing: 6) {
+                if labelRendering {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                        .tint(p.inkFaint)
+                    Text("Engraving…")
+                } else if let current = labelRendered {
+                    Text(current.statsLabel)
+                        .monospacedDigit()
+                }
+                Spacer()
+                if labelEmbedLeaf {
+                    Text(".leaf embedded")
+                        .foregroundStyle(p.ok)
+                } else {
+                    Text("Private")
+                }
+            }
+            .font(InterleafFonts.mono(11, weight: .medium))
+            .foregroundStyle(p.inkFaint)
+            .padding(.horizontal, 22)
+        }
     }
 
     // MARK: - Context Selector (Passage / Note / Chapter)
@@ -258,6 +501,9 @@ struct EngraverSheetView: View {
     @ViewBuilder
     private func contextSelector(data: EngraveSourceData, palette p: ThemePalette) -> some View {
         switch mode {
+        case .label:
+            EmptyView()
+
         case .passage:
             VStack(alignment: .leading, spacing: 10) {
                 if let passage = data.selectedPassage {
@@ -310,7 +556,6 @@ struct EngraverSheetView: View {
                         .foregroundStyle(p.inkFaint)
                 }
 
-                // Quiet CTA row when the chapter has 0 notes
                 if data.totalVisibleChapterNotes == 0 {
                     Button {
                         InterleafHaptics.tap()
@@ -445,7 +690,182 @@ struct EngraverSheetView: View {
         )
     }
 
-    // MARK: - Theme & Shape & Include Rows
+    // MARK: - Label Scope Controls
+
+    @ViewBuilder
+    private func labelSourceRow(
+        active: (name: String, source: String, isExternal: Bool),
+        palette p: ThemePalette
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: active.isExternal ? "doc.text" : "square.stack")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(p.inkSoft)
+            Text(active.name)
+                .font(InterleafFonts.mono(12.5, weight: .medium))
+                .foregroundStyle(p.ink)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if active.isExternal {
+                Button {
+                    InterleafHaptics.select()
+                    labelExternalName = nil
+                    labelExternalSource = nil
+                } label: {
+                    Text("Active study")
+                        .font(InterleafFonts.ui(12, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(p.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func qlFilterRow(palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Text("QL")
+                    .font(InterleafFonts.mono(12.5, weight: .semibold))
+                    .foregroundStyle(p.inkSoft)
+                    .frame(width: 48, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    TextField("e.g. #grace, ref in OT, date >= 2025", text: $labelQuery)
+                        .font(InterleafFonts.mono(13))
+                        .foregroundStyle(p.ink)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.done)
+                        .focused($focusedField, equals: .ql)
+                        .onSubmit { focusedField = nil }
+
+                    if !labelQuery.isEmpty {
+                        Button {
+                            InterleafHaptics.soft()
+                            labelQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear QL filter")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(p.sheetBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(
+                            labelError != nil && !labelQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? ThemePalette.vermilion
+                                : (focusedField == .ql ? p.accent : p.cardBorder),
+                            lineWidth: 1
+                        )
+                )
+            }
+
+            let eligibleViews = store.savedViews.filter { !$0.query.lowercased().hasPrefix("drafts") }
+            if !eligibleViews.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(eligibleViews) { view in
+                            let active = labelQuery.trimmingCharacters(in: .whitespacesAndNewlines) == view.query
+                            Button {
+                                InterleafHaptics.select()
+                                focusedField = nil
+                                labelQuery = active ? "" : view.query
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(view.name)
+                                        .font(InterleafFonts.ui(12, weight: active ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(active ? p.accentInk : p.inkSoft)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(active ? p.accentSoft : p.sheetBg, in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(active ? p.accent.opacity(0.4) : p.cardBorder, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.leading, 60)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func titleRow(palette p: ThemePalette) -> some View {
+        HStack(spacing: 12) {
+            Text("Title")
+                .font(InterleafFonts.ui(13, weight: .medium))
+                .foregroundStyle(p.inkSoft)
+                .frame(width: 48, alignment: .leading)
+
+            HStack(spacing: 6) {
+                TextField("Study title", text: $labelTitleOverride)
+                    .font(InterleafFonts.ui(14))
+                    .foregroundStyle(p.ink)
+                    .submitLabel(.done)
+                    .focused($focusedField, equals: .title)
+                    .onSubmit { focusedField = nil }
+
+                if !labelTitleOverride.isEmpty {
+                    Button {
+                        InterleafHaptics.soft()
+                        labelTitleOverride = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear title override")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(p.sheetBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(focusedField == .title ? p.accent : p.cardBorder, lineWidth: 1)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func embedRow(palette p: ThemePalette) -> some View {
+        Toggle(isOn: Binding(
+            get: { labelEmbedLeaf },
+            set: { next in
+                InterleafHaptics.select()
+                labelEmbedLeaf = next
+            }
+        )) {
+            HStack(spacing: 7) {
+                Image(systemName: labelEmbedLeaf ? "lock.open" : "lock")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(labelEmbedLeaf ? p.ok : p.inkSoft)
+                Text("Embed .leaf")
+                    .font(InterleafFonts.ui(14, weight: .medium))
+                    .foregroundStyle(p.ink)
+            }
+        }
+        .tint(p.accent)
+    }
+
+    // MARK: - Shared Theme, Shape & Include Rows
 
     @ViewBuilder
     private func themeRow(palette p: ThemePalette) -> some View {
@@ -596,7 +1016,7 @@ struct EngraverSheetView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Sticky Bottom Action Bar
+    // MARK: - Sticky Bottom Action Bars
 
     @ViewBuilder
     private func bottomActionBar(data: EngraveSourceData, palette p: ThemePalette) -> some View {
@@ -632,7 +1052,6 @@ struct EngraverSheetView: View {
 
             Button {
                 guard canExport, let slide = slides[safe: activeSlideIndex] ?? slides.first else { return }
-                // Set raw PNG bytes directly so the embedded `iTXt` `.leaf` chunk is preserved on the clipboard.
                 UIPasteboard.general.setData(slide.pngData, forPasteboardType: UTType.png.identifier)
                 InterleafHaptics.success()
                 withAnimation(InterleafMotion.snap) { copiedActiveSlide = true }
@@ -670,16 +1089,115 @@ struct EngraverSheetView: View {
         )
     }
 
-    // MARK: - Rendering & Native Share Helpers
+    @ViewBuilder
+    private func labelBottomActionBar(palette p: ThemePalette) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                guard canExportLabel, let current = labelRendered else { return }
+                InterleafHaptics.medium()
+                focusedField = nil
+                exportLabelPng(current)
+            } label: {
+                HStack(spacing: 7) {
+                    if labelExportingPng {
+                        ProgressView()
+                            .tint(p.onAccent)
+                            .scaleEffect(0.85)
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14.5, weight: .semibold))
+                    }
+                    Text("PNG")
+                        .font(InterleafFonts.ui(15, weight: .semibold))
+                }
+                .foregroundStyle(canExportLabel ? p.onAccent : p.inkFaint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(canExportLabel ? p.accent : p.subtle)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(canExportLabel ? Color.clear : p.cardBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canExportLabel)
 
-    /// Renders Washi cards on `@MainActor` (where UIKit/CoreText `NSAttributedString` and
-    /// `UIImage` drawing are strictly thread-safe) after yielding a single frame so the
-    /// sheet presentation and control animations stay responsive.
-    private func scheduleRender() {
+            Button {
+                guard canExportLabel, let current = labelRendered else { return }
+                InterleafHaptics.tap()
+                focusedField = nil
+                shareLabelSvg(current)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("SVG")
+                        .font(InterleafFonts.ui(14.5, weight: .semibold))
+                }
+                .foregroundStyle(canExportLabel ? p.ink : p.inkFaint)
+                .frame(width: 92, height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(p.cardBg)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(p.cardBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canExportLabel)
+
+            Button {
+                guard canExportLabel, let current = labelRendered else { return }
+                UIPasteboard.general.string = current.svg
+                InterleafHaptics.success()
+                withAnimation(InterleafMotion.snap) { copiedSvg = true }
+                flashNotice("SVG copied")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    withAnimation(InterleafMotion.snap) { copiedSvg = false }
+                }
+            } label: {
+                Image(systemName: copiedSvg ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(copiedSvg ? p.ok : (canExportLabel ? p.ink : p.inkFaint))
+                    .frame(width: 48, height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(p.cardBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(p.cardBorder, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canExportLabel)
+            .accessibilityLabel("Copy SVG")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(
+            Rectangle()
+                .fill(p.sheetBg.opacity(0.96))
+                .overlay(alignment: .top) {
+                    Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
+                }
+                .ignoresSafeArea(edges: .bottom)
+        )
+    }
+
+    // MARK: - Rendering, External Import & Share Helpers
+
+    private func scheduleCardRender() {
         renderTask?.cancel()
         renderTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, mode != .label else { return }
             let rendered = WashiCardRenderer.renderDeck(
                 data: sourceData,
                 options: options,
@@ -690,6 +1208,116 @@ struct EngraverSheetView: View {
             if activeSlideIndex >= rendered.count {
                 activeSlideIndex = max(0, rendered.count - 1)
             }
+        }
+    }
+
+    private func ensureLabelHost() -> ScriptureLabelWebHost {
+        if let existing = labelHost { return existing }
+        let created = ScriptureLabelWebHost()
+        labelHost = created
+        return created
+    }
+
+    private func scheduleLabelRender(debounceMs: UInt64) {
+        labelRenderTask?.cancel()
+        labelRenderSeq += 1
+        let seq = labelRenderSeq
+        labelRendering = true
+
+        let host = ensureLabelHost()
+        let src = activeLabelSource.source
+        let query = labelQuery
+        let title = labelTitleOverride
+        let selectedTheme = options.theme.scriptureLabelTheme
+        let shouldEmbed = labelEmbedLeaf
+        let verses = store.corpus.verses
+        let translation = store.translation
+        let corpusRev = store.corpus.revision
+
+        labelRenderTask = Task { @MainActor in
+            if debounceMs > 0 {
+                try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
+                guard !Task.isCancelled, seq == labelRenderSeq else { return }
+            }
+
+            let sliced = ScriptureLabelEngine.sliceLeaf(
+                source: src,
+                query: query,
+                verses: verses,
+                translation: translation,
+                corpusRevision: corpusRev
+            )
+            guard !Task.isCancelled, seq == labelRenderSeq else { return }
+
+            guard sliced.ok else {
+                labelRendering = false
+                labelError = sliced.error ?? "Invalid QL query."
+                return
+            }
+
+            do {
+                let result = try await host.renderLabel(
+                    slicedLeaf: sliced.slicedLeaf,
+                    titleOverride: title,
+                    scopeLabel: sliced.scopeLabel,
+                    theme: selectedTheme,
+                    embed: shouldEmbed
+                )
+                guard !Task.isCancelled, seq == labelRenderSeq else { return }
+                labelRendered = result
+                labelError = nil
+                labelRendering = false
+            } catch {
+                guard !Task.isCancelled, seq == labelRenderSeq else { return }
+                labelRendering = false
+                labelError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleExternalFileImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let err):
+            labelError = err.localizedDescription
+            InterleafHaptics.warning()
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+            let filename = url.lastPathComponent
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                labelError = "Could not read \(filename)."
+                InterleafHaptics.warning()
+                return
+            }
+            if PngLeafMeta.isPng(data) {
+                if let extracted = PngLeafMeta.extractLeaf(from: data),
+                   !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let leafName = filename.replacingOccurrences(of: #"\.png$"#, with: ".leaf", options: [.regularExpression, .caseInsensitive])
+                    labelExternalName = leafName
+                    labelExternalSource = extracted
+                    labelError = nil
+                    InterleafHaptics.success()
+                    flashNotice("Loaded \(leafName)")
+                    return
+                }
+                labelError = "No embedded .leaf found in \(filename)."
+                InterleafHaptics.warning()
+                return
+            }
+            guard let text = String(data: data, encoding: .utf8),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                labelError = "Could not read UTF-8 .leaf text from \(filename)."
+                InterleafHaptics.warning()
+                return
+            }
+            labelExternalName = filename
+            labelExternalSource = text
+            labelError = nil
+            InterleafHaptics.success()
+            flashNotice("Loaded \(filename)")
         }
     }
 
@@ -710,11 +1338,55 @@ struct EngraverSheetView: View {
         }
     }
 
+    private func shareLabelSvg(_ current: ScriptureLabelRenderResult) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interleaf-label-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileURL = dir.appendingPathComponent("\(current.fileBase).svg")
+        guard let data = current.svg.data(using: .utf8),
+              (try? data.write(to: fileURL, options: .atomic)) != nil
+        else {
+            labelError = "Could not write SVG file for sharing."
+            InterleafHaptics.warning()
+            return
+        }
+        shareURLs = [fileURL]
+    }
+
+    private func exportLabelPng(_ current: ScriptureLabelRenderResult) {
+        let host = ensureLabelHost()
+        labelExportingPng = true
+        Task { @MainActor in
+            defer { labelExportingPng = false }
+            do {
+                let pngData = try await host.exportPng2x(for: current)
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("interleaf-label-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let fileURL = dir.appendingPathComponent("\(current.fileBase).png")
+                try pngData.write(to: fileURL, options: .atomic)
+                shareURLs = [fileURL]
+            } catch {
+                labelError = error.localizedDescription
+                InterleafHaptics.warning()
+            }
+        }
+    }
+
     private func cleanupShareFiles() {
         if let first = shareURLs?.first {
             try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
         }
         shareURLs = nil
+    }
+
+    private func flashNotice(_ message: String) {
+        withAnimation(InterleafMotion.snap) { noticeMessage = message }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            if noticeMessage == message {
+                withAnimation(InterleafMotion.snap) { noticeMessage = nil }
+            }
+        }
     }
 }
 

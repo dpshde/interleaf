@@ -34,13 +34,17 @@ struct OmniboxView: View {
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains", "drafts"]
 
+    private var isCommandMode: Bool {
+        store.omniInput.trimmingCharacters(in: .whitespaces).hasPrefix(">")
+    }
+
     var body: some View {
         let p = store.palette
         let results = cachedResults
         let structured: CoreQueryParts? = cachedQueryParts.isStructured ? cachedQueryParts : nil
-        let saveableQuery = results.error == nil ? cachedSaveableQuery : nil
+        let saveableQuery = results.error == nil && !isCommandMode ? cachedSaveableQuery : nil
         let isCompletedQuery = structured != nil && results.totalMatches > 0 && !store.omniInput.hasSuffix(" ")
-        let showCompletions = !cachedCompletions.isEmpty && !isCompletedQuery && !store.omniInput.trimmingCharacters(in: .whitespaces).hasPrefix("#")
+        let showCompletions = !cachedCompletions.isEmpty && !isCompletedQuery && !isCommandMode && !store.omniInput.trimmingCharacters(in: .whitespaces).hasPrefix("#")
 
         VStack(spacing: 0) {
             // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber (compact)
@@ -143,13 +147,13 @@ struct OmniboxView: View {
         )
 
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease" : "magnifyingglass")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle((isFocused || store.filterPickerOpen) ? p.accent : p.inkFaint)
+            Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease" : (isCommandMode ? "chevron.right" : "magnifyingglass"))
+                .font(.system(size: isCommandMode && !store.filterPickerOpen ? 14.5 : 16, weight: .medium))
+                .foregroundStyle((isFocused || store.filterPickerOpen || isCommandMode) ? p.accent : p.inkFaint)
                 .padding(.top, 2)
 
             ZStack(alignment: .topLeading) {
-                Text(store.filterPickerOpen ? "Filter by book, Strong's, blame, #tag…" : "Search Scripture, notes, Strong's…")
+                Text(store.filterPickerOpen ? "Filter by book, Strong's, blame, #tag…" : "Search Scripture, notes, Strong's, or > commands…")
                     .font(InterleafFonts.ui(16))
                     .foregroundStyle(p.inkFaint)
                     .opacity(activeText.isEmpty ? 1 : 0)
@@ -159,7 +163,7 @@ struct OmniboxView: View {
                     autoFocus: true,
                     blurToken: blurToken,
                     palette: p,
-                    isStructured: queryLike,
+                    isStructured: !isCommandMode && queryLike,
                     onFocusChange: { focused in
                         if inputFocused != focused {
                             inputFocused = focused
@@ -216,11 +220,33 @@ struct OmniboxView: View {
                 }
             }
 
-            // Subtle hairline divider + integrated filter toggle inside the bar
+            // Subtle hairline divider + integrated > commands & filter toggles inside the bar
             Rectangle()
                 .fill(p.border.opacity(0.7))
                 .frame(width: 0.75, height: 18)
                 .padding(.top, 2)
+
+            Button {
+                InterleafHaptics.tap()
+                withAnimation(InterleafMotion.snap) {
+                    store.filterPickerOpen = false
+                    if isCommandMode {
+                        store.omniInput = ""
+                    } else {
+                        store.omniInput = "> "
+                    }
+                }
+            } label: {
+                Image(systemName: isCommandMode && !store.filterPickerOpen ? "chevron.right.circle.fill" : "chevron.right")
+                    .font(.system(size: isCommandMode && !store.filterPickerOpen ? 17 : 14, weight: .semibold))
+                    .foregroundStyle(isCommandMode && !store.filterPickerOpen ? p.accent : p.inkSoft)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .help(isCommandMode ? "Exit commands" : "Commands (type >)")
+            .accessibilityLabel(isCommandMode ? "Exit commands" : "Browse commands")
 
             Button {
                 InterleafHaptics.tap()
@@ -491,60 +517,78 @@ struct OmniboxView: View {
                 .padding(.trailing, 4)
             }
 
-            // Pinned trailing action: always visible without horizontal scrolling
+            // Pinned trailing actions: Label engrave + Save view, always visible without scrolling
             if let q = saveableQuery {
-                if let saved = existingSavedView {
-                    HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    if !q.lowercased().hasPrefix("drafts") {
                         Button {
-                            store.openSavedViewInRaw(id: saved.id)
+                            InterleafHaptics.tap()
+                            openEngraveFromOmnibox(mode: .label, labelQuery: q)
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bookmark.fill")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text("Raw")
-                                    .font(InterleafFonts.ui(12, weight: .semibold))
-                            }
-                            .foregroundStyle(p.accentInk)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(p.accentSoft, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open in Raw")
-
-                        Button {
-                            store.deleteSavedQueryView(id: saved.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(p.inkFaint)
-                                .frame(width: 26, height: 28)
+                            Image(systemName: "chart.bar.doc.horizontal")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.ink)
+                                .frame(width: 30, height: 28)
                                 .background(p.cardBg, in: Capsule())
                                 .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Remove saved view \(saved.name)")
+                        .help("Engrave \(ScriptureLabelConstants.title) for this query")
+                        .accessibilityLabel("Engrave \(ScriptureLabelConstants.title) for this query")
                     }
-                    .padding(.trailing, 16)
-                } else {
-                    Button {
-                        InterleafHaptics.tap()
-                        saveViewQueryDraft = q
-                        saveViewNameDraft = ReaderStore.suggestSavedViewName(for: q)
-                        saveViewAlertOpen = true
-                    } label: {
-                        Image(systemName: "bookmark")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(p.ink)
-                            .frame(width: 30, height: 28)
-                            .background(p.cardBg, in: Capsule())
-                            .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+
+                    if let saved = existingSavedView {
+                        HStack(spacing: 4) {
+                            Button {
+                                store.openSavedViewInRaw(id: saved.id)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Raw")
+                                        .font(InterleafFonts.ui(12, weight: .semibold))
+                                }
+                                .foregroundStyle(p.accentInk)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(p.accentSoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open in Raw")
+
+                            Button {
+                                store.deleteSavedQueryView(id: saved.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(p.inkFaint)
+                                    .frame(width: 26, height: 28)
+                                    .background(p.cardBg, in: Capsule())
+                                    .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove saved view \(saved.name)")
+                        }
+                    } else {
+                        Button {
+                            InterleafHaptics.tap()
+                            saveViewQueryDraft = q
+                            saveViewNameDraft = ReaderStore.suggestSavedViewName(for: q)
+                            saveViewAlertOpen = true
+                        } label: {
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.ink)
+                                .frame(width: 30, height: 28)
+                                .background(p.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Save query as Raw view")
+                        .accessibilityLabel("Save query as Raw view")
                     }
-                    .buttonStyle(.plain)
-                    .help("Save query as Raw view")
-                    .accessibilityLabel("Save query as Raw view")
-                    .padding(.trailing, 16)
                 }
+                .padding(.trailing, 16)
             }
         }
         .padding(.bottom, 10)
@@ -966,6 +1010,13 @@ struct OmniboxView: View {
                                     } label: {
                                         Label("Open in Raw", systemImage: "chevron.left.forwardslash.chevron.right")
                                     }
+                                    if !view.query.lowercased().hasPrefix("drafts") {
+                                        Button {
+                                            openEngraveFromOmnibox(mode: .label, labelQuery: view.query)
+                                        } label: {
+                                            Label("Engrave \(ScriptureLabelConstants.title)", systemImage: "chart.bar.doc.horizontal")
+                                        }
+                                    }
                                     Button(role: .destructive) {
                                         store.deleteSavedQueryView(id: view.id)
                                     } label: {
@@ -1158,6 +1209,7 @@ struct OmniboxView: View {
         case openNewSpace
         case openURL(URL)
         case openTriage
+        case openEngraver(chapter: String?, passageRef: String?, mode: EngraveMode?, labelQuery: String?)
         case openDraftConvert(Int)
         case stageDraft(String)
     }
@@ -1516,7 +1568,7 @@ struct OmniboxView: View {
 
     private func computeQueryCompletions(for input: String) -> [LeafIntelliSenseItem] {
         let trimmed = input.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return [] }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix(">") else { return [] }
         let strongsPayload: [[String: Any]] = input.lowercased().contains("strongs")
             ? strongsHints(for: input).map { h in
                 let code = h["code"] ?? ""
@@ -1625,12 +1677,327 @@ struct OmniboxView: View {
         }
     }
 
+    private struct CommandCatalogEntry {
+        let match: [String]
+        let directMatch: [String]
+        let entry: OmniEntry
+    }
+
+    private func buildCommandCatalog(query cmdQuery: String) -> [CommandCatalogEntry] {
+        let wantsLabel = ScriptureLabelOmniboxParser.matchesBareCommand(cmdQuery)
+        let proposalCount = store.primaryProposals.count
+        let nextSideLabel = store.duoRawSide == .trailing ? "left" : "right"
+        var list: [CommandCatalogEntry] = []
+
+        // 1. Study
+        list.append(CommandCatalogEntry(
+            match: ["mark read", "read", "done", "complete", "log", "study"],
+            directMatch: ["mark read"],
+            entry: OmniEntry(
+                id: "act:mark-read",
+                section: "Study",
+                icon: "checkmark.circle",
+                title: "Mark \(BibleCanon.humanRefLabel(store.currentChapter)) read",
+                subtitle: "Log today's read date on the current chapter",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .markRead
+            )
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["triage", "proposed", "review", "unverified", "ai", "study"],
+            directMatch: ["triage", "proposed", "unverified ai"],
+            entry: OmniEntry(
+                id: "act:triage",
+                section: "Study",
+                icon: "sparkles",
+                title: proposalCount > 0 ? "Triage proposed AI (\(proposalCount))" : "Triage AI proposals",
+                subtitle: proposalCount > 0
+                    ? "Swipe or tap to verify, dismiss, or skip proposals"
+                    : "All AI proposals in your .leaf file are verified",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openTriage
+            )
+        ))
+        if let pair = store.corpus.chapterComparePair(for: store.currentChapter) {
+            list.append(CommandCatalogEntry(
+                match: ["echo", "key verse", "pair", "compare", "study"],
+                directMatch: ["echo", "key verse"],
+                entry: OmniEntry(
+                    id: "act:pair:\(pair.chapterKey)",
+                    section: "Study",
+                    icon: "arrow.left.arrow.right",
+                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
+                    subtitle: "Compare \(BibleCanon.humanRefLabel(pair.chapterKey)) key verse & \(pair.targetRole)",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .comparePair(pair)
+                )
+            ))
+        }
+        let currentChapNotes = (store.chapterNotesByChapter[store.currentChapter] ?? []).filter { !$0.blame.isUnverifiedAi }
+        if currentChapNotes.isEmpty && store.dismissedChapterStarters.contains(store.currentChapter) {
+            list.append(CommandCatalogEntry(
+                match: ["echo", "key verse", "pair", "suggestions", "starters", "restore"],
+                directMatch: ["restore starter", "starters"],
+                entry: OmniEntry(
+                    id: "act:restore-starter:\(store.currentChapter)",
+                    section: "Study",
+                    icon: "arrow.left.arrow.right",
+                    title: "Show \(BibleCanon.humanRefLabel(store.currentChapter)) key verse & echo",
+                    subtitle: "Restore the dismissed chapter suggestions card",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .restoreChapterStarter(store.currentChapter)
+                )
+            ))
+        }
+        if let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {
+            list.append(CommandCatalogEntry(
+                match: ["route", "route.bible", "rb", "open", "browser", "study"],
+                directMatch: ["route.bible"],
+                entry: OmniEntry(
+                    id: "act:rb-open:\(store.currentChapter)",
+                    section: "Study",
+                    icon: "route.bible",
+                    title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
+                    subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openURL(rbURL)
+                )
+            ))
+        }
+
+        // 2. Engrave & Share (ONE unified Engrave studio across Passage | Note | Chapter | Label)
+        list.append(CommandCatalogEntry(
+            match: [
+                "engrave", "card", "image", "png", "svg", "share", "notes", "chapter", "passage", "verse",
+                "nutrition", "nutrition label", "nutrition facts", "label", "scripture label", "leaf label",
+                "diet", "coverage", "stats", "facts", "canon", "blind spots",
+            ],
+            directMatch: [
+                "engrave", "nutrition", "nutrition label", "nutrition facts", "label",
+                "scripture label", "leaf label", "diet", "coverage", "stats", "facts", "canon", "blind spots",
+            ],
+            entry: wantsLabel
+                ? OmniEntry(
+                    id: "act:engrave",
+                    section: "Engrave & Share",
+                    icon: "chart.bar.doc.horizontal",
+                    title: "Engrave · \(ScriptureLabelConstants.title)",
+                    subtitle: "Canonical diet, coverage & provenance SVG or 2× PNG",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openEngraver(chapter: nil, passageRef: nil, mode: .label, labelQuery: nil)
+                )
+                : OmniEntry(
+                    id: "act:engrave",
+                    section: "Engrave & Share",
+                    icon: "square.and.arrow.up",
+                    title: "Engrave",
+                    subtitle: "Passage, note, chapter cards, or Scripture Label",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openEngraver(chapter: store.currentChapter, passageRef: nil, mode: nil, labelQuery: nil)
+                )
+        ))
+
+        // 3. View
+        list.append(CommandCatalogEntry(
+            match: ["raw", "leaf", "source", "code", "view"],
+            directMatch: ["raw", ".leaf"],
+            entry: OmniEntry(id: "act:raw", section: "View", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw)
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["duo", "split", "side", "pane", "raw", "view"],
+            directMatch: ["duo", "split view"],
+            entry: OmniEntry(
+                id: "act:duo",
+                section: "View",
+                icon: "rectangle.split.2x1",
+                title: store.viewMode == .duo ? "Exit Duo split view" : "Open Duo split view",
+                subtitle: "Reader + Raw .leaf side by side",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .toggleDuo
+            )
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["duo", "flip", "swap", "left", "right", "side", "view"],
+            directMatch: ["flip duo", "swap duo"],
+            entry: OmniEntry(
+                id: "act:duo-flip",
+                section: "View",
+                icon: "arrow.left.arrow.right",
+                title: "Move Raw .leaf to \(nextSideLabel) (Duo)",
+                subtitle: nil,
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .flipDuoSide
+            )
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["kjv", "king james", "translation", "view"],
+            directMatch: ["kjv", "king james"],
+            entry: OmniEntry(id: "act:kjv", section: "View", icon: "arrow.left.arrow.right", title: "Switch translation to KJV", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.kjv))
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["bsb", "berean", "translation", "view"],
+            directMatch: ["bsb", "berean"],
+            entry: OmniEntry(id: "act:bsb", section: "View", icon: "arrow.left.arrow.right", title: "Switch translation to BSB", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.bsb))
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["dark", "light", "theme", "ink", "paper", "view"],
+            directMatch: ["dark mode", "light mode", "theme", "ink theme", "paper theme"],
+            entry: OmniEntry(id: "act:theme", section: "View", icon: store.theme == .paper ? "moon" : "sun.max", title: "Switch to \(store.theme == .paper ? "Ink" : "Paper") theme", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleTheme)
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["vbv", "verses", "prose", "paragraph", "layout", "view"],
+            directMatch: ["vbv", "verse by verse", "paragraphs"],
+            entry: OmniEntry(id: "act:layout", section: "View", icon: "list.bullet", title: "Toggle Prose / Verse-by-Verse layout", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleLayout)
+        ))
+
+        // 4. Spaces & Sync
+        list.append(CommandCatalogEntry(
+            match: ["new", "space", "create", "leaf", "layer", "notebook", "study", "file"],
+            directMatch: ["new space", "spaces"],
+            entry: OmniEntry(
+                id: "act:new-space",
+                section: "Spaces & Sync",
+                icon: "plus.square.on.square",
+                title: "New .leaf space",
+                subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openNewSpace
+            )
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "creed", "creeds", "westminster", "heidelberg", "catena", "aquinas", "patristic", "fathers", "unfoldingword", "luther", "quoting", "import"],
+            directMatch: ["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "westminster", "heidelberg", "catena", "aquinas", "patristic", "unfoldingword", "luther"],
+            entry: OmniEntry(
+                id: "act:open-library",
+                section: "Spaces & Sync",
+                icon: "books.vertical",
+                title: "Open .leaf Library",
+                subtitle: "Mount Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds & Church Fathers",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openLibrary
+            )
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["format", "clean", "tidy", "leaf"],
+            directMatch: ["format"],
+            entry: OmniEntry(id: "act:fmt", section: "Spaces & Sync", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format)
+        ))
+        list.append(CommandCatalogEntry(
+            match: ["route.bible", "sign in", "login", "account", "sync"],
+            directMatch: ["sign in", "login", "account", "sync"],
+            entry: OmniEntry(
+                id: "act:rb-auth",
+                section: "Spaces & Sync",
+                icon: store.accountGrant == nil ? "person.crop.circle.badge.plus" : "arrow.triangle.2.circlepath",
+                title: store.accountGrant == nil ? "Sign in with route.bible" : "Sync with route.bible",
+                subtitle: store.accountGrant.map { "Signed in as \($0.userName)" } ?? "Live sync your personal .leaf study",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .routeBibleAuth
+            )
+        ))
+
+        return list
+    }
+
     private func computeResults() -> OmniResults {
         let raw = store.omniInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil, guide: nil) }
         let lower = raw.lowercased()
         let meActor = store.activeHumanActor
         let tagList = store.allTags.map(\.tag)
+
+        // 0. Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note collisions
+        if raw.hasPrefix(">") {
+            let cmdQuery = String(raw.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let catalog = buildCommandCatalog(query: cmdQuery)
+            let matched: [OmniEntry] = catalog.compactMap { item in
+                if cmdQuery.isEmpty { return item.entry }
+                let hit = item.entry.title.lowercased().contains(cmdQuery)
+                    || (item.entry.subtitle?.lowercased().contains(cmdQuery) ?? false)
+                    || item.entry.section.lowercased().contains(cmdQuery)
+                    || item.match.contains(where: { $0.contains(cmdQuery) || cmdQuery.contains($0) })
+                return hit ? item.entry : nil
+            }
+            return OmniResults(entries: matched, totalMatches: matched.count, error: nil, guide: nil)
+        }
+
+        // 0b. Direct `engrave <ref|ql>` / `label <ql>` / `nutrition [label|facts] <ql>` prefix launch
+        if let engraveRange = raw.range(of: #"^engrave\s+@?"#, options: [.regularExpression, .caseInsensitive]) {
+            let arg = String(raw[engraveRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !arg.isEmpty {
+                if let parsed = BibleCanon.parseRef(arg), let chap = parsed.chapter {
+                    let chapKey = "\(parsed.book).\(chap)"
+                    let isVerse = parsed.verseStart != nil
+                    let entry = OmniEntry(
+                        id: "engrave:cmd:\(parsed.canonical)",
+                        section: "Engrave",
+                        icon: "square.and.arrow.up",
+                        title: "Engrave \(BibleCanon.humanRefLabel(parsed.canonical))",
+                        subtitle: isVerse ? "Open Engrave on this Scripture passage" : "Open Engrave on this chapter",
+                        isSerifSubtitle: false,
+                        blame: nil,
+                        line: nil,
+                        action: .openEngraver(
+                            chapter: chapKey,
+                            passageRef: isVerse ? parsed.canonical : nil,
+                            mode: isVerse ? .passage : nil,
+                            labelQuery: nil
+                        )
+                    )
+                    return OmniResults(entries: [entry], totalMatches: 1, error: nil)
+                }
+                let entry = OmniEntry(
+                    id: "label:cmd:\(arg)",
+                    section: "Engrave",
+                    icon: "chart.bar.doc.horizontal",
+                    title: "Engrave · \(ScriptureLabelConstants.title) · \(arg)",
+                    subtitle: "Canonical diet, coverage & provenance for \(arg)",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openEngraver(chapter: nil, passageRef: nil, mode: .label, labelQuery: arg)
+                )
+                return OmniResults(entries: [entry], totalMatches: 1, error: nil)
+            }
+        }
+        if let scopedLabelQ = ScriptureLabelOmniboxParser.parseScopedQuery(from: raw) {
+            let entry = OmniEntry(
+                id: "label:cmd:\(scopedLabelQ)",
+                section: "Engrave",
+                icon: "chart.bar.doc.horizontal",
+                title: "Engrave · \(ScriptureLabelConstants.title) · \(scopedLabelQ)",
+                subtitle: "Canonical diet, coverage & provenance for \(scopedLabelQ)",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openEngraver(chapter: nil, passageRef: nil, mode: .label, labelQuery: scopedLabelQ)
+            )
+            return OmniResults(entries: [entry], totalMatches: 1, error: nil)
+        }
 
         // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, `ref in ...`, etc.)
         let firstWord = lower.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
@@ -1699,7 +2066,39 @@ struct OmniboxView: View {
 
         var entries: [OmniEntry] = []
 
-        // 1b. Instant Key Verse <-> OT/NT Echo pair lookup for any chapter (e.g. `echo Rom 8`, `pair Gen 1`, `key Ps 51`)
+        // 1b. Instant Key Verse <-> OT/NT Echo pair lookup (`echo Rom 8`, or bare `echo` / `key verse` on current chapter)
+        if lower == "echo" || lower == "key verse" {
+            if let pair = store.corpus.chapterComparePair(for: store.currentChapter) {
+                entries.append(OmniEntry(
+                    id: "act:pair:\(pair.chapterKey)",
+                    section: "Passages",
+                    icon: "arrow.left.arrow.right",
+                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
+                    subtitle: "Compare \(BibleCanon.humanRefLabel(pair.chapterKey)) key verse & \(pair.targetRole)",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .comparePair(pair)
+                ))
+            }
+            let currentChapNotes = (store.chapterNotesByChapter[store.currentChapter] ?? []).filter { !$0.blame.isUnverifiedAi }
+            if currentChapNotes.isEmpty && store.dismissedChapterStarters.contains(store.currentChapter) {
+                entries.append(OmniEntry(
+                    id: "act:restore-starter:\(store.currentChapter)",
+                    section: "Passages",
+                    icon: "arrow.left.arrow.right",
+                    title: "Show \(BibleCanon.humanRefLabel(store.currentChapter)) key verse & echo",
+                    subtitle: "Restore the dismissed chapter suggestions card",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .restoreChapterStarter(store.currentChapter)
+                ))
+            }
+            if !entries.isEmpty {
+                return OmniResults(entries: entries, totalMatches: entries.count, error: nil)
+            }
+        }
         if let pairParsed = BibleCorpus.parsePairCommandRef(raw) {
             let targetChapKey = "\(pairParsed.book).\(pairParsed.chapter ?? 1)"
             if let pair = store.corpus.chapterComparePair(for: targetChapKey) {
@@ -1892,40 +2291,6 @@ struct OmniboxView: View {
                     blame: nil,
                     line: nil,
                     action: .jump(firstRef)
-                ))
-            }
-        }
-
-        // 2b. Instant current-chapter Key Verse <-> Echo & restore suggestions (`echo`, `key verse`, `pair`, `compare`, `restore`)
-        if lower.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
-            if ["echo", "key verse", "pair", "compare"].contains(where: { $0.contains(lower) || lower.contains($0) }),
-               let pair = store.corpus.chapterComparePair(for: store.currentChapter) {
-                entries.append(OmniEntry(
-                    id: "act:pair:\(pair.chapterKey)",
-                    section: "Actions",
-                    icon: "arrow.left.arrow.right",
-                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
-                    subtitle: "Compare \(BibleCanon.humanRefLabel(pair.chapterKey)) key verse & \(pair.targetRole)",
-                    isSerifSubtitle: false,
-                    blame: nil,
-                    line: nil,
-                    action: .comparePair(pair)
-                ))
-            }
-            let currentChapNotes = (store.chapterNotesByChapter[store.currentChapter] ?? []).filter { !$0.blame.isUnverifiedAi }
-            if currentChapNotes.isEmpty &&
-                store.dismissedChapterStarters.contains(store.currentChapter) &&
-                ["echo", "key verse", "pair", "suggestions", "starters", "restore"].contains(where: { $0.contains(lower) || lower.contains($0) }) {
-                entries.append(OmniEntry(
-                    id: "act:restore-starter:\(store.currentChapter)",
-                    section: "Actions",
-                    icon: "arrow.left.arrow.right",
-                    title: "Show \(BibleCanon.humanRefLabel(store.currentChapter)) key verse & echo",
-                    subtitle: "Restore the dismissed chapter suggestions card",
-                    isSerifSubtitle: false,
-                    blame: nil,
-                    line: nil,
-                    action: .restoreChapterStarter(store.currentChapter)
                 ))
             }
         }
@@ -2157,144 +2522,54 @@ struct OmniboxView: View {
             appendStrongsEntries(verseMatchTotal > 0 ? 2 : 4)
         }
 
-        // 5. Typed commands (`kjv`, `bsb`, `ink`, `paper`, `vbv`, `raw`, `format`, `unverified ai`)
-        // Require >= 2 chars and prefix matching for short tokens so 1-char typing (`r`) never floods Actions.
-        let matchesCommand: ([String]) -> Bool = { keywords in
-            guard lower.count >= 2 else { return false }
-            if lower.count < 4 {
-                return keywords.contains(where: { $0.hasPrefix(lower) })
+        // 5. Unambiguous fallback commands below data hits (zero common biblical-word hijacking; type `>` for full Command Palette)
+        if parsedDirectRef == nil && !raw.hasPrefix("#") && !raw.hasPrefix("@") && lower.count >= 3 {
+            var directCount = 0
+            for item in buildCommandCatalog(query: lower) {
+                let hits = item.directMatch.contains { k in
+                    if k.contains(" ") {
+                        return lower.contains(" ") && (k.hasPrefix(lower) || lower == k)
+                    }
+                    return k.hasPrefix(lower) || lower == k
+                }
+                if hits {
+                    entries.append(OmniEntry(
+                        id: item.entry.id,
+                        section: "Commands",
+                        icon: item.entry.icon,
+                        title: item.entry.title,
+                        subtitle: item.entry.subtitle,
+                        isSerifSubtitle: false,
+                        blame: nil,
+                        line: nil,
+                        action: item.entry.action
+                    ))
+                    directCount += 1
+                    if directCount >= 4 { break }
+                }
             }
-            return keywords.contains(where: { $0.contains(lower) })
-        }
-        if matchesCommand(["triage", "proposed", "review", "unverified", "ai"]) {
-            let count = store.primaryProposals.count
-            entries.append(OmniEntry(
-                id: "act:triage",
-                section: "Study",
-                icon: "sparkles",
-                title: count > 0 ? "Triage proposed AI (\(count))" : "Triage AI proposals",
-                subtitle: count > 0
-                    ? "Swipe or tap to verify, dismiss, or skip proposals"
-                    : "All AI proposals in your .leaf file are verified",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openTriage
-            ))
-        }
-        if matchesCommand(["unverified", "ai", "proposed"]) {
-            entries.append(OmniEntry(
-                id: "nl:ai",
-                section: "Study",
-                icon: "sparkles",
-                title: "Unverified AI suggestions",
-                subtitle: "Review proposed AI notes & links",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .query("artifacts where by = ai:* and verified = none")
-            ))
-        }
-        if matchesCommand(["kjv", "king james"]) {
-            entries.append(OmniEntry(id: "act:kjv", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to KJV", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.kjv)))
-        }
-        if matchesCommand(["bsb", "berean"]) {
-            entries.append(OmniEntry(id: "act:bsb", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to BSB", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.bsb)))
-        }
-        if matchesCommand(["dark", "light", "theme", "ink", "paper"]) {
-            entries.append(OmniEntry(id: "act:theme", section: "Actions", icon: store.theme == .paper ? "moon" : "sun.max", title: "Switch to \(store.theme == .paper ? "Ink" : "Paper") theme", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleTheme))
-        }
-        if matchesCommand(["vbv", "verses", "prose", "paragraph", "layout"]) {
-            entries.append(OmniEntry(id: "act:layout", section: "Actions", icon: "list.bullet", title: "Toggle Prose / Verse-by-Verse layout", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleLayout))
-        }
-        if matchesCommand(["raw", "leaf", "source", "code"]) {
-            entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
-        }
-        if matchesCommand(["duo", "split", "side", "pane", "raw"]) {
-            entries.append(OmniEntry(
-                id: "act:duo",
-                section: "Actions",
-                icon: "rectangle.split.2x1",
-                title: store.viewMode == .duo ? "Exit Duo split view" : "Open Duo split view",
-                subtitle: "Reader + Raw .leaf side by side",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .toggleDuo
-            ))
-        }
-        if matchesCommand(["duo", "flip", "swap", "left", "right", "side"]) {
-            let nextSideLabel = store.duoRawSide == .trailing ? "left" : "right"
-            entries.append(OmniEntry(
-                id: "act:duo-flip",
-                section: "Actions",
-                icon: "arrow.left.arrow.right",
-                title: "Move Raw .leaf to \(nextSideLabel) (Duo)",
-                subtitle: nil,
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .flipDuoSide
-            ))
-        }
-        if matchesCommand(["format", "clean", "tidy"]) {
-            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format))
-        }
-        if matchesCommand(["route", "route.bible", "rb", "open", "browser"]),
-           let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {
-            entries.append(OmniEntry(
-                id: "act:rb-open:\(store.currentChapter)",
-                section: "Actions",
-                icon: "route.bible",
-                title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
-                subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openURL(rbURL)
-            ))
-        }
-        if matchesCommand(["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "creed", "creeds", "westminster", "heidelberg", "catena", "aquinas", "patristic", "fathers", "unfoldingword", "luther", "quoting", "import"]) {
-            entries.append(OmniEntry(
-                id: "act:open-library",
-                section: "Actions",
-                icon: "books.vertical",
-                title: "Open .leaf Library",
-                subtitle: "Mount Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds & Church Fathers",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openLibrary
-            ))
-        }
-        if matchesCommand(["new", "space", "create", "leaf", "layer", "notebook", "study", "file"]) {
-            entries.append(OmniEntry(
-                id: "act:new-space",
-                section: "Actions",
-                icon: "plus.square.on.square",
-                title: "New .leaf space",
-                subtitle: "Create a separate editable .leaf space you can toggle on or off anytime",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openNewSpace
-            ))
-        }
-        if matchesCommand(["route.bible", "sign in", "login", "account", "sync"]) {
-            entries.append(OmniEntry(
-                id: "act:rb-auth",
-                section: "Actions",
-                icon: store.accountGrant == nil ? "person.crop.circle.badge.plus" : "arrow.triangle.2.circlepath",
-                title: store.accountGrant == nil ? "Sign in with route.bible" : "Sync with route.bible",
-                subtitle: store.accountGrant.map { "Signed in as \($0.userName)" } ?? "Live sync your personal .leaf study",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .routeBibleAuth
-            ))
         }
 
         return OmniResults(entries: entries, totalMatches: max(entries.count, verseMatchTotal), error: nil)
+    }
+
+    private func openEngraveFromOmnibox(
+        chapter: String? = nil,
+        passageRef: String? = nil,
+        mode: EngraveMode? = nil,
+        labelQuery: String? = nil
+    ) {
+        blurToken += 1
+        inputFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        store.pushOmniHistory(store.omniInput)
+        store.openEngraver(
+            chapter: chapter,
+            noteId: nil,
+            passageRef: passageRef,
+            mode: mode,
+            labelQuery: labelQuery
+        )
     }
 
     private func executeEntry(_ entry: OmniEntry) {
@@ -2361,6 +2636,8 @@ struct OmniboxView: View {
             openURL(url)
         case .openTriage:
             store.openProposalTriage()
+        case .openEngraver(let chapter, let passageRef, let mode, let labelQuery):
+            openEngraveFromOmnibox(chapter: chapter, passageRef: passageRef, mode: mode, labelQuery: labelQuery)
         case .openDraftConvert(let line):
             closeOmnibox()
             store.prepareConvertDraftBlocks(targetLine: line)

@@ -3967,8 +3967,10 @@ assert(
   const omniWithProposals = step(seeded, { _tag: "TogglePanel", panel: "omni" }).model;
   const omniWithProposalsHtml = JSON.stringify(App.view(omniWithProposals, {}));
   assert(
-    omniWithProposalsHtml.includes("Triage proposed AI (4)"),
-    "Omnibox launchpad surfaces Triage proposed AI with live primary proposal count",
+    omniWithProposalsHtml.includes("Triage proposed AI") &&
+      omniWithProposalsHtml.includes("omni-action-count") &&
+      omniWithProposalsHtml.includes('"4"'),
+    "Omnibox launchpad surfaces Triage proposed AI with live primary proposal count badge",
   );
 
   // Open Triage mode
@@ -5218,15 +5220,66 @@ date 2026-12-18
 }
 
 // ---------------------------------------------------------------------------
-// Scripture Label micro-app & Omnibox discovery / QL launch / external drop isolation
+// Unified 4-Scope Engrave (`Passage | Note | Chapter | Label`) & Calm Omnibox
 // ---------------------------------------------------------------------------
 {
+  // 1. Empty Omnibox renders calm Study Index (zero settings/export grab-bag)
   const omniEmpty = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: "" });
   assert(
-    omniEmpty.entries.some(
-      (e) => e.id === "a:nutrition-label" && e.title === "Scripture Label",
+    omniEmpty.isEmpty &&
+      !omniEmpty.isCommandMode &&
+      omniEmpty.entries.some((e) => e.id === "q:notes" && e.section === "Study") &&
+      omniEmpty.entries.some((e) => e.id === "q:marks" && e.section === "Study") &&
+      omniEmpty.entries.some((e) => e.id === "q:reads" && e.section === "Study") &&
+      !omniEmpty.entries.some((e) => e.id === "a:kjv" || e.id === "a:bsb" || e.id === "a:script" || e.id === "a:engrave"),
+    "Omnibox empty state renders calm Study Index without duplicated settings or permanent Engrave/Label rows",
+  );
+
+  // 2. `>` Command Mode separates all commands into 4 crisp groups with ONE unified Engrave entry
+  const cmdPalette = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: ">" });
+  const cmdSections = [...new Set(cmdPalette.entries.map((e) => e.section))];
+  assert(
+    cmdPalette.isCommandMode &&
+      cmdSections.includes("Study") &&
+      cmdSections.includes("Engrave & Share") &&
+      cmdSections.includes("View") &&
+      cmdSections.includes("Spaces & Sync") &&
+      cmdPalette.entries.filter((e) => e.id === "a:engrave").length === 1 &&
+      cmdPalette.entries.some((e) => e.id === "a:engrave" && e.section === "Engrave & Share"),
+    "Omnibox `>` Command Mode groups commands into Study, Engrave & Share, View, and Spaces & Sync with one Engrave entry",
+  );
+
+  // OmniToggleCommandMode toggles `> ` / `` cleanly and never pollutes omniHistory
+  const toggledCmd = step({ ...booted.model, openPanel: "omni", omniInput: "" }, { _tag: "OmniToggleCommandMode" }).model;
+  assert(toggledCmd.omniInput === "> " && !toggledCmd.filterPickerOpen, "OmniToggleCommandMode enters `> ` mode");
+  const toggledBack = step(toggledCmd, { _tag: "OmniToggleCommandMode" }).model;
+  assert(toggledBack.omniInput === "", "OmniToggleCommandMode exits back to empty Study Index");
+  const afterCmdJump = step(
+    { ...booted.model, openPanel: "omni", omniInput: "> theme", omniHistory: [] },
+    { _tag: "OmniConfirm" },
+  ).model;
+  assert(afterCmdJump.omniHistory.length === 0, "Command Palette inputs (`> ...`) never pollute recent search history");
+
+  // 3. Common biblical words never get hijacked by app commands in default search mode
+  for (const bibleWord of ["light", "dark", "clean", "new", "read", "sign"]) {
+    const res = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: bibleWord });
+    assert(
+      !res.entries.some((e) => e.id === "a:theme" || e.id === "a:format" || e.id === "a:blank" || e.id === "a:mark-read" || e.id === "a:new-space" || e.id === "a:account-signin"),
+      `Searching biblical word '${bibleWord}' must never hijack results with settings/format/blank/account commands`,
+    );
+  }
+
+  // 4. Unambiguous Engrave & Label keywords route to unified `a:engrave` (Label tab for label keywords)
+  const engraveBare = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: "engrave" });
+  assert(
+    engraveBare.entries.some(
+      (e) =>
+        e.id === "a:engrave" &&
+        e.section === "Commands" &&
+        e.action._tag === "OpenEngraver" &&
+        e.action.mode === undefined,
     ),
-    "Omnibox empty Quick Actions exposes Scripture Label",
+    "Omnibox keyword 'engrave' surfaces unified Engrave command",
   );
 
   for (const kw of [
@@ -5246,11 +5299,12 @@ date 2026-12-18
     assert(
       res.entries.some(
         (e) =>
-          e.id === "a:nutrition-label" &&
-          e.action._tag === "OpenNutritionLabel" &&
+          e.id === "a:engrave" &&
+          e.action._tag === "OpenEngraver" &&
+          e.action.mode === "label" &&
           e.action.query === undefined,
       ),
-      `Omnibox keyword '${kw}' must surface unfiltered Scripture Label action (a:nutrition-label)`,
+      `Omnibox keyword '${kw}' must surface unified Engrave command pre-selected to Label tab`,
     );
     assert(
       !res.entries.some((e) => e.id.startsWith("label:cmd:")),
@@ -5258,7 +5312,21 @@ date 2026-12-18
     );
   }
 
-  // Prefix shorthand: `label <ql>` / `nutrition [label|facts] <ql>` launches pre-scoped
+  // 5. Prefix shorthands: `engrave <ref|ql>` / `label <ql>` / `nutrition [label|facts] <ql>`
+  const engraveRefPrefix = buildOmniEntries({
+    ...booted.model,
+    openPanel: "omni",
+    omniInput: "engrave rom 8:1-2",
+  });
+  assert(
+    engraveRefPrefix.entries.length === 1 &&
+      engraveRefPrefix.entries[0].id === "engrave:cmd:ROM.8.1-2" &&
+      engraveRefPrefix.entries[0].action._tag === "OpenEngraver" &&
+      engraveRefPrefix.entries[0].action.mode === "passage" &&
+      engraveRefPrefix.entries[0].action.passageRef === "ROM.8.1-2",
+    "Omnibox `engrave <verse ref>` prefix launches Engrave straight to Passage mode",
+  );
+
   const prefixRes = buildOmniEntries({
     ...booted.model,
     openPanel: "omni",
@@ -5267,9 +5335,10 @@ date 2026-12-18
   assert(
     prefixRes.entries.length === 1 &&
       prefixRes.entries[0].id === "label:cmd:#justification" &&
-      prefixRes.entries[0].action._tag === "OpenNutritionLabel" &&
+      prefixRes.entries[0].action._tag === "OpenEngraver" &&
+      prefixRes.entries[0].action.mode === "label" &&
       prefixRes.entries[0].action.query === "#justification",
-    "Omnibox `label <ql>` prefix emits top scoped Scripture Label command",
+    "Omnibox `label <ql>` prefix opens unified Engrave on Label tab pre-scoped to QL",
   );
 
   const nutLabelPrefixRes = buildOmniEntries({
@@ -5280,7 +5349,8 @@ date 2026-12-18
   assert(
     nutLabelPrefixRes.entries.length === 1 &&
       nutLabelPrefixRes.entries[0].id === "label:cmd:#grace" &&
-      nutLabelPrefixRes.entries[0].action._tag === "OpenNutritionLabel" &&
+      nutLabelPrefixRes.entries[0].action._tag === "OpenEngraver" &&
+      nutLabelPrefixRes.entries[0].action.mode === "label" &&
       nutLabelPrefixRes.entries[0].action.query === "#grace",
     "Omnibox `nutrition label #grace` prefix emits scoped `label:cmd:#grace` command",
   );
@@ -5291,12 +5361,13 @@ date 2026-12-18
     omniInput: "nutrition ref in OT",
   });
   assert(
-    nutPrefixRes.entries[0]?.action._tag === "OpenNutritionLabel" &&
+    nutPrefixRes.entries[0]?.action._tag === "OpenEngraver" &&
+      nutPrefixRes.entries[0].action.mode === "label" &&
       nutPrefixRes.entries[0].action.query === "ref in OT",
-    "Omnibox `nutrition <ql>` prefix emits top scoped Scripture Label command",
+    "Omnibox `nutrition <ql>` prefix opens unified Engrave on Label tab pre-scoped to QL",
   );
 
-  // Active QL query surfaces both `a:nutrition-query` action and token-bar icon button
+  // Active QL query keeps pure query results while exposing compact Label icon on token bar
   const qlOmniModel: AppModel = {
     ...booted.model,
     openPanel: "omni",
@@ -5304,104 +5375,119 @@ date 2026-12-18
   };
   const qlOmni = buildOmniEntries(qlOmniModel);
   assert(
-    qlOmni.entries.some(
-      (e) =>
-        e.id === "a:nutrition-query" &&
-        e.action._tag === "OpenNutritionLabel" &&
-        e.action.query === "notes where tag = #justification",
-    ),
-    "Active QL query in Omnibox offers scoped Scripture Label action row",
+    !qlOmni.entries.some((e) => e.id === "a:nutrition-query"),
+    "Active QL query results stay pure without injected action rows",
   );
   const qlOmniView = JSON.stringify(App.view(qlOmniModel, {}));
   assert(
-    qlOmniView.includes("Scripture Label for this query"),
-    "Active QL token bar exposes compact Scripture Label icon button",
+    qlOmniView.includes("Engrave Scripture Label for this query"),
+    "Active QL token bar exposes compact Engrave Label icon button",
   );
 
-  // Confirming `label #justification` via OmniConfirm closes Omnibox and opens Scripture Label
+  // 6. Confirming `label #justification` opens unified Engrave on Label tab (Embed OFF, QL pre-filled)
   let nModel = step(
-    { ...booted.model, theme: "ink", openPanel: "omni", omniInput: "label #justification" },
+    { ...booted.model, openPanel: "omni", omniInput: "label #justification" },
     { _tag: "OmniConfirm" },
   ).model;
   assert(
-    nModel.openPanel === "nutrition" &&
+    nModel.engraveOpen &&
+      nModel.openPanel === "none" &&
+      nModel.engraveMode === "label" &&
       nModel.omniInput === "" &&
-      nModel.nutritionTheme === "ink" &&
-      nModel.nutritionEmbed === false &&
-      nModel.nutritionQuery === "#justification" &&
-      nModel.nutritionRendering === true,
-    "Confirming `label #justification` opens Scripture Label with Ink theme, Embed OFF, and QL pre-filled",
+      nModel.engraveLabelEmbed === false &&
+      nModel.engraveLabelQuery === "#justification" &&
+      nModel.engraveLabelRendering === true,
+    "Confirming `label #justification` opens unified Engrave on Label tab with Embed OFF and QL pre-filled",
   );
 
-  // Theme, Embed, Title, QL updates, and external `.leaf` isolation (never mutates `model.source`)
+  // Shared Theme across all 4 Engrave tabs, Embed, Title, QL updates, and external `.leaf` isolation
   const originalSource = nModel.source;
-  nModel = step(nModel, { _tag: "SetNutritionTheme", theme: "vermilion" }).model;
-  assert(nModel.nutritionTheme === "vermilion", "SetNutritionTheme switches to Vermilion");
-  nModel = step(nModel, { _tag: "ToggleNutritionEmbed" }).model;
-  assert(nModel.nutritionEmbed === true, "ToggleNutritionEmbed flips opt-in Embed .leaf");
-  nModel = step(nModel, { _tag: "SetNutritionTitleOverride", value: "Custom Study" }).model;
-  assert(nModel.nutritionTitleOverride === "Custom Study", "SetNutritionTitleOverride stores override");
-  nModel = step(nModel, { _tag: "SetNutritionQuery", value: "ref in NT" }).model;
-  assert(nModel.nutritionQuery === "ref in NT", "SetNutritionQuery updates QL filter");
+  nModel = step(nModel, { _tag: "SetEngraveTheme", theme: "paper" }).model;
+  assert(nModel.engraveTheme === "paper", "SetEngraveTheme switches unified Engrave theme to Paper");
+  nModel = step(nModel, { _tag: "ToggleEngraveLabelEmbed" }).model;
+  assert(nModel.engraveLabelEmbed === true, "ToggleEngraveLabelEmbed flips opt-in Embed .leaf");
+  nModel = step(nModel, { _tag: "SetEngraveLabelTitle", value: "Custom Study" }).model;
+  assert(nModel.engraveLabelTitle === "Custom Study", "SetEngraveLabelTitle stores override");
+  nModel = step(nModel, { _tag: "SetEngraveLabelQuery", value: "ref in NT" }).model;
+  assert(nModel.engraveLabelQuery === "ref in NT", "SetEngraveLabelQuery updates QL filter");
   nModel = step(nModel, {
-    _tag: "SetNutritionExternalFile",
+    _tag: "SetEngraveLabelExternalFile",
     filename: "friend.leaf",
     content: 'title "Friend Study"\nby human:clara\n@JHN.1.1\n  mark gold\n',
   }).model;
   assert(
-    nModel.nutritionExternalName === "friend.leaf" &&
-      nModel.nutritionExternalSource?.includes("@JHN.1.1") &&
+    nModel.engraveLabelExternalName === "friend.leaf" &&
+      nModel.engraveLabelExternalSource?.includes("@JHN.1.1") &&
       nModel.source === originalSource,
-    "Loading external .leaf into Scripture Label must NEVER mutate model.source",
+    "Loading external .leaf into Engrave Label must NEVER mutate model.source",
   );
 
   const modalViewJson = JSON.stringify(App.view(nModel, {}));
-  const nutritionBackdropIdx = modalViewJson.lastIndexOf("engrave-backdrop");
-  const nutritionModalSlice =
-    nutritionBackdropIdx >= 0 ? modalViewJson.slice(nutritionBackdropIdx) : "";
+  const engraveBackdropIdx = modalViewJson.lastIndexOf("engrave-backdrop");
+  const engraveModalSlice =
+    engraveBackdropIdx >= 0 ? modalViewJson.slice(engraveBackdropIdx) : "";
   assert(
-    nutritionModalSlice.includes("Scripture Label") &&
-      nutritionModalSlice.includes("friend.leaf") &&
-      nutritionModalSlice.includes("Active study") &&
-      nutritionModalSlice.includes("Embed .leaf") &&
-      !/blood/i.test(nutritionModalSlice),
-    "Scripture Label modal renders clean UI with external source toggle and zero legacy copy",
+    engraveModalSlice.includes("Passage") &&
+      engraveModalSlice.includes("Note") &&
+      engraveModalSlice.includes("Chapter") &&
+      engraveModalSlice.includes("Label") &&
+      engraveModalSlice.includes("friend.leaf") &&
+      engraveModalSlice.includes("Active study") &&
+      engraveModalSlice.includes("Embed .leaf") &&
+      !/blood/i.test(engraveModalSlice),
+    "Unified Engrave modal renders all 4 scope tabs (Passage/Note/Chapter/Label), external source toggle, and zero legacy copy",
+  );
+
+  // Switching smoothly between Label <-> Passage inside the same modal keeps shared theme
+  const switchedToPassage = step(nModel, { _tag: "SetEngraveMode", mode: "passage" }).model;
+  assert(
+    switchedToPassage.engraveOpen &&
+      switchedToPassage.engraveMode === "passage" &&
+      switchedToPassage.engraveTheme === "paper",
+    "SetEngraveMode switches from Label to Passage inside one unified studio preserving theme",
+  );
+  const switchedBackToLabel = step(switchedToPassage, { _tag: "SetEngraveMode", mode: "label" }).model;
+  assert(
+    switchedBackToLabel.engraveOpen &&
+      switchedBackToLabel.engraveMode === "label" &&
+      switchedBackToLabel.engraveLabelRendering === true,
+    "SetEngraveMode switches back to Label and triggers render",
   );
 
   // Export guard: stale/invalid-QL or in-flight renders disable exports and refuse export commands
   const readyLabelModel = step(nModel, {
-    _tag: "NutritionLabelRendered",
+    _tag: "EngraveLabelRendered",
     ok: true,
-    requestSeq: nModel.nutritionReqSeq,
+    requestSeq: nModel.engraveLabelReqSeq,
     url: "blob:nutrition-ready",
     stats: "500 × 818 · 10.2 KB",
     error: null,
   }).model;
   assert(
-    step(readyLabelModel, { _tag: "DownloadNutritionSvg" }).commands.length === 1 &&
-      step(readyLabelModel, { _tag: "DownloadNutritionPng" }).commands.length === 1 &&
-      step(readyLabelModel, { _tag: "CopyNutritionSvg" }).commands.length === 1,
-    "Clean rendered Scripture Label enables SVG, PNG, and Copy export commands",
+    step(readyLabelModel, { _tag: "DownloadEngraveLabelSvg" }).commands.length === 1 &&
+      step(readyLabelModel, { _tag: "DownloadEngraveLabelPng" }).commands.length === 1 &&
+      step(readyLabelModel, { _tag: "CopyEngraveLabelSvg" }).commands.length === 1,
+    "Clean rendered Engrave Label enables SVG, PNG, and Copy export commands",
   );
 
   const erroredLabelModel = step(readyLabelModel, {
-    _tag: "SetNutritionQuery",
+    _tag: "SetEngraveLabelQuery",
     value: "artifacts where ???",
   }).model;
   const erroredDoneModel = step(erroredLabelModel, {
-    _tag: "NutritionLabelRendered",
+    _tag: "EngraveLabelRendered",
     ok: false,
-    requestSeq: erroredLabelModel.nutritionReqSeq,
+    requestSeq: erroredLabelModel.engraveLabelReqSeq,
     url: null,
     stats: "",
     error: "Invalid QL syntax",
   }).model;
   assert(
-    erroredDoneModel.nutritionSvgUrl === "blob:nutrition-ready" &&
-      erroredDoneModel.nutritionError === "Invalid QL syntax" &&
-      step(erroredDoneModel, { _tag: "DownloadNutritionSvg" }).commands.length === 0 &&
-      step(erroredDoneModel, { _tag: "DownloadNutritionPng" }).commands.length === 0 &&
-      step(erroredDoneModel, { _tag: "CopyNutritionSvg" }).commands.length === 0,
+    erroredDoneModel.engraveLabelSvgUrl === "blob:nutrition-ready" &&
+      erroredDoneModel.engraveLabelError === "Invalid QL syntax" &&
+      step(erroredDoneModel, { _tag: "DownloadEngraveLabelSvg" }).commands.length === 0 &&
+      step(erroredDoneModel, { _tag: "DownloadEngraveLabelPng" }).commands.length === 0 &&
+      step(erroredDoneModel, { _tag: "CopyEngraveLabelSvg" }).commands.length === 0,
     "QL validation error blocks SVG/PNG/Copy export commands so stale/unfiltered .leaf cannot leak",
   );
   const erroredViewJson = JSON.stringify(App.view(erroredDoneModel, {}));
@@ -5411,13 +5497,13 @@ date 2026-12-18
     "QL validation error disables all 3 export buttons (SVG, PNG, Copy) in rendered UI",
   );
 
-  nModel = step(nModel, { _tag: "ClearNutritionExternalFile" }).model;
+  nModel = step(nModel, { _tag: "ClearEngraveLabelExternalFile" }).model;
   assert(
-    nModel.nutritionExternalName === null && nModel.nutritionExternalSource === null,
-    "ClearNutritionExternalFile returns to active study",
+    nModel.engraveLabelExternalName === null && nModel.engraveLabelExternalSource === null,
+    "ClearEngraveLabelExternalFile returns to active study",
   );
 
-  // Saved View default when opening Scripture Label from Raw view scope
+  // Saved View default when opening Engrave Label from Raw view scope
   const savedViewModel: AppModel = {
     ...booted.model,
     viewMode: "raw",
@@ -5425,17 +5511,18 @@ date 2026-12-18
     savedViews: [{ id: "sv1", name: "Grace", query: "artifacts where tag = #justification" }],
     activeViewId: "sv1",
   };
-  const fromSavedView = step(savedViewModel, { _tag: "OpenNutritionLabel" }).model;
+  const fromSavedView = step(savedViewModel, { _tag: "OpenEngraver", mode: "label" }).model;
   assert(
-    fromSavedView.openPanel === "nutrition" &&
-      fromSavedView.nutritionQuery === "artifacts where tag = #justification",
-    "Opening Scripture Label from active Saved Query View pre-fills its QL query",
+    fromSavedView.engraveOpen &&
+      fromSavedView.engraveMode === "label" &&
+      fromSavedView.engraveLabelQuery === "artifacts where tag = #justification",
+    "Opening Engrave Label from active Saved Query View pre-fills its QL query",
   );
 
-  const closedN = step(nModel, { _tag: "CloseNutritionLabel" }).model;
+  const closedN = step(nModel, { _tag: "CloseEngraver" }).model;
   assert(
-    closedN.openPanel === "none" && !closedN.nutritionDropActive && closedN.nutritionSvgUrl === null,
-    "CloseNutritionLabel closes panel cleanly",
+    !closedN.engraveOpen && !closedN.engraveLabelDropActive && closedN.engraveLabelSvgUrl === null,
+    "CloseEngraver closes unified studio and clears label preview cleanly",
   );
 }
 

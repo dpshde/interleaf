@@ -1703,9 +1703,15 @@ final class ReaderStore {
         persistPrefsDebounced()
     }
 
-    /// Opens the native Washi Note Engraver sheet for a specific note, verse range, or chapter.
-    /// When a chapter has zero notes and no specific note was requested, defaults automatically to `Passage` mode.
-    func openEngraver(chapter: String? = nil, noteId: String? = nil, passageRef: String? = nil) {
+    /// Opens the unified Washi Engraver sheet (`Passage | Note | Chapter | Label`).
+    /// When a chapter has zero notes and no specific note/mode was requested, defaults to `Passage`.
+    func openEngraver(
+        chapter: String? = nil,
+        noteId: String? = nil,
+        passageRef: String? = nil,
+        mode: EngraveMode? = nil,
+        labelQuery: String? = nil
+    ) {
         ensureReaderWorkspaceFresh()
         let targetChap: String
         var startV: Int? = nil
@@ -1719,8 +1725,20 @@ final class ReaderStore {
             targetChap = chapter ?? currentChapter
         }
 
+        let resolvedLabelQuery: String? = {
+            if let labelQuery {
+                return labelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if viewMode == .raw && rawScope == .view, let view = activeSavedView {
+                return view.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return nil
+        }()
+
         let initialMode: EngraveMode
-        if noteId != nil {
+        if let mode {
+            initialMode = mode
+        } else if noteId != nil {
             initialMode = .note
         } else if startV != nil {
             initialMode = .passage
@@ -1734,7 +1752,11 @@ final class ReaderStore {
             initialMode = (hasChapterNotes || hasVerseNotes) ? .chapter : .passage
         }
 
-        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(targetChap) {
+        if initialMode == .label {
+            if let q = resolvedLabelQuery, !q.isEmpty, !corpus.isFullCorpusLoaded {
+                corpus.loadFullCorpusIfNeeded()
+            }
+        } else if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(targetChap) {
             corpus.loadFullCorpusIfNeeded()
         }
 
@@ -1743,7 +1765,8 @@ final class ReaderStore {
             chapterKey: targetChap,
             noteId: noteId,
             passageStartVerse: startV,
-            passageEndVerse: endV
+            passageEndVerse: endV,
+            labelQuery: resolvedLabelQuery
         )
 
         if selection != nil || openPanel != .none {
@@ -5095,7 +5118,7 @@ final class ReaderStore {
 
     func pushOmniHistory(_ query: String) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty, !q.hasPrefix(">") else { return }
         omniHistory.removeAll { $0 == q }
         omniHistory.insert(q, at: 0)
         if omniHistory.count > 8 { omniHistory = Array(omniHistory.prefix(8)) }

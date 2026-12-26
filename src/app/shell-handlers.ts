@@ -727,6 +727,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.evolve({
       openPanel: "none",
       engraveOpen: false,
+      engraveLabelDropActive: false,
       shareModalOpen: true,
       shareScope: scope,
       shareQuery: nextQuery,

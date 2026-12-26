@@ -8,14 +8,16 @@ enum EngraveMode: String, CaseIterable, Identifiable, Sendable {
     case passage
     case note
     case chapter
+    case label
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .passage: return "Passage"
-        case .note: return "One note"
+        case .note: return "Note"
         case .chapter: return "Chapter"
+        case .label: return "Label"
         }
     }
 }
@@ -40,6 +42,14 @@ enum EngraveTheme: String, CaseIterable, Identifiable, Codable, Sendable {
         case .vermilion: return 0xC33D29
         case .paper: return 0xFAF8F1
         case .ink: return 0x1B1A18
+        }
+    }
+
+    var scriptureLabelTheme: ScriptureLabelTheme {
+        switch self {
+        case .vermilion: return .vermilion
+        case .paper: return .paper
+        case .ink: return .ink
         }
     }
 }
@@ -113,6 +123,23 @@ struct EngraveRequest: Equatable, Identifiable, Sendable {
     let noteId: String?
     let passageStartVerse: Int?
     let passageEndVerse: Int?
+    let labelQuery: String?
+
+    init(
+        initialMode: EngraveMode,
+        chapterKey: String,
+        noteId: String? = nil,
+        passageStartVerse: Int? = nil,
+        passageEndVerse: Int? = nil,
+        labelQuery: String? = nil
+    ) {
+        self.initialMode = initialMode
+        self.chapterKey = chapterKey
+        self.noteId = noteId
+        self.passageStartVerse = passageStartVerse
+        self.passageEndVerse = passageEndVerse
+        self.labelQuery = labelQuery
+    }
 }
 
 // MARK: - Washi Card Palette (DESIGN.md exact tokens)
@@ -701,6 +728,9 @@ enum WashiCardRenderer {
         let contentW = w - marginX * 2
 
         switch data.mode {
+        case .label:
+            return []
+
         case .passage:
             guard let passage = data.selectedPassage else {
                 return [SlidePlan(label: data.chapterLabel, width: w, height: fixedH ?? 520, kind: .empty)]

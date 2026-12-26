@@ -60,6 +60,15 @@ enum InterleafFFI {
         return jsonStr.withCString { takeString(interleaf_serialize_document($0)) }
     }
 
+    nonisolated static func serializeDocument(_ doc: ParsedDocument) -> String {
+        guard let data = try? JSONEncoder().encode(doc),
+              let jsonStr = String(data: data, encoding: .utf8)
+        else {
+            return ""
+        }
+        return jsonStr.withCString { takeString(interleaf_serialize_document($0)) }
+    }
+
     static func hasSemanticLeafChanges(before: String, after: String) -> Bool {
         if before == after { return false }
         guard let str = encodeJSON(["before": before, "after": after]) else { return true }

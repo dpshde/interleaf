@@ -4597,4 +4597,223 @@ by human:dylan
         let sceneManifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
         XCTAssertEqual(sceneManifest?["UIApplicationSupportsMultipleScenes"] as? Bool, true)
     }
+
+    @MainActor
+    func testUnifiedEngraveLabelParsingSlicingAndStoreHandoff() {
+        // 1. Bare phrases never masquerade as scoped QL prefixes
+        for bare in ["scripture label", "Scripture Label", "leaf label", "nutrition label", "nutrition facts", "nutrition", "label"] {
+            XCTAssertTrue(ScriptureLabelOmniboxParser.isBarePhrase(bare), "Expected bare phrase: \(bare)")
+            XCTAssertNil(ScriptureLabelOmniboxParser.parseScopedQuery(from: bare), "Bare phrase must not yield scoped query: \(bare)")
+            XCTAssertTrue(ScriptureLabelOmniboxParser.matchesBareCommand(bare), "Bare phrase must match command: \(bare)")
+        }
+        for kw in ["diet", "coverage", "stats", "canon", "blind spots", "facts"] {
+            XCTAssertNil(ScriptureLabelOmniboxParser.parseScopedQuery(from: kw))
+            XCTAssertTrue(ScriptureLabelOmniboxParser.matchesBareCommand(kw))
+        }
+
+        // 2. Scoped prefix commands extract exact trimmed QL subset
+        XCTAssertEqual(ScriptureLabelOmniboxParser.parseScopedQuery(from: "label #grace"), "#grace")
+        XCTAssertEqual(ScriptureLabelOmniboxParser.parseScopedQuery(from: "nutrition label ref in NT"), "ref in NT")
+        XCTAssertEqual(ScriptureLabelOmniboxParser.parseScopedQuery(from: "scripture label date >= 2025"), "date >= 2025")
+        XCTAssertEqual(ScriptureLabelOmniboxParser.parseScopedQuery(from: "leaf label notes where by = human:*"), "notes where by = human:*")
+        XCTAssertEqual(ScriptureLabelOmniboxParser.parseScopedQuery(from: "nutrition facts ROM.8"), "ROM.8")
+
+        // 3. Single-source Rust FFI QL subset slicing parity & private-note isolation
+        let sampleLeaf = """
+        title "Lifelong Study"
+        v11n eng
+        by human:dylan
+
+        @PSA.23.1
+          note: #private-ot [date 2024-02-10]
+            SECRET_OT_NOTE_SHOULD_NOT_LEAK
+          read 2024-02-10
+
+        @ROM.8.1
+          mark gold "no condemnation" #grace [date 2025-05-01]
+          note: #grace [date 2025-05-01]
+            Union with Christ removes condemnation.
+          read 2025-05-01
+
+        @ROM.8.4
+          note: #spirit [date 2025-05-02]
+            Walk according to the Spirit.
+
+        @JHN.3.16
+          note: #gospel [date 2023-08-15]
+            God so loved the world.
+        """
+
+        let fullSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "")
+        XCTAssertTrue(fullSlice.ok)
+        XCTAssertEqual(fullSlice.slicedLeaf, sampleLeaf)
+        XCTAssertEqual(fullSlice.scopeLabel, "")
+
+        let romSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "ROM.8")
+        XCTAssertTrue(romSlice.ok)
+        XCTAssertTrue(romSlice.slicedLeaf.contains("Union with Christ"))
+        XCTAssertFalse(romSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+        XCTAssertFalse(romSlice.slicedLeaf.contains("God so loved"))
+
+        let graceSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "#grace")
+        XCTAssertTrue(graceSlice.ok)
+        XCTAssertEqual(graceSlice.scopeLabel, "#grace")
+        XCTAssertEqual(graceSlice.matchedArtifacts, 2)
+        XCTAssertTrue(graceSlice.slicedLeaf.contains("Union with Christ"))
+        XCTAssertFalse(graceSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+        XCTAssertFalse(graceSlice.slicedLeaf.contains("Walk according to the Spirit"))
+
+        let ntSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "ref in NT")
+        XCTAssertTrue(ntSlice.ok)
+        XCTAssertTrue(ntSlice.slicedLeaf.contains("@ROM.8.1"))
+        XCTAssertTrue(ntSlice.slicedLeaf.contains("@JHN.3.16"))
+        XCTAssertFalse(ntSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+
+        let recentSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "date >= 2025")
+        XCTAssertTrue(recentSlice.ok)
+        XCTAssertTrue(recentSlice.slicedLeaf.contains("2025-05-01"))
+        XCTAssertFalse(recentSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+        XCTAssertFalse(recentSlice.slicedLeaf.contains("God so loved"))
+
+        let sampleVerses = [
+            VerseEntry(ref: "PSA.23.1", book: "PSA", chapter: 23, verse: 1, bsb: "The LORD is my shepherd...", kjv: "The LORD is my shepherd...", entities: [], strongs: ["H3068"]),
+            VerseEntry(ref: "ROM.8.1", book: "ROM", chapter: 8, verse: 1, bsb: "Therefore, there is now no condemnation...", kjv: "There is therefore now no condemnation...", entities: [], strongs: ["G2631"]),
+            VerseEntry(ref: "ROM.8.4", book: "ROM", chapter: 8, verse: 4, bsb: "...walk according to the Spirit.", kjv: "...walk after the Spirit.", entities: [], strongs: ["G4151"]),
+        ]
+        let strongsSlice = ScriptureLabelEngine.sliceLeaf(
+            source: sampleLeaf,
+            query: "verses where strongs = G4151",
+            verses: sampleVerses,
+            translation: .bsb
+        )
+        XCTAssertTrue(strongsSlice.ok)
+        XCTAssertTrue(strongsSlice.slicedLeaf.contains("Walk according to the Spirit"))
+        XCTAssertFalse(strongsSlice.slicedLeaf.contains("Union with Christ"))
+        XCTAssertFalse(strongsSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+
+        let zeroSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "#nonexistent_tag_xyz")
+        XCTAssertTrue(zeroSlice.ok)
+        XCTAssertEqual(zeroSlice.matchedArtifacts, 0)
+        XCTAssertTrue(zeroSlice.slicedLeaf.contains("title \"Lifelong Study\""))
+        XCTAssertFalse(zeroSlice.slicedLeaf.contains("SECRET_OT_NOTE_SHOULD_NOT_LEAK"))
+
+        let invalidSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "artifacts where ???")
+        XCTAssertFalse(invalidSlice.ok)
+        XCTAssertNotNil(invalidSlice.error)
+
+        let draftsSlice = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "drafts where tag = #grace")
+        XCTAssertFalse(draftsSlice.ok)
+        XCTAssertEqual(draftsSlice.error, ScriptureLabelEngine.draftsUnsupportedError)
+
+        // 4. Unified Engraver sheet handoff (idle, Omnibox deferred handoff, Raw Saved View default)
+        let store = ReaderStore()
+        store.openPanel = .none
+        store.engraveRequest = nil
+        store.openEngraver(mode: .label, labelQuery: "#grace")
+        XCTAssertEqual(store.engraveRequest?.initialMode, .label)
+        XCTAssertEqual(store.engraveRequest?.labelQuery, "#grace")
+
+        store.engraveRequest = nil
+        store.openPanel = .omnibox
+        store.openEngraver(mode: .label, labelQuery: "ref in NT")
+        XCTAssertEqual(store.openPanel, .none)
+        XCTAssertNil(store.engraveRequest)
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.engraveRequest?.initialMode, .label)
+        XCTAssertEqual(store.engraveRequest?.labelQuery, "ref in NT")
+
+        store.engraveRequest = nil
+        store.openPanel = .none
+        store.savedViews = [SavedQueryView(id: "sv1", name: "Grace", query: "artifacts where tag = #grace")]
+        store.viewMode = .raw
+        store.rawScope = .view
+        store.activeViewId = "sv1"
+        store.openEngraver(mode: .label)
+        XCTAssertEqual(store.engraveRequest?.initialMode, .label)
+        XCTAssertEqual(store.engraveRequest?.labelQuery, "artifacts where tag = #grace")
+
+        // 5. `>` command strings never pollute Omnibox recent search history
+        store.omniHistory = []
+        store.pushOmniHistory("> theme")
+        XCTAssertTrue(store.omniHistory.isEmpty)
+        store.pushOmniHistory("grace")
+        XCTAssertEqual(store.omniHistory, ["grace"])
+    }
+
+    @MainActor
+    func testScriptureLabelWasmHostAndSlicedPngEmbed() async throws {
+        let wasmURL = try XCTUnwrap(ScriptureLabelEngine.bundledWasmURL(), "scripture-label.wasm must be bundled in Interleaf.app")
+        let wasmBytes = try Data(contentsOf: wasmURL)
+        XCTAssertGreaterThan(wasmBytes.count, 100_000)
+
+        let sampleLeaf = """
+        title "Romans & Psalms"
+        v11n eng
+        by human:dylan
+
+        @PSA.23.1
+          note: #private-ot [date 2024-02-10]
+            SECRET_PRIVATE_NOTE_DO_NOT_EMBED
+
+        @ROM.8.1
+          mark gold "no condemnation" #grace [date 2025-05-01]
+          note: #grace [date 2025-05-01]
+            PUBLIC_GRACE_NOTE_ALLOWED
+          read 2025-05-01
+        """
+
+        let host = ScriptureLabelWebHost()
+
+        for theme in EngraveTheme.allCases {
+            let res = try await host.renderLabel(
+                slicedLeaf: sampleLeaf,
+                titleOverride: "",
+                scopeLabel: "",
+                theme: theme.scriptureLabelTheme,
+                embed: false
+            )
+            XCTAssertTrue(res.svg.contains("<svg"), "Theme \(theme.rawValue) must emit valid SVG")
+            XCTAssertTrue(res.svg.contains(ScriptureLabelConstants.title))
+            XCTAssertTrue(res.svg.contains("INTERLEAF · .LEAF"))
+            XCTAssertTrue(res.svg.contains("ENG V11N"))
+            XCTAssertEqual(res.width, 500)
+            XCTAssertGreaterThan(res.height, 400)
+            XCTAssertFalse(res.svg.lowercased().contains("blood"), "Rendered SVG must contain zero 'blood' strings")
+            XCTAssertFalse(res.svg.contains("interleaf-leaf"), "Embed OFF must not emit <metadata id='interleaf-leaf'>")
+            XCTAssertFalse(res.svg.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"), "Embed OFF must not leak raw note text")
+            XCTAssertTrue(res.embedLeaf.isEmpty)
+        }
+
+        let jsonStr = try await host.renderJSON(slicedLeaf: sampleLeaf, titleOverride: "", scopeLabel: "")
+        XCTAssertTrue(jsonStr.contains("\"interleaf.scripture-label.v1\""))
+        XCTAssertFalse(jsonStr.lowercased().contains("blood"), "Rendered JSON must contain zero 'blood' strings")
+
+        let sliced = ScriptureLabelEngine.sliceLeaf(source: sampleLeaf, query: "#grace")
+        XCTAssertTrue(sliced.ok)
+        let scoped = try await host.renderLabel(
+            slicedLeaf: sliced.slicedLeaf,
+            titleOverride: "",
+            scopeLabel: sliced.scopeLabel,
+            theme: .paper,
+            embed: true
+        )
+        XCTAssertTrue(scoped.svg.contains(">· #grace</tspan>"))
+        XCTAssertTrue(scoped.svg.contains("INTERLEAF · .LEAF · EMBEDDED"))
+        XCTAssertTrue(scoped.svg.contains("interleaf-leaf"))
+        XCTAssertTrue(scoped.svg.contains("PUBLIC_GRACE_NOTE_ALLOWED"))
+        XCTAssertFalse(scoped.svg.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"), "Scoped embed must never leak excluded notes")
+        XCTAssertFalse(scoped.embedLeaf.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"))
+        XCTAssertTrue(scoped.embedLeaf.contains("PUBLIC_GRACE_NOTE_ALLOWED"))
+
+        let stampedPng = try await host.exportPng2x(for: scoped)
+        XCTAssertTrue(PngLeafMeta.isPng(stampedPng), "PNG export must produce valid PNG bytes")
+        if let uiImg = UIImage(data: stampedPng) {
+            XCTAssertEqual(Int(uiImg.size.width * uiImg.scale), scoped.width * 2, "PNG export must be exact 2x Retina width")
+        } else {
+            XCTFail("PNG export must decode cleanly as UIImage")
+        }
+        let extracted = try XCTUnwrap(PngLeafMeta.extractLeaf(from: stampedPng), "Stamped PNG must round-trip embedded .leaf via iTXt")
+        XCTAssertTrue(extracted.contains("PUBLIC_GRACE_NOTE_ALLOWED"))
+        XCTAssertFalse(extracted.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"), "PNG iTXt embed must contain ONLY QL-sliced .leaf")
+    }
 }

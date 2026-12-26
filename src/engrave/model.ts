@@ -27,7 +27,10 @@ import { compareCanonicalRef } from "../core/query";
 import { slugifyFilename } from "../core/share";
 import { engMaxVerse, findPhraseSpan, serializeDocumentWasm } from "../core/wasm-bridge";
 
-const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
+const ENGRAVE_CARD_MODES = ["passage", "note", "chapter"] as const;
+export type EngraveCardMode = (typeof ENGRAVE_CARD_MODES)[number];
+
+const ENGRAVE_MODES = ["passage", "note", "chapter", "label"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
 
 export const ENGRAVE_THEMES = ["vermilion", "paper", "ink"] as const;
@@ -278,7 +281,7 @@ export interface EngraveSourceData {
   readonly headerBy: string | null;
   readonly headerDate: string | null;
   readonly translation: Translation;
-  readonly mode: EngraveMode;
+  readonly mode: EngraveCardMode;
   readonly chapterKey: string;
   readonly chapterLabel: string;
   /** Standalone Scripture verse or verse range for `passage` mode (or zero-notes fallback). */
@@ -462,7 +465,7 @@ export function buildEngraveSourceData(params: {
   readonly marksByVerse: ReadonlyMap<string, readonly MarkArtifact[]>;
   readonly verseLookup: ReadonlyMap<string, VerseEntry>;
   readonly translation: Translation;
-  readonly mode: EngraveMode;
+  readonly mode: EngraveCardMode;
   readonly targetNoteId: string | null;
   readonly targetChapter: string;
   readonly targetPassageRef?: string | null;
