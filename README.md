@@ -97,7 +97,7 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 | **Swift / Apple** | `.package(url: "https://github.com/dpshde/interleaf", from: "0.17.0")` | Prebuilt 5-slice Apple XCFramework (`ios-arm64`, Simulator, macOS) — zero Cargo install required. |
 | **Android / Kotlin** | `implementation("bible.interleaf:interleaf-android:0.17.0")` | 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI on Maven Central & [GitHub Releases](https://github.com/dpshde/interleaf/releases). |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` | Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`. |
-| **Blood** | `blood pkg add github:dpshde/leaf-blood@v0.17.0` *(or `github:dpshde/interleaf@v0.17.0 --path packages/blood`)* | Pure-Blood `caps: []`, `0 std.Unsafe` Part I (`v1.0-rc1`) library (native + `wasm32`), differential-verified byte-for-byte against Rust `interleaf-core`. |
+| **Blood** | `blood pkg add github:dpshde/leaf-blood@v0.17.0 --name interleaf` *(or `github:dpshde/interleaf@v0.17.0 --path packages/blood --name interleaf`)* | Pure-Blood `caps: []`, `0 std.Unsafe` Part I (`v1.0-rc1`) library (native + `wasm32`), differential-verified byte-for-byte against Rust `interleaf-core`. |
 | **C ABI** | `crates/interleaf-ffi/include/interleaf_ffi.h` | Zero-dependency C header backing SwiftPM, Python, Android JNI, and custom FFI hosts. |
 
 ---
