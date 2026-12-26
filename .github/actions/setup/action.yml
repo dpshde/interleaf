@@ -1,9 +1,19 @@
 name: Setup Interleaf Toolchain
-description: Install mise, Rust (wasm32), Node.js, Bun, Go, and JS dependencies once for CI and Release workflows.
+description: Install mise, optional Rust (wasm32), Node.js, Bun (cached), optional Go, and JS dependencies once for CI and Release workflows.
+
+inputs:
+  install-rust:
+    description: "Install Rust stable + wasm32-unknown-unknown toolchain"
+    required: false
+    default: "true"
+  install-go:
+    description: "Install Go toolchain and Go build/module cache"
+    required: false
+    default: "true"
 
 outputs:
   rust-cache-key:
-    description: Stable Rust toolchain cache key from dtolnay/rust-toolchain
+    description: Stable Rust toolchain cache key from dtolnay/rust-toolchain (empty when install-rust=false)
     value: ${{ steps.rust.outputs.cachekey }}
 
 runs:
@@ -17,6 +27,7 @@ runs:
 
     - name: Setup Rust (stable + wasm32-unknown-unknown)
       id: rust
+      if: inputs.install-rust == 'true'
       uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         targets: wasm32-unknown-unknown
@@ -31,7 +42,16 @@ runs:
       with:
         bun-version: latest
 
+    - name: Cache Bun package store
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'package.json') }}
+        restore-keys: |
+          bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
+
     - name: Setup Go
+      if: inputs.install-go == 'true'
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
       with:
         go-version-file: cli/go.mod

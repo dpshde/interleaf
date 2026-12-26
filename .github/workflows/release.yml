@@ -69,17 +69,25 @@ jobs:
             exit 1
           fi
 
+      - name: Cache SHA-256 verified Blood toolchain (v0.0.23)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/blood-tc-0.0.23
+          key: blood-tc-v0.0.23-linux-x86_64
+
       - name: Install SHA-256 verified Blood toolchain (v0.0.23)
         run: |
           set -euo pipefail
           BLOOD_VER="0.0.23"
           BLOOD_SHA="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
-          ASSET="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/${ASSET}" -o "/tmp/${ASSET}"
-          echo "${BLOOD_SHA}  /tmp/${ASSET}" | sha256sum -c -
-          mkdir -p /tmp/blood-tc-0.0.23
-          tar -xzf "/tmp/${ASSET}" -C /tmp/blood-tc-0.0.23
-          rm -f "/tmp/${ASSET}"
+          if [ ! -d /tmp/blood-tc-0.0.23 ]; then
+            ASSET="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/${ASSET}" -o "/tmp/${ASSET}"
+            echo "${BLOOD_SHA}  /tmp/${ASSET}" | sha256sum -c -
+            mkdir -p /tmp/blood-tc-0.0.23
+            tar -xzf "/tmp/${ASSET}" -C /tmp/blood-tc-0.0.23
+            rm -f "/tmp/${ASSET}"
+          fi
           BLOOD_BIN="$(find /tmp/blood-tc-0.0.23 -maxdepth 3 -name blood -type f | head -n 1)"
           echo "BLOOD_BIN=${BLOOD_BIN}" >> "$GITHUB_ENV"
           echo "REQUIRE_BLOOD=1" >> "$GITHUB_ENV"
