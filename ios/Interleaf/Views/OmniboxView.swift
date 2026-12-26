@@ -1149,6 +1149,8 @@ struct OmniboxView: View {
         case setTranslation(BibleTranslation)
         case toggleLayout
         case toggleRaw
+        case toggleDuo
+        case flipDuoSide
         case format
         case markRead
         case routeBibleAuth
@@ -2208,6 +2210,33 @@ struct OmniboxView: View {
         if matchesCommand(["raw", "leaf", "source", "code"]) {
             entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
         }
+        if matchesCommand(["duo", "split", "side", "pane", "raw"]) {
+            entries.append(OmniEntry(
+                id: "act:duo",
+                section: "Actions",
+                icon: "rectangle.split.2x1",
+                title: store.viewMode == .duo ? "Exit Duo split view" : "Open Duo split view",
+                subtitle: "Reader + Raw .leaf side by side",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .toggleDuo
+            ))
+        }
+        if matchesCommand(["duo", "flip", "swap", "left", "right", "side"]) {
+            let nextSideLabel = store.duoRawSide == .trailing ? "left" : "right"
+            entries.append(OmniEntry(
+                id: "act:duo-flip",
+                section: "Actions",
+                icon: "arrow.left.arrow.right",
+                title: "Move Raw .leaf to \(nextSideLabel) (Duo)",
+                subtitle: nil,
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .flipDuoSide
+            ))
+        }
         if matchesCommand(["format", "clean", "tidy"]) {
             entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format))
         }
@@ -2293,6 +2322,20 @@ struct OmniboxView: View {
             closeOmnibox()
         case .toggleRaw:
             store.viewMode = store.viewMode == .raw ? .reader : .raw
+            closeOmnibox()
+        case .toggleDuo:
+            if let onToggleDuo = InterleafCommandHub.shared.onToggleDuo {
+                onToggleDuo()
+            } else {
+                store.toggleDuo()
+            }
+            closeOmnibox()
+        case .flipDuoSide:
+            if let onFlipDuoSide = InterleafCommandHub.shared.onFlipDuoSide {
+                onFlipDuoSide()
+            } else {
+                store.flipDuoSide()
+            }
             closeOmnibox()
         case .format:
             store.formatSource()

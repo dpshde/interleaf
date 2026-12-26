@@ -64,7 +64,7 @@ struct LiquidGlassSegmentedControl<Value: Hashable, Label: View>: View {
                         .foregroundStyle(isSelected ? palette.ink : palette.inkSoft)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                        .padding(.horizontal, compact ? 10 : (options.count >= 4 ? 6 : 12))
+                        .padding(.horizontal, compact ? 10 : (options.count >= 3 ? 6 : 12))
                         .frame(maxWidth: compact ? nil : .infinity)
                         .frame(height: height - 4)
                         .background {

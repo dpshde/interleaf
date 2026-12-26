@@ -10,7 +10,10 @@ struct RawWorkspaceView: View {
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
+    var isDuoMode: Bool = false
+    var canSplitDuo: Bool = false
     var onRequestImportFile: (() -> Void)? = nil
+    var onEditorFocusChanged: ((Bool) -> Void)? = nil
     @State private var isDropTargeted: Bool = false
     @State private var editorIsFocused: Bool = false
     @State private var chapterDraft: String = ""
@@ -175,7 +178,87 @@ struct RawWorkspaceView: View {
                     .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
+                    if isDuoMode {
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.flipDuoSide(supportsSplit: true)
+                            }
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .help(store.duoRawSide == .trailing ? "Move Raw .leaf to left (⌥⌘\\)" : "Move Raw .leaf to right (⌥⌘\\)")
+                        .accessibilityLabel(store.duoRawSide == .trailing ? "Move Raw .leaf to left side" : "Move Raw .leaf to right side")
+                    }
+
                     Menu {
+                        if canSplitDuo {
+                            Section("Duo View") {
+                                if isDuoMode {
+                                    Button {
+                                        InterleafHaptics.select()
+                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                            store.flipDuoSide(supportsSplit: true)
+                                        }
+                                    } label: {
+                                        Label(
+                                            store.duoRawSide == .trailing ? "Move Raw to Left" : "Move Raw to Right",
+                                            systemImage: "arrow.left.arrow.right"
+                                        )
+                                    }
+
+                                    if abs(store.duoSplitRatio - DuoLayoutSpec.defaultSplitRatio) > DuoLayoutSpec.centerSnapTolerance {
+                                        Button {
+                                            InterleafHaptics.soft()
+                                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                                store.resetDuoSplitRatio()
+                                            }
+                                        } label: {
+                                            Label("Reset 50/50 Split", systemImage: "rectangle.split.2x1")
+                                        }
+                                    }
+
+                                    Button {
+                                        InterleafHaptics.medium()
+                                        store.viewMode = .raw
+                                    } label: {
+                                        Label("Full-Screen Raw", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    }
+
+                                    Button {
+                                        InterleafHaptics.medium()
+                                        store.viewMode = .reader
+                                    } label: {
+                                        Label("Close Duo", systemImage: "book")
+                                    }
+                                } else {
+                                    Button {
+                                        InterleafHaptics.medium()
+                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                            store.setDuo(side: .trailing, supportsSplit: true)
+                                        }
+                                    } label: {
+                                        Label("Duo · Raw on Right", systemImage: "sidebar.right")
+                                    }
+
+                                    Button {
+                                        InterleafHaptics.medium()
+                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                            store.setDuo(side: .leading, supportsSplit: true)
+                                        }
+                                    } label: {
+                                        Label("Duo · Raw on Left", systemImage: "sidebar.left")
+                                    }
+                                }
+                            }
+                        }
+
                         Section("Order") {
                             ForEach(OrderMode.allCases) { mode in
                                 Button {
@@ -236,9 +319,9 @@ struct RawWorkspaceView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, isDuoMode ? 12 : 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity)
+            .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity))
             .frame(maxWidth: .infinity)
             .background(p.bg)
             .zIndex(10)
@@ -510,12 +593,14 @@ struct RawWorkspaceView: View {
                     },
                     onEditorBeginEditing: {
                         editorIsFocused = true
+                        onEditorFocusChanged?(true)
                         if activeFindField != nil {
                             activeFindField = nil
                         }
                     },
                     onEditorEndEditing: {
                         editorIsFocused = false
+                        onEditorFocusChanged?(false)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -528,7 +613,7 @@ struct RawWorkspaceView: View {
                         .padding(.horizontal, 21)
                         .padding(.top, 16)
                         .frame(
-                            maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity,
+                            maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity),
                             alignment: .leading
                         )
                         .frame(maxWidth: .infinity)
@@ -641,6 +726,7 @@ struct RawWorkspaceView: View {
             }
         }
         .onDisappear {
+            onEditorFocusChanged?(false)
             store.recordCanonicalCursorIfActive(liveCursorUTF16)
             formatCheckTask?.cancel()
             formatCheckTask = nil
@@ -1779,7 +1865,7 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity)
+        .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity))
         .frame(maxWidth: .infinity)
         .background(p.subtle)
         .onAppear {

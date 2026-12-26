@@ -63,9 +63,134 @@ enum SpacesTab: String, CaseIterable, Identifiable, Equatable, Sendable {
     var id: String { rawValue }
 }
 
-enum ViewMode: String, Equatable, Sendable {
+enum ViewMode: String, Codable, Equatable, Sendable {
     case reader
     case raw
+    case duo
+
+    var showsReader: Bool { self == .reader || self == .duo }
+    var showsRaw: Bool { self == .raw || self == .duo }
+}
+
+enum DuoRawSide: String, CaseIterable, Codable, Equatable, Identifiable, Sendable {
+    /// Raw `.leaf` on the left, Scripture Reader on the right.
+    case leading
+    /// Scripture Reader on the left, Raw `.leaf` on the right (default).
+    case trailing
+
+    var id: String { rawValue }
+
+    var flipped: DuoRawSide {
+        self == .leading ? .trailing : .leading
+    }
+}
+
+enum DuoDisplayOption: Hashable, Sendable {
+    case off
+    case rawLeft
+    case rawRight
+}
+
+/// Pure, testable split-pane geometry resolver for Duo view (Reader + Raw `.leaf`).
+/// Side-by-side splits activate whenever usable width >= `minSplitWidth` (iPad all orientations,
+/// Apple Silicon Mac, and iPhone landscape), and gracefully fall back to single-pane on narrow
+/// portrait widths while preserving Duo state so rotating restores the split immediately.
+enum DuoLayoutSpec {
+    static let minSplitWidth: CGFloat = 640
+    static let minPaneWidth: CGFloat = 280
+    static let dividerWidth: CGFloat = 1
+    static let defaultSplitRatio: Double = 0.5
+    static let minSplitRatio: Double = 0.28
+    static let maxSplitRatio: Double = 0.72
+    static let centerSnapTolerance: Double = 0.015
+
+    struct Geometry: Equatable, Sendable {
+        let isDuoActive: Bool
+        let effectiveSingleMode: ViewMode
+        let showsReader: Bool
+        let showsRaw: Bool
+        let readerFrame: CGRect
+        let rawFrame: CGRect
+        let dividerX: CGFloat?
+        let clampedReaderRatio: Double
+    }
+
+    static func supportsSplit(containerWidth: CGFloat) -> Bool {
+        containerWidth >= minSplitWidth
+    }
+
+    /// Clamps Reader's width fraction so both panes stay >= `minPaneWidth` and within `[minSplitRatio, maxSplitRatio]`.
+    static func clampReaderRatio(_ ratio: Double, containerWidth: CGFloat) -> Double {
+        guard containerWidth > dividerWidth else { return defaultSplitRatio }
+        let usable = Double(containerWidth - dividerWidth)
+        let minFromWidth = Double(minPaneWidth) / usable
+        let lower = min(0.5, max(minSplitRatio, minFromWidth))
+        let upper = max(0.5, min(maxSplitRatio, 1.0 - minFromWidth))
+        return min(upper, max(lower, ratio))
+    }
+
+    /// Converts a drag X coordinate into a clamped Reader width fraction (with optional 50/50 magnetic snap).
+    static func readerRatio(
+        forDividerX x: CGFloat,
+        rawSide: DuoRawSide,
+        containerWidth: CGFloat,
+        snapToCenter: Bool = true
+    ) -> Double {
+        let usable = max(1, containerWidth - dividerWidth)
+        let leftFraction = Double(x) / Double(usable)
+        let rawReaderFraction = rawSide == .trailing ? leftFraction : (1.0 - leftFraction)
+        let clamped = clampReaderRatio(rawReaderFraction, containerWidth: containerWidth)
+        if snapToCenter && abs(clamped - defaultSplitRatio) <= centerSnapTolerance {
+            return defaultSplitRatio
+        }
+        return clamped
+    }
+
+    static func resolve(
+        viewMode: ViewMode,
+        rawSide: DuoRawSide,
+        readerRatio: Double,
+        compactFallbackPane: ViewMode,
+        containerSize: CGSize
+    ) -> Geometry {
+        let w = max(0, containerSize.width)
+        let h = max(0, containerSize.height)
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        let normalizedFallback: ViewMode = compactFallbackPane == .raw ? .raw : .reader
+        let clamped = clampReaderRatio(readerRatio, containerWidth: max(w, minSplitWidth))
+
+        guard viewMode == .duo && supportsSplit(containerWidth: w) else {
+            let effective: ViewMode = viewMode == .duo ? normalizedFallback : viewMode
+            return Geometry(
+                isDuoActive: false,
+                effectiveSingleMode: effective,
+                showsReader: effective == .reader,
+                showsRaw: effective == .raw,
+                readerFrame: full,
+                rawFrame: full,
+                dividerX: nil,
+                clampedReaderRatio: clamped
+            )
+        }
+
+        let usable = max(0, w - dividerWidth)
+        let leftRatio = rawSide == .trailing ? clamped : (1.0 - clamped)
+        let leftW = (usable * leftRatio).rounded()
+        let rightW = max(0, usable - leftW)
+        let leftFrame = CGRect(x: 0, y: 0, width: leftW, height: h)
+        let rightFrame = CGRect(x: leftW + dividerWidth, y: 0, width: rightW, height: h)
+
+        return Geometry(
+            isDuoActive: true,
+            effectiveSingleMode: normalizedFallback,
+            showsReader: true,
+            showsRaw: true,
+            readerFrame: rawSide == .trailing ? leftFrame : rightFrame,
+            rawFrame: rawSide == .trailing ? rightFrame : leftFrame,
+            dividerX: leftW,
+            clampedReaderRatio: clamped
+        )
+    }
 }
 
 enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
@@ -129,7 +254,15 @@ final class ReaderStore {
                     // and defer Reader-only rule/index derivation until returning to Reader or opening a panel.
                     self.primaryDoc = InterleafFFI.parseDocument(source)
                     self.readerWorkspaceDirty = true
+                } else if viewMode == .duo && isPrimarySolo && openPanel == .none && selection == nil && engraveRequest == nil {
+                    // In Duo view, parse immediately for 0ms Raw diagnostics and lightly debounce Reader
+                    // highlight/note recomputation so typing stays 120fps while the Reader updates live.
+                    self.primaryDoc = InterleafFFI.parseDocument(source)
+                    self.readerWorkspaceDirty = true
+                    scheduleDuoWorkspaceRecompute()
                 } else {
+                    duoLiveRecomputeTask?.cancel()
+                    duoLiveRecomputeTask = nil
                     recomputeWorkspace()
                 }
                 persistState()
@@ -433,7 +566,9 @@ final class ReaderStore {
         rawScope = .chapter
         clearSelection()
         openPanel = .none
-        viewMode = .raw
+        if viewMode != .duo {
+            viewMode = .raw
+        }
     }
 
     /// Dismisses the passage sheet and opens Raw `.leaf` workspace framed on the passage's chapter/book.
@@ -452,7 +587,9 @@ final class ReaderStore {
         }
         clearSelection()
         openPanel = .none
-        viewMode = .raw
+        if viewMode != .duo {
+            viewMode = .raw
+        }
     }
     var commits: [StudyCommit] = []
 
@@ -486,12 +623,115 @@ final class ReaderStore {
     }
     var viewMode: ViewMode = .reader {
         didSet {
-            if viewMode == .raw && oldValue != .raw {
+            guard viewMode != oldValue else { return }
+            if oldValue == .reader || oldValue == .raw {
+                lastSingleViewMode = oldValue
+                duoCompactPane = oldValue
+            }
+            if viewMode == .raw {
                 clearArrivalSpotlight()
-                syncRawOrderIfClean()
-            } else if viewMode == .reader && oldValue != .reader {
+                if oldValue == .reader {
+                    syncRawOrderIfClean()
+                }
+            } else if viewMode == .duo {
+                if oldValue == .reader {
+                    syncRawOrderIfClean()
+                }
+                ensureReaderWorkspaceFresh()
+            } else {
                 ensureReaderWorkspaceFresh()
             }
+            if !isHydratingPersistedState && (viewMode == .duo || oldValue == .duo) {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    var duoRawSide: DuoRawSide = .trailing {
+        didSet {
+            if !isHydratingPersistedState && duoRawSide != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    /// Reader pane width ratio in Duo view (`0.28...0.72`, default `0.50`).
+    /// Preserves Reader vs Raw proportions symmetrically when flipping `duoRawSide`.
+    var duoSplitRatio: Double = DuoLayoutSpec.defaultSplitRatio {
+        didSet {
+            let clamped = min(DuoLayoutSpec.maxSplitRatio, max(DuoLayoutSpec.minSplitRatio, duoSplitRatio))
+            if clamped != duoSplitRatio {
+                duoSplitRatio = clamped
+                return
+            }
+            if !isHydratingPersistedState && duoSplitRatio != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    /// Single-pane fallback shown when `viewMode == .duo` on compact portrait screens (`< 640pt`).
+    var duoCompactPane: ViewMode = .reader
+    private var lastSingleViewMode: ViewMode = .reader
+    @ObservationIgnored private var duoLiveRecomputeTask: Task<Void, Never>?
+
+    var duoDisplayOption: DuoDisplayOption {
+        get {
+            guard viewMode == .duo else { return .off }
+            return duoRawSide == .leading ? .rawLeft : .rawRight
+        }
+        set {
+            switch newValue {
+            case .off:
+                if viewMode == .duo {
+                    viewMode = lastSingleViewMode == .raw ? .raw : .reader
+                }
+            case .rawLeft:
+                duoRawSide = .leading
+                viewMode = .duo
+            case .rawRight:
+                duoRawSide = .trailing
+                viewMode = .duo
+            }
+        }
+    }
+
+    func toggleDuo(supportsSplit: Bool = true) {
+        if viewMode == .duo {
+            viewMode = lastSingleViewMode == .raw ? .raw : .reader
+        } else {
+            viewMode = .duo
+            if !supportsSplit {
+                showToast("Rotate to landscape for Duo")
+            }
+        }
+    }
+
+    func setDuo(side: DuoRawSide, supportsSplit: Bool = true) {
+        duoRawSide = side
+        viewMode = .duo
+        if !supportsSplit {
+            showToast("Rotate to landscape for Duo")
+        }
+    }
+
+    func flipDuoSide(supportsSplit: Bool = true) {
+        duoRawSide = duoRawSide.flipped
+        if viewMode != .duo {
+            viewMode = .duo
+        }
+        if !supportsSplit {
+            showToast("Rotate to landscape for Duo")
+        }
+    }
+
+    func resetDuoSplitRatio() {
+        duoSplitRatio = DuoLayoutSpec.defaultSplitRatio
+    }
+
+    private func scheduleDuoWorkspaceRecompute() {
+        duoLiveRecomputeTask?.cancel()
+        duoLiveRecomputeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            self?.ensureReaderWorkspaceFresh()
         }
     }
     var controlsTab: ControlsTab = .files
@@ -804,6 +1044,8 @@ final class ReaderStore {
     }
 
     func recomputeWorkspace() {
+        duoLiveRecomputeTask?.cancel()
+        duoLiveRecomputeTask = nil
         readerWorkspaceDirty = false
         lastCorpusRevision = corpus.revision
         let primary = InterleafFFI.parseDocument(source)
@@ -1085,7 +1327,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .duo {
+            viewMode = .reader
+        }
         openPanel = .none
         chapterPickerBook = nil
         selection = nil
@@ -1198,7 +1442,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .duo {
+            viewMode = .reader
+        }
         openPanel = .none
         chapterPickerBook = nil
         xrefCompare = nil
@@ -1234,7 +1480,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .duo {
+            viewMode = .reader
+        }
         openPanel = .none
         selection = nil
         xrefCompare = nil
@@ -2193,7 +2441,7 @@ final class ReaderStore {
     }
 
     private func activeRawScopeDescriptor() -> (kind: String, ref: String, label: String)? {
-        guard viewMode == .raw else { return nil }
+        guard viewMode.showsRaw else { return nil }
         switch rawScope {
         case .all:
             return nil
@@ -3479,7 +3727,7 @@ final class ReaderStore {
                     importError = nil
                     pendingImport = nil
                     openPanel = .none
-                    if !preferConvertPreview {
+                    if !preferConvertPreview && !viewMode.showsRaw {
                         viewMode = .raw
                     }
                     let fallbackDelim = Self.safeDraftFenceDelim(for: trimmed)
@@ -4743,7 +4991,9 @@ final class ReaderStore {
         rawScope = .view
         openPanel = .none
         filterPickerOpen = false
-        viewMode = .raw
+        if viewMode != .duo {
+            viewMode = .raw
+        }
         InterleafHaptics.medium()
     }
 
@@ -4791,6 +5041,9 @@ final class ReaderStore {
         var orderMode: OrderMode?
         var rawCanonicalCursor: Int?
         var primaryEnabled: Bool?
+        var duoEnabled: Bool?
+        var duoRawSide: DuoRawSide?
+        var duoSplitRatio: Double?
     }
 
     func flushPendingPersistence() {
@@ -4847,7 +5100,10 @@ final class ReaderStore {
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode,
             rawCanonicalCursor: rawCanonicalCursor,
-            primaryEnabled: primaryEnabled
+            primaryEnabled: primaryEnabled,
+            duoEnabled: viewMode == .duo,
+            duoRawSide: duoRawSide,
+            duoSplitRatio: duoSplitRatio
         )
         let key = Self.prefsKey
         let genBox = persistGen
@@ -4917,6 +5173,15 @@ final class ReaderStore {
             self.rawCanonicalCursor = prefs.rawCanonicalCursor.map { max(0, $0) }
             if let savedPrimaryEnabled = prefs.primaryEnabled {
                 self.primaryEnabled = savedPrimaryEnabled || !self.layers.contains(where: \.enabled)
+            }
+            if let savedSide = prefs.duoRawSide {
+                self.duoRawSide = savedSide
+            }
+            if let savedRatio = prefs.duoSplitRatio {
+                self.duoSplitRatio = min(DuoLayoutSpec.maxSplitRatio, max(DuoLayoutSpec.minSplitRatio, savedRatio))
+            }
+            if prefs.duoEnabled == true {
+                self.viewMode = .duo
             }
 
             // Migrate any legacy unedited sample study preset to a clean personal `.leaf` study

@@ -86,6 +86,16 @@ private struct InterleafAppCommands: Commands {
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
 
+            Button("Toggle Duo View") {
+                InterleafCommandHub.shared.onToggleDuo?()
+            }
+            .keyboardShortcut("\\", modifiers: .command)
+
+            Button("Flip Duo Side (Left / Right)") {
+                InterleafCommandHub.shared.onFlipDuoSide?()
+            }
+            .keyboardShortcut("\\", modifiers: [.command, .option])
+
             Button("Find…") {
                 InterleafCommandHub.shared.onTriggerFind?()
             }

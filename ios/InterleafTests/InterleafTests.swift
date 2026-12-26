@@ -4279,4 +4279,202 @@ by human:dylan
         XCTAssertFalse(store.sendRule(spiritRule, originFile: "romans-spirit-flesh.leaf", toTargetId: ReaderStore.primaryLeafID))
         XCTAssertEqual(store.source, snapshot)
     }
+
+    @MainActor
+    func testDuoSplitLayoutSideFlipLiveSyncAndNavigation() async throws {
+        // 1. DuoLayoutSpec responsive width thresholds & side-by-side frame math
+        XCTAssertFalse(DuoLayoutSpec.supportsSplit(containerWidth: 393))
+        XCTAssertFalse(DuoLayoutSpec.supportsSplit(containerWidth: 440))
+        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 640))
+        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 756))
+        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 1024))
+
+        // iPhone portrait falls back cleanly to compactFallbackPane while keeping Duo armed
+        let portraitReader = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertFalse(portraitReader.isDuoActive)
+        XCTAssertEqual(portraitReader.effectiveSingleMode, .reader)
+        XCTAssertTrue(portraitReader.showsReader)
+        XCTAssertFalse(portraitReader.showsRaw)
+        XCTAssertNil(portraitReader.dividerX)
+        XCTAssertEqual(portraitReader.readerFrame.width, 393)
+
+        let portraitRaw = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .leading,
+            readerRatio: 0.5,
+            compactFallbackPane: .raw,
+            containerSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertFalse(portraitRaw.isDuoActive)
+        XCTAssertEqual(portraitRaw.effectiveSingleMode, .raw)
+        XCTAssertFalse(portraitRaw.showsReader)
+        XCTAssertTrue(portraitRaw.showsRaw)
+
+        // iPad / landscape iPhone with Raw on Right (.trailing)
+        let ipadRight = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .trailing,
+            readerRatio: 0.62,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 1024, height: 768)
+        )
+        XCTAssertTrue(ipadRight.isDuoActive)
+        XCTAssertTrue(ipadRight.showsReader)
+        XCTAssertTrue(ipadRight.showsRaw)
+        XCTAssertEqual(ipadRight.readerFrame.minX, 0)
+        XCTAssertEqual(ipadRight.dividerX, ipadRight.readerFrame.maxX)
+        XCTAssertEqual(ipadRight.rawFrame.minX, ipadRight.readerFrame.maxX + DuoLayoutSpec.dividerWidth)
+        XCTAssertEqual(ipadRight.readerFrame.width + DuoLayoutSpec.dividerWidth + ipadRight.rawFrame.width, 1024)
+        XCTAssertGreaterThan(ipadRight.readerFrame.width, ipadRight.rawFrame.width)
+
+        // Flipping to Raw on Left (.leading) preserves Reader's 62% proportion symmetrically
+        let ipadLeft = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .leading,
+            readerRatio: 0.62,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 1024, height: 768)
+        )
+        XCTAssertTrue(ipadLeft.isDuoActive)
+        XCTAssertEqual(ipadLeft.rawFrame.minX, 0)
+        XCTAssertEqual(ipadLeft.dividerX, ipadLeft.rawFrame.maxX)
+        XCTAssertEqual(ipadLeft.readerFrame.minX, ipadLeft.rawFrame.maxX + DuoLayoutSpec.dividerWidth)
+        XCTAssertEqual(ipadLeft.readerFrame.width, ipadRight.readerFrame.width, accuracy: 1.0)
+        XCTAssertEqual(ipadLeft.rawFrame.width, ipadRight.rawFrame.width, accuracy: 1.0)
+
+        // Dragging divider clamps to minPaneWidth (280pt) & snaps magnetically at 50/50
+        let minRatio = DuoLayoutSpec.readerRatio(forDividerX: 10, rawSide: .trailing, containerWidth: 756, snapToCenter: true)
+        let minGeo = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .trailing,
+            readerRatio: minRatio,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 756, height: 393)
+        )
+        XCTAssertGreaterThanOrEqual(minGeo.readerFrame.width, DuoLayoutSpec.minPaneWidth - 1)
+        XCTAssertGreaterThanOrEqual(minGeo.rawFrame.width, DuoLayoutSpec.minPaneWidth - 1)
+
+        let snapped = DuoLayoutSpec.readerRatio(forDividerX: 518, rawSide: .trailing, containerWidth: 1024, snapToCenter: true)
+        XCTAssertEqual(snapped, 0.5, accuracy: 0.0001)
+
+        // 2. ReaderStore state, navigation preservation, live Raw -> Reader sync, and Display binding
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        let originalViewMode = store.viewMode
+        let originalSide = store.duoRawSide
+        let originalRatio = store.duoSplitRatio
+        let originalSource = store.source
+        defer {
+            store.viewMode = originalViewMode
+            store.duoRawSide = originalSide
+            store.duoSplitRatio = originalRatio
+            store.source = originalSource
+            store.flushPendingPersistence()
+        }
+
+        store.viewMode = .reader
+        store.duoRawSide = .trailing
+        store.resetDuoSplitRatio()
+        store.source = """
+        title "Duo Sync Test"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1
+          mark gold
+        """
+        store.selectChapter("ROM.8")
+
+        // Compact toggle arms Duo and informs user to rotate
+        store.toggleDuo(supportsSplit: false)
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.toastMessage, "Rotate to landscape for Duo")
+
+        // Display binding round-trip
+        XCTAssertEqual(store.duoDisplayOption, .rawRight)
+        store.duoDisplayOption = .rawLeft
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.duoRawSide, .leading)
+        XCTAssertEqual(store.duoDisplayOption, .rawLeft)
+        store.duoDisplayOption = .off
+        XCTAssertEqual(store.viewMode, .reader)
+        XCTAssertEqual(store.duoDisplayOption, .off)
+
+        // Flip side activates Duo and preserves it across ref jumps & history
+        store.flipDuoSide(supportsSplit: true)
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.duoRawSide, .trailing)
+
+        store.openRefFromRaw("JHN.3.16")
+        XCTAssertEqual(store.viewMode, .duo, "Clicking a ref in Raw while in Duo must navigate the Reader pane in place")
+        XCTAssertEqual(store.currentChapter, "JHN.3")
+        XCTAssertTrue(store.arrivalSpotlightVerses.contains("JHN.3.16"))
+
+        store.jumpToRef("ROM.8.1")
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.currentChapter, "JHN.3")
+
+        store.openChapterInRaw("ROM.8")
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+        XCTAssertEqual(store.rawScope, .chapter)
+
+        // Live Raw -> Reader debounced recompute in Duo
+        store.clearSelection()
+        store.openPanel = .none
+        store.source = """
+        title "Duo Sync Test"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1
+          mark gold
+        @ROM.8.2
+          mark blue "law of the Spirit" #freedom
+          note "Live edited in Duo."
+        """
+        XCTAssertTrue(store.primaryDoc.diagnostics.isEmpty, "Edited Duo source should parse cleanly right away")
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertEqual(store.marksByVerse["ROM.8.2"]?.first?.style, .blue)
+        XCTAssertEqual(store.notesByVerse["ROM.8.2"]?.first?.text, "Live edited in Duo.")
+
+        // 3. Command Hub ⌘\ and ⌥⌘\ wiring inside mounted iPad-width RootReaderView
+        let rootView = RootReaderView(store: store)
+        let host = UIHostingController(rootView: rootView)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        try await Task.sleep(for: .milliseconds(150))
+
+        let hub = InterleafCommandHub.shared
+        XCTAssertTrue(hub.store === store)
+        hub.onFlipDuoSide?()
+        XCTAssertEqual(store.viewMode, .duo)
+        XCTAssertEqual(store.duoRawSide, .leading)
+        hub.onToggleDuo?()
+        XCTAssertEqual(store.viewMode, .reader)
+        hub.onToggleDuo?()
+        XCTAssertEqual(store.viewMode, .duo)
+    }
 }

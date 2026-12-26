@@ -235,7 +235,7 @@ struct StudyControlsSheet: View {
                 onScanned: { pages in
                     documentScannerPresented = false
                     let name = pages.count == 1 ? "scanned-page.jpg" : "\(pages.count) scanned pages"
-                    store.importScannedImages(pages, filename: name, preferConvertPreview: store.viewMode == .raw)
+                    store.importScannedImages(pages, filename: name, preferConvertPreview: store.viewMode.showsRaw)
                 },
                 onCancel: {
                     documentScannerPresented = false
@@ -260,7 +260,7 @@ struct StudyControlsSheet: View {
                     return
                 }
                 let name = datas.count == 1 ? "photo-note.png" : "\(datas.count) photos"
-                store.importScannedImages(datas, filename: name, preferConvertPreview: store.viewMode == .raw)
+                store.importScannedImages(datas, filename: name, preferConvertPreview: store.viewMode.showsRaw)
             }
         }
     }
