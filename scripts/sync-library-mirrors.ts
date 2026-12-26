@@ -95,6 +95,168 @@ function assembleFullPackLeaf(
   return `${headerLines.join("\n")}\n\n${bodies.join("\n\n")}\n`;
 }
 
+function buildHuggingFaceReadme(
+  outPacks: readonly Record<string, unknown>[],
+  totals: {
+    readonly packs: number;
+    readonly publicDomainPacks: number;
+    readonly cleanPacks: number;
+    readonly files: number;
+    readonly notes: number;
+    readonly xrefs: number;
+    readonly chains: number;
+  },
+): string {
+  const fmt = (n: number): string => n.toLocaleString("en-US");
+  const pdPacks = outPacks.filter((p) => p.publicDomain === true);
+  const pdNotes = pdPacks.reduce((s, p) => s + Number(p.notes ?? 0), 0);
+  const pdXrefs = pdPacks.reduce((s, p) => s + Number(p.xrefs ?? 0), 0);
+  const pdChains = pdPacks.reduce((s, p) => s + Number(p.chains ?? 0), 0);
+
+  const rows = outPacks
+    .map((p) => {
+      const id = String(p.id);
+      const cat = String(p.category);
+      const notes = fmt(Number(p.notes ?? 0));
+      const xrefs = fmt(Number(p.xrefs ?? 0));
+      const chains = fmt(Number(p.chains ?? 0));
+      const quality = String(p.quality ?? "clean");
+      const license = String(p.license ?? "");
+      const pd = p.publicDomain === true ? "`true`" : "`false`";
+      return `| \`${id}\` | \`${cat}\` | ${notes} | ${xrefs} | ${chains} | \`${quality}\` | ${license} | ${pd} |`;
+    })
+    .join("\n");
+
+  return `---
+pretty_name: Open Bible Commentaries & Cross-References (.leaf)
+language:
+  - en
+  - he
+  - grc
+license: other
+license_name: mixed-public-domain-cc0-cc-by-cc-by-sa
+license_link: https://github.com/dpshde/interleaf-library/blob/main/LICENSES.md
+size_categories:
+  - 100K<n<1M
+task_categories:
+  - text-retrieval
+  - question-answering
+tags:
+  - bible
+  - bible-commentary
+  - cross-references
+  - theology
+  - scripture
+  - church-fathers
+  - creeds
+  - hymns
+  - rag
+  - interleaf
+  - leaf
+  - plain-text
+configs:
+  - config_name: notes
+    default: true
+    data_files:
+      - split: train
+        path: data/notes-*.parquet
+  - config_name: xrefs
+    data_files:
+      - split: train
+        path: data/xrefs-*.parquet
+  - config_name: chains
+    data_files:
+      - split: train
+        path: data/chains-*.parquet
+---
+
+# Open Bible Commentaries & Cross-References (\`.leaf\`)
+
+**${totals.packs} open-licensed Bible commentaries, Church Fathers, classic theological treatises, study notes, geography & timeline references, hymns, historic creeds & catechisms, and Scripture cross-reference graphs**, published as both query-ready **Parquet** tables (\`notes\`, \`xrefs\`, \`chains\`) and their canonical plain-text **[\`.leaf\`](https://github.com/dpshde/interleaf/blob/main/SPEC.md)** source files under [\`leaf/\`](./leaf).
+
+- **${fmt(totals.notes)}** verse-anchored commentary, patristic, treatise, reference, hymn, catechism & study notes (\`notes\` config, default)
+- **${fmt(totals.xrefs)}** cross-references (\`xrefs\` config — including TSK, Eusebian Canons, OT-in-NT quotations, creedal proof texts, and treatise Scripture indices)
+- **${fmt(totals.chains)}** ordered doctrinal, liturgical, and topical chains (\`chains\` config)
+- **${fmt(totals.files)}** validated UTF-8 \`.leaf\` files (\`0\` parse errors, \`0\` warnings against 85-book Paratext \`v11n: eng\` bounds, \`100%\` formatter-idempotent)
+- **${totals.cleanPacks} of ${totals.packs} packs mechanically verified \`clean\`** (\`quality\` column: \`clean\`, \`minor-artifacts\`, or \`raw-ocr\`; packs with minor upstream formatting/OCR quirks are explicitly labeled in \`catalog.json\` with a \`qualityNote\`)
+- **${totals.publicDomainPacks} Public Domain / CC0 packs** (\`${fmt(pdNotes)}\` notes, \`${fmt(pdXrefs)}\` xrefs, \`${fmt(pdChains)}\` chains) filterable with \`public_domain == True\`
+
+---
+
+## Quickstart
+
+### Hugging Face \`datasets\` (Parquet)
+
+\`\`\`python
+from datasets import load_dataset
+
+# All ${fmt(totals.notes)} commentary, patristic, treatise, reference, hymn, catechism & study notes
+notes = load_dataset("dpshade22/open-bible-commentaries", "notes", split="train")
+
+# Filter to mechanically clean packs only (${totals.cleanPacks} packs)
+clean_notes = notes.filter(lambda r: r["quality"] == "clean")
+
+# Filter to Public Domain / CC0 works only (${totals.publicDomainPacks} packs, ${fmt(pdNotes)} notes — zero share-alike terms)
+pd_notes = notes.filter(lambda r: r["public_domain"])
+
+# Complete ${fmt(totals.xrefs)} cross-references & ${fmt(totals.chains)} chains
+xrefs = load_dataset("dpshade22/open-bible-commentaries", "xrefs", split="train")
+chains = load_dataset("dpshade22/open-bible-commentaries", "chains", split="train")
+\`\`\`
+
+### Native \`.leaf\` Parsing (Python / JS / Rust)
+
+Every Parquet row includes \`leaf_path\` and \`leaf_line\` pointing straight back to its human-readable \`.leaf\` source file under [\`leaf/\`](./leaf). Parse, query, format, or merge \`.leaf\` files natively with zero external dependencies:
+
+\`\`\`python
+# pip install interleaf-core
+from pathlib import Path
+import interleaf_core as interleaf
+
+doc = interleaf.parse(Path("leaf/ante-nicene-citations/JHN.leaf").read_text())
+jhn1 = [a for a in doc["artifacts"] if a["kind"] == "note" and interleaf.ref_in_scope(a["ref"], "JHN.1")]
+print(jhn1[0]["ref"], jhn1[0]["blame"]["by"], jhn1[0]["text"][:140])
+\`\`\`
+
+\`\`\`ts
+// npm install interleaf
+import fs from "node:fs";
+import { loadInterleaf } from "interleaf";
+
+const leaf = await loadInterleaf();
+const doc = leaf.parse(fs.readFileSync("leaf/tsk/ROM.leaf", "utf8"));
+const rom828 = doc.artifacts.filter((a) => a.kind === "xref" && a.from === "ROM.8.28");
+\`\`\`
+
+---
+
+## Included Packs, Quality & Licenses
+
+See [\`LICENSES.md\`](./LICENSES.md) for full per-pack upstream URLs and terms, and [\`catalog.json\`](./catalog.json) for per-pack \`qualityNote\` details. Each pack retains its upstream license; \`quality\` and \`public_domain\` let pipelines filter text cleanliness and licensing in one step.
+
+| \`pack_id\` | Category | Notes | Xrefs | Chains | \`quality\` | License | \`public_domain\` |
+| --- | --- | ---: | ---: | ---: | :---: | --- | :---: |
+${rows}
+
+---
+
+## Schema
+
+- **\`notes\`**: \`pack_id\`, \`category\`, \`work_title\`, \`book\` (USFM 3.0 code), \`ref\` (canonical \`v11n: eng\`), \`by\` (\`source:<author>\`), \`tags\`, \`inline_refs\` (validated \`[[BOOK.CH.V]]\` references), \`text\`, \`quality\` (\`clean\` | \`minor-artifacts\` | \`raw-ocr\`), \`license\`, \`public_domain\`, \`leaf_path\`, \`leaf_line\`
+- **\`xrefs\`**: \`pack_id\`, \`category\`, \`work_title\`, \`from_book\`, \`from_ref\`, \`to_ref\`, \`bidirectional\`, \`rel\`, \`by\`, \`quality\`, \`license\`, \`public_domain\`, \`leaf_path\`, \`leaf_line\`
+- **\`chains\`**: \`pack_id\`, \`category\`, \`work_title\`, \`name\`, \`refs\`, \`rel\`, \`by\`, \`quality\`, \`license\`, \`public_domain\`, \`leaf_path\`, \`leaf_line\`
+
+---
+
+## Mirrors & Tooling
+
+- **GitHub canonical \`.leaf\` repo & release tarballs:** [\`dpshde/interleaf-library\`](https://github.com/dpshde/interleaf-library)
+- **\`.leaf\` spec, zero-dependency Rust core & 6-language SDKs:** [\`dpshde/interleaf\`](https://github.com/dpshde/interleaf)
+- **Live edge mirror (Brotli-11 / Gzip-9):** \`https://interleaf.bible/library/catalog.json\`
+- **Web reader:** [interleaf.bible](https://interleaf.bible)
+`;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const checkOnly = args.includes("--check");
@@ -328,6 +490,7 @@ async function main(): Promise<void> {
     const shaText = `${shaLines.join("\n")}\n`;
     fs.writeFileSync(path.join(hfDir, "catalog.json"), catText);
     fs.writeFileSync(path.join(hfDir, "SHA256SUMS.txt"), shaText);
+    fs.writeFileSync(path.join(hfDir, "README.md"), buildHuggingFaceReadme(outPacks, mirrorCatalog.totals));
 
     console.log(`WASM-verified ${totalFiles} files from ${GH_REPO} (${noteRows} notes, ${xrefRows} xrefs, ${chainRows} chains; 0 errors).`);
 
@@ -422,7 +585,6 @@ for name, schema in schemas.items():
     rows = [json.loads(line) for line in open(os.path.join(jsonl_dir, f"{name}.jsonl"), encoding="utf-8")]
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), os.path.join(hf_dir, "data", f"{name}-00000-of-00001.parquet"), compression="zstd", compression_level=9)
 api = HfApi()
-api.hf_hub_download(repo_id=repo_id, repo_type="dataset", filename="README.md", local_dir=hf_dir)
 import shutil
 for fname in ["LICENSE", "LICENSES.md", "packs.json"]:
     src = os.path.join(sys.argv[7], fname)
