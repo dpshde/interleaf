@@ -1,0 +1,1236 @@
+/// Strict `where`-expression tokenizer, recursive-descent validator, and bounded regex
+/// complexity checker. 100% parity port of `interleaf-core/src/where_syntax.rs`.
+namespace interleaf
+
+const MAX_BRACE_QUANTIFIER: u64 = 64
+const MAX_REGEX_STATES: u64 = 4096
+const MAX_REGEX_DEPTH: u64 = 64
+const MAX_WHERE_DEPTH: u64 = 64
+const MAX_WHERE_NODES: u64 = 512
+
+@derive(Copy, Eq)
+enum CmpOp {
+    Eq,
+    Ne,
+    In,
+    NotIn,
+    Match,
+    NotMatch,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+@derive(Copy, Eq)
+enum ArrowKind {
+    Dir,
+    Bidir,
+    Undirected,
+}
+
+enum WToken {
+    LParen,
+    RParen,
+    Comma,
+    And,
+    Or,
+    Not,
+    Contains,
+    Op(CmpOp),
+    Arrow(ArrowKind),
+    Regex(str, str),
+    Str(str),
+    Ident(str),
+}
+
+enum RhsVal {
+    Scalar(str),
+    Regex(str, str),
+    List(Vec<str>),
+}
+
+// ---------- Bounded Regex Syntax & Complexity Validator ----------
+
+@inline
+fn sat_add(a: u64, b: u64) -> u64 {
+    let max_u64: u64 = 0xFFFFFFFFFFFFFFFFu64
+    if a > max_u64 - b { max_u64 } else { a + b }
+}
+
+@inline
+fn sat_mul(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { return 0 }
+    let max_u64: u64 = 0xFFFFFFFFFFFFFFFFu64
+    if a > max_u64 / b { max_u64 } else { a * b }
+}
+
+@inline
+fn sat_sub(a: u64, b: u64) -> u64 {
+    if a <= b { 0 } else { a - b }
+}
+
+fn charge_regex(mut total_states: u64, delta: u64) -> bool {
+    total_states = sat_add(total_states, delta)
+    total_states <= MAX_REGEX_STATES
+}
+
+@derive(Copy)
+struct BraceQuant {
+    min_n: u64,
+    has_max: bool,
+    max_n: u64,
+    next_pos: u64,
+}
+
+// Returns: 0 = not a brace quantifier (treat '{' as literal), 1 = parsed ok, -1 = syntax/bound error
+fn try_parse_brace(chars: [u32], start: u64, mut out: BraceQuant) -> i32 {
+    let n: u64 = chars.len()
+    let p: u64 = start + 1
+    let min_start: u64 = p
+    let min_val: u64 = 0
+    let min_overflow: bool = false
+    while p < n && chars[p] >= 48 && chars[p] <= 57 {
+        if min_val > 1000000 { min_overflow = true } else { min_val = min_val * 10 + (chars[p] - 48).to_u64() }
+        p += 1
+    }
+    if p == min_start || p >= n {
+        return 0
+    }
+    if min_overflow {
+        return -1
+    }
+    let has_max: bool = false
+    let max_val: u64 = 0
+    if chars[p] == 125 { // '}'
+        p += 1
+        has_max = true
+        max_val = min_val
+    } else if chars[p] == 44 { // ','
+        p += 1
+        if p < n && chars[p] == 125 {
+            p += 1
+            has_max = false
+        } else {
+            let max_start: u64 = p
+            let max_overflow: bool = false
+            while p < n && chars[p] >= 48 && chars[p] <= 57 {
+                if max_val > 1000000 { max_overflow = true } else { max_val = max_val * 10 + (chars[p] - 48).to_u64() }
+                p += 1
+            }
+            if p == max_start || p >= n || chars[p] != 125 {
+                return 0
+            }
+            if max_overflow {
+                return -1
+            }
+            p += 1
+            if max_val < min_val {
+                return -1
+            }
+            has_max = true
+        }
+    } else {
+        return 0
+    }
+    if min_val > MAX_BRACE_QUANTIFIER || (has_max && max_val > MAX_BRACE_QUANTIFIER) {
+        return -1
+    }
+    out = BraceQuant { min_n: min_val, has_max: has_max, max_n: max_val, next_pos: p }
+    1
+}
+
+fn validate_re_atom(chars: [u32], mut pos: u64, depth: u64, mut total_states: u64) -> Option<u64> {
+    let n: u64 = chars.len()
+    let c: u32 = chars[pos]
+    if c == 40 { // '('
+        if depth >= MAX_REGEX_DEPTH {
+            return .None
+        }
+        pos += 1
+        if pos + 1 < n && chars[pos] == 63 && chars[pos + 1] == 58 { // '?:'
+            pos += 2
+        }
+        let .Some(inner_cost) = validate_re_alt(chars, mut pos, depth + 1, mut total_states) else { return .None }
+        if pos >= n || chars[pos] != 41 { // ')'
+            return .None
+        }
+        pos += 1
+        return .Some(inner_cost)
+    }
+    if c == 91 { // '['
+        pos += 1
+        if pos < n && chars[pos] == 94 { // '^'
+            pos += 1
+        }
+        while pos < n && chars[pos] != 93 { // ']'
+            if chars[pos] == 92 && pos + 1 < n {
+                pos += 2
+            } else {
+                pos += 1
+                if pos + 1 < n && chars[pos] == 45 && chars[pos + 1] != 93 {
+                    pos += 2
+                }
+            }
+        }
+        if pos >= n || chars[pos] != 93 {
+            return .None
+        }
+        pos += 1
+        if !charge_regex(mut total_states, 1) { return .None }
+        return .Some(1)
+    }
+    if c == 92 { // '\'
+        pos += 1
+        if pos >= n {
+            return .None
+        }
+        pos += 1
+        if !charge_regex(mut total_states, 1) { return .None }
+        return .Some(1)
+    }
+    if c == 42 || c == 43 || c == 63 { // '*', '+', '?'
+        return .None
+    }
+    // '.', '^', '$', or literal char
+    pos += 1
+    if !charge_regex(mut total_states, 1) { return .None }
+    .Some(1)
+}
+
+fn validate_re_seq(chars: [u32], mut pos: u64, depth: u64, mut total_states: u64) -> Option<u64> {
+    let n: u64 = chars.len()
+    let count: u64 = 0
+    let seq_cost: u64 = 0
+    while pos < n && chars[pos] != 41 && chars[pos] != 124 { // ')' | '|'
+        let .Some(atom_cost_init) = validate_re_atom(chars, mut pos, depth, mut total_states) else { return .None }
+        let atom_cost: u64 = atom_cost_init
+        let quant_depth: u64 = 0
+        while true {
+            if pos < n && (chars[pos] == 42 || chars[pos] == 43 || chars[pos] == 63) {
+                quant_depth += 1
+                if depth + quant_depth > MAX_REGEX_DEPTH {
+                    return .None
+                }
+                if !charge_regex(mut total_states, 1) { return .None }
+                atom_cost = sat_add(atom_cost, 1)
+                pos += 1
+                if pos < n && chars[pos] == 63 {
+                    pos += 1
+                }
+            } else if pos < n && chars[pos] == 123 { // '{'
+                let bq = BraceQuant { min_n: 0, has_max: false, max_n: 0, next_pos: 0 }
+                let rc: i32 = try_parse_brace(chars, pos, mut bq)
+                if rc < 0 {
+                    return .None
+                }
+                if rc == 0 {
+                    break
+                }
+                quant_depth += 1
+                if depth + quant_depth > MAX_REGEX_DEPTH {
+                    return .None
+                }
+                let new_cost: u64 = if bq.has_max {
+                    if bq.max_n == 0 {
+                        1
+                    } else {
+                        sat_add(sat_mul(atom_cost, bq.max_n), bq.max_n - bq.min_n)
+                    }
+                } else {
+                    sat_add(sat_mul(atom_cost, bq.min_n + 1), 1)
+                }
+                if !charge_regex(mut total_states, sat_sub(new_cost, atom_cost)) { return .None }
+                atom_cost = new_cost
+                pos = bq.next_pos
+                if pos < n && chars[pos] == 63 {
+                    pos += 1
+                }
+            } else {
+                break
+            }
+        }
+        seq_cost = sat_add(seq_cost, atom_cost)
+        count += 1
+    }
+    if count == 0 {
+        if !charge_regex(mut total_states, 1) { return .None }
+        return .Some(1)
+    }
+    .Some(seq_cost)
+}
+
+fn validate_re_alt(chars: [u32], mut pos: u64, depth: u64, mut total_states: u64) -> Option<u64> {
+    let .Some(first_cost) = validate_re_seq(chars, mut pos, depth, mut total_states) else { return .None }
+    let cost: u64 = first_cost
+    while pos < chars.len() && chars[pos] == 124 { // '|'
+        pos += 1
+        let .Some(b_cost) = validate_re_seq(chars, mut pos, depth, mut total_states) else { return .None }
+        if !charge_regex(mut total_states, 1) { return .None }
+        cost = sat_add(sat_add(cost, b_cost), 1)
+    }
+    .Some(cost)
+}
+
+fn validate_regex_pattern(pattern: str) -> bool {
+    let chars: Vec<u32> = Vec.with_capacity(pattern.len())
+    let p: u64 = 0
+    while p < pattern.len() {
+        let dec = std.text.decode_char(pattern, p)
+        let cp: u32 = dec.c
+        chars.push(cp)
+        p += dec.len
+    }
+    let pos: u64 = 0
+    let total_states: u64 = 0
+    let slice: [u32] = chars.view_of()
+    let .Some(_) = validate_re_alt(slice, mut pos, 0, mut total_states) else { return false }
+    pos == slice.len() && total_states <= MAX_REGEX_STATES
+}
+
+// ---------- Field / Value Validation Tables ----------
+
+fn is_tr_qualified_field(field: [u8], base: str) -> bool {
+    let b: [u8] = base
+    if eq_ascii_ci_bytes(field, b) {
+        return true
+    }
+    let blen: u64 = b.len()
+    if field.len() < blen + 4 { // base + "[" + 2 chars + "]"
+        return false
+    }
+    if !eq_ascii_ci_bytes(field[0..blen], b) {
+        return false
+    }
+    if field[blen] != 91u8 || field[field.len() - 1] != 93u8 {
+        return false
+    }
+    let code = field[blen + 1..field.len() - 1]
+    if code.len() < 2 || code.len() > 12 {
+        return false
+    }
+    let i: u64 = 0
+    while i < code.len() {
+        let c: u8 = code[i]
+        if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn is_ref_field(f: [u8]) -> bool {
+    eq_ascii_ci_str(f, "ref")
+        || eq_ascii_ci_str(f, "from")
+        || eq_ascii_ci_str(f, "to")
+        || eq_ascii_ci_str(f, "links")
+}
+
+fn is_range_field(f: [u8]) -> bool {
+    eq_ascii_ci_str(f, "date")
+        || eq_ascii_ci_str(f, "ref")
+        || eq_ascii_ci_str(f, "from")
+        || eq_ascii_ci_str(f, "to")
+}
+
+fn is_known_field(f: [u8]) -> bool {
+    eq_ascii_ci_str(f, "ref")
+        || eq_ascii_ci_str(f, "from")
+        || eq_ascii_ci_str(f, "to")
+        || eq_ascii_ci_str(f, "links")
+        || eq_ascii_ci_str(f, "scope")
+        || eq_ascii_ci_str(f, "book")
+        || eq_ascii_ci_str(f, "testament")
+        || eq_ascii_ci_str(f, "section")
+        || eq_ascii_ci_str(f, "by")
+        || eq_ascii_ci_str(f, "actor")
+        || eq_ascii_ci_str(f, "via")
+        || eq_ascii_ci_str(f, "verified")
+        || eq_ascii_ci_str(f, "trusted")
+        || eq_ascii_ci_str(f, "style")
+        || eq_ascii_ci_str(f, "tag")
+        || eq_ascii_ci_str(f, "rel")
+        || eq_ascii_ci_str(f, "plan")
+        || eq_ascii_ci_str(f, "tr")
+        || eq_ascii_ci_str(f, "date")
+        || eq_ascii_ci_str(f, "kind")
+        || eq_ascii_ci_str(f, "file")
+        || eq_ascii_ci_str(f, "has")
+        || eq_ascii_ci_str(f, "bidirectional")
+        || eq_ascii_ci_str(f, "strongs")
+        || eq_ascii_ci_str(f, "entity")
+        || is_tr_qualified_field(f, "text")
+        || is_tr_qualified_field(f, "word")
+}
+
+fn is_valid_has_value(v: [u8]) -> bool {
+    eq_ascii_ci_str(v, "any")
+        || eq_ascii_ci_str(v, "artifact")
+        || eq_ascii_ci_str(v, "mark")
+        || eq_ascii_ci_str(v, "highlight")
+        || eq_ascii_ci_str(v, "note")
+        || eq_ascii_ci_str(v, "draft")
+        || eq_ascii_ci_str(v, "question")
+        || eq_ascii_ci_str(v, "xref")
+        || eq_ascii_ci_str(v, "read")
+        || eq_ascii_ci_str(v, "ai")
+        || eq_ascii_ci_str(v, "unverified")
+        || eq_ascii_ci_str(v, "backlink")
+        || eq_ascii_ci_str(v, "chain")
+        || eq_ascii_ci_str(v, "tag")
+        || eq_ascii_ci_str(v, "quote")
+        || eq_ascii_ci_str(v, "plan")
+        || eq_ascii_ci_str(v, "date")
+        || eq_ascii_ci_str(v, "tr")
+}
+
+fn is_valid_enum_value(f: [u8], v: [u8]) -> bool {
+    if !v.is_empty() && v[v.len() - 1] == 42u8 {
+        return true
+    }
+    if eq_ascii_ci_str(f, "style") {
+        return eq_ascii_ci_str(v, "gold") || eq_ascii_ci_str(v, "blue") || eq_ascii_ci_str(v, "green")
+            || eq_ascii_ci_str(v, "pink") || eq_ascii_ci_str(v, "purple") || eq_ascii_ci_str(v, "orange")
+            || eq_ascii_ci_str(v, "underline")
+    }
+    if eq_ascii_ci_str(f, "rel") {
+        return eq_ascii_ci_str(v, "quotes") || eq_ascii_ci_str(v, "alludes") || eq_ascii_ci_str(v, "fulfills")
+            || eq_ascii_ci_str(v, "parallel") || eq_ascii_ci_str(v, "contrasts") || eq_ascii_ci_str(v, "see")
+            || eq_ascii_ci_str(v, "none")
+    }
+    if eq_ascii_ci_str(f, "kind") {
+        return eq_ascii_ci_str(v, "mark") || eq_ascii_ci_str(v, "note") || eq_ascii_ci_str(v, "xref")
+            || eq_ascii_ci_str(v, "read") || eq_ascii_ci_str(v, "chain") || eq_ascii_ci_str(v, "draft")
+    }
+    if eq_ascii_ci_str(f, "scope") {
+        return eq_ascii_ci_str(v, "book") || eq_ascii_ci_str(v, "chapter")
+            || eq_ascii_ci_str(v, "verse") || eq_ascii_ci_str(v, "range")
+    }
+    if eq_ascii_ci_str(f, "testament") {
+        return eq_ascii_ci_str(v, "ot") || eq_ascii_ci_str(v, "nt") || eq_ascii_ci_str(v, "dc")
+    }
+    if eq_ascii_ci_str(f, "actor") {
+        return eq_ascii_ci_str(v, "human") || eq_ascii_ci_str(v, "source") || eq_ascii_ci_str(v, "ai")
+            || eq_ascii_ci_str(v, "tool") || eq_ascii_ci_str(v, "group") || eq_ascii_ci_str(v, "rule")
+    }
+    // trusted | bidirectional
+    eq_ascii_ci_str(v, "true") || eq_ascii_ci_str(v, "false")
+}
+
+fn is_enum_field(f: [u8]) -> bool {
+    eq_ascii_ci_str(f, "style")
+        || eq_ascii_ci_str(f, "rel")
+        || eq_ascii_ci_str(f, "kind")
+        || eq_ascii_ci_str(f, "scope")
+        || eq_ascii_ci_str(f, "testament")
+        || eq_ascii_ci_str(f, "actor")
+        || eq_ascii_ci_str(f, "trusted")
+        || eq_ascii_ci_str(f, "bidirectional")
+}
+
+fn all_digits(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if !is_ascii_digit(b[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+fn is_valid_where_iso_date(s: [u8], allow_wildcard: bool) -> bool {
+    let t = trim_ascii_bytes(s)
+    if t.is_empty() {
+        return false
+    }
+    if allow_wildcard && eq_ascii_ci_str(t, "none") {
+        return true
+    }
+    if allow_wildcard && t[t.len() - 1] == 42u8 {
+        let prefix = t[0..t.len() - 1]
+        if prefix.is_empty() || prefix.len() > 10 || !is_ascii_digit(prefix[0]) {
+            return false
+        }
+        let i: u64 = 0
+        while i < prefix.len() {
+            if !is_ascii_digit(prefix[i]) && prefix[i] != 45u8 { return false }
+            i += 1
+        }
+        return true
+    }
+    if t.len() == 4 {
+        return all_digits(t)
+    }
+    if t.len() == 7 && t[4] == 45u8 {
+        if !all_digits(t[0..4]) || !is_ascii_digit(t[5]) || !is_ascii_digit(t[6]) { return false }
+        let mo: u8 = (t[5] - 48u8) * 10 + (t[6] - 48u8)
+        return mo >= 1 && mo <= 12
+    }
+    if t.len() == 10 && t[4] == 45u8 && t[7] == 45u8 {
+        if !all_digits(t[0..4]) || !is_ascii_digit(t[5]) || !is_ascii_digit(t[6])
+            || !is_ascii_digit(t[8]) || !is_ascii_digit(t[9])
+        {
+            return false
+        }
+        let mo: u8 = (t[5] - 48u8) * 10 + (t[6] - 48u8)
+        let dy: u8 = (t[8] - 48u8) * 10 + (t[9] - 48u8)
+        return mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31
+    }
+    false
+}
+
+fn is_valid_strongs_atom(s: [u8]) -> bool {
+    let t = trim_ascii_bytes(s)
+    if t.len() < 2 {
+        return false
+    }
+    let c0: u8 = t[0]
+    if c0 != 71u8 && c0 != 103u8 && c0 != 72u8 && c0 != 104u8 {
+        return false
+    }
+    let rest = t[1..t.len()]
+    if !rest.is_empty() && rest[rest.len() - 1] == 42u8 {
+        let prefix = rest[0..rest.len() - 1]
+        return prefix.len() <= 5 && all_digits(prefix)
+    }
+    rest.len() >= 1 && rest.len() <= 5 && all_digits(rest)
+}
+
+fn is_valid_scope_atom_bytes(s: [u8]) -> bool {
+    let t = trim_ascii_bytes(s)
+    if t.is_empty() {
+        return false
+    }
+    if eq_ascii_ci_str(t, "OT") || eq_ascii_ci_str(t, "NT") || eq_ascii_ci_str(t, "DC") {
+        return true
+    }
+    if is_valid_section_name_bytes(t) {
+        return true
+    }
+    parse_ref_parts_bytes(t).is_some()
+}
+
+fn validate_comparison_value(f: [u8], op: CmpOp, v: [u8]) -> bool {
+    if is_ref_field(f) {
+        if op == .In || op == .NotIn {
+            return is_valid_scope_atom_bytes(v)
+        }
+        if op == .Eq || op == .Ne {
+            let is_wild: bool = v.len() >= 2 && v[v.len() - 1] == 42u8
+            return is_wild || parse_ref_parts_bytes(v).is_some()
+        }
+        return parse_ref_parts_bytes(v).is_some()
+    }
+    if eq_ascii_ci_str(f, "has") {
+        return is_valid_has_value(v)
+    }
+    if eq_ascii_ci_str(f, "date") {
+        let allow_wild: bool = op == .Eq || op == .Ne || op == .In || op == .NotIn
+        return is_valid_where_iso_date(v, allow_wild)
+    }
+    if is_enum_field(f) {
+        return is_valid_enum_value(f, v)
+    }
+    if eq_ascii_ci_str(f, "book") {
+        if !v.is_empty() && v[v.len() - 1] == 42u8 { return true }
+        return lookup_book_bytes(v).is_some()
+    }
+    if eq_ascii_ci_str(f, "section") && op != .Match && op != .NotMatch {
+        if !v.is_empty() && v[v.len() - 1] == 42u8 { return true }
+        return is_valid_section_name_bytes(v)
+    }
+    if eq_ascii_ci_str(f, "strongs") && op != .Match && op != .NotMatch {
+        return is_valid_strongs_atom(v)
+    }
+    if eq_ascii_ci_str(f, "tr") && op != .Match && op != .NotMatch {
+        if (!v.is_empty() && v[v.len() - 1] == 42u8) || eq_ascii_ci_str(v, "none") {
+            return true
+        }
+        if v.len() < 2 || v.len() > 12 { return false }
+        let i: u64 = 0
+        while i < v.len() {
+            let c: u8 = v[i]
+            if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { return false }
+            i += 1
+        }
+        return true
+    }
+    true
+}
+
+fn validate_comparison(field: str, op: CmpOp, rhs: RhsVal) -> bool {
+    let f: [u8] = field
+    if !is_known_field(f) {
+        return false
+    }
+    let is_regex: bool = match rhs { .Regex(_, _) => true, _ => false }
+    let is_list: bool = match rhs { .List(_) => true, _ => false }
+    if is_regex && op != .Match && op != .NotMatch {
+        return false
+    }
+    if (op == .Lt || op == .Le || op == .Gt || op == .Ge) && !is_range_field(f) {
+        return false
+    }
+    if is_list && op != .In && op != .NotIn {
+        return false
+    }
+    if (op == .In || op == .NotIn) && !is_list && !is_ref_field(f) {
+        return false
+    }
+    if (is_ref_field(f) || eq_ascii_ci_str(f, "has") || eq_ascii_ci_str(f, "date")
+        || is_enum_field(f) || eq_ascii_ci_str(f, "book"))
+        && (op == .Match || op == .NotMatch)
+    {
+        return false
+    }
+    match rhs {
+        .Regex(_, _) => true
+        .Scalar(s) => {
+            let sb: [u8] = s
+            validate_comparison_value(f, op, sb)
+        }
+        .List(vs) => {
+            let i: u64 = 0
+            while i < vs.len() {
+                let vb: [u8] = vs[i]
+                if !validate_comparison_value(f, op, vb) {
+                    return false
+                }
+                i += 1
+            }
+            true
+        }
+    }
+}
+
+fn validate_arrow_scope(val: Option<RhsVal>) -> bool {
+    let .Some(rhs) = val else { return true }
+    match rhs {
+        .Regex(_, _) => false
+        .Scalar(s) => {
+            let sb: [u8] = s
+            is_valid_scope_atom_bytes(sb)
+        }
+        .List(vs) => {
+            let i: u64 = 0
+            while i < vs.len() {
+                let vb: [u8] = vs[i]
+                if !is_valid_scope_atom_bytes(vb) { return false }
+                i += 1
+            }
+            true
+        }
+    }
+}
+
+// ---------- Tokenizer ----------
+
+fn is_where_delim(cp: u32) -> bool {
+    cp == 40 || cp == 41 || cp == 44 || cp == 61 || cp == 126 || cp == 33 || cp == 60 || cp == 62 || cp == 34
+}
+
+fn tokenize_where(expr: str) -> Option<Vec<WToken>> {
+    let chars: Vec<u32> = Vec.with_capacity(expr.len())
+    let p: u64 = 0
+    while p < expr.len() {
+        let dec = std.text.decode_char(expr, p)
+        let cp: u32 = dec.c
+        chars.push(cp)
+        p += dec.len
+    }
+    let cs: [u32] = chars.view_of()
+    let n: u64 = cs.len()
+    let toks: Vec<WToken> = Vec.new()
+    let i: u64 = 0
+
+    while i < n {
+        let c: u32 = cs[i]
+        if is_ws_cp(c) {
+            i += 1
+            continue
+        }
+        if c == 40 { toks.push(WToken.LParen); i += 1; continue }
+        if c == 41 { toks.push(WToken.RParen); i += 1; continue }
+        if c == 44 { toks.push(WToken.Comma); i += 1; continue }
+        if c == 33 && i + 1 < n && cs[i + 1] == 61 { toks.push(WToken.Op(CmpOp.Ne)); i += 2; continue }
+        if c == 33 && i + 1 < n && cs[i + 1] == 126 { toks.push(WToken.Op(CmpOp.NotMatch)); i += 2; continue }
+        if c == 60 && i + 2 < n && cs[i + 1] == 45 && cs[i + 2] == 62 { toks.push(WToken.Arrow(ArrowKind.Bidir)); i += 3; continue }
+        if c == 45 && i + 1 < n && cs[i + 1] == 62 { toks.push(WToken.Arrow(ArrowKind.Dir)); i += 2; continue }
+        if c == 45 && i + 1 < n && cs[i + 1] == 45 { toks.push(WToken.Arrow(ArrowKind.Undirected)); i += 2; continue }
+        if c == 60 && i + 1 < n && cs[i + 1] == 61 { toks.push(WToken.Op(CmpOp.Le)); i += 2; continue }
+        if c == 62 && i + 1 < n && cs[i + 1] == 61 { toks.push(WToken.Op(CmpOp.Ge)); i += 2; continue }
+        if c == 61 { toks.push(WToken.Op(CmpOp.Eq)); i += 1; continue }
+        if c == 126 { toks.push(WToken.Op(CmpOp.Match)); i += 1; continue }
+        if c == 60 { toks.push(WToken.Op(CmpOp.Lt)); i += 1; continue }
+        if c == 62 { toks.push(WToken.Op(CmpOp.Gt)); i += 1; continue }
+        if c == 33 { return .None } // bare '!'
+
+        if c == 34 { // '"'
+            i += 1
+            let buf = std.bytes.Bytes.new()
+            let closed: bool = false
+            while i < n {
+                if cs[i] == 92 && i + 1 < n {
+                    let _ = buf.push_scalar(cs[i + 1])
+                    i += 2
+                } else if cs[i] == 34 {
+                    closed = true
+                    i += 1
+                    break
+                } else {
+                    let _ = buf.push_scalar(cs[i])
+                    i += 1
+                }
+            }
+            if !closed { return .None }
+            let val = try { buf.into_str()? } catch { std.Malformed { .. } => return .None }
+            toks.push(WToken.Str(move val))
+            continue
+        }
+
+        if c == 47 { // '/'
+            i += 1
+            let pbuf = std.bytes.Bytes.new()
+            let closed: bool = false
+            while i < n {
+                if cs[i] == 92 && i + 1 < n {
+                    pbuf.push_byte(92)
+                    let _ = pbuf.push_scalar(cs[i + 1])
+                    i += 2
+                } else if cs[i] == 47 {
+                    closed = true
+                    i += 1
+                    break
+                } else {
+                    let _ = pbuf.push_scalar(cs[i])
+                    i += 1
+                }
+            }
+            if !closed { return .None }
+            let fbuf = std.bytes.Bytes.new()
+            while i < n && (cs[i] == 103 || cs[i] == 105 || cs[i] == 109 || cs[i] == 115 || cs[i] == 117 || cs[i] == 121) {
+                fbuf.push_byte(cs[i].to_u8())
+                i += 1
+            }
+            let pat = try { pbuf.into_str()? } catch { std.Malformed { .. } => return .None }
+            let flg = try { fbuf.into_str()? } catch { std.Malformed { .. } => return .None }
+            toks.push(WToken.Regex(move pat, move flg))
+            continue
+        }
+
+        let wbuf = std.bytes.Bytes.new()
+        while i < n && !is_ws_cp(cs[i]) && !is_where_delim(cs[i])
+            && !(cs[i] == 45 && i + 1 < n && (cs[i + 1] == 62 || cs[i + 1] == 45))
+        {
+            let _ = wbuf.push_scalar(cs[i])
+            i += 1
+        }
+        let word = try { wbuf.into_str()? } catch { std.Malformed { .. } => return .None }
+        let wb: [u8] = word
+
+        // Quoted actor prefix: human:"Dylan Shade"
+        if i < n && cs[i] == 34 && !wb.is_empty() && wb[wb.len() - 1] == 58u8 {
+            let pfx = wb[0..wb.len() - 1]
+            let low_pfx: str = if eq_ascii_ci_str(pfx, "human") { "human" }
+                else if eq_ascii_ci_str(pfx, "source") { "source" }
+                else if eq_ascii_ci_str(pfx, "ai") { "ai" }
+                else if eq_ascii_ci_str(pfx, "group") { "group" }
+                else if eq_ascii_ci_str(pfx, "rule") { "rule" }
+                else if eq_ascii_ci_str(pfx, "tool") { "tool" }
+                else { "" }
+            if !low_pfx.is_empty() {
+                i += 1
+                let ibuf = std.bytes.Bytes.new()
+                ibuf.push_str(low_pfx)
+                ibuf.push_byte(58)
+                let closed: bool = false
+                while i < n {
+                    if cs[i] == 92 && i + 1 < n {
+                        let _ = ibuf.push_scalar(cs[i + 1])
+                        i += 2
+                    } else if cs[i] == 34 {
+                        closed = true
+                        i += 1
+                        break
+                    } else {
+                        let _ = ibuf.push_scalar(cs[i])
+                        i += 1
+                    }
+                }
+                if !closed { return .None }
+                let full = try { ibuf.into_str()? } catch { std.Malformed { .. } => return .None }
+                toks.push(WToken.Str(move full))
+                continue
+            }
+        }
+
+        if eq_ascii_ci_str(wb, "and") { toks.push(WToken.And) }
+        else if eq_ascii_ci_str(wb, "or") { toks.push(WToken.Or) }
+        else if eq_ascii_ci_str(wb, "not") { toks.push(WToken.Not) }
+        else if eq_ascii_ci_str(wb, "in") { toks.push(WToken.Op(CmpOp.In)) }
+        else if eq_ascii_ci_str(wb, "contains") { toks.push(WToken.Contains) }
+        else { toks.push(WToken.Ident(move word)) }
+    }
+    .Some(move toks)
+}
+
+// ---------- Recursive-Descent Parser & Validator ----------
+
+fn bump_where_nodes(mut nodes: u64) -> bool {
+    nodes += 1
+    nodes <= MAX_WHERE_NODES
+}
+
+fn tok_is_or(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .Or => true, _ => false }
+}
+
+fn tok_is_and(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .And => true, _ => false }
+}
+
+fn tok_is_not(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .Not => true, _ => false }
+}
+
+fn tok_is_contains(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .Contains => true, _ => false }
+}
+
+fn tok_is_lparen(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .LParen => true, _ => false }
+}
+
+fn tok_is_rparen(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .RParen => true, _ => false }
+}
+
+fn tok_is_comma(t: [WToken], p: u64) -> bool {
+    p < t.len() && match t[p] { .Comma => true, _ => false }
+}
+
+fn tok_arrow(t: [WToken], p: u64) -> Option<ArrowKind> {
+    if p >= t.len() { return .None }
+    match t[p] { .Arrow(a) => .Some(a), _ => .None }
+}
+
+fn tok_op(t: [WToken], p: u64) -> Option<CmpOp> {
+    if p >= t.len() { return .None }
+    match t[p] { .Op(o) => .Some(o), _ => .None }
+}
+
+fn tok_ident_opt(t: [WToken], p: u64) -> Option<str> {
+    if p >= t.len() { return .None }
+    match t[p] { .Ident(s) => .Some(s.clone()), _ => .None }
+}
+
+fn join_idents(t: [WToken], start: u64, count: u64) -> str {
+    let buf = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < count {
+        if k > 0 { buf.push_byte(32) }
+        match t[start + k] {
+            .Ident(s) => buf.push_str(s)
+            _ => {}
+        }
+        k += 1
+    }
+    try { std.text.from_utf8_slice(buf.view_of())? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(buf.view_of()) }
+}
+
+// pred_kind: 0 = parse_ref, 1 = is_valid_scope_atom, 2 = is_valid_section_name, 3 = lookup_book
+fn check_multi_pred(kind: u8, s: [u8]) -> bool {
+    if kind == 0 { return parse_ref_parts_bytes(s).is_some() }
+    if kind == 1 { return is_valid_scope_atom_bytes(s) }
+    if kind == 2 { return is_valid_section_name_bytes(s) }
+    lookup_book_bytes(s).is_some()
+}
+
+fn parse_multi_ident(t: [WToken], mut p: u64, max_len: u64, pred_kind: u8) -> Option<str> {
+    let count: u64 = 0
+    while count < max_len && p + count < t.len() {
+        let ok_id: bool = match t[p + count] {
+            .Ident(s) => {
+                let sb: [u8] = s
+                !eq_ascii_ci_str(sb, "has")
+            }
+            _ => false
+        }
+        if !ok_id { break }
+        count += 1
+    }
+    if count < 2 {
+        return .None
+    }
+    let len: u64 = count
+    while len >= 2 {
+        let joined = join_idents(t, p, len)
+        let jb: [u8] = joined
+        if check_multi_pred(pred_kind, jb) {
+            p += len
+            return .Some(move joined)
+        }
+        len -= 1
+    }
+    .None
+}
+
+fn parse_where_list(t: [WToken], mut p: u64, allow_multi: bool) -> Option<RhsVal> {
+    p += 1 // '('
+    if tok_is_rparen(t, p) {
+        return .None
+    }
+    let vals: Vec<str> = Vec.new()
+    while p < t.len() {
+        match t[p] {
+            .Str(s) => {
+                vals.push(s.clone())
+                p += 1
+            }
+            .Ident(s) => {
+                if !allow_multi {
+                    vals.push(s.clone())
+                    p += 1
+                } else {
+                    let start: u64 = p
+                    p += 1
+                    while p < t.len() && match t[p] { .Ident(_) => true, _ => false } {
+                        p += 1
+                    }
+                    vals.push(join_idents(t, start, p - start))
+                }
+            }
+            _ => return .None
+        }
+        if tok_is_comma(t, p) {
+            p += 1
+        } else if tok_is_rparen(t, p) {
+            p += 1
+            return .Some(RhsVal.List(move vals))
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+fn parse_where_rhs(t: [WToken], mut p: u64, field: str, op: CmpOp) -> Option<RhsVal> {
+    let f: [u8] = field
+    let is_ref: bool = is_ref_field(f)
+    let is_sec: bool = eq_ascii_ci_str(f, "section")
+    let is_bk: bool = eq_ascii_ci_str(f, "book")
+    if p >= t.len() { return .None }
+    match t[p] {
+        .LParen => parse_where_list(t, mut p, is_ref || is_sec || is_bk)
+        .Regex(pat, flg) => {
+            p += 1
+            if !validate_regex_pattern(pat) { return .None }
+            .Some(RhsVal.Regex(pat.clone(), flg.clone()))
+        }
+        .Str(s) => {
+            p += 1
+            .Some(RhsVal.Scalar(s.clone()))
+        }
+        .Ident(s) => {
+            if is_ref {
+                let kind: u8 = if op == .In || op == .NotIn { 1 } else { 0 }
+                if parse_multi_ident(t, mut p, 5, kind) is .Some(joined) {
+                    return .Some(RhsVal.Scalar(move joined))
+                }
+            } else if is_sec {
+                if parse_multi_ident(t, mut p, 3, 2) is .Some(joined) {
+                    return .Some(RhsVal.Scalar(move joined))
+                }
+            } else if is_bk {
+                if parse_multi_ident(t, mut p, 4, 3) is .Some(joined) {
+                    return .Some(RhsVal.Scalar(move joined))
+                }
+            }
+            p += 1
+            .Some(RhsVal.Scalar(s.clone()))
+        }
+        _ => .None
+    }
+}
+
+fn parse_arrow_rhs(t: [WToken], mut p: u64) -> Option<Option<RhsVal>> {
+    if p >= t.len() { return .None }
+    match t[p] {
+        .LParen => {
+            let .Some(list) = parse_where_list(t, mut p, true) else { return .None }
+            .Some(.Some(move list))
+        }
+        .Str(s) => {
+            p += 1
+            .Some(.Some(RhsVal.Scalar(s.clone())))
+        }
+        .Ident(s) => {
+            if s == "*" {
+                p += 1
+                return .Some(.None)
+            }
+            if parse_multi_ident(t, mut p, 5, 1) is .Some(joined) {
+                return .Some(.Some(RhsVal.Scalar(move joined)))
+            }
+            p += 1
+            .Some(.Some(RhsVal.Scalar(s.clone())))
+        }
+        _ => .None
+    }
+}
+
+fn is_paren_scope_list_before_arrow(t: [WToken], start: u64) -> bool {
+    let k: u64 = start + 1
+    if tok_is_rparen(t, k) {
+        return false
+    }
+    while k < t.len() {
+        match t[k] {
+            .Str(_) => k += 1
+            .Ident(_) => {
+                k += 1
+                while k < t.len() && match t[k] { .Ident(_) => true, _ => false } {
+                    k += 1
+                }
+            }
+            _ => return false
+        }
+        if tok_is_comma(t, k) {
+            k += 1
+        } else if tok_is_rparen(t, k) {
+            k += 1
+            return tok_arrow(t, k).is_some()
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+fn parse_where_or(t: [WToken], mut p: u64, depth: u64, mut nodes: u64) -> bool {
+    if !parse_where_and(t, mut p, depth, mut nodes) { return false }
+    while tok_is_or(t, p) {
+        p += 1
+        if !bump_where_nodes(mut nodes) { return false }
+        if !parse_where_and(t, mut p, depth, mut nodes) { return false }
+    }
+    true
+}
+
+fn parse_where_and(t: [WToken], mut p: u64, depth: u64, mut nodes: u64) -> bool {
+    if !parse_where_unary(t, mut p, depth, mut nodes) { return false }
+    while true {
+        if tok_is_and(t, p) {
+            p += 1
+            if !bump_where_nodes(mut nodes) { return false }
+            if !parse_where_unary(t, mut p, depth, mut nodes) { return false }
+        } else if tok_is_contains(t, p) || (tok_is_not(t, p) && tok_is_contains(t, p + 1)) {
+            if !bump_where_nodes(mut nodes) { return false }
+            if !parse_where_unary(t, mut p, depth, mut nodes) { return false }
+        } else {
+            break
+        }
+    }
+    true
+}
+
+fn parse_where_unary(t: [WToken], mut p: u64, depth: u64, mut nodes: u64) -> bool {
+    if !bump_where_nodes(mut nodes) { return false }
+    if tok_is_not(t, p) {
+        if depth >= MAX_WHERE_DEPTH { return false }
+        p += 1
+        return parse_where_unary(t, mut p, depth + 1, mut nodes)
+    }
+    if tok_is_contains(t, p) {
+        p += 1
+        let .Some(rhs) = parse_where_rhs(t, mut p, "text", CmpOp.Match) else { return false }
+        return validate_comparison("text", CmpOp.Match, rhs)
+    }
+    if tok_arrow(t, p).is_some() {
+        p += 1
+        let .Some(rhs) = parse_arrow_rhs(t, mut p) else { return false }
+        return validate_arrow_scope(rhs)
+    }
+    if tok_is_lparen(t, p) {
+        if is_paren_scope_list_before_arrow(t, p) {
+            let .Some(lhs) = parse_where_list(t, mut p, true) else { return false }
+            if !tok_arrow(t, p).is_some() { return false }
+            p += 1
+            let .Some(rhs) = parse_arrow_rhs(t, mut p) else { return false }
+            return validate_arrow_scope(.Some(move lhs)) && validate_arrow_scope(rhs)
+        }
+        if depth >= MAX_WHERE_DEPTH { return false }
+        p += 1
+        if !parse_where_or(t, mut p, depth + 1, mut nodes) { return false }
+        if !tok_is_rparen(t, p) { return false }
+        p += 1
+        return true
+    }
+
+    // Quoted scope on LHS of arrow: `"Pauline Epistles" -> OT`
+    if p + 1 < t.len() && tok_arrow(t, p + 1).is_some() {
+        let lhs_str: Option<str> = match t[p] { .Str(s) => .Some(s.clone()), _ => .None }
+        if lhs_str is .Some(s) {
+            p += 2
+            let .Some(rhs) = parse_arrow_rhs(t, mut p) else { return false }
+            return validate_arrow_scope(.Some(RhsVal.Scalar(move s))) && validate_arrow_scope(rhs)
+        }
+    }
+
+    // Unquoted multi-token scope on LHS of arrow: `rom 8 -> isa 53`
+    if p < t.len() && match t[p] { .Ident(_) => true, _ => false } {
+        let count: u64 = 0
+        while count < 5 && p + count < t.len() && match t[p + count] { .Ident(_) => true, _ => false } {
+            count += 1
+        }
+        if count >= 2 && tok_arrow(t, p + count).is_some() {
+            let lhs_val = join_idents(t, p, count)
+            p = p + count + 1
+            let .Some(rhs) = parse_arrow_rhs(t, mut p) else { return false }
+            return validate_arrow_scope(.Some(RhsVal.Scalar(move lhs_val))) && validate_arrow_scope(rhs)
+        }
+    }
+
+    let .Some(field) = tok_ident_opt(t, p) else { return false }
+    p += 1
+
+    // Infix arrow predicate: `NT -> OT`, `ROM.8 <-> GAL.4`, `* -> ISA.53`
+    if tok_arrow(t, p).is_some() {
+        p += 1
+        let lhs: Option<RhsVal> = if field == "*" { .None } else { .Some(RhsVal.Scalar(move field)) }
+        let .Some(rhs) = parse_arrow_rhs(t, mut p) else { return false }
+        return validate_arrow_scope(lhs) && validate_arrow_scope(rhs)
+    }
+
+    // Canonical `has` prefix predicate
+    let fb: [u8] = field
+    if eq_ascii_ci_str(fb, "has") {
+        let op: CmpOp = CmpOp.Eq
+        let rhs_opt: Option<RhsVal> = .None
+        if tok_is_not(t, p) && tok_op(t, p + 1) == .Some(CmpOp.In) {
+            p += 2
+            op = CmpOp.NotIn
+            rhs_opt = parse_where_rhs(t, mut p, "has", op)
+        } else if tok_is_not(t, p) && tok_is_contains(t, p + 1) {
+            p += 2
+            op = CmpOp.NotMatch
+            rhs_opt = parse_where_rhs(t, mut p, "has", op)
+        } else if tok_is_contains(t, p) {
+            p += 1
+            op = CmpOp.Match
+            rhs_opt = parse_where_rhs(t, mut p, "has", op)
+        } else if tok_op(t, p) is .Some(o) {
+            p += 1
+            op = o
+            rhs_opt = parse_where_rhs(t, mut p, "has", op)
+        } else if tok_ident_opt(t, p) is .Some(s) {
+            let sb: [u8] = s
+            if eq_ascii_ci_str(sb, "no") {
+                p += 1
+                if tok_is_lparen(t, p) {
+                    op = CmpOp.NotIn
+                    rhs_opt = parse_where_list(t, mut p, false)
+                } else if p < t.len() {
+                    let vopt: Option<str> = match t[p] {
+                        .Str(v) => .Some(v.clone())
+                        .Ident(v) => .Some(v.clone())
+                        _ => .None
+                    }
+                    if vopt is .Some(v) {
+                        p += 1
+                        op = CmpOp.Ne
+                        rhs_opt = .Some(RhsVal.Scalar(move v))
+                    } else {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            } else {
+                p += 1
+                op = CmpOp.Eq
+                rhs_opt = .Some(RhsVal.Scalar(move s))
+            }
+        } else if tok_is_lparen(t, p) {
+            op = CmpOp.In
+            rhs_opt = parse_where_list(t, mut p, false)
+        } else if p < t.len() {
+            let vopt: Option<str> = match t[p] {
+                .Str(v) => .Some(v.clone())
+                _ => .None
+            }
+            if vopt is .Some(v) {
+                p += 1
+                op = CmpOp.Eq
+                rhs_opt = .Some(RhsVal.Scalar(move v))
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+        let .Some(rhs) = rhs_opt else { return false }
+        return validate_comparison(field, op, rhs)
+    }
+
+    let op: CmpOp = CmpOp.Eq
+    if tok_is_not(t, p) && tok_op(t, p + 1) == .Some(CmpOp.In) {
+        p += 2
+        op = CmpOp.NotIn
+    } else if tok_is_not(t, p) && (tok_is_contains(t, p + 1) || tok_op(t, p + 1) == .Some(CmpOp.Match)) {
+        p += 2
+        op = CmpOp.NotMatch
+    } else if tok_is_contains(t, p) {
+        p += 1
+        op = CmpOp.Match
+    } else if tok_op(t, p) is .Some(o) {
+        p += 1
+        op = o
+    } else {
+        return false
+    }
+
+    let .Some(rhs) = parse_where_rhs(t, mut p, field, op) else { return false }
+    validate_comparison(field, op, rhs)
+}
+
+pub fn validate_where_expr(expr: str) -> bool {
+    let b: [u8] = expr
+    if trim_ascii_bytes(b).is_empty() {
+        return false
+    }
+    let .Some(toks_vec) = tokenize_where(expr) else { return false }
+    let toks: [WToken] = toks_vec.view_of()
+    if toks.is_empty() {
+        return false
+    }
+    let pos: u64 = 0
+    let nodes: u64 = 0
+    if !parse_where_or(toks, mut pos, 0, mut nodes) {
+        return false
+    }
+    pos == toks.len()
+}
+
+test "where_syntax validates clauses, arrows, has, and regex complexity bounds" {
+    assert !validate_where_expr("")
+    assert !validate_where_expr("   ")
+    assert validate_where_expr("(ref in ROM.8 or ref in PSA.51) and strongs = G4151")
+    assert validate_where_expr("ref in ROM and text ~ /grace\\/peace/i")
+    assert validate_where_expr("NT -> OT")
+    assert validate_where_expr("(ROM, GAL) -> OT")
+    assert validate_where_expr("\"Pauline Epistles\" -> \"Major Prophets\"")
+    assert validate_where_expr("rom 8 -> isa 53")
+    assert validate_where_expr("has note and has no read")
+    assert validate_where_expr("ref in Rom 8 contains \"acquittal\"")
+    assert validate_where_expr("text[BSB] ~ /spirit/i and word[KJV] = \"grace\"")
+    assert validate_where_expr("text ~ /a{64}/")
+    assert !validate_where_expr("text ~ /a{65}/")
+    assert validate_where_expr("text ~ /((a{10}){10}){10}/")
+    assert !validate_where_expr("text ~ /((a{20}){20}){20}/")
+    assert !validate_where_expr("stongs = G4151")
+    assert !validate_where_expr("ref in ROM.99")
+    assert !validate_where_expr("style = yellow")
+    assert !validate_where_expr("has bogus")
+    assert !validate_where_expr("tag in ()")
+}

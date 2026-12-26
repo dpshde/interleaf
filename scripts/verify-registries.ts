@@ -380,6 +380,47 @@ async function checkContext7(): Promise<ChannelCheck> {
   };
 }
 
+async function checkBloodPackage(expected: string): Promise<ChannelCheck[]> {
+  if (!isVersionAtLeast(expected, [0, 16, 2])) {
+    return [];
+  }
+  const fetchText = async (url: string): Promise<{ ok: boolean; status: number; text: string }> => {
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": "interleaf-registry-check/1.0 (+https://interleaf.bible)" },
+      });
+      if (!res.ok) return { ok: false, status: res.status, text: "" };
+      return { ok: true, status: res.status, text: await res.text() };
+    } catch {
+      return { ok: false, status: 0, text: "" };
+    }
+  };
+  const parseVer = (src: string): string | null => {
+    const m = /^\s*version\s*:\s*"([^"]+)"/m.exec(src);
+    return m ? m[1] : null;
+  };
+  const [mono, mirror] = await Promise.all([
+    fetchText(`https://raw.githubusercontent.com/${REPO}/v${expected}/packages/blood/package.blood`),
+    fetchText(`https://raw.githubusercontent.com/dpshde/leaf-blood/v${expected}/package.blood`),
+  ]);
+  const monoVer = mono.ok ? parseVer(mono.text) : null;
+  const mirrorVer = mirror.ok ? parseVer(mirror.text) : null;
+  return [
+    {
+      channel: "Blood (monorepo)",
+      target: `${REPO}@v${expected} --path packages/blood`,
+      status: monoVer === expected ? "ok" : "drift",
+      detail: monoVer === expected ? `v${monoVer}` : mono.ok ? `version=${monoVer}, expected=${expected}` : `HTTP ${mono.status}`,
+    },
+    {
+      channel: "Blood (mirror)",
+      target: `dpshde/leaf-blood@v${expected}`,
+      status: mirrorVer === expected ? "ok" : "drift",
+      detail: mirrorVer === expected ? `v${mirrorVer}` : mirror.ok ? `version=${mirrorVer}, expected=${expected}` : `HTTP ${mirror.status}`,
+    },
+  ];
+}
+
 function checkGitHubVars(): ChannelCheck {
   try {
     const out = execFileSync("gh", ["variable", "list", "-R", REPO, "--json", "name,value"], {
@@ -408,10 +449,11 @@ function checkGitHubVars(): ChannelCheck {
 
 async function main(): Promise<void> {
   const { version, strict, json } = parseArgs(process.argv.slice(2));
-  const [ghAndSwift, goModTag, npmCore, npmEmbed, pypi, crateCore, crateImport, maven, mcpReg, libMirrors, starter, c7] =
+  const [ghAndSwift, goModTag, bloodPkg, npmCore, npmEmbed, pypi, crateCore, crateImport, maven, mcpReg, libMirrors, starter, c7] =
     await Promise.all([
       checkGitHubReleaseAndSwift(version),
       checkGoModuleTag(version),
+      checkBloodPackage(version),
       checkNpm("interleaf", version),
       checkNpm("interleaf-embed", version),
       checkPyPi("interleaf-core", version),
@@ -427,6 +469,7 @@ async function main(): Promise<void> {
   const results: ChannelCheck[] = [
     ...ghAndSwift,
     goModTag,
+    ...bloodPkg,
     npmCore,
     npmEmbed,
     pypi,

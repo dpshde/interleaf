@@ -1,0 +1,206 @@
+/// Zero-dependency SIMD-accelerated JSON serialization and direct-slice writer primitives.
+/// Uses portable `std.simd.u8x32` / `std.simd.u8x16` (compiles to ARM64 NEON and WASM simd128)
+/// and direct `mut [u8]` slice output (`std.slice.copy_bytes`, `std.text.write_decimal`)
+/// with 100% safe Blood (zero `std.Unsafe`).
+namespace interleaf
+
+const HEX_LOWER: [u8; 16] = [
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102,
+]
+
+/// Zero-allocation cursor for writing directly into a caller-provided `mut [u8]` slice.
+@derive(Copy)
+pub struct SlicePos {
+    pub pos: u64,
+    pub overflow: bool,
+}
+
+@inline
+pub fn slice_pos_new() -> SlicePos {
+    SlicePos { pos: 0, overflow: false }
+}
+
+@inline
+pub fn out_byte(mut dst: [u8], mut w: SlicePos, b: u8) {
+    if w.pos < dst.len() {
+        dst[w.pos] = b
+        w.pos += 1
+    } else {
+        w.overflow = true
+    }
+}
+
+@inline
+pub fn out_bytes(mut dst: [u8], mut w: SlicePos, xs: [u8]) {
+    let n = xs.len()
+    if n == 0 { return }
+    if w.pos <= dst.len() && n <= dst.len() - w.pos {
+        let _ = std.slice.copy_bytes(mut dst[w.pos..w.pos + n], xs)
+        w.pos += n
+    } else {
+        w.overflow = true
+    }
+}
+
+@inline
+pub fn out_str(mut dst: [u8], mut w: SlicePos, s: str) {
+    let b: [u8] = s
+    out_bytes(mut dst, mut w, b)
+}
+
+@inline
+pub fn out_u64(mut dst: [u8], mut w: SlicePos, v: u64) {
+    if w.overflow { return }
+    let end = std.text.write_decimal(mut dst, w.pos, v)
+    if end > dst.len() {
+        w.overflow = true
+    } else {
+        w.pos = end
+    }
+}
+
+@inline
+pub fn out_hex4(mut dst: [u8], mut w: SlicePos, v: u32) {
+    if w.pos + 6 <= dst.len() {
+        let p = w.pos
+        dst[p] = 92u8
+        dst[p + 1] = 117u8
+        dst[p + 2] = HEX_LOWER[((v >> 12) & 15).to_u64()]
+        dst[p + 3] = HEX_LOWER[((v >> 8) & 15).to_u64()]
+        dst[p + 4] = HEX_LOWER[((v >> 4) & 15).to_u64()]
+        dst[p + 5] = HEX_LOWER[(v & 15).to_u64()]
+        w.pos = p + 6
+    } else {
+        w.overflow = true
+    }
+}
+
+/// Scans `src[from..to]` for the first byte needing JSON escaping (`< 0x20`, `'"'`, or `'\\'`).
+/// Returns `to` when the entire range is safe to memcpy verbatim.
+@inline
+@overflow(wrap)
+fn find_json_escape_byte(src: [u8], from: u64, to: u64) -> u64
+    requires from <= to && to <= src.len()
+{
+    let pos: u64 = from
+    let q32: simd<u8, 32> = std.simd.u8x32.splat(34u8)
+    let b32: simd<u8, 32> = std.simd.u8x32.splat(92u8)
+    while pos + 32 <= to {
+        let v: simd<u8, 32> = std.simd.u8x32.load(src, pos)
+        let m: u32 = std.simd.u8x32.in_range(v, 0u8, 31u8).bitmask()
+            | (v == q32).bitmask()
+            | (v == b32).bitmask()
+        if m != 0u32 {
+            return pos + m.trailing_zeros().to_u64()
+        }
+        pos += 32
+    }
+    if pos + 16 <= to {
+        let q16: simd<u8, 16> = std.simd.u8x16.splat(34u8)
+        let b16: simd<u8, 16> = std.simd.u8x16.splat(92u8)
+        let v: simd<u8, 16> = std.simd.u8x16.load(src, pos)
+        let m: u32 = std.simd.u8x16.in_range(v, 0u8, 31u8).bitmask()
+            | (v == q16).bitmask()
+            | (v == b16).bitmask()
+        if m != 0u32 {
+            return pos + m.trailing_zeros().to_u64()
+        }
+        pos += 16
+    }
+    while pos < to {
+        let c: u8 = src[pos]
+        if c < 32u8 || c == 34u8 || c == 92u8 {
+            return pos
+        }
+        pos += 1
+    }
+    to
+}
+
+/// Appends JSON-escaped contents of `src` directly into `mut dst` via SIMD fast path.
+@inline
+pub fn out_json_escaped_inner_bytes(mut dst: [u8], mut w: SlicePos, src: [u8]) {
+    let n: u64 = src.len()
+    let start: u64 = 0
+    while start < n {
+        let hit: u64 = find_json_escape_byte(src, start, n)
+        if hit > start {
+            out_bytes(mut dst, mut w, src[start..hit])
+        }
+        if hit == n {
+            return
+        }
+        let b: u8 = src[hit]
+        if b == 34u8 {
+            out_str(mut dst, mut w, "\\\"")
+        } else if b == 92u8 {
+            out_str(mut dst, mut w, "\\\\")
+        } else if b == 10u8 {
+            out_str(mut dst, mut w, "\\n")
+        } else if b == 13u8 {
+            out_str(mut dst, mut w, "\\r")
+        } else if b == 9u8 {
+            out_str(mut dst, mut w, "\\t")
+        } else {
+            out_hex4(mut dst, mut w, b.to_u32())
+        }
+        start = hit + 1
+    }
+}
+
+@inline
+pub fn out_json_escaped_inner(mut dst: [u8], mut w: SlicePos, s: str) {
+    let b: [u8] = s
+    out_json_escaped_inner_bytes(mut dst, mut w, b)
+}
+
+@inline
+pub fn out_json_escaped_bytes(mut dst: [u8], mut w: SlicePos, src: [u8]) {
+    out_byte(mut dst, mut w, 34u8)
+    out_json_escaped_inner_bytes(mut dst, mut w, src)
+    out_byte(mut dst, mut w, 34u8)
+}
+
+@inline
+pub fn out_json_escaped(mut dst: [u8], mut w: SlicePos, s: str) {
+    let b: [u8] = s
+    out_json_escaped_bytes(mut dst, mut w, b)
+}
+
+@inline
+pub fn out_json_opt_str(mut dst: [u8], mut w: SlicePos, v: Option<str>) {
+    match v {
+        .Some(s) => out_json_escaped(mut dst, mut w, s)
+        .None => out_str(mut dst, mut w, "null")
+    }
+}
+
+@inline
+pub fn out_json_str_array(mut dst: [u8], mut w: SlicePos, items: [str]) {
+    out_byte(mut dst, mut w, 91u8) // '['
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 {
+            out_byte(mut dst, mut w, 44u8) // ','
+        }
+        out_json_escaped(mut dst, mut w, items[i])
+        i += 1
+    }
+    out_byte(mut dst, mut w, 93u8) // ']'
+}
+
+test "SIMD JSON escaping and direct SlicePos writer match Rust byte-for-byte" {
+    let buf: [u8; 256] = [0u8; 256]
+    let w = slice_pos_new()
+    out_json_escaped(mut buf, mut w, "0123456789abcdef0123456789abcdef\"quote\"\\slash\n\r\t\x01")
+    assert !w.overflow
+    let got = std.text.from_utf8_slice(buf[0..w.pos])?
+    assert got == "\"0123456789abcdef0123456789abcdef\\\"quote\\\"\\\\slash\\n\\r\\t\\u0001\""
+
+    let buf2: [u8; 256] = [0u8; 256]
+    let w2 = slice_pos_new()
+    out_json_escaped(mut buf2, mut w2, "חֶסֶד — χάρις 📖 plain 32+ bytes without escapes at all")
+    assert !w2.overflow
+    let got2 = std.text.from_utf8_slice(buf2[0..w2.pos])?
+    assert got2 == "\"חֶסֶד — χάρις 📖 plain 32+ bytes without escapes at all\""
+}

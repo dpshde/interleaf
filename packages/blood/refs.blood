@@ -1,0 +1,1290 @@
+/// Canonical 85-book Bible catalog (66 Protestant + 19 USFM 3.0 DC), BCV reference
+/// parser, canonical formatter, human labeler, scope matcher, and inline `[[REF]]` extractor.
+/// 100% parity port of `interleaf-core/src/refs.rs` with zero `std.Unsafe`.
+namespace interleaf
+
+pub const BOOK_CODES: [str; 85] = [
+    "GEN", "EXO", "LEV", "NUM", "DEU", "JOS", "JDG", "RUT", "1SA", "2SA",
+    "1KI", "2KI", "1CH", "2CH", "EZR", "NEH", "EST", "JOB", "PSA", "PRO",
+    "ECC", "SNG", "ISA", "JER", "LAM", "EZK", "DAN", "HOS", "JOL", "AMO",
+    "OBA", "JON", "MIC", "NAM", "HAB", "ZEP", "HAG", "ZEC", "MAL", "MAT",
+    "MRK", "LUK", "JHN", "ACT", "ROM", "1CO", "2CO", "GAL", "EPH", "PHP",
+    "COL", "1TH", "2TH", "1TI", "2TI", "TIT", "PHM", "HEB", "JAS", "1PE",
+    "2PE", "1JN", "2JN", "3JN", "JUD", "REV", "TOB", "JDT", "ESG", "WIS",
+    "SIR", "BAR", "LJE", "S3Y", "SUS", "BEL", "1MA", "2MA", "1ES", "MAN",
+    "PS2", "3MA", "2ES", "4MA", "DAG",
+]
+
+pub const BOOK_SHORTS: [str; 85] = [
+    "Gen", "Exod", "Lev", "Num", "Deut", "Josh", "Judg", "Ruth",
+    "1 Sam", "2 Sam", "1 Kgs", "2 Kgs", "1 Chr", "2 Chr", "Ezra", "Neh",
+    "Esth", "Job", "Ps", "Prov", "Eccl", "Song", "Isa", "Jer",
+    "Lam", "Ezek", "Dan", "Hos", "Joel", "Amos", "Obad", "Jonah",
+    "Mic", "Nah", "Hab", "Zeph", "Hag", "Zech", "Mal", "Matt",
+    "Mark", "Luke", "John", "Acts", "Rom", "1 Cor", "2 Cor", "Gal",
+    "Eph", "Phil", "Col", "1 Thess", "2 Thess", "1 Tim", "2 Tim", "Titus",
+    "Phlm", "Heb", "Jas", "1 Pet", "2 Pet", "1 John", "2 John", "3 John",
+    "Jude", "Rev", "Tob", "Jdt", "Esth (Gk)", "Wis", "Sir", "Bar",
+    "Ep Jer", "Pr Azar", "Sus", "Bel", "1 Macc", "2 Macc", "1 Esd", "Pr Man",
+    "Ps 151", "3 Macc", "2 Esd", "4 Macc", "Dan (Gk)",
+]
+
+pub const BOOK_NAMES: [str; 85] = [
+    "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy",
+    "Joshua", "Judges", "Ruth", "1 Samuel", "2 Samuel",
+    "1 Kings", "2 Kings", "1 Chronicles", "2 Chronicles", "Ezra",
+    "Nehemiah", "Esther", "Job", "Psalms", "Proverbs",
+    "Ecclesiastes", "Song of Solomon", "Isaiah", "Jeremiah", "Lamentations",
+    "Ezekiel", "Daniel", "Hosea", "Joel", "Amos",
+    "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk",
+    "Zephaniah", "Haggai", "Zechariah", "Malachi", "Matthew",
+    "Mark", "Luke", "John", "Acts", "Romans",
+    "1 Corinthians", "2 Corinthians", "Galatians", "Ephesians", "Philippians",
+    "Colossians", "1 Thessalonians", "2 Thessalonians", "1 Timothy", "2 Timothy",
+    "Titus", "Philemon", "Hebrews", "James", "1 Peter",
+    "2 Peter", "1 John", "2 John", "3 John", "Jude",
+    "Revelation", "Tobit", "Judith", "Esther (Greek)", "Wisdom of Solomon",
+    "Sirach", "Baruch", "Letter of Jeremiah", "Song of the Three Young Men", "Susanna",
+    "Bel and the Dragon", "1 Maccabees", "2 Maccabees", "1 Esdras", "Prayer of Manasseh",
+    "Psalm 151", "3 Maccabees", "2 Esdras", "4 Maccabees", "Daniel (Greek)",
+]
+
+pub const BOOK_TESTAMENTS: [str; 85] = [
+    "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT",
+    "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT",
+    "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "OT", "NT", "NT", "NT", "NT", "NT", "NT",
+    "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT", "NT",
+    "NT", "NT", "NT", "NT", "NT", "NT", "DC", "DC", "DC", "DC", "DC", "DC", "DC", "DC", "DC",
+    "DC", "DC", "DC", "DC", "DC", "DC", "DC", "DC", "DC", "DC",
+]
+
+pub const BOOK_SECTIONS: [str; 85] = [
+    "Torah", "Torah", "Torah", "Torah", "Torah", "History", "History", "History",
+    "History", "History", "History", "History", "History", "History", "History", "History",
+    "History", "Wisdom", "Wisdom", "Wisdom", "Wisdom", "Wisdom", "Prophets", "Prophets",
+    "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Prophets",
+    "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Prophets", "Gospels",
+    "Gospels", "Gospels", "Gospels", "Acts", "Epistles", "Epistles", "Epistles", "Epistles",
+    "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles",
+    "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles", "Epistles",
+    "Epistles", "Apocalyptic", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon",
+    "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon",
+    "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon", "Deuterocanon",
+]
+
+pub const BOOK_ALIAS_OFFSETS: [u16; 86] = [
+    0, 4, 8, 12, 16, 20, 23, 26, 29, 33, 37, 40, 43, 46, 49,
+    51, 53, 56, 57, 62, 66, 69, 73, 76, 79, 81, 84, 87, 89, 91,
+    93, 96, 98, 100, 103, 105, 108, 110, 113, 115, 119, 122, 125, 128, 130,
+    134, 138, 142, 145, 147, 150, 152, 155, 158, 161, 164, 166, 169, 171, 174,
+    178, 182, 185, 188, 191, 193, 196, 198, 201, 206, 210, 215, 217, 221, 226,
+    228, 230, 234, 238, 242, 246, 250, 254, 259, 263, 266,
+]
+
+pub const BOOK_ALIASES: [str; 266] = [
+    "gen", "ge", "gn", "genesis", "exo", "ex", "exod", "exodus",
+    "lev", "le", "lv", "leviticus", "num", "nu", "nm", "numbers",
+    "deu", "dt", "deut", "deuteronomy", "jos", "josh", "joshua", "jdg",
+    "judg", "judges", "rut", "ru", "ruth", "1sa", "1sam", "1 sam",
+    "1 samuel", "2sa", "2sam", "2 sam", "2 samuel", "1ki", "1kgs", "1 kings",
+    "2ki", "2kgs", "2 kings", "1ch", "1chr", "1 chronicles", "2ch", "2chr",
+    "2 chronicles", "ezr", "ezra", "neh", "nehemiah", "est", "esth", "esther",
+    "job", "psa", "ps", "pss", "psalm", "psalms", "pro", "pr",
+    "prov", "proverbs", "ecc", "eccl", "ecclesiastes", "sng", "song", "sos",
+    "song of solomon", "isa", "is", "isaiah", "jer", "je", "jeremiah", "lam",
+    "lamentations", "ezk", "ezek", "ezekiel", "dan", "da", "daniel", "hos",
+    "hosea", "jol", "joel", "amo", "amos", "oba", "obad", "obadiah",
+    "jon", "jonah", "mic", "micah", "nam", "nah", "nahum", "hab",
+    "habakkuk", "zep", "zeph", "zephaniah", "hag", "haggai", "zec", "zech",
+    "zechariah", "mal", "malachi", "mat", "mt", "matt", "matthew", "mrk",
+    "mk", "mark", "luk", "lk", "luke", "jhn", "jn", "john",
+    "act", "acts", "rom", "ro", "rm", "romans", "1co", "1cor",
+    "1 cor", "1 corinthians", "2co", "2cor", "2 cor", "2 corinthians", "gal", "ga",
+    "galatians", "eph", "ephesians", "php", "phil", "philippians", "col", "colossians",
+    "1th", "1thess", "1 thessalonians", "2th", "2thess", "2 thessalonians", "1ti", "1tim",
+    "1 timothy", "2ti", "2tim", "2 timothy", "tit", "titus", "phm", "phlm",
+    "philemon", "heb", "hebrews", "jas", "jam", "james", "1pe", "1pet",
+    "1 pet", "1 peter", "2pe", "2pet", "2 pet", "2 peter", "1jn", "1john",
+    "1 john", "2jn", "2john", "2 john", "3jn", "3john", "3 john", "jud",
+    "jude", "rev", "re", "revelation", "tob", "tobit", "jdt", "jdth",
+    "judith", "esg", "gkest", "greek esther", "addesth", "additions to esther", "wis", "wisd",
+    "wisdom", "wisdom of solomon", "sir", "sirach", "ecclus", "ecclesiasticus", "ben sira", "bar",
+    "baruch", "lje", "epjer", "letter of jeremiah", "epistle of jeremiah", "s3y", "pr azar", "prayer of azariah",
+    "song of the three", "song of the three young men", "sus", "susanna", "bel", "bel and the dragon", "1ma", "1macc",
+    "1 macc", "1 maccabees", "2ma", "2macc", "2 macc", "2 maccabees", "1es", "1esd",
+    "1 esd", "1 esdras", "man", "prman", "pr man", "prayer of manasseh", "ps2", "addps",
+    "ps 151", "psalm 151", "3ma", "3macc", "3 macc", "3 maccabees", "2es", "2esd",
+    "2 esd", "2 esdras", "4 ezra", "4ma", "4macc", "4 macc", "4 maccabees", "dag",
+    "gkdan", "greek daniel",
+]
+
+const FIRST_BYTE_MASK_LO: [u64; 36] = [
+    0x0u64, 0x2828200000001500u64, 0x5050400000002a00u64, 0x8000000000000000u64,
+    0x0u64, 0x0u64, 0x0u64, 0x0u64,
+    0x0u64, 0x0u64, 0x80020000000u64, 0x0u64,
+    0x4000000000000u64, 0x4000010u64, 0x1000002114002u64, 0x0u64,
+    0x800000000001u64, 0x200001408000000u64, 0x400000u64, 0x400040090820060u64,
+    0x0u64, 0x20001000004u64, 0x1c100000000u64, 0x200008008u64,
+    0x40000000u64, 0x1020000000c0000u64, 0x0u64, 0x100000000080u64,
+    0x200000u64, 0x80000000000000u64, 0x0u64, 0x0u64,
+    0x0u64, 0x0u64, 0x0u64, 0x2800000000u64,
+]
+
+const FIRST_BYTE_MASK_HI: [u64; 36] = [
+    0x0u64, 0x5000u64, 0x42000u64, 0x20000u64,
+    0xc0000u64, 0x0u64, 0x0u64, 0x0u64,
+    0x0u64, 0x0u64, 0x10010u64, 0x8c0u64,
+    0x0u64, 0x100000u64, 0x150u64, 0x0u64,
+    0x100010u64, 0x0u64, 0x0u64, 0x9u64,
+    0x0u64, 0x100u64, 0x8000u64, 0x0u64,
+    0x0u64, 0x18200u64, 0x0u64, 0x2u64,
+    0x640u64, 0x4u64, 0x0u64, 0x0u64,
+    0x20u64, 0x0u64, 0x0u64, 0x0u64,
+]
+
+/// Compact 10-byte parsed BCV reference (0u16 = absent chapter or verse).
+@derive(Copy, Eq)
+pub struct RefParts {
+    pub book: BookIdx,
+    pub chapter: u16,
+    pub verse_start: u16,
+    pub end_chapter: u16,
+    pub verse_end: u16,
+}
+
+@derive(Copy, Eq)
+struct NumPair {
+    first: u16,
+    second: u16, // 0 = None
+}
+
+@derive(Copy)
+struct SplitBook {
+    book: BookIdx,
+    num_start: u64,
+    num_end: u64,
+}
+
+// ---------- ASCII / Byte Slice Primitives ----------
+
+@inline
+pub fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8
+}
+
+@inline
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+@inline
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+@inline
+pub fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+@inline
+pub fn ascii_upper_u8(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+}
+
+@inline
+pub fn ascii_lower_u8(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+@inline
+pub fn eq_ascii_ci_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if ascii_lower_u8(a[i]) != ascii_lower_u8(b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+@inline
+pub fn eq_ascii_ci_str(a: [u8], s: str) -> bool {
+    let b: [u8] = s
+    eq_ascii_ci_bytes(a, b)
+}
+
+@inline
+pub fn starts_with_ascii_ci(a: [u8], prefix: str) -> bool {
+    let p: [u8] = prefix
+    if a.len() < p.len() {
+        return false
+    }
+    eq_ascii_ci_bytes(a[0..p.len()], p)
+}
+
+@inline
+pub fn trim_ascii_start_idx(b: [u8], from: u64, to: u64) -> u64 {
+    let i: u64 = from
+    while i < to && is_ascii_ws(b[i]) {
+        i += 1
+    }
+    i
+}
+
+@inline
+pub fn trim_ascii_end_idx(b: [u8], from: u64, to: u64) -> u64 {
+    let j: u64 = to
+    while j > from && is_ascii_ws(b[j - 1]) {
+        j -= 1
+    }
+    j
+}
+
+@inline
+pub fn trim_ascii_bytes(b: [u8]) -> [u8] {
+    let s = trim_ascii_start_idx(b, 0, b.len())
+    let e = trim_ascii_end_idx(b, s, b.len())
+    b[s..e]
+}
+
+@inline
+fn trim_end_dots(b: [u8]) -> [u8] {
+    let e: u64 = b.len()
+    while e > 0 && b[e - 1] == 46u8 {
+        e -= 1
+    }
+    b[0..e]
+}
+
+@inline
+fn trim_start_dots(b: [u8]) -> [u8] {
+    let s: u64 = 0
+    while s < b.len() && b[s] == 46u8 {
+        s += 1
+    }
+    b[s..b.len()]
+}
+
+@inline
+fn trim_start_dot_or_colon(b: [u8]) -> [u8] {
+    let s: u64 = 0
+    while s < b.len() && (b[s] == 46u8 || b[s] == 58u8) {
+        s += 1
+    }
+    b[s..b.len()]
+}
+
+@inline
+fn first_byte_bucket(b: u8) -> Option<u64> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some((b - 48u8).to_u64())
+    }
+    if b >= 97u8 && b <= 122u8 {
+        return .Some(10 + (b - 97u8).to_u64())
+    }
+    if b >= 65u8 && b <= 90u8 {
+        return .Some(10 + (b - 65u8).to_u64())
+    }
+    .None
+}
+
+@inline
+fn pack3_upper(b0: u8, b1: u8, b2: u8) -> u32 {
+    (ascii_upper_u8(b0).to_u32() << 16)
+        | (ascii_upper_u8(b1).to_u32() << 8)
+        | ascii_upper_u8(b2).to_u32()
+}
+
+/// O(1) 3-byte USFM book code lookup returning a proven `BookIdx` (`u8 where self < 85`).
+@inline
+pub fn lookup_usfm3(b: [u8]) -> Option<BookIdx> {
+    if b.len() != 3 {
+        return .None
+    }
+    let key: u32 = pack3_upper(b[0], b[1], b[2])
+    let idx: u8 = match key {
+        0x47454E => 0   // GEN
+        0x45584F => 1   // EXO
+        0x4C4556 => 2   // LEV
+        0x4E554D => 3   // NUM
+        0x444555 => 4   // DEU
+        0x4A4F53 => 5   // JOS
+        0x4A4447 => 6   // JDG
+        0x525554 => 7   // RUT
+        0x315341 => 8   // 1SA
+        0x325341 => 9   // 2SA
+        0x314B49 => 10  // 1KI
+        0x324B49 => 11  // 2KI
+        0x314348 => 12  // 1CH
+        0x324348 => 13  // 2CH
+        0x455A52 => 14  // EZR
+        0x4E4548 => 15  // NEH
+        0x455354 => 16  // EST
+        0x4A4F42 => 17  // JOB
+        0x505341 => 18  // PSA
+        0x50524F => 19  // PRO
+        0x454343 => 20  // ECC
+        0x534E47 => 21  // SNG
+        0x495341 => 22  // ISA
+        0x4A4552 => 23  // JER
+        0x4C414D => 24  // LAM
+        0x455A4B => 25  // EZK
+        0x44414E => 26  // DAN
+        0x484F53 => 27  // HOS
+        0x4A4F4C => 28  // JOL
+        0x414D4F => 29  // AMO
+        0x4F4241 => 30  // OBA
+        0x4A4F4E => 31  // JON
+        0x4D4943 => 32  // MIC
+        0x4E414D => 33  // NAM
+        0x484142 => 34  // HAB
+        0x5A4550 => 35  // ZEP
+        0x484147 => 36  // HAG
+        0x5A4543 => 37  // ZEC
+        0x4D414C => 38  // MAL
+        0x4D4154 => 39  // MAT
+        0x4D524B => 40  // MRK
+        0x4C554B => 41  // LUK
+        0x4A484E => 42  // JHN
+        0x414354 => 43  // ACT
+        0x524F4D => 44  // ROM
+        0x31434F => 45  // 1CO
+        0x32434F => 46  // 2CO
+        0x47414C => 47  // GAL
+        0x455048 => 48  // EPH
+        0x504850 => 49  // PHP
+        0x434F4C => 50  // COL
+        0x315448 => 51  // 1TH
+        0x325448 => 52  // 2TH
+        0x315449 => 53  // 1TI
+        0x325449 => 54  // 2TI
+        0x544954 => 55  // TIT
+        0x50484D => 56  // PHM
+        0x484542 => 57  // HEB
+        0x4A4153 => 58  // JAS
+        0x315045 => 59  // 1PE
+        0x325045 => 60  // 2PE
+        0x314A4E => 61  // 1JN
+        0x324A4E => 62  // 2JN
+        0x334A4E => 63  // 3JN
+        0x4A5544 => 64  // JUD
+        0x524556 => 65  // REV
+        0x544F42 => 66  // TOB
+        0x4A4454 => 67  // JDT
+        0x455347 => 68  // ESG
+        0x574953 => 69  // WIS
+        0x534952 => 70  // SIR
+        0x424152 => 71  // BAR
+        0x4C4A45 => 72  // LJE
+        0x533359 => 73  // S3Y
+        0x535553 => 74  // SUS
+        0x42454C => 75  // BEL
+        0x314D41 => 76  // 1MA
+        0x324D41 => 77  // 2MA
+        0x314553 => 78  // 1ES
+        0x4D414E => 79  // MAN
+        0x505332 => 80  // PS2
+        0x334D41 => 81  // 3MA
+        0x324553 => 82  // 2ES
+        0x344D41 => 83  // 4MA
+        0x444147 => 84  // DAG
+        _ => return .None
+    }
+    .Some(BookIdx(idx))
+}
+
+@inline
+fn eq_ignore_ascii_ws_case(a: [u8], b: [u8]) -> bool {
+    let ia: u64 = 0
+    let ib: u64 = 0
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    while true {
+        while ia < na && is_ascii_ws(a[ia]) {
+            ia += 1
+        }
+        while ib < nb && is_ascii_ws(b[ib]) {
+            ib += 1
+        }
+        if ia >= na && ib >= nb {
+            return true
+        }
+        if ia >= na || ib >= nb {
+            return false
+        }
+        if ascii_lower_u8(a[ia]) != ascii_lower_u8(b[ib]) {
+            return false
+        }
+        ia += 1
+        ib += 1
+    }
+    true
+}
+
+@inline
+fn check_book_candidate(idx: u64, first_lo: u8, trimmed: [u8]) -> bool {
+    let name_bytes: [u8] = BOOK_NAMES[idx]
+    if name_bytes.len() == trimmed.len() && eq_ascii_ci_bytes(name_bytes, trimmed) {
+        return true
+    }
+    let a_start: u64 = BOOK_ALIAS_OFFSETS[idx].to_u64()
+    let a_end: u64 = BOOK_ALIAS_OFFSETS[idx + 1].to_u64()
+    let j: u64 = a_start
+    while j < a_end {
+        let ab: [u8] = BOOK_ALIASES[j]
+        if ascii_lower_u8(ab[0]) == first_lo && eq_ignore_ascii_ws_case(ab, trimmed) {
+            return true
+        }
+        j += 1
+    }
+    false
+}
+
+pub fn lookup_book_bytes(raw: [u8]) -> Option<BookIdx> {
+    let trimmed = trim_end_dots(trim_ascii_bytes(raw))
+    if trimmed.is_empty() {
+        return .None
+    }
+    if trimmed.len() == 3 {
+        let hit = lookup_usfm3(trimmed)
+        if hit.is_some() {
+            return hit
+        }
+    }
+    let first: u8 = trimmed[0]
+    let .Some(bucket) = first_byte_bucket(first) else { return .None }
+    let first_lo: u8 = ascii_lower_u8(first)
+
+    let m_lo: u64 = FIRST_BYTE_MASK_LO[bucket]
+    while m_lo != 0u64 {
+        let idx: u64 = m_lo.trailing_zeros()
+        m_lo = m_lo & (m_lo - 1u64)
+        if check_book_candidate(idx, first_lo, trimmed) {
+            return .Some(BookIdx(idx.to_u8()))
+        }
+    }
+
+    let m_hi: u64 = FIRST_BYTE_MASK_HI[bucket]
+    while m_hi != 0u64 {
+        let bit: u64 = m_hi.trailing_zeros()
+        m_hi = m_hi & (m_hi - 1u64)
+        let idx: u64 = 64 + bit
+        if idx < 85 && check_book_candidate(idx, first_lo, trimmed) {
+            return .Some(BookIdx(idx.to_u8()))
+        }
+    }
+    .None
+}
+
+@inline
+pub fn lookup_book(raw: str) -> Option<BookIdx> {
+    let b: [u8] = raw
+    lookup_book_bytes(b)
+}
+
+@inline
+fn parse_num_pair(part: [u8]) -> Option<NumPair> {
+    let i: u64 = 0
+    let n: u64 = part.len()
+    let has_first: bool = false
+    let first: u16 = 0
+    let has_second: bool = false
+    let second: u16 = 0
+
+    while i < n {
+        let b: u8 = part[i]
+        if b == 46u8 || b == 58u8 || is_ascii_ws(b) {
+            i += 1
+            continue
+        }
+        if !is_ascii_digit(b) {
+            return .None
+        }
+        let start: u64 = i
+        let val: u32 = 0
+        while i < n && is_ascii_digit(part[i]) {
+            val = val * 10 + (part[i] - 48u8).to_u32()
+            i += 1
+        }
+        if i - start > 5 || val > 65535 {
+            return .None
+        }
+        let num: u16 = val.to_u16()
+        if i < n {
+            let sep: u8 = part[i]
+            if sep != 46u8 && sep != 58u8 && !is_ascii_ws(sep) {
+                return .None
+            }
+        }
+        if !has_first {
+            has_first = true
+            first = num
+        } else if !has_second {
+            has_second = true
+            second = num
+        } else {
+            return .None
+        }
+    }
+    if !has_first {
+        return .None
+    }
+    // Note: second == 0 distinguishes absent from present (except explicit `:0` which must be rejected as verse 0!)
+    // Use sentinel check: if explicit second was 0, return None immediately because verse 0 is always invalid in Rust!
+    if has_second && second == 0 {
+        return .None
+    }
+    .Some(NumPair { first: first, second: second })
+}
+
+@inline
+fn may_be_bare_book(s: [u8]) -> bool {
+    let core = trim_end_dots(s)
+    let n = core.len()
+    if n <= 3 {
+        return true
+    }
+    let has_late_digit: bool = false
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = core[i]
+        if b == 46u8 || b == 58u8 || b == 45u8 {
+            return false
+        }
+        if i > 0 && is_ascii_digit(b) {
+            has_late_digit = true
+        }
+        i += 1
+    }
+    if !has_late_digit {
+        return true
+    }
+    // core.ends_with("151")
+    n >= 3 && core[n - 3] == 49u8 && core[n - 2] == 53u8 && core[n - 1] == 49u8
+}
+
+fn split_book_and_nums(s: [u8]) -> Option<SplitBook> {
+    let n: u64 = s.len()
+    if n > 3 && (s[3] == 46u8 || s[3] == 32u8 || s[3] == 9u8) {
+        if lookup_usfm3(s[0..3]) is .Some(book) {
+            let ns = trim_ascii_start_idx(s, 3, n)
+            let d = ns
+            while d < n && s[d] == 46u8 {
+                d += 1
+            }
+            let ns2 = trim_ascii_start_idx(s, d, n)
+            let ne2 = trim_ascii_end_idx(s, ns2, n)
+            return .Some(SplitBook { book: book, num_start: ns2, num_end: ne2 })
+        }
+    }
+
+    // Handle "Psalm 151 ..." / "Ps 151 ..." before digit-splitting into PSA 151.
+    if n > 9 && starts_with_ascii_ci(s, "psalm 151")
+        && (s[9] == 32u8 || s[9] == 9u8 || s[9] == 46u8 || s[9] == 58u8)
+    {
+        let ns = trim_ascii_start_idx(s, 9, n)
+        let d = ns
+        while d < n && (s[d] == 46u8 || s[d] == 58u8) {
+            d += 1
+        }
+        let ns2 = trim_ascii_start_idx(s, d, n)
+        let ne2 = trim_ascii_end_idx(s, ns2, n)
+        return .Some(SplitBook { book: BookIdx(80), num_start: ns2, num_end: ne2 })
+    }
+    if n > 6 && starts_with_ascii_ci(s, "ps 151")
+        && (s[6] == 32u8 || s[6] == 9u8 || s[6] == 46u8 || s[6] == 58u8)
+    {
+        let ns = trim_ascii_start_idx(s, 6, n)
+        let d = ns
+        while d < n && (s[d] == 46u8 || s[d] == 58u8) {
+            d += 1
+        }
+        let ns2 = trim_ascii_start_idx(s, d, n)
+        let ne2 = trim_ascii_end_idx(s, ns2, n)
+        return .Some(SplitBook { book: BookIdx(80), num_start: ns2, num_end: ne2 })
+    }
+
+    let split_at: u64 = n
+    let i: u64 = 0
+    while i < n {
+        if is_ascii_digit(s[i]) {
+            if i == 0 && n > 1 && (s[0] == 49u8 || s[0] == 50u8 || s[0] == 51u8 || s[0] == 52u8) {
+                i += 1
+                continue
+            }
+            split_at = i
+            break
+        }
+        i += 1
+    }
+
+    let book_raw = trim_end_dots(trim_ascii_bytes(s[0..split_at]))
+    let .Some(book) = lookup_book_bytes(book_raw) else { return .None }
+    let ns = trim_ascii_start_idx(s, split_at, n)
+    let d = ns
+    while d < n && s[d] == 46u8 {
+        d += 1
+    }
+    let ns2 = trim_ascii_start_idx(s, d, n)
+    let ne2 = trim_ascii_end_idx(s, ns2, n)
+    .Some(SplitBook { book: book, num_start: ns2, num_end: ne2 })
+}
+
+@inline
+fn has_ascii_alpha(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if is_ascii_alpha(b[i]) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Finds first dash (`'-'`, en-dash `U+2013`, or em-dash `U+2014`) in `b`.
+/// Returns `(dash_start, dash_byte_len)` or `(b.len(), 0)` if none.
+@inline
+fn find_first_dash(b: [u8]) -> (u64, u64) {
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n {
+        let c: u8 = b[i]
+        if c == 45u8 {
+            return (i, 1)
+        }
+        if c == 0xE2u8 && i + 2 < n && b[i + 1] == 0x80u8 && (b[i + 2] == 0x93u8 || b[i + 2] == 0x94u8) {
+            return (i, 3)
+        }
+        i += 1
+    }
+    (n, 0)
+}
+
+/// Parses a Scripture reference byte slice with ZERO heap allocations!
+pub fn parse_ref_parts_bytes(raw: [u8]) -> Option<RefParts> {
+    let s = trim_ascii_bytes(raw)
+    if s.is_empty() {
+        return .None
+    }
+
+    if may_be_bare_book(s) {
+        if lookup_book_bytes(s) is .Some(book) {
+            return .Some(RefParts {
+                book: book,
+                chapter: 0,
+                verse_start: 0,
+                end_chapter: 0,
+                verse_end: 0,
+            })
+        }
+    }
+
+    let .Some(sb) = split_book_and_nums(s) else { return .None }
+    let book: BookIdx = sb.book
+    let book_ord: u64 = book.to_u64()
+    let num_part = s[sb.num_start..sb.num_end]
+    if num_part.is_empty() {
+        return .Some(RefParts {
+            book: book,
+            chapter: 0,
+            verse_start: 0,
+            end_chapter: 0,
+            verse_end: 0,
+        })
+    }
+
+    let (dash_at, dash_len) = find_first_dash(num_part)
+    let has_rhs: bool = dash_len > 0
+    let lhs: [u8] = if has_rhs { trim_ascii_bytes(num_part[0..dash_at]) } else { num_part }
+    let rhs: [u8] = if has_rhs { trim_ascii_bytes(num_part[dash_at + dash_len..num_part.len()]) } else { num_part[0..0] }
+
+    let .Some(lp) = parse_num_pair(lhs) else { return .None }
+    let ch: u16 = lp.first
+    let vs: u16 = lp.second
+
+    // Single-chapter books: `Jude 5`, `Jude 24-25`, `Phlm 1-5`, etc. omit chapter 1.
+    let chapters: u16 = eng_book_chapters(book_ord)
+    if chapters == 1 && vs == 0 {
+        let single_chap_rhs_verse: bool = false
+        if has_rhs && !has_ascii_alpha(rhs) {
+            if parse_num_pair(rhs) is .Some(rp_check) {
+                if rp_check.second == 0 && rp_check.first > 1 {
+                    single_chap_rhs_verse = true
+                }
+            }
+        }
+        if ch > 1 || (ch == 1 && single_chap_rhs_verse) {
+            vs = ch
+            ch = 1
+        }
+    }
+
+    let .Some(max_start) = eng_max_verse_by_order(book_ord, ch) else { return .None }
+    if vs > 0 && vs > max_start {
+        return .None
+    }
+
+    let end_ch: u16 = ch
+    let ve: u16 = vs
+
+    if has_rhs {
+        if has_ascii_alpha(rhs) {
+            // Repeated same-book range: `JHN.3.16-JHN.4.2`, `JON.3-JON.4`, `1CO.12.31-1CO.13.4`
+            let .Some(rb) = split_book_and_nums(rhs) else { return .None }
+            if rb.book != book || rb.num_start >= rb.num_end {
+                return .None
+            }
+            let r_nums = rhs[rb.num_start..rb.num_end]
+            let .Some(rp) = parse_num_pair(r_nums) else { return .None }
+            let a: u16 = rp.first
+            let b: u16 = rp.second
+            if vs > 0 && b > 0 {
+                let .Some(max_end) = eng_max_verse_by_order(book_ord, a) else { return .None }
+                if a < ch || (a == ch && b < vs) || b > max_end {
+                    return .None
+                }
+                end_ch = a
+                ve = b
+            } else if vs == 0 && b == 0 {
+                if a < ch || a > chapters {
+                    return .None
+                }
+                end_ch = a
+                ve = 0
+            } else {
+                return .None
+            }
+        } else {
+            let .Some(rp) = parse_num_pair(rhs) else { return .None }
+            let a: u16 = rp.first
+            let b: u16 = rp.second
+            if b > 0 {
+                // Reject mixed chapter-to-verse ranges like `ROM.8-8.4`.
+                if vs == 0 {
+                    return .None
+                }
+                let .Some(max_end) = eng_max_verse_by_order(book_ord, a) else { return .None }
+                if a < ch || (a == ch && b < vs) || b > max_end {
+                    return .None
+                }
+                end_ch = a
+                ve = b
+            } else if vs > 0 {
+                if a < vs || a > max_start {
+                    return .None
+                }
+                end_ch = ch
+                ve = a
+            } else {
+                if a < ch || a > chapters {
+                    return .None
+                }
+                end_ch = a
+                ve = 0
+            }
+        }
+    }
+
+    .Some(RefParts {
+        book: book,
+        chapter: ch,
+        verse_start: vs,
+        end_chapter: end_ch,
+        verse_end: ve,
+    })
+}
+
+@inline
+pub fn parse_ref_parts(raw: str) -> Option<RefParts> {
+    let b: [u8] = raw
+    parse_ref_parts_bytes(b)
+}
+
+@inline
+fn write_u16_slice(v: u16, mut out: [u8], pos: u64) -> u64 {
+    if v >= 100 {
+        out[pos] = 48u8 + (v / 100).to_u8()
+        out[pos + 1] = 48u8 + ((v / 10) % 10).to_u8()
+        out[pos + 2] = 48u8 + (v % 10).to_u8()
+        return pos + 3
+    }
+    if v >= 10 {
+        out[pos] = 48u8 + (v / 10).to_u8()
+        out[pos + 1] = 48u8 + (v % 10).to_u8()
+        return pos + 2
+    }
+    out[pos] = 48u8 + v.to_u8()
+    pos + 1
+}
+
+/// Writes canonical BCV directly into caller slice `out` with ZERO heap allocations.
+@inline
+pub fn write_canonical_parts_slice(p: RefParts, mut out: [u8]) -> i64 {
+    if out.len() < 20 {
+        return -2i64
+    }
+    let code: [u8] = BOOK_CODES[p.book.to_u64()]
+    out[0] = code[0]
+    out[1] = code[1]
+    out[2] = code[2]
+    let pos: u64 = 3
+    if p.chapter == 0 {
+        return 3i64
+    }
+    let ch: u16 = p.chapter
+    let ech: u16 = if p.end_chapter == 0 { ch } else { p.end_chapter }
+    out[pos] = 46u8
+    pos = write_u16_slice(ch, mut out, pos + 1)
+    if p.verse_start == 0 {
+        if ech != ch {
+            out[pos] = 45u8
+            pos = write_u16_slice(ech, mut out, pos + 1)
+        }
+        return pos.to_i64()
+    }
+    let sv: u16 = p.verse_start
+    let ev: u16 = p.verse_end
+    if ev > 0 && ech != ch {
+        out[pos] = 46u8
+        pos = write_u16_slice(sv, mut out, pos + 1)
+        out[pos] = 45u8
+        pos = write_u16_slice(ech, mut out, pos + 1)
+        out[pos] = 46u8
+        pos = write_u16_slice(ev, mut out, pos + 1)
+    } else if ev > 0 && ev != sv {
+        out[pos] = 46u8
+        pos = write_u16_slice(sv, mut out, pos + 1)
+        out[pos] = 45u8
+        pos = write_u16_slice(ev, mut out, pos + 1)
+    } else {
+        out[pos] = 46u8
+        pos = write_u16_slice(sv, mut out, pos + 1)
+    }
+    pos.to_i64()
+}
+
+@inline
+pub fn out_canonical_parts(mut dst: [u8], mut w: SlicePos, p: RefParts) {
+    if w.overflow { return }
+    let dlen: u64 = dst.len()
+    if w.pos + 20 <= dlen {
+        let written = write_canonical_parts_slice(p, mut dst[w.pos..dlen])
+        if written >= 0 {
+            w.pos += written.to_u64()
+        } else {
+            w.overflow = true
+        }
+        return
+    }
+    let tmp: [u8; 24] = [0u8; 24]
+    let n = write_canonical_parts_slice(p, mut tmp)
+    if n >= 0 {
+        out_bytes(mut dst, mut w, tmp[0..n.to_u64()])
+    } else {
+        w.overflow = true
+    }
+}
+
+@inline
+pub fn out_canonical_ref_bytes(mut dst: [u8], mut w: SlicePos, raw: [u8]) -> bool {
+    let .Some(p) = parse_ref_parts_bytes(raw) else { return false }
+    out_canonical_parts(mut dst, mut w, p)
+    true
+}
+
+/// Zero-heap-allocation canonical BCV ref parser (formats onto `[u8; 24]` stack buffer
+/// and packs directly into Blood's 23-byte inline SSO `str` via `std.bytes.to_str_ascii`).
+pub fn parse_ref_canonical_bytes(raw: [u8]) -> Option<str> {
+    let .Some(p) = parse_ref_parts_bytes(raw) else { return .None }
+    if p.chapter == 0 {
+        return .Some(BOOK_CODES[p.book.to_u64()])
+    }
+    let stack_buf: [u8; 24] = [0u8; 24]
+    let n = write_canonical_parts_slice(p, mut stack_buf)
+    if n < 0 { return .None }
+    let s = try { std.bytes.to_str_ascii(stack_buf[0..n.to_u64()])? } catch { std.Malformed { .. } => return .None }
+    .Some(move s)
+}
+
+@inline
+pub fn parse_ref_canonical(raw: str) -> Option<str> {
+    let b: [u8] = raw
+    parse_ref_canonical_bytes(b)
+}
+
+pub fn out_parsed_ref_json(mut dst: [u8], mut w: SlicePos, p: RefParts) {
+    let code = BOOK_CODES[p.book.to_u64()]
+    out_str(mut dst, mut w, "{\"book\":\"")
+    out_str(mut dst, mut w, code)
+    out_str(mut dst, mut w, "\",\"chapter\":")
+    if p.chapter > 0 { out_u64(mut dst, mut w, p.chapter.to_u64()) } else { out_str(mut dst, mut w, "null") }
+    out_str(mut dst, mut w, ",\"verseStart\":")
+    if p.verse_start > 0 { out_u64(mut dst, mut w, p.verse_start.to_u64()) } else { out_str(mut dst, mut w, "null") }
+    out_str(mut dst, mut w, ",\"endChapter\":")
+    if p.end_chapter > 0 { out_u64(mut dst, mut w, p.end_chapter.to_u64()) } else { out_str(mut dst, mut w, "null") }
+    out_str(mut dst, mut w, ",\"verseEnd\":")
+    if p.verse_end > 0 { out_u64(mut dst, mut w, p.verse_end.to_u64()) } else { out_str(mut dst, mut w, "null") }
+    out_str(mut dst, mut w, ",\"canonical\":\"")
+    out_canonical_parts(mut dst, mut w, p)
+    out_str(mut dst, mut w, "\"}")
+}
+
+pub fn out_human_ref_label_bytes(mut dst: [u8], mut w: SlicePos, raw: [u8]) {
+    let .Some(p) = parse_ref_parts_bytes(raw) else {
+        out_bytes(mut dst, mut w, raw)
+        return
+    }
+    let name = BOOK_NAMES[p.book.to_u64()]
+    out_str(mut dst, mut w, name)
+    if p.chapter == 0 {
+        return
+    }
+    let ch: u16 = p.chapter
+    let ech: u16 = if p.end_chapter == 0 { ch } else { p.end_chapter }
+    out_byte(mut dst, mut w, 32u8)
+    out_u64(mut dst, mut w, ch.to_u64())
+    if p.verse_start == 0 {
+        if ech != ch {
+            out_str(mut dst, mut w, "–")
+            out_u64(mut dst, mut w, ech.to_u64())
+        }
+        return
+    }
+    let sv: u16 = p.verse_start
+    let ev: u16 = if p.verse_end == 0 { sv } else { p.verse_end }
+    out_byte(mut dst, mut w, 58u8) // ':'
+    out_u64(mut dst, mut w, sv.to_u64())
+    if ech != ch {
+        out_str(mut dst, mut w, "–")
+        out_u64(mut dst, mut w, ech.to_u64())
+        out_byte(mut dst, mut w, 58u8)
+        out_u64(mut dst, mut w, ev.to_u64())
+    } else if ev != sv {
+        out_str(mut dst, mut w, "–")
+        out_u64(mut dst, mut w, ev.to_u64())
+    }
+}
+
+pub fn out_expanded_verses_bytes(mut dst: [u8], mut w: SlicePos, raw: [u8]) {
+    let .Some(p) = parse_ref_parts_bytes(raw) else { return }
+    let ord: u64 = p.book.to_u64()
+    let code = BOOK_CODES[ord]
+    let first_written: bool = false
+
+    if p.chapter > 0 && p.verse_start > 0 {
+        let start_ch: u16 = p.chapter
+        let end_ch: u16 = if p.end_chapter == 0 { start_ch } else { p.end_chapter }
+        let vs: u16 = p.verse_start
+        let end_v: u16 = if p.verse_end == 0 { vs } else { p.verse_end }
+        let ch: u16 = start_ch
+        while ch <= end_ch {
+            let lo: u16 = if ch == start_ch { vs } else { 1 }
+            let hi: u16 = if ch == end_ch { end_v } else { eng_max_verse_by_order(ord, ch) ?? 176u16 }
+            let v: u16 = lo
+            while v <= hi {
+                if first_written { out_byte(mut dst, mut w, 10u8) } else { first_written = true }
+                out_str(mut dst, mut w, code)
+                out_byte(mut dst, mut w, 46u8)
+                out_u64(mut dst, mut w, ch.to_u64())
+                out_byte(mut dst, mut w, 46u8)
+                out_u64(mut dst, mut w, v.to_u64())
+                v += 1
+            }
+            ch += 1
+        }
+        return
+    }
+
+    if p.chapter > 0 {
+        let start_ch: u16 = p.chapter
+        let end_ch: u16 = if p.end_chapter == 0 { start_ch } else { p.end_chapter }
+        let ch: u16 = start_ch
+        while ch <= end_ch {
+            let hi: u16 = eng_max_verse_by_order(ord, ch) ?? 176u16
+            let v: u16 = 1
+            while v <= hi {
+                if first_written { out_byte(mut dst, mut w, 10u8) } else { first_written = true }
+                out_str(mut dst, mut w, code)
+                out_byte(mut dst, mut w, 46u8)
+                out_u64(mut dst, mut w, ch.to_u64())
+                out_byte(mut dst, mut w, 46u8)
+                out_u64(mut dst, mut w, v.to_u64())
+                v += 1
+            }
+            ch += 1
+        }
+        return
+    }
+
+    let total_ch: u16 = eng_book_chapters(ord)
+    let ch: u16 = 1
+    while ch <= total_ch {
+        let hi: u16 = eng_max_verse_by_order(ord, ch) ?? 176u16
+        let v: u16 = 1
+        while v <= hi {
+            if first_written { out_byte(mut dst, mut w, 10u8) } else { first_written = true }
+            out_str(mut dst, mut w, code)
+            out_byte(mut dst, mut w, 46u8)
+            out_u64(mut dst, mut w, ch.to_u64())
+            out_byte(mut dst, mut w, 46u8)
+            out_u64(mut dst, mut w, v.to_u64())
+            v += 1
+        }
+        ch += 1
+    }
+}
+
+pub fn human_ref_label(raw: str) -> str {
+    let b: [u8] = raw
+    let buf: [u8; 128] = [0u8; 128]
+    let w = slice_pos_new()
+    out_human_ref_label_bytes(mut buf, mut w, b)
+    if !w.overflow {
+        return try { std.text.from_utf8_slice(buf[0..w.pos])? } catch { std.Malformed { .. } => raw.clone() }
+    }
+    let cap: u64 = b.len() + 64
+    while true {
+        let out = std.bytes.Bytes.zeroed(cap)
+        let w2 = slice_pos_new()
+        out_human_ref_label_bytes(mut out.slice_mut(0, cap), mut w2, b)
+        if !w2.overflow {
+            out.truncate(w2.pos)
+            return try { out.into_str()? } catch { std.Malformed { .. } => raw.clone() }
+        }
+        cap = cap * 2
+    }
+    raw.clone()
+}
+
+pub fn expand_ref_bytes(raw: [u8]) -> std.bytes.Bytes {
+    let cap: u64 = 1024
+    while true {
+        let out = std.bytes.Bytes.zeroed(cap)
+        let w = slice_pos_new()
+        out_expanded_verses_bytes(mut out.slice_mut(0, cap), mut w, raw)
+        if !w.overflow {
+            out.truncate(w.pos)
+            return move out
+        }
+        cap = cap * 2
+    }
+    std.bytes.Bytes.new()
+}
+
+pub fn is_valid_section_name_bytes(s: [u8]) -> bool {
+    let t = trim_ascii_bytes(s)
+    if t.is_empty() {
+        return false
+    }
+    eq_ascii_ci_str(t, "Torah")
+        || eq_ascii_ci_str(t, "History")
+        || eq_ascii_ci_str(t, "Wisdom")
+        || eq_ascii_ci_str(t, "Prophets")
+        || eq_ascii_ci_str(t, "Gospels")
+        || eq_ascii_ci_str(t, "Acts")
+        || eq_ascii_ci_str(t, "Epistles")
+        || eq_ascii_ci_str(t, "Apocalyptic")
+        || eq_ascii_ci_str(t, "Deuterocanon")
+        || eq_ascii_ci_str(t, "pentateuch")
+        || eq_ascii_ci_str(t, "law")
+        || eq_ascii_ci_str(t, "poetry")
+        || eq_ascii_ci_str(t, "poetic")
+        || eq_ascii_ci_str(t, "major prophets")
+        || eq_ascii_ci_str(t, "minor prophets")
+        || eq_ascii_ci_str(t, "pauline epistles")
+        || eq_ascii_ci_str(t, "pauline")
+        || eq_ascii_ci_str(t, "general epistles")
+        || eq_ascii_ci_str(t, "catholic epistles")
+        || eq_ascii_ci_str(t, "apocrypha")
+}
+
+pub fn book_matches_section_bytes(book: BookIdx, section: [u8]) -> bool {
+    let s = trim_ascii_bytes(section)
+    if s.is_empty() {
+        return false
+    }
+    let ord: u64 = book.to_u64()
+    let bsec = BOOK_SECTIONS[ord]
+    if eq_ascii_ci_str(s, bsec) {
+        return true
+    }
+    if bsec == "Torah" {
+        return eq_ascii_ci_str(s, "Pentateuch") || eq_ascii_ci_str(s, "Law")
+    }
+    if bsec == "Wisdom" {
+        return eq_ascii_ci_str(s, "Poetry") || eq_ascii_ci_str(s, "Poetic")
+    }
+    if bsec == "Prophets" {
+        // Major Prophets: ISA (22), JER (23), LAM (24), EZK (25), DAN (26)
+        if ord >= 22 && ord <= 26 {
+            return eq_ascii_ci_str(s, "Major Prophets")
+        }
+        return eq_ascii_ci_str(s, "Minor Prophets")
+    }
+    if bsec == "Epistles" {
+        // Pauline Epistles: ROM (44) through PHM (56)
+        if ord >= 44 && ord <= 56 {
+            return eq_ascii_ci_str(s, "Pauline Epistles") || eq_ascii_ci_str(s, "Pauline")
+        }
+        return eq_ascii_ci_str(s, "General Epistles") || eq_ascii_ci_str(s, "Catholic Epistles")
+    }
+    if bsec == "Deuterocanon" {
+        return eq_ascii_ci_str(s, "Apocrypha")
+    }
+    false
+}
+
+pub fn ref_in_scope_bytes(ref_bytes: [u8], scope_bytes: [u8]) -> bool {
+    let .Some(p) = parse_ref_parts_bytes(ref_bytes) else { return false }
+    let s = trim_ascii_bytes(scope_bytes)
+    if eq_ascii_ci_str(s, "OT") || eq_ascii_ci_str(s, "NT") || eq_ascii_ci_str(s, "DC") {
+        return eq_ascii_ci_str(s, BOOK_TESTAMENTS[p.book.to_u64()])
+    }
+    if book_matches_section_bytes(p.book, s) {
+        return true
+    }
+    let .Some(t) = parse_ref_parts_bytes(s) else { return false }
+    if p.book != t.book {
+        return false
+    }
+    if t.chapter == 0 {
+        return true
+    }
+    if p.chapter == 0 {
+        return false
+    }
+    let p_end_ch: u16 = if p.end_chapter == 0 { p.chapter } else { p.end_chapter }
+    let t_end_ch: u16 = if t.end_chapter == 0 { t.chapter } else { t.end_chapter }
+    if p_end_ch < t.chapter || p.chapter > t_end_ch {
+        return false
+    }
+    if p.verse_start == 0 || t.verse_start == 0 {
+        return true
+    }
+    let p_ve: u16 = if p.verse_end == 0 { p.verse_start } else { p.verse_end }
+    let t_ve: u16 = if t.verse_end == 0 { t.verse_start } else { t.verse_end }
+    let p_start_pos: u32 = p.chapter.to_u32() * 1000 + p.verse_start.to_u32()
+    let p_end_pos: u32 = p_end_ch.to_u32() * 1000 + p_ve.to_u32()
+    let t_start_pos: u32 = t.chapter.to_u32() * 1000 + t.verse_start.to_u32()
+    let t_end_pos: u32 = t_end_ch.to_u32() * 1000 + t_ve.to_u32()
+    p_start_pos <= t_end_pos && p_end_pos >= t_start_pos
+}
+
+/// Returns -1, 0, or 1 matching Rust `compare_canonical_ref`.
+pub fn compare_canonical_ref_bytes(a: [u8], b: [u8]) -> i32 {
+    let pa = parse_ref_parts_bytes(a)
+    let pb = parse_ref_parts_bytes(b)
+
+    let a_ord: u64 = match pa { .Some(p) => p.book.to_u64(), .None => 999 }
+    let b_ord: u64 = match pb { .Some(p) => p.book.to_u64(), .None => 999 }
+    if a_ord != b_ord { return if a_ord < b_ord { -1 } else { 1 } }
+
+    let a_ch: u16 = match pa { .Some(p) => p.chapter, .None => 0 }
+    let b_ch: u16 = match pb { .Some(p) => p.chapter, .None => 0 }
+    if a_ch != b_ch { return if a_ch < b_ch { -1 } else { 1 } }
+
+    let a_vs: u16 = match pa { .Some(p) => p.verse_start, .None => 0 }
+    let b_vs: u16 = match pb { .Some(p) => p.verse_start, .None => 0 }
+    if a_vs != b_vs { return if a_vs < b_vs { -1 } else { 1 } }
+
+    let a_ech: u16 = match pa { .Some(p) => if p.end_chapter == 0 { p.chapter } else { p.end_chapter }, .None => 0 }
+    let b_ech: u16 = match pb { .Some(p) => if p.end_chapter == 0 { p.chapter } else { p.end_chapter }, .None => 0 }
+    if a_ech != b_ech { return if a_ech < b_ech { -1 } else { 1 } }
+
+    let a_ve: u16 = match pa { .Some(p) => if p.verse_end == 0 { p.verse_start } else { p.verse_end }, .None => 0 }
+    let b_ve: u16 = match pb { .Some(p) => if p.verse_end == 0 { p.verse_start } else { p.verse_end }, .None => 0 }
+    if a_ve != b_ve { return if a_ve < b_ve { -1 } else { 1 } }
+
+    // Lexicographical byte tie-break matching `a.cmp(b)`
+    let i: u64 = 0
+    let min_len: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    while i < min_len {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 }
+        }
+        i += 1
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+/// 0 = invalid, 1 = book, 2 = chapter, 3 = verse, 4 = range.
+pub fn classify_ref_scope_bytes(ref_bytes: [u8]) -> i32 {
+    let .Some(p) = parse_ref_parts_bytes(ref_bytes) else { return 0 }
+    if p.chapter == 0 {
+        return 1
+    }
+    let ech: u16 = if p.end_chapter == 0 { p.chapter } else { p.end_chapter }
+    if p.verse_start == 0 {
+        return if ech != p.chapter { 4 } else { 2 }
+    }
+    let ve: u16 = if p.verse_end == 0 { p.verse_start } else { p.verse_end }
+    if ech != p.chapter || ve != p.verse_start { 4 } else { 3 }
+}
+
+@inline
+fn find_double_byte(src: [u8], from: u64, to: u64, ch: u8) -> Option<u64> {
+    let pos: u64 = from
+    while pos + 1 < to {
+        let hit = std.bytes.find_byte(src, pos, to - 1, ch)
+        if hit >= to - 1 {
+            return .None
+        }
+        if src[hit + 1] == ch {
+            return .Some(hit)
+        }
+        pos = hit + 1
+    }
+    .None
+}
+
+pub fn extract_inline_refs_bytes(text: [u8]) -> Vec<str> {
+    let n: u64 = text.len()
+    if std.bytes.find_byte(text, 0, n, 91u8) == n {
+        return Vec.new()
+    }
+    let out: Vec<str> = Vec.new()
+    let pos: u64 = 0
+    while pos + 3 < n {
+        let .Some(open) = find_double_byte(text, pos, n, 91u8) else { break }
+        let after_start: u64 = open + 2
+        let .Some(close) = find_double_byte(text, after_start, n, 93u8) else { break }
+        let raw = text[after_start..close]
+        if parse_ref_canonical_bytes(raw) is .Some(canon) {
+            out.push(move canon)
+            pos = close + 2
+        } else if find_double_byte(text, after_start, close, 91u8) is .Some(inner_open) {
+            pos = inner_open
+        } else if !raw.is_empty() && raw[0] == 91u8 {
+            pos = open + 1
+        } else {
+            pos = close + 2
+        }
+    }
+    out
+}
+
+test "refs parser, human labels, scope, and inline extraction match Rust" {
+    assert parse_ref_canonical("Rom 8:1-4") == .Some("ROM.8.1-4")
+    assert parse_ref_canonical("rom8:15") == .Some("ROM.8.15")
+    assert parse_ref_canonical("ps 51 1") == .Some("PSA.51.1")
+    assert parse_ref_canonical("Isa 52:13–53:12") == .Some("ISA.52.13-53.12")
+    assert parse_ref_canonical("1CO.12.31-1CO.13.4") == .Some("1CO.12.31-13.4")
+    assert parse_ref_canonical("Jude 24-25") == .Some("JUD.1.24-25")
+    assert parse_ref_canonical("Psalm 151 1") == .Some("PS2.1")
+    assert parse_ref_canonical("Psalm 151 2") == .Some("PS2.1.2")
+    assert parse_ref_canonical("Psalm 151 1-3") == .Some("PS2.1.1-3")
+    assert parse_ref_canonical("ROM.13.15") is .None
+    assert parse_ref_canonical("GEN.50.26-EXO.1.1") is .None
+    assert human_ref_label("ISA.52.13-53.12") == "Isaiah 52:13–53:12"
+    assert human_ref_label("Wisdom 2:23") == "Wisdom of Solomon 2:23"
+    let inline = extract_inline_refs_bytes("See [[ROM.5.16]] and [[[Gal 4:6]]] plus [[BAD.99.99]].")
+    assert inline.len() == 2
+    assert inline[0] == "ROM.5.16"
+    assert inline[1] == "GAL.4.6"
+}

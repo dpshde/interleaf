@@ -1,0 +1,4061 @@
+/// Full Interleaf `.leaf` parser, canonical formatter, JSON serializer, and strict
+/// proposal validator — `[u8]`-first zero-copy hot paths with Blood's 23-byte inline SSO
+/// `str`, SIMD newline scanning, SIMD JSON escaping, and direct `mut [u8]` slice output.
+/// 100% parity port of `interleaf-core/src/parser.rs` with zero `std.Unsafe`.
+namespace interleaf
+
+@derive(Copy, Eq)
+pub enum ActorKind {
+    Human,
+    Source,
+    Ai,
+    Group,
+    Rule,
+    Tool,
+}
+
+pub struct Blame {
+    pub by: str,
+    pub actor_kind: ActorKind,
+    pub via: Option<str>,
+    pub status: str, // "verified" | "proposed"
+    pub verified_by: Option<str>,
+    pub verified_date: Option<str>,
+    pub date: Option<str>,
+    pub extra_meta: Vec<str>,
+}
+
+pub enum Artifact {
+    Mark {
+        line: u64,
+        ref_str: str,
+        style: str,
+        quote: Option<str>,
+        tr: Option<str>,
+        tags: Vec<str>,
+        computed_tags: Vec<str>,
+        blame: Blame,
+        source_file: Option<str>,
+    },
+    Xref {
+        line: u64,
+        from: str,
+        to: str,
+        bidirectional: bool,
+        rel: str,
+        blame: Blame,
+        from_chain: bool,
+        source_file: Option<str>,
+    },
+    Note {
+        line: u64,
+        end_line: u64,
+        ref_str: str,
+        text: str,
+        inline_refs: Vec<str>,
+        tags: Vec<str>,
+        computed_tags: Vec<str>,
+        blame: Blame,
+        source_file: Option<str>,
+    },
+    Read {
+        line: u64,
+        ref_str: str,
+        date: str,
+        plan: Option<str>,
+        tr: Option<str>,
+        blame: Blame,
+        source_file: Option<str>,
+    },
+}
+
+pub struct ChainDef {
+    pub name: str,
+    pub line: u64,
+    pub end_line: u64,
+    pub refs: Vec<str>,
+    pub rel: str,
+    pub blame: Blame,
+    pub source_file: Option<str>,
+}
+
+pub struct RuleDef {
+    pub name: str,
+    pub line: u64,
+    pub end_line: u64,
+    pub where_expr: str,
+    pub style: Option<str>,
+    pub tags: Vec<str>,
+    pub apply_tags: Vec<str>,
+    pub blame: Blame,
+    pub source_file: Option<str>,
+}
+
+pub struct DraftDef {
+    pub line: u64,
+    pub end_line: u64,
+    pub owner_ref: Option<str>,
+    pub hint: Option<str>,
+    pub text: str,
+    pub inline_refs: Vec<str>,
+    pub tags: Vec<str>,
+    pub computed_tags: Vec<str>,
+    pub blame: Blame,
+    pub source_file: Option<str>,
+}
+
+pub struct Diagnostic {
+    pub line: u64,
+    pub severity: str,
+    pub code: str,
+    pub message: str,
+    pub source_file: Option<str>,
+}
+
+pub struct DocHeader {
+    pub title: Option<str>,
+    pub v11n: str,
+    pub by: Option<str>,
+    pub date: Option<str>,
+}
+
+pub struct ParsedDocument {
+    pub header: DocHeader,
+    pub artifacts: Vec<Artifact>,
+    pub chains: Vec<ChainDef>,
+    pub rules: Vec<RuleDef>,
+    pub drafts: Vec<DraftDef>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub struct ProposalValidation {
+    pub ok: bool,
+    pub kind: str,
+    pub error: Option<str>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+struct Meta {
+    by: Option<str>,
+    via: Option<str>,
+    deprecated_status: Option<str>,
+    verified_by: Option<str>,
+    verified_date: Option<str>,
+    rel: Option<str>,
+    date: Option<str>,
+    plan: Option<str>,
+    tr: Option<str>,
+    invalid: Vec<str>,
+}
+
+@inline
+fn empty_meta() -> Meta {
+    Meta {
+        by: .None,
+        via: .None,
+        deprecated_status: .None,
+        verified_by: .None,
+        verified_date: .None,
+        rel: .None,
+        date: .None,
+        plan: .None,
+        tr: .None,
+        invalid: Vec.new(),
+    }
+}
+
+@inline
+fn diag_new(line: u64, severity: str, code: str, message: str) -> Diagnostic {
+    Diagnostic {
+        line: line,
+        severity: severity.clone(),
+        code: code.clone(),
+        message: message.clone(),
+        source_file: .None,
+    }
+}
+
+// ---------- Low-Level Zero-Alloc Byte Slice & SSO Helpers ----------
+
+/// Packs pure-ASCII slices `<= 23` bytes straight into Blood's 23-byte inline SSO `str`
+/// (zero heap allocations!), falling back cleanly to UTF-8 slice conversion otherwise.
+@inline
+fn bytes_to_str_fast(b: [u8]) -> str {
+    if b.len() <= 23 {
+        return try { std.bytes.to_str_ascii(b)? } catch {
+            std.Malformed { .. } => try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(b) }
+        }
+    }
+    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(b) }
+}
+
+@inline
+fn find_ws_idx(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() {
+        if is_ascii_ws(b[i]) { return i }
+        i += 1
+    }
+    b.len()
+}
+
+@inline
+fn split_once_byte(b: [u8], sep: u8) -> Option<u64> {
+    let idx = std.bytes.find_byte(b, 0, b.len(), sep)
+    if idx < b.len() { .Some(idx) } else { .None }
+}
+
+@inline
+fn bytes_starts_with(b: [u8], prefix: str) -> bool {
+    let p: [u8] = prefix
+    b.len() >= p.len() && std.bytes.eq(b[0..p.len()], p)
+}
+
+@inline
+fn bytes_eq_str(b: [u8], s: str) -> bool {
+    let sb: [u8] = s
+    std.bytes.eq(b, sb)
+}
+
+@inline
+fn to_ascii_upper_bytes(b: [u8]) -> str {
+    let n = b.len()
+    let has_lower: bool = false
+    let i: u64 = 0
+    while i < n {
+        if b[i] >= 97u8 && b[i] <= 122u8 { has_lower = true; break }
+        i += 1
+    }
+    if !has_lower {
+        return bytes_to_str_fast(b)
+    }
+    if n <= 23 {
+        let tmp: [u8; 24] = [0u8; 24]
+        let j: u64 = 0
+        while j < n {
+            tmp[j] = ascii_upper_u8(b[j])
+            j += 1
+        }
+        return bytes_to_str_fast(tmp[0..n])
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let j: u64 = 0
+    while j < n {
+        out.push_byte(ascii_upper_u8(b[j]))
+        j += 1
+    }
+    try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+}
+
+@inline
+fn to_ascii_lower_bytes(b: [u8]) -> str {
+    let n = b.len()
+    let has_upper: bool = false
+    let i: u64 = 0
+    while i < n {
+        if b[i] >= 65u8 && b[i] <= 90u8 { has_upper = true; break }
+        i += 1
+    }
+    if !has_upper {
+        return bytes_to_str_fast(b)
+    }
+    if n <= 23 {
+        let tmp: [u8; 24] = [0u8; 24]
+        let j: u64 = 0
+        while j < n {
+            tmp[j] = ascii_lower_u8(b[j])
+            j += 1
+        }
+        return bytes_to_str_fast(tmp[0..n])
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let j: u64 = 0
+    while j < n {
+        out.push_byte(ascii_lower_u8(b[j]))
+        j += 1
+    }
+    try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+}
+
+// ---------- Canonical Vocabularies & Normalization ----------
+
+@inline
+fn canonical_rel_bytes(raw: [u8]) -> Option<str> {
+    if bytes_eq_str(raw, "parallel") { return .Some("parallel") }
+    if bytes_eq_str(raw, "quotes") { return .Some("quotes") }
+    if bytes_eq_str(raw, "alludes") { return .Some("alludes") }
+    if bytes_eq_str(raw, "fulfills") { return .Some("fulfills") }
+    if bytes_eq_str(raw, "contrasts") { return .Some("contrasts") }
+    if bytes_eq_str(raw, "see") { return .Some("see") }
+    if eq_ascii_ci_str(raw, "quotes") { return .Some("quotes") }
+    if eq_ascii_ci_str(raw, "alludes") { return .Some("alludes") }
+    if eq_ascii_ci_str(raw, "fulfills") { return .Some("fulfills") }
+    if eq_ascii_ci_str(raw, "parallel") { return .Some("parallel") }
+    if eq_ascii_ci_str(raw, "contrasts") { return .Some("contrasts") }
+    if eq_ascii_ci_str(raw, "see") { return .Some("see") }
+    .None
+}
+
+@inline
+pub fn canonical_mark_style_bytes(raw: [u8]) -> Option<str> {
+    let s = trim_ascii_bytes(raw)
+    if bytes_eq_str(s, "gold") { return .Some("gold") }
+    if bytes_eq_str(s, "blue") { return .Some("blue") }
+    if bytes_eq_str(s, "green") { return .Some("green") }
+    if bytes_eq_str(s, "pink") { return .Some("pink") }
+    if bytes_eq_str(s, "purple") { return .Some("purple") }
+    if bytes_eq_str(s, "orange") { return .Some("orange") }
+    if bytes_eq_str(s, "underline") { return .Some("underline") }
+    if eq_ascii_ci_str(s, "gold") || eq_ascii_ci_str(s, "yellow") || eq_ascii_ci_str(s, "amber") { return .Some("gold") }
+    if eq_ascii_ci_str(s, "blue") || eq_ascii_ci_str(s, "cyan") || eq_ascii_ci_str(s, "teal") { return .Some("blue") }
+    if eq_ascii_ci_str(s, "green") || eq_ascii_ci_str(s, "olive") || eq_ascii_ci_str(s, "sage") { return .Some("green") }
+    if eq_ascii_ci_str(s, "pink") || eq_ascii_ci_str(s, "red") || eq_ascii_ci_str(s, "rose") || eq_ascii_ci_str(s, "crimson") { return .Some("pink") }
+    if eq_ascii_ci_str(s, "purple") || eq_ascii_ci_str(s, "violet") || eq_ascii_ci_str(s, "lavender") { return .Some("purple") }
+    if eq_ascii_ci_str(s, "orange") || eq_ascii_ci_str(s, "peach") { return .Some("orange") }
+    if eq_ascii_ci_str(s, "underline") || eq_ascii_ci_str(s, "u") || eq_ascii_ci_str(s, "ul") || eq_ascii_ci_str(s, "under") { return .Some("underline") }
+    .None
+}
+
+@inline
+fn canonical_v11n_bytes(raw: [u8]) -> Option<str> {
+    let s = trim_ascii_bytes(raw)
+    if eq_ascii_ci_str(s, "eng") || eq_ascii_ci_str(s, "english") { .Some("eng") } else { .None }
+}
+
+@inline
+fn has_utf8_smart_quotes(b: [u8]) -> bool {
+    let n = b.len()
+    let p: u64 = 0
+    while p + 2 < n {
+        let hit = std.bytes.find_byte(b, p, n - 2, 0xE2u8)
+        if hit >= n - 2 { return false }
+        if b[hit + 1] == 0x80u8 && (b[hit + 2] == 0x9Cu8 || b[hit + 2] == 0x9Du8) {
+            return true
+        }
+        p = hit + 1
+    }
+    false
+}
+
+@inline
+fn has_utf8_dashes(b: [u8]) -> bool {
+    let n = b.len()
+    let p: u64 = 0
+    while p + 2 < n {
+        let hit = std.bytes.find_byte(b, p, n - 2, 0xE2u8)
+        if hit >= n - 2 { return false }
+        if b[hit + 1] == 0x80u8 && (b[hit + 2] == 0x93u8 || b[hit + 2] == 0x94u8) {
+            return true
+        }
+        p = hit + 1
+    }
+    false
+}
+
+/// Quote-state-aware smart quote normalization (only called on lines containing U+201C/U+201D).
+fn normalize_smart_quotes_bytes(b: [u8]) -> str {
+    let s = bytes_to_str_fast(b)
+    let sb: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(sb.len())
+    let state: u8 = 0 // 0 = None, 1 = Straight, 2 = ConvertedSmart
+    let escaped: bool = false
+    let pos: u64 = 0
+    let n: u64 = sb.len()
+    while pos < n {
+        let dec = std.text.decode_char(s, pos)
+        let cp: u32 = dec.c
+        let next_pos: u64 = pos + dec.len
+        if state == 1 {
+            if escaped { escaped = false }
+            else if cp == 92 { escaped = true }
+            else if cp == 34 { state = 0 }
+            out.push_bytes(sb[pos..next_pos])
+        } else if state == 2 {
+            if escaped {
+                escaped = false
+                out.push_bytes(sb[pos..next_pos])
+            } else if cp == 92 {
+                escaped = true
+                out.push_bytes(sb[pos..next_pos])
+            } else if cp == 34 || cp == 0x201C || cp == 0x201D {
+                state = 0
+                out.push_byte(34)
+            } else {
+                out.push_bytes(sb[pos..next_pos])
+            }
+        } else {
+            if cp == 34 {
+                state = 1
+                out.push_byte(34)
+            } else if cp == 0x201C || cp == 0x201D {
+                state = 2
+                out.push_byte(34)
+            } else {
+                out.push_bytes(sb[pos..next_pos])
+            }
+        }
+        pos = next_pos
+    }
+    try { out.into_str()? } catch { std.Malformed { .. } => s }
+}
+
+fn normalize_ref_dashes_bytes(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n {
+        if b[i] == 0xE2u8 && i + 2 < n && b[i + 1] == 0x80u8 && (b[i + 2] == 0x93u8 || b[i + 2] == 0x94u8) {
+            out.push_byte(45)
+            i += 3
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+}
+
+// ---------- Actor Parsing & Zero-Alloc Formatting ----------
+
+@inline
+fn canonical_actor_prefix_bytes(p: [u8]) -> Option<str> {
+    if bytes_eq_str(p, "human") { return .Some("human") }
+    if bytes_eq_str(p, "source") { return .Some("source") }
+    if bytes_eq_str(p, "ai") { return .Some("ai") }
+    if bytes_eq_str(p, "group") { return .Some("group") }
+    if bytes_eq_str(p, "rule") { return .Some("rule") }
+    if bytes_eq_str(p, "tool") { return .Some("tool") }
+    if eq_ascii_ci_str(p, "human") { return .Some("human") }
+    if eq_ascii_ci_str(p, "source") { return .Some("source") }
+    if eq_ascii_ci_str(p, "ai") { return .Some("ai") }
+    if eq_ascii_ci_str(p, "group") { return .Some("group") }
+    if eq_ascii_ci_str(p, "rule") { return .Some("rule") }
+    if eq_ascii_ci_str(p, "tool") { return .Some("tool") }
+    .None
+}
+
+fn normalize_actor_prefix_bytes(raw: [u8]) -> str {
+    let b = trim_ascii_bytes(raw)
+    if split_once_byte(b, 58u8) is .Some(ci) {
+        let pfx = b[0..ci]
+        if bytes_eq_str(pfx, "human") || bytes_eq_str(pfx, "source") || bytes_eq_str(pfx, "ai")
+            || bytes_eq_str(pfx, "group") || bytes_eq_str(pfx, "rule") || bytes_eq_str(pfx, "tool")
+        {
+            return bytes_to_str_fast(b)
+        }
+        if canonical_actor_prefix_bytes(pfx) is .Some(low) {
+            let lb: [u8] = low
+            let total = lb.len() + (b.len() - ci)
+            if total <= 23 {
+                let tmp: [u8; 24] = [0u8; 24]
+                let _ = std.slice.copy_bytes(mut tmp[0..lb.len()], lb)
+                let _ = std.slice.copy_bytes(mut tmp[lb.len()..total], b[ci..b.len()])
+                return bytes_to_str_fast(tmp[0..total])
+            }
+            let out = std.bytes.Bytes.with_capacity(total)
+            out.push_bytes(lb)
+            out.push_bytes(b[ci..b.len()])
+            return try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+        }
+    }
+    bytes_to_str_fast(b)
+}
+
+@inline
+pub fn is_bare_actor_id(id: [u8]) -> bool {
+    if id.is_empty() { return false }
+    let i: u64 = 0
+    while i < id.len() {
+        let c: u8 = id[i]
+        if !is_ascii_alnum(c) && c != 46u8 && c != 95u8 && c != 45u8 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn is_valid_named_actor_id_bytes(b: [u8]) -> bool {
+    if b.is_empty() { return false }
+    if is_ascii_ws(b[0]) || is_ascii_ws(b[b.len() - 1]) { return false }
+    // Check for double space "  "
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == 32u8 && b[i + 1] == 32u8 { return false }
+        i += 1
+    }
+    let id = bytes_to_str_fast(b)
+    let idb: [u8] = id
+    let has_alnum: bool = false
+    let pos: u64 = 0
+    while pos < idb.len() {
+        let dec = std.text.decode_char(id, pos)
+        let cp: u32 = dec.c
+        pos += dec.len
+        let is_alnum: bool = if cp < 128 {
+            is_ascii_alnum(cp.to_u8())
+        } else {
+            std.text.is_alphanumeric(dec.c)
+        }
+        if is_alnum {
+            has_alnum = true
+        } else if cp == 32 || cp == 46 || cp == 95 || cp == 45 || cp == 39 || cp == 0x2019 || cp == 38 || cp == 44 {
+            // Allowed name punctuation
+        } else {
+            return false
+        }
+    }
+    has_alnum
+}
+
+pub fn parse_actor_bytes(raw: [u8]) -> Option<ActorKind> {
+    let b = trim_ascii_bytes(raw)
+    let .Some(ci) = split_once_byte(b, 58u8) else { return .None }
+    let pfx = b[0..ci]
+    let id_bytes = b[ci + 1..b.len()]
+    let kind: ActorKind = if bytes_eq_str(pfx, "human") { ActorKind.Human }
+        else if bytes_eq_str(pfx, "source") { ActorKind.Source }
+        else if bytes_eq_str(pfx, "ai") { ActorKind.Ai }
+        else if bytes_eq_str(pfx, "group") { ActorKind.Group }
+        else if bytes_eq_str(pfx, "rule") { ActorKind.Rule }
+        else if bytes_eq_str(pfx, "tool") { ActorKind.Tool }
+        else { return .None }
+
+    if is_bare_actor_id(id_bytes) {
+        return .Some(kind)
+    }
+    match kind {
+        .Human | .Source | .Group => {
+            if is_valid_named_actor_id_bytes(id_bytes) { .Some(kind) } else { .None }
+        }
+        .Ai | .Rule | .Tool => .None
+    }
+}
+
+@inline
+pub fn parse_actor(raw: str) -> Option<ActorKind> {
+    let b: [u8] = raw
+    parse_actor_bytes(b)
+}
+
+struct QuotedBytesRes {
+    text: str,
+    rem_start: u64,
+}
+
+fn parse_quoted_prefix_bytes(b: [u8]) -> Option<QuotedBytesRes> {
+    let n = b.len()
+    if n == 0 || b[0] != 34u8 { return .None }
+    // Fast path: no backslash before closing quote
+    let i: u64 = 1
+    while i < n {
+        let c = b[i]
+        if c == 92u8 { break }
+        if c == 34u8 {
+            let rem = trim_ascii_start_idx(b, i + 1, n)
+            return .Some(QuotedBytesRes { text: bytes_to_str_fast(b[1..i]), rem_start: rem })
+        }
+        i += 1
+    }
+    // Escaped path
+    let s = bytes_to_str_fast(b)
+    let sb: [u8] = s
+    let sn = sb.len()
+    let out = std.bytes.Bytes.with_capacity(sn)
+    let escaped: bool = false
+    let pos: u64 = 1
+    while pos < sn {
+        let dec = std.text.decode_char(s, pos)
+        let cp: u32 = dec.c
+        let next_pos = pos + dec.len
+        if escaped {
+            out.push_bytes(sb[pos..next_pos])
+            escaped = false
+            pos = next_pos
+            continue
+        }
+        if cp == 92 {
+            escaped = true
+            pos = next_pos
+            continue
+        }
+        if cp == 34 {
+            let txt = try { out.into_str()? } catch { std.Malformed { .. } => return .None }
+            let rem = trim_ascii_start_idx(sb, next_pos, sn)
+            return .Some(QuotedBytesRes { text: move txt, rem_start: rem })
+        }
+        out.push_bytes(sb[pos..next_pos])
+        pos = next_pos
+    }
+    .None
+}
+
+struct ActorWireRes {
+    actor: str,
+    rem: str,
+}
+
+fn parse_actor_wire_prefix_bytes(raw: [u8]) -> Option<ActorWireRes> {
+    let ts = trim_ascii_start_idx(raw, 0, raw.len())
+    let b = raw[ts..raw.len()]
+    let n = b.len()
+    if n == 0 { return .None }
+    if b[0] == 34u8 {
+        let .Some(q) = parse_quoted_prefix_bytes(b) else { return .None }
+        let qb: [u8] = q.text
+        let re = trim_ascii_end_idx(b, q.rem_start, n)
+        return .Some(ActorWireRes {
+            actor: normalize_actor_prefix_bytes(qb),
+            rem: bytes_to_str_fast(b[q.rem_start..re]),
+        })
+    }
+    let first_ws = find_ws_idx(b, 0)
+    let head = b[0..first_ws]
+    if split_once_byte(head, 58u8) is .Some(ci) {
+        let pfx = head[0..ci]
+        let all_alpha: bool = !pfx.is_empty()
+        let k: u64 = 0
+        while k < pfx.len() {
+            if !is_ascii_alpha(pfx[k]) { all_alpha = false; break }
+            k += 1
+        }
+        if all_alpha && ci + 1 < n && b[ci + 1] == 34u8 {
+            let after_colon = b[ci + 1..n]
+            let .Some(q) = parse_quoted_prefix_bytes(after_colon) else { return .None }
+            let canon_pfx = canonical_actor_prefix_bytes(pfx) ?? bytes_to_str_fast(pfx)
+            let ab = std.bytes.Bytes.with_capacity(canon_pfx.len() + 1 + q.text.len())
+            ab.push_str(canon_pfx)
+            ab.push_byte(58)
+            ab.push_str(q.text)
+            let act = try { std.text.from_utf8_slice(ab.view_of())? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(ab.view_of()) }
+            let re = trim_ascii_end_idx(after_colon, q.rem_start, after_colon.len())
+            return .Some(ActorWireRes {
+                actor: move act,
+                rem: bytes_to_str_fast(after_colon[q.rem_start..re]),
+            })
+        }
+    }
+    let rem_s = trim_ascii_start_idx(b, first_ws, n)
+    let rem_e = trim_ascii_end_idx(b, rem_s, n)
+    .Some(ActorWireRes {
+        actor: normalize_actor_prefix_bytes(head),
+        rem: bytes_to_str_fast(b[rem_s..rem_e]),
+    })
+}
+
+fn decode_actor_wire_full_bytes(raw: [u8]) -> str {
+    let b = trim_ascii_bytes(raw)
+    let n = b.len()
+    if n == 0 { return "" }
+    if b[0] == 34u8 {
+        if parse_quoted_prefix_bytes(b) is .Some(q) {
+            if q.rem_start == n {
+                let qb: [u8] = q.text
+                return normalize_actor_prefix_bytes(qb)
+            }
+        }
+    }
+    if split_once_byte(b, 58u8) is .Some(ci) {
+        let pfx = b[0..ci]
+        let all_alpha: bool = !pfx.is_empty()
+        let k: u64 = 0
+        while k < pfx.len() {
+            if !is_ascii_alpha(pfx[k]) { all_alpha = false; break }
+            k += 1
+        }
+        if all_alpha && ci + 1 < n && b[ci + 1] == 34u8 {
+            let after_colon = b[ci + 1..n]
+            if parse_quoted_prefix_bytes(after_colon) is .Some(q) {
+                if q.rem_start == after_colon.len() {
+                    let canon_pfx = canonical_actor_prefix_bytes(pfx) ?? bytes_to_str_fast(pfx)
+                    let ab = std.bytes.Bytes.with_capacity(canon_pfx.len() + 1 + q.text.len())
+                    ab.push_str(canon_pfx)
+                    ab.push_byte(58)
+                    ab.push_str(q.text)
+                    return try { ab.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+                }
+            }
+        }
+    }
+    normalize_actor_prefix_bytes(b)
+}
+
+/// Zero-allocation canonical actor formatter writing directly to `mut dst`.
+fn out_format_actor_bytes(mut dst: [u8], mut w: SlicePos, raw: [u8]) {
+    let trimmed = trim_ascii_bytes(raw)
+    if trimmed.is_empty() { return }
+    // Fast path: already canonical bare `<prefix>:<bare_id>` with no quotes (99.9% of cases -> ZERO allocs!)
+    if trimmed[0] != 34u8 {
+        if split_once_byte(trimmed, 58u8) is .Some(ci) {
+            let pfx = trimmed[0..ci]
+            let id = trimmed[ci + 1..trimmed.len()]
+            if !id.is_empty() && id[0] != 34u8 {
+                if canonical_actor_prefix_bytes(pfx) is .Some(canon) {
+                    if is_bare_actor_id(id) {
+                        out_str(mut dst, mut w, canon)
+                        out_byte(mut dst, mut w, 58u8)
+                        out_bytes(mut dst, mut w, id)
+                        return
+                    }
+                    if (canon == "human" || canon == "source" || canon == "group")
+                        && is_valid_named_actor_id_bytes(id)
+                    {
+                        out_str(mut dst, mut w, canon)
+                        out_str(mut dst, mut w, ":\"")
+                        out_bytes(mut dst, mut w, id)
+                        out_byte(mut dst, mut w, 34u8)
+                        return
+                    }
+                }
+            }
+        }
+    }
+    let decoded = decode_actor_wire_full_bytes(trimmed)
+    let db: [u8] = decoded
+    if split_once_byte(db, 58u8) is .Some(ci) {
+        let pfx = db[0..ci]
+        let id = db[ci + 1..db.len()]
+        if canonical_actor_prefix_bytes(pfx) is .Some(canon) {
+            if is_bare_actor_id(id) {
+                out_str(mut dst, mut w, canon)
+                out_byte(mut dst, mut w, 58u8)
+                out_bytes(mut dst, mut w, id)
+                return
+            }
+            if (canon == "human" || canon == "source" || canon == "group")
+                && is_valid_named_actor_id_bytes(id)
+            {
+                out_str(mut dst, mut w, canon)
+                out_str(mut dst, mut w, ":\"")
+                out_bytes(mut dst, mut w, id)
+                out_byte(mut dst, mut w, 34u8)
+                return
+            }
+        }
+    }
+    out_bytes(mut dst, mut w, trimmed)
+}
+
+fn format_actor_str(raw: str) -> str {
+    let b: [u8] = raw
+    let buf: [u8; 128] = [0u8; 128]
+    let w = slice_pos_new()
+    out_format_actor_bytes(mut buf, mut w, b)
+    if !w.overflow {
+        return bytes_to_str_fast(buf[0..w.pos])
+    }
+    raw.clone()
+}
+
+// ---------- Keyword, Arrow, Comment, Bracket, and Tag Helpers ----------
+
+@inline
+fn strip_kw_ci_idx(b: [u8], kw: str) -> Option<u64> {
+    let kb: [u8] = kw
+    let klen = kb.len()
+    if b.len() <= klen { return .None }
+    if !eq_ascii_ci_bytes(b[0..klen], kb) { return .None }
+    if !is_ascii_ws(b[klen]) { return .None }
+    .Some(trim_ascii_start_idx(b, klen + 1, b.len()))
+}
+
+@inline
+fn strip_note_colon_ci_idx(b: [u8]) -> Option<u64> {
+    let n = b.len()
+    if n < 5 || !eq_ascii_ci_bytes(b[0..4], "note") { return .None }
+    let i: u64 = 4
+    while i < n && (b[i] == 32u8 || b[i] == 9u8) {
+        i += 1
+    }
+    if i >= n || b[i] != 58u8 { return .None }
+    let after = i + 1
+    if after == n { return .Some(n) }
+    if is_ascii_ws(b[after]) {
+        return .Some(trim_ascii_start_idx(b, after, n))
+    }
+    .None
+}
+
+@derive(Copy)
+struct ArrowMatch {
+    bidir: bool,
+    rest_start: u64,
+    rest_end: u64,
+}
+
+fn strip_leading_arrow_bytes(b: [u8]) -> Option<ArrowMatch> {
+    let n = b.len()
+    let s = trim_ascii_start_idx(b, 0, n)
+    let rem = b[s..n]
+    let mlen: u64 = 0
+    let bidir: bool = false
+    if rem.len() >= 4 && bytes_eq_str(rem[0..4], "<-->") {
+        mlen = 4; bidir = true
+    } else if rem.len() >= 3 && (bytes_eq_str(rem[0..3], "<->") || bytes_eq_str(rem[0..3], "<=>") || bytes_eq_str(rem[0..3], "↔")) {
+        mlen = 3; bidir = true
+    } else if rem.len() >= 3 && (bytes_eq_str(rem[0..3], "-->") || bytes_eq_str(rem[0..3], "→")) {
+        mlen = 3; bidir = false
+    } else if rem.len() >= 2 && (bytes_eq_str(rem[0..2], "->") || bytes_eq_str(rem[0..2], "=>")) {
+        mlen = 2; bidir = false
+    } else {
+        return .None
+    }
+    let rs = trim_ascii_start_idx(b, s + mlen, n)
+    let re = trim_ascii_end_idx(b, rs, n)
+    .Some(ArrowMatch { bidir: bidir, rest_start: rs, rest_end: re })
+}
+
+fn contains_chain_arrow_bytes(b: [u8]) -> bool {
+    let n = b.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        let c = b[i]
+        if (c == 45u8 || c == 61u8) && b[i + 1] == 62u8 {
+            return true
+        }
+        if c == 0xE2u8 && i + 2 < n && b[i + 1] == 0x86u8 && (b[i + 2] == 0x92u8 || b[i + 2] == 0x94u8) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn split_chain_segments_bytes(b: [u8]) -> Vec<str> {
+    let n = b.len()
+    let out: Vec<str> = Vec.with_capacity(4)
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let alen: u64 = 0
+        if i + 4 <= n && bytes_eq_str(b[i..i + 4], "<-->") {
+            alen = 4
+        } else if i + 3 <= n && (bytes_eq_str(b[i..i + 3], "<->") || bytes_eq_str(b[i..i + 3], "<=>")
+            || bytes_eq_str(b[i..i + 3], "-->") || bytes_eq_str(b[i..i + 3], "→") || bytes_eq_str(b[i..i + 3], "↔"))
+        {
+            alen = 3
+        } else if i + 2 <= n && (bytes_eq_str(b[i..i + 2], "->") || bytes_eq_str(b[i..i + 2], "=>")) {
+            alen = 2
+        }
+        if alen > 0 {
+            let ss = trim_ascii_start_idx(b, seg_start, i)
+            let se = trim_ascii_end_idx(b, ss, i)
+            let seg = b[ss..se]
+            if has_utf8_dashes(seg) {
+                out.push(normalize_ref_dashes_bytes(seg))
+            } else {
+                out.push(bytes_to_str_fast(seg))
+            }
+            i += alen
+            seg_start = i
+        } else {
+            i += 1
+        }
+    }
+    let ss = trim_ascii_start_idx(b, seg_start, n)
+    let se = trim_ascii_end_idx(b, ss, n)
+    let seg = b[ss..se]
+    if has_utf8_dashes(seg) {
+        out.push(normalize_ref_dashes_bytes(seg))
+    } else {
+        out.push(bytes_to_str_fast(seg))
+    }
+    out
+}
+
+@inline
+fn is_iso_date_bytes(raw: [u8]) -> bool {
+    let b = trim_ascii_bytes(raw)
+    if b.len() != 10 || b[4] != 45u8 || b[7] != 45u8 { return false }
+    if !is_ascii_digit(b[0]) || !is_ascii_digit(b[1]) || !is_ascii_digit(b[2]) || !is_ascii_digit(b[3])
+        || !is_ascii_digit(b[5]) || !is_ascii_digit(b[6]) || !is_ascii_digit(b[8]) || !is_ascii_digit(b[9])
+    {
+        return false
+    }
+    let mo: u8 = (b[5] - 48u8) * 10 + (b[6] - 48u8)
+    let dy: u8 = (b[8] - 48u8) * 10 + (b[9] - 48u8)
+    mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31
+}
+
+/// Zero-alloc `[key val]` segment parser operating directly on `pb: [u8]` slices.
+fn parse_meta_segment_bytes(pb: [u8], mut meta: Meta) {
+    let n = pb.len()
+    if strip_kw_ci_idx(pb, "plan") is .Some(rs) {
+        let re = trim_ascii_end_idx(pb, rs, n)
+        if parse_quoted_prefix_bytes(pb[rs..re]) is .Some(q) {
+            if q.rem_start == re - rs {
+                meta.plan = .Some(move q.text)
+                return
+            }
+        }
+    }
+    if strip_kw_ci_idx(pb, "by") is .Some(rs) {
+        let re = trim_ascii_end_idx(pb, rs, n)
+        if rs < re {
+            meta.by = .Some(decode_actor_wire_full_bytes(pb[rs..re]))
+            return
+        }
+    }
+    if strip_kw_ci_idx(pb, "via") is .Some(rs) {
+        let re = trim_ascii_end_idx(pb, rs, n)
+        if rs < re {
+            meta.via = .Some(decode_actor_wire_full_bytes(pb[rs..re]))
+            return
+        }
+    }
+    if strip_kw_ci_idx(pb, "verified") is .Some(rs) {
+        if parse_actor_wire_prefix_bytes(pb[rs..n]) is .Some(aw) {
+            let rb: [u8] = aw.rem
+            if rb.is_empty() {
+                meta.verified_by = .Some(move aw.actor)
+                return
+            }
+            if find_ws_idx(rb, 0) == rb.len() {
+                meta.verified_by = .Some(move aw.actor)
+                meta.verified_date = .Some(move aw.rem)
+                return
+            }
+        }
+        meta.invalid.push(bytes_to_str_fast(pb))
+        return
+    }
+
+    let s0 = trim_ascii_start_idx(pb, 0, n)
+    let e0 = find_ws_idx(pb, s0)
+    let s1 = trim_ascii_start_idx(pb, e0, n)
+    if s1 >= n {
+        meta.invalid.push(bytes_to_str_fast(pb))
+        return
+    }
+    let e1 = find_ws_idx(pb, s1)
+    let s2 = trim_ascii_start_idx(pb, e1, n)
+    if s2 < n {
+        meta.invalid.push(bytes_to_str_fast(pb))
+        return
+    }
+    let kb = pb[s0..e0]
+    let t1b = pb[s1..e1]
+    if eq_ascii_ci_str(kb, "status") {
+        meta.deprecated_status = .Some(bytes_to_str_fast(t1b))
+    } else if eq_ascii_ci_str(kb, "rel") {
+        if canonical_rel_bytes(t1b) is .Some(r) {
+            meta.rel = .Some(r)
+        } else {
+            meta.invalid.push(bytes_to_str_fast(pb))
+        }
+    } else if eq_ascii_ci_str(kb, "date") {
+        meta.date = .Some(bytes_to_str_fast(t1b))
+    } else if eq_ascii_ci_str(kb, "tr") || eq_ascii_ci_str(kb, "translation") {
+        let valid: bool = t1b.len() >= 2 && t1b.len() <= 12 && is_ascii_alnum(t1b[0])
+        let j: u64 = 0
+        while valid && j < t1b.len() {
+            let c = t1b[j]
+            if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { valid = false }
+            j += 1
+        }
+        if valid {
+            meta.tr = .Some(to_ascii_upper_bytes(t1b))
+        } else {
+            meta.invalid.push(bytes_to_str_fast(pb))
+        }
+    } else {
+        meta.invalid.push(bytes_to_str_fast(pb))
+    }
+}
+
+@derive(Copy)
+struct BracketIdx {
+    body_start: u64,
+    body_end: u64,
+    has_meta: bool,
+    err_code: u8, // 0 = ok, 1 = unterminated quote before ']', 2 = unmatched ']'
+}
+
+/// Zero-allocation trailing `[...]` bracket splitter returning index bounds into `b`.
+fn split_trailing_bracket_bytes(b: [u8], mut meta: Meta) -> BracketIdx {
+    let te = trim_ascii_end_idx(b, 0, b.len())
+    if te == 0 || b[te - 1] != 93u8 { // ']'
+        let ts = trim_ascii_start_idx(b, 0, te)
+        return BracketIdx { body_start: ts, body_end: te, has_meta: false, err_code: 0 }
+    }
+    let in_quote: bool = false
+    let escaped: bool = false
+    let has_open: bool = false
+    let open_idx: u64 = 0
+    let i: u64 = 0
+    while i < te {
+        let c = b[i]
+        if escaped {
+            escaped = false
+            i += 1
+            continue
+        }
+        if c == 92u8 && in_quote {
+            escaped = true
+            i += 1
+            continue
+        }
+        if c == 34u8 {
+            in_quote = !in_quote
+            i += 1
+            continue
+        }
+        if !in_quote && c == 91u8 {
+            has_open = true
+            open_idx = i
+        }
+        i += 1
+    }
+    if in_quote {
+        let ts = trim_ascii_start_idx(b, 0, te)
+        return BracketIdx { body_start: ts, body_end: te, has_meta: false, err_code: 1 }
+    }
+    if !has_open {
+        let ts = trim_ascii_start_idx(b, 0, te)
+        return BracketIdx { body_start: ts, body_end: te, has_meta: false, err_code: 2 }
+    }
+
+    let in_q: bool = false
+    let esc: bool = false
+    let seg_start: u64 = open_idx + 1
+    let inside_end: u64 = te - 1
+    let p: u64 = seg_start
+    while p < inside_end {
+        let c = b[p]
+        if in_q {
+            if esc { esc = false }
+            else if c == 92u8 { esc = true }
+            else if c == 34u8 { in_q = false }
+        } else {
+            if c == 34u8 {
+                in_q = true
+            } else if c == 44u8 {
+                let ss = trim_ascii_start_idx(b, seg_start, p)
+                let se = trim_ascii_end_idx(b, ss, p)
+                if ss < se {
+                    parse_meta_segment_bytes(b[ss..se], mut meta)
+                }
+                seg_start = p + 1
+            }
+        }
+        p += 1
+    }
+    let ts_last = trim_ascii_start_idx(b, seg_start, inside_end)
+    let te_last = trim_ascii_end_idx(b, ts_last, inside_end)
+    if ts_last < te_last {
+        parse_meta_segment_bytes(b[ts_last..te_last], mut meta)
+    }
+
+    let bs = trim_ascii_start_idx(b, 0, open_idx)
+    let be = trim_ascii_end_idx(b, bs, open_idx)
+    BracketIdx { body_start: bs, body_end: be, has_meta: true, err_code: 0 }
+}
+
+@inline
+fn strip_comment_end_idx(b: [u8]) -> u64 {
+    let n = b.len()
+    if std.bytes.find_byte(b, 0, n, 35u8) == n {
+        return n
+    }
+    let in_quote: bool = false
+    let in_regex: bool = false
+    let escaped: bool = false
+    let prev: u8 = 32u8
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if in_quote {
+            if escaped { escaped = false }
+            else if c == 92u8 { escaped = true }
+            else if c == 34u8 { in_quote = false }
+            prev = c
+            i += 1
+            continue
+        }
+        if in_regex {
+            if escaped { escaped = false }
+            else if c == 92u8 { escaped = true }
+            else if c == 47u8 { in_regex = false }
+            prev = c
+            i += 1
+            continue
+        }
+        if c == 34u8 {
+            in_quote = true
+        } else if c == 47u8
+            && (i == 0 || is_ascii_ws(prev) || prev == 126u8 || prev == 40u8 || prev == 33u8)
+            && std.bytes.find_byte(b, i + 1, n, 47u8) < n
+        {
+            in_regex = true
+        } else if c == 35u8 {
+            let next_ok: bool = (i + 1 == n) || b[i + 1] == 32u8 || b[i + 1] == 9u8 || b[i + 1] == 35u8
+            if (i == 0 || is_ascii_ws(prev)) && next_ok {
+                return i
+            }
+        }
+        prev = c
+        i += 1
+    }
+    n
+}
+
+@inline
+fn is_valid_tag_bytes(b: [u8]) -> bool {
+    if b.len() < 2 || b[0] != 35u8 || !is_ascii_alpha(b[1]) { return false }
+    let i: u64 = 2
+    while i < b.len() {
+        let c = b[i]
+        if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { return false }
+        i += 1
+    }
+    true
+}
+
+fn parse_tags_strict_bytes(b: [u8], line: u64, mut diags: Vec<Diagnostic>) -> Vec<str> {
+    let n = b.len()
+    let s0 = trim_ascii_start_idx(b, 0, n)
+    if s0 >= n {
+        return Vec.new()
+    }
+    let tags: Vec<str> = Vec.with_capacity(2)
+    let pos: u64 = s0
+    while pos < n {
+        let s = trim_ascii_start_idx(b, pos, n)
+        if s >= n { break }
+        let e = find_ws_idx(b, s)
+        if is_valid_tag_bytes(b[s..e]) {
+            tags.push(bytes_to_str_fast(b[s..e]))
+        } else {
+            let tok = bytes_to_str_fast(b[s..e])
+            diags.push(diag_new(
+                line,
+                "error",
+                "E018",
+                "Unrecognized trailing token '${tok}'. Only #tags or [...] metadata are allowed here.",
+            ))
+        }
+        pos = e
+    }
+    tags
+}
+
+@inline
+fn find_quoted_prefix_end_bytes(b: [u8]) -> Option<u64> {
+    if b.is_empty() || b[0] != 34u8 { return .None }
+    let escaped: bool = false
+    let i: u64 = 1
+    while i < b.len() {
+        let c = b[i]
+        if escaped { escaped = false; i += 1; continue }
+        if c == 92u8 { escaped = true; i += 1; continue }
+        if c == 34u8 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+@inline
+fn cmp_bytes_lex(a: [u8], b: [u8]) -> i32 {
+    let i: u64 = 0
+    let m = if a.len() < b.len() { a.len() } else { b.len() }
+    while i < m {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 }
+        }
+        i += 1
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+/// Zero-allocation sorted `#tags` emitter directly to `mut dst` (fast-path 1 & 2 tags).
+/// Returns: 0 = empty, 1 = wrote sorted tags, -1 = invalid token (wrote nothing).
+fn out_sorted_tags_bytes(mut dst: [u8], mut w: SlicePos, prefix_if_nonempty: str, b: [u8]) -> i32 {
+    let s0 = trim_ascii_start_idx(b, 0, b.len())
+    let e0 = trim_ascii_end_idx(b, s0, b.len())
+    if s0 >= e0 { return 0 }
+
+    let t1_s = s0
+    let t1_e = find_ws_idx(b, t1_s)
+    if t1_e > e0 { t1_e = e0 }
+    if !is_valid_tag_bytes(b[t1_s..t1_e]) { return -1 }
+
+    let t2_s = trim_ascii_start_idx(b, t1_e, e0)
+    if t2_s >= e0 {
+        out_str(mut dst, mut w, prefix_if_nonempty)
+        out_bytes(mut dst, mut w, b[t1_s..t1_e])
+        return 1
+    }
+    let t2_e = find_ws_idx(b, t2_s)
+    if t2_e > e0 { t2_e = e0 }
+    if !is_valid_tag_bytes(b[t2_s..t2_e]) { return -1 }
+
+    let t3_s = trim_ascii_start_idx(b, t2_e, e0)
+    if t3_s >= e0 {
+        out_str(mut dst, mut w, prefix_if_nonempty)
+        let a = b[t1_s..t1_e]
+        let c = b[t2_s..t2_e]
+        let ord = cmp_bytes_lex(a, c)
+        if ord == 0 {
+            out_bytes(mut dst, mut w, a)
+        } else if ord < 0 {
+            out_bytes(mut dst, mut w, a)
+            out_byte(mut dst, mut w, 32u8)
+            out_bytes(mut dst, mut w, c)
+        } else {
+            out_bytes(mut dst, mut w, c)
+            out_byte(mut dst, mut w, 32u8)
+            out_bytes(mut dst, mut w, a)
+        }
+        return 1
+    }
+
+    let toks: Vec<str> = Vec.with_capacity(8)
+    toks.push(bytes_to_str_fast(b[t1_s..t1_e]))
+    toks.push(bytes_to_str_fast(b[t2_s..t2_e]))
+    let pos: u64 = t3_s
+    while pos < e0 {
+        let ts = trim_ascii_start_idx(b, pos, e0)
+        if ts >= e0 { break }
+        let te = find_ws_idx(b, ts)
+        if te > e0 { te = e0 }
+        if !is_valid_tag_bytes(b[ts..te]) {
+            return -1
+        }
+        toks.push(bytes_to_str_fast(b[ts..te]))
+        pos = te
+    }
+    toks.sort()
+    out_str(mut dst, mut w, prefix_if_nonempty)
+    let first_written: bool = false
+    let i: u64 = 0
+    while i < toks.len() {
+        if i > 0 && toks[i] == toks[i - 1] {
+            i += 1
+            continue
+        }
+        if first_written { out_byte(mut dst, mut w, 32u8) } else { first_written = true }
+        out_str(mut dst, mut w, toks[i])
+        i += 1
+    }
+    1
+}
+
+struct LegacyNoteRes {
+    text: str,
+    tag_tail_start: u64,
+    tag_tail_end: u64,
+}
+
+fn all_tokens_valid_tags(b: [u8]) -> bool {
+    let pos: u64 = 0
+    let n = b.len()
+    while pos < n {
+        let s = trim_ascii_start_idx(b, pos, n)
+        if s >= n { break }
+        let e = find_ws_idx(b, s)
+        if !is_valid_tag_bytes(b[s..e]) { return false }
+        pos = e
+    }
+    true
+}
+
+fn parse_legacy_note_quoted_bytes(b: [u8]) -> Option<LegacyNoteRes> {
+    let .Some(first) = parse_quoted_prefix_bytes(b) else { return .None }
+    let n = b.len()
+    let rem_e = trim_ascii_end_idx(b, first.rem_start, n)
+    if first.rem_start >= rem_e || all_tokens_valid_tags(b[first.rem_start..rem_e]) {
+        return .Some(LegacyNoteRes {
+            text: move first.text,
+            tag_tail_start: first.rem_start,
+            tag_tail_end: rem_e,
+        })
+    }
+    let te = trim_ascii_end_idx(b, 0, n)
+    let end: u64 = te
+    while end > 1 {
+        let sl_e = trim_ascii_end_idx(b, 0, end)
+        if sl_e == 0 { break }
+        let tok_start: u64 = sl_e
+        while tok_start > 0 && !is_ascii_ws(b[tok_start - 1]) {
+            tok_start -= 1
+        }
+        if is_valid_tag_bytes(b[tok_start..sl_e]) {
+            end = tok_start
+        } else {
+            end = sl_e
+            break
+        }
+    }
+    let bt_e = trim_ascii_end_idx(b, 0, end)
+    if bt_e >= 2 && b[0] == 34u8 && b[bt_e - 1] == 34u8 {
+        let inner = b[1..bt_e - 1]
+        let txt: str = if std.bytes.find_byte(inner, 0, inner.len(), 92u8) < inner.len() {
+            let s = bytes_to_str_fast(inner)
+            let sb: [u8] = s
+            let out = std.bytes.Bytes.with_capacity(sb.len())
+            let esc: bool = false
+            let pos: u64 = 0
+            while pos < sb.len() {
+                let dec = std.text.decode_char(s, pos)
+                let next_pos = pos + dec.len
+                if esc {
+                    out.push_bytes(sb[pos..next_pos])
+                    esc = false
+                } else if dec.c == 92 {
+                    esc = true
+                } else {
+                    out.push_bytes(sb[pos..next_pos])
+                }
+                pos = next_pos
+            }
+            try { out.into_str()? } catch { std.Malformed { .. } => s }
+        } else {
+            bytes_to_str_fast(inner)
+        }
+        let ts = trim_ascii_start_idx(b, bt_e, te)
+        return .Some(LegacyNoteRes { text: move txt, tag_tail_start: ts, tag_tail_end: te })
+    }
+    .Some(LegacyNoteRes {
+        text: move first.text,
+        tag_tail_start: first.rem_start,
+        tag_tail_end: rem_e,
+    })
+}
+
+// ---------- Strict Blame State Machine ----------
+
+fn join_invalid_meta(items: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push_str(", ") }
+        out.push_str(items[i])
+        i += 1
+    }
+    try { std.text.from_utf8_slice(out.view_of())? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(out.view_of()) }
+}
+
+fn resolve_blame(header: DocHeader, has_meta: bool, m: Meta, line: u64, mut diags: Vec<Diagnostic>) -> Blame {
+    let has_meta_by: bool = has_meta && m.by.is_some()
+    let raw_by: str = if has_meta {
+        match m.by {
+            .Some(b) => b.clone()
+            .None => match header.by { .Some(hb) => hb.clone(), .None => "human:unknown" }
+        }
+    } else {
+        match header.by { .Some(hb) => hb.clone(), .None => "human:unknown" }
+    }
+
+    let invalid_by: bool = false
+    let actor_kind: ActorKind = match parse_actor(raw_by) {
+        .Some(k) => k
+        .None => {
+            if has_meta_by {
+                diags.push(diag_new(line, "error", "E002", "Invalid actor '${raw_by}'"))
+            }
+            invalid_by = true
+            ActorKind.Human
+        }
+    }
+
+    let via_opt: Option<str> = if has_meta {
+        match m.via { .Some(v) => .Some(v.clone()), .None => .None }
+    } else {
+        .None
+    }
+    let via_kind: Option<ActorKind> = .None
+    let invalid_via: bool = false
+    if via_opt is .Some(v) {
+        match parse_actor(v) {
+            .Some(k) => via_kind = .Some(k)
+            .None => {
+                invalid_via = true
+                diags.push(diag_new(line, "error", "E002", "Invalid via actor '${v}'"))
+            }
+        }
+    }
+
+    let verified_by: Option<str> = if has_meta {
+        match m.verified_by { .Some(v) => .Some(v.clone()), .None => .None }
+    } else {
+        .None
+    }
+    let verified_date: Option<str> = if has_meta {
+        match m.verified_date { .Some(v) => .Some(v.clone()), .None => .None }
+    } else {
+        .None
+    }
+
+    let verifier_is_human: bool = false
+    if verified_by is .Some(vb) {
+        if parse_actor(vb) == .Some(ActorKind.Human) {
+            verifier_is_human = true
+        } else {
+            diags.push(diag_new(line, "error", "E005", "Only human:<id> can verify (got '${vb}')"))
+        }
+    }
+
+    let via_needs: bool = via_kind == .Some(ActorKind.Ai) || via_kind == .Some(ActorKind.Tool)
+    let needs_verification: bool = actor_kind == ActorKind.Ai || actor_kind == ActorKind.Tool
+        || via_needs || invalid_by || invalid_via
+
+    if has_meta {
+        if m.deprecated_status is .Some(st) {
+            let stb: [u8] = st
+            let st_low = to_ascii_lower_bytes(stb)
+            if needs_verification && st_low == "verified" && !verifier_is_human {
+                let who = match via_opt { .Some(v) => v.clone(), .None => raw_by.clone() }
+                diags.push(diag_new(line, "error", "E003", "Unverified AI/tool actor '${who}' cannot claim 'status verified'"))
+            } else {
+                diags.push(diag_new(line, "warning", "W005", "Redundant 'status ${st_low}'"))
+            }
+        }
+    }
+
+    let status: str = if needs_verification && !verifier_is_human { "proposed" } else { "verified" }
+
+    let extra_meta: Vec<str> = Vec.new()
+    if has_meta && !m.invalid.is_empty() {
+        let i: u64 = 0
+        while i < m.invalid.len() {
+            let ib: [u8] = m.invalid[i]
+            let tb = trim_ascii_bytes(ib)
+            if !tb.is_empty() {
+                let t = bytes_to_str_fast(tb)
+                if !extra_meta.contains(t) {
+                    extra_meta.push(move t)
+                }
+            }
+            i += 1
+        }
+    }
+
+    let date_val: Option<str> = if has_meta {
+        match m.date {
+            .Some(d) => .Some(d.clone())
+            .None => match header.date { .Some(hd) => .Some(hd.clone()), .None => .None }
+        }
+    } else {
+        match header.date { .Some(hd) => .Some(hd.clone()), .None => .None }
+    }
+
+    Blame {
+        by: move raw_by,
+        actor_kind: actor_kind,
+        via: move via_opt,
+        status: status,
+        verified_by: move verified_by,
+        verified_date: move verified_date,
+        date: move date_val,
+        extra_meta: move extra_meta,
+    }
+}
+
+// ---------- SIMD Line Cursor & Indentation ----------
+
+@inline
+fn next_line_span(src: [u8], mut pos: u64) -> Option<(u64, u64)> {
+    let n = src.len()
+    if pos >= n { return .None }
+    let start = pos
+    let nl = std.bytes.find_byte(src, start, n, 10u8)
+    if nl < n {
+        pos = nl + 1
+        let end = if nl > start && src[nl - 1] == 13u8 { nl - 1 } else { nl }
+        .Some((start, end))
+    } else {
+        pos = n
+        .Some((start, n))
+    }
+}
+
+@inline
+fn leading_indent_cols_bytes(b: [u8]) -> u64 {
+    let cols: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 32u8 {
+            cols += 1
+        } else if c == 9u8 {
+            cols = (cols / 4 + 1) * 4
+        } else {
+            break
+        }
+        i += 1
+    }
+    cols
+}
+
+@inline
+fn next_nonempty_indent_bytes(src: [u8], start_pos: u64) -> u64 {
+    let pos: u64 = start_pos
+    while next_line_span(src, mut pos) is .Some((ls, le)) {
+        let line = src[ls..le]
+        let ts = trim_ascii_start_idx(line, 0, line.len())
+        if ts < line.len() {
+            return leading_indent_cols_bytes(line)
+        }
+    }
+    0
+}
+
+@inline
+fn push_spaces_bytes(mut out: std.bytes.Bytes, count: u64) {
+    let n = count
+    while n >= 32 {
+        out.push_str("                                ")
+        n -= 32
+    }
+    while n > 0 {
+        out.push_byte(32)
+        n -= 1
+    }
+}
+
+@inline
+fn out_spaces(mut dst: [u8], mut w: SlicePos, count: u64) {
+    let n = count
+    while n >= 32 {
+        out_str(mut dst, mut w, "                                ")
+        n -= 32
+    }
+    while n > 0 {
+        out_byte(mut dst, mut w, 32u8)
+        n -= 1
+    }
+}
+
+@derive(Copy)
+struct DraftFenceOpen {
+    indent: u64,
+    colons: u64,
+    hint_start: u64,
+    hint_end: u64,
+}
+
+@inline
+fn draft_fence_open_bytes(raw: [u8]) -> Option<DraftFenceOpen> {
+    let indent = leading_indent_cols_bytes(raw)
+    let ts = trim_ascii_start_idx(raw, 0, raw.len())
+    let c: u64 = 0
+    while ts + c < raw.len() && raw[ts + c] == 58u8 {
+        c += 1
+    }
+    if c >= 3 {
+        let hs = trim_ascii_start_idx(raw, ts + c, raw.len())
+        let he = trim_ascii_end_idx(raw, hs, raw.len())
+        .Some(DraftFenceOpen { indent: indent, colons: c, hint_start: hs, hint_end: he })
+    } else {
+        .None
+    }
+}
+
+struct DraftHeaderParsed {
+    hint: Option<str>,
+    tags: Vec<str>,
+}
+
+fn parse_draft_fence_header_bytes(raw_hint: [u8]) -> DraftHeaderParsed {
+    let tags: Vec<str> = Vec.new()
+    let ref_buf = std.bytes.Bytes.new()
+    let n = raw_hint.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_ascii_ws(raw_hint[i]) { i += 1 }
+        if i >= n { break }
+        let s = i
+        while i < n && !is_ascii_ws(raw_hint[i]) { i += 1 }
+        let tok = raw_hint[s..i]
+        if tok[0] == 35u8 {
+            let te = tok.len()
+            while te > 1 && (tok[te - 1] == 44u8 || tok[te - 1] == 59u8 || tok[te - 1] == 46u8 || tok[te - 1] == 58u8) {
+                te -= 1
+            }
+            if te > 1 {
+                let valid: bool = true
+                let tb = std.bytes.Bytes.with_capacity(te)
+                tb.push_byte(35u8)
+                let k: u64 = 1
+                while k < te {
+                    let c = tok[k]
+                    if is_ascii_alnum(c) || c == 95u8 || c == 45u8 || c == 47u8 {
+                        tb.push_byte(ascii_lower_u8(c))
+                    } else {
+                        valid = false
+                        break
+                    }
+                    k += 1
+                }
+                if valid {
+                    let tag = bytes_to_str_fast(tb.view_of())
+                    let dup: bool = false
+                    let ti: u64 = 0
+                    while ti < tags.len() {
+                        if tags[ti] == tag { dup = true; break }
+                        ti += 1
+                    }
+                    if !dup { tags.push(move tag) }
+                }
+            }
+        } else {
+            if !ref_buf.is_empty() { ref_buf.push_byte(32u8) }
+            ref_buf.push_bytes(tok)
+        }
+    }
+    let hint: Option<str> = if ref_buf.is_empty() {
+        .None
+    } else {
+        let rb = ref_buf.view_of()
+        let rs = trim_ascii_start_idx(rb, 0, rb.len())
+        let re = trim_ascii_end_idx(rb, rs, rb.len())
+        while rs < re && rb[rs] == 64u8 { rs += 1 }
+        let rs2 = trim_ascii_start_idx(rb, rs, re)
+        let re2 = trim_ascii_end_idx(rb, rs2, re)
+        parse_ref_canonical_bytes(rb[rs2..re2])
+    }
+    DraftHeaderParsed { hint: move hint, tags: move tags }
+}
+
+@inline
+fn strip_leading_indent_cols_bytes(line: [u8], max_cols: u64) -> [u8] {
+    if max_cols == 0 { return line }
+    let cols: u64 = 0
+    let byte_idx: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        if cols >= max_cols { break }
+        let b = line[i]
+        if b == 32u8 {
+            cols += 1
+            byte_idx = i + 1
+        } else if b == 9u8 {
+            cols += 2
+            byte_idx = i + 1
+        } else {
+            break
+        }
+        i += 1
+    }
+    line[byte_idx..line.len()]
+}
+
+@inline
+fn is_draft_fence_close_bytes(raw: [u8], max_indent: u64, min_colons: u64) -> bool {
+    let indent = leading_indent_cols_bytes(raw)
+    if indent > max_indent { return false }
+    let ts = trim_ascii_start_idx(raw, 0, raw.len())
+    let c: u64 = 0
+    while ts + c < raw.len() && raw[ts + c] == 58u8 {
+        c += 1
+    }
+    let need = if min_colons > 3 { min_colons } else { 3 }
+    if c < need { return false }
+    trim_ascii_start_idx(raw, ts + c, raw.len()) == raw.len()
+}
+
+@inline
+fn is_shorthand_bullet_bytes(trimmed: [u8]) -> bool {
+    if trimmed.len() < 2 || trimmed[0] != 45u8 { return false }
+    if trimmed[1] != 32u8 && trimmed[1] != 9u8 { return false }
+    trim_ascii_start_idx(trimmed, 1, trimmed.len()) < trimmed.len()
+}
+
+fn looks_like_ref_statement_start(trimmed: [u8]) -> bool {
+    strip_note_colon_ci_idx(trimmed).is_some()
+        || strip_kw_ci_idx(trimmed, "note").is_some()
+        || strip_kw_ci_idx(trimmed, "mark").is_some()
+        || strip_kw_ci_idx(trimmed, "hl").is_some()
+        || strip_kw_ci_idx(trimmed, "highlight").is_some()
+        || strip_kw_ci_idx(trimmed, "xref").is_some()
+        || strip_kw_ci_idx(trimmed, "link").is_some()
+        || strip_kw_ci_idx(trimmed, "cf").is_some()
+        || strip_kw_ci_idx(trimmed, "read").is_some()
+        || strip_leading_arrow_bytes(trimmed).is_some()
+}
+
+// ---------- Parser Core (Split Hot Functions to Eliminate Register Spills) ----------
+
+@derive(Copy)
+struct NoteLineSpan {
+    indent: u64,
+    start: u64,
+    end: u64,
+}
+
+struct OpenDraftState {
+    open_line: u64,
+    open_indent: u64,
+    fence_len: u64,
+    owner_ref: Option<str>,
+    raw_hint: str,
+    body_lines: Vec<str>,
+}
+
+struct HeaderStatusEntry {
+    line: u64,
+    status: str,
+}
+
+fn empty_blame() -> Blame {
+    Blame {
+        by: "",
+        actor_kind: ActorKind.Human,
+        via: .None,
+        status: "verified",
+        verified_by: .None,
+        verified_date: .None,
+        date: .None,
+        extra_meta: Vec.new(),
+    }
+}
+
+struct ParseState {
+    block_kind: u8, // 0 = None, 1 = Ref, 2 = Chain, 3 = Rule
+    ref_anchor: str,
+    header_actor_kind: ActorKind,
+    header_actor_valid: bool,
+    ch_name: str,
+    ch_line: u64,
+    ch_end_line: u64,
+    ch_rel: str,
+    ch_blame: Blame,
+    ch_refs: Vec<str>,
+    rl_name: str,
+    rl_line: u64,
+    rl_end_line: u64,
+    rl_where_line: u64,
+    rl_blame: Blame,
+    rl_where_expr: str,
+    rl_style: Option<str>,
+    rl_tags: Vec<str>,
+    rl_apply_tags: Vec<str>,
+    note_open: bool,
+    note_ref: str,
+    note_line: u64,
+    note_end_line: u64,
+    note_indent: u64,
+    note_shorthand: bool,
+    note_tags: Vec<str>,
+    note_blame: Blame,
+    note_lines: Vec<NoteLineSpan>,
+}
+
+fn new_parse_state() -> ParseState {
+    ParseState {
+        block_kind: 0,
+        ref_anchor: "",
+        header_actor_kind: ActorKind.Human,
+        header_actor_valid: true,
+        ch_name: "",
+        ch_line: 0,
+        ch_end_line: 0,
+        ch_rel: "see",
+        ch_blame: empty_blame(),
+        ch_refs: Vec.new(),
+        rl_name: "",
+        rl_line: 0,
+        rl_end_line: 0,
+        rl_where_line: 0,
+        rl_blame: empty_blame(),
+        rl_where_expr: "",
+        rl_style: .None,
+        rl_tags: Vec.new(),
+        rl_apply_tags: Vec.new(),
+        note_open: false,
+        note_ref: "",
+        note_line: 0,
+        note_end_line: 0,
+        note_indent: 0,
+        note_shorthand: false,
+        note_tags: Vec.new(),
+        note_blame: empty_blame(),
+        note_lines: Vec.with_capacity(8),
+    }
+}
+
+fn flush_open_note(
+    src: [u8],
+    mut ps: ParseState,
+    mut artifacts: Vec<Artifact>,
+    mut diags: Vec<Diagnostic>,
+) {
+    if !ps.note_open { return }
+    ps.note_open = false
+    if ps.note_lines.is_empty() {
+        diags.push(diag_new(ps.note_line, "warning", "W006", "Empty note: block"))
+        return
+    }
+    let has_nonempty: bool = false
+    let min_indent: u64 = 0
+    let cap: u64 = 0
+    let i: u64 = 0
+    while i < ps.note_lines.len() {
+        let nl = ps.note_lines[i]
+        if nl.start < nl.end {
+            if !has_nonempty || nl.indent < min_indent {
+                min_indent = nl.indent
+                has_nonempty = true
+            }
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < ps.note_lines.len() {
+        let nl = ps.note_lines[j]
+        if nl.start < nl.end {
+            let extra = if nl.indent > min_indent { nl.indent - min_indent } else { 0 }
+            cap += extra + (nl.end - nl.start) + 1
+        } else {
+            cap += 1
+        }
+        j += 1
+    }
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    let k: u64 = 0
+    while k < ps.note_lines.len() {
+        if k > 0 { buf.push_byte(10) }
+        let nl = ps.note_lines[k]
+        if nl.start < nl.end {
+            let extra = if nl.indent > min_indent { nl.indent - min_indent } else { 0 }
+            if extra > 0 { push_spaces_bytes(mut buf, extra) }
+            buf.push_bytes(src[nl.start..nl.end])
+        }
+        k += 1
+    }
+    ps.note_lines.clear()
+    let inline_refs = extract_inline_refs_bytes(buf.view_of())
+    let text = try { std.text.from_utf8_slice(buf.view_of())? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(buf.view_of()) }
+    // Move `note_tags` and `note_blame` out without cloning!
+    let moved_tags = move ps.note_tags
+    ps.note_tags = Vec.new()
+    let moved_blame = move ps.note_blame
+    ps.note_blame = empty_blame()
+    artifacts.push(Artifact.Note {
+        line: ps.note_line,
+        end_line: ps.note_end_line,
+        ref_str: ps.note_ref.clone(),
+        text: move text,
+        inline_refs: move inline_refs,
+        tags: move moved_tags,
+        computed_tags: Vec.new(),
+        blame: move moved_blame,
+        source_file: .None,
+    })
+}
+
+fn flush_active_block(
+    src: [u8],
+    mut ps: ParseState,
+    mut artifacts: Vec<Artifact>,
+    mut chains: Vec<ChainDef>,
+    mut rules: Vec<RuleDef>,
+    mut diags: Vec<Diagnostic>,
+) {
+    flush_open_note(src, mut ps, mut artifacts, mut diags)
+    let bk = ps.block_kind
+    ps.block_kind = 0
+    if bk == 2 {
+        if ps.ch_refs.len() < 2 {
+            diags.push(diag_new(ps.ch_line, "warning", "W001", "Chain needs >= 2 refs"))
+        } else {
+            let i: u64 = 0
+            while i + 1 < ps.ch_refs.len() {
+                artifacts.push(Artifact.Xref {
+                    line: ps.ch_line,
+                    from: ps.ch_refs[i].clone(),
+                    to: ps.ch_refs[i + 1].clone(),
+                    bidirectional: false,
+                    rel: ps.ch_rel.clone(),
+                    blame: ps.ch_blame.clone(),
+                    from_chain: true,
+                    source_file: .None,
+                })
+                i += 1
+            }
+            let refs = move ps.ch_refs
+            ps.ch_refs = Vec.new()
+            let ch_blame = move ps.ch_blame
+            ps.ch_blame = empty_blame()
+            chains.push(ChainDef {
+                name: ps.ch_name.clone(),
+                line: ps.ch_line,
+                end_line: ps.ch_end_line,
+                refs: move refs,
+                rel: ps.ch_rel.clone(),
+                blame: move ch_blame,
+                source_file: .None,
+            })
+        }
+        ps.ch_refs.clear()
+    } else if bk == 3 {
+        if ps.rl_where_expr.is_empty() || (ps.rl_style.is_none() && ps.rl_apply_tags.is_empty()) {
+            diags.push(diag_new(ps.rl_line, "error", "E006", "Rule requires where + mark or tag"))
+        } else {
+            if !validate_where_expr(ps.rl_where_expr) {
+                diags.push(diag_new(ps.rl_where_line, "error", "E016", "Invalid where expression"))
+            }
+            let r_tags = move ps.rl_tags
+            ps.rl_tags = Vec.new()
+            let r_apply = move ps.rl_apply_tags
+            ps.rl_apply_tags = Vec.new()
+            let r_blame = move ps.rl_blame
+            ps.rl_blame = empty_blame()
+            rules.push(RuleDef {
+                name: ps.rl_name.clone(),
+                line: ps.rl_line,
+                end_line: ps.rl_end_line,
+                where_expr: ps.rl_where_expr.clone(),
+                style: ps.rl_style.clone(),
+                tags: move r_tags,
+                apply_tags: move r_apply,
+                blame: move r_blame,
+                source_file: .None,
+            })
+        }
+        ps.rl_tags.clear()
+        ps.rl_apply_tags.clear()
+    }
+}
+
+fn parse_top_level_bytes(
+    tb: [u8],
+    line_num: u64,
+    mut header: DocHeader,
+    mut ps: ParseState,
+    mut header_status_lines: Vec<HeaderStatusEntry>,
+    mut diags: Vec<Diagnostic>,
+) {
+    let tn = tb.len()
+    if tn > 0 && tb[0] == 64u8 { // '@' (most frequent top-level line — check first!)
+        let raw_ref = tb[1..tn]
+        let canon_opt: Option<str> = if has_utf8_dashes(raw_ref) {
+            let norm = normalize_ref_dashes_bytes(raw_ref)
+            let nb: [u8] = norm
+            parse_ref_canonical_bytes(nb)
+        } else {
+            parse_ref_canonical_bytes(raw_ref)
+        }
+        if canon_opt is .Some(canon) {
+            let raw_trimmed = trim_ascii_bytes(raw_ref)
+            let cb: [u8] = canon
+            if !std.bytes.eq(cb, raw_trimmed) {
+                let raw_s = bytes_to_str_fast(raw_ref)
+                diags.push(diag_new(line_num, "warning", "W003", "Non-canonical ref '@${raw_s}'"))
+            }
+            ps.block_kind = 1
+            ps.ref_anchor = move canon
+        } else {
+            let raw_s = bytes_to_str_fast(raw_ref)
+            diags.push(diag_new(line_num, "error", "E004", "Invalid ref '@${raw_s}'"))
+        }
+        return
+    }
+    if strip_kw_ci_idx(tb, "title") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        if parse_quoted_prefix_bytes(tb[rs..re]) is .Some(q) {
+            if q.rem_start == re - rs {
+                header.title = .Some(move q.text)
+                return
+            }
+        }
+    } else if strip_kw_ci_idx(tb, "v11n") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        if canonical_v11n_bytes(tb[rs..re]) is .Some(cv) {
+            header.v11n = cv
+        } else {
+            let v = bytes_to_str_fast(tb[rs..re])
+            diags.push(diag_new(
+                line_num,
+                "error",
+                "E007",
+                "Unsupported v11n '${v}' — Interleaf uses canonical 'v11n eng' (all 85 books); translate versification at the corpus display edge",
+            ))
+        }
+        return
+    } else if strip_kw_ci_idx(tb, "translation") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        let code = to_ascii_upper_bytes(tb[rs..re])
+        diags.push(diag_new(
+            line_num,
+            "warning",
+            "W002",
+            "File-level 'translation ${code}' is deprecated — Interleaf files are translation-agnostic; use per-statement [tr ${code}] instead",
+        ))
+        return
+    } else if strip_kw_ci_idx(tb, "by") is .Some(rs) {
+        let actor = decode_actor_wire_full_bytes(tb[rs..tn])
+        match parse_actor(actor) {
+            .Some(k) => {
+                ps.header_actor_kind = k
+                ps.header_actor_valid = true
+            }
+            .None => {
+                ps.header_actor_kind = ActorKind.Human
+                ps.header_actor_valid = false
+                diags.push(diag_new(line_num, "error", "E002", "Invalid header actor '${actor}'"))
+            }
+        }
+        header.by = .Some(move actor)
+        return
+    } else if strip_kw_ci_idx(tb, "status") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        let st = to_ascii_lower_bytes(tb[rs..re])
+        header_status_lines.push(HeaderStatusEntry { line: line_num, status: move st })
+        return
+    } else if strip_kw_ci_idx(tb, "date") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        header.date = .Some(bytes_to_str_fast(tb[rs..re]))
+        return
+    } else if strip_kw_ci_idx(tb, "chain") is .Some(rs) {
+        let meta = empty_meta()
+        let bi = split_trailing_bracket_bytes(tb[rs..tn], mut meta)
+        if bi.err_code == 1 {
+            diags.push(diag_new(line_num, "error", "E017", "unterminated quote before ']'"))
+        } else if bi.err_code == 2 {
+            diags.push(diag_new(line_num, "error", "E017", "unmatched ']'"))
+        }
+        if bi.has_meta && !meta.invalid.is_empty() {
+            let joined = join_invalid_meta(meta.invalid.view_of())
+            diags.push(diag_new(line_num, "warning", "W004", "Unrecognized metadata: ${joined}"))
+        }
+        let rest_b = tb[rs..tn]
+        if parse_quoted_prefix_bytes(rest_b[bi.body_start..bi.body_end]) is .Some(q) {
+            let rel: str = if bi.has_meta {
+                match meta.rel { .Some(r) => r.clone(), .None => "see" }
+            } else {
+                "see"
+            }
+            let blame = resolve_blame(header, bi.has_meta, meta, line_num, mut diags)
+            ps.block_kind = 2
+            ps.ch_name = move q.text
+            ps.ch_line = line_num
+            ps.ch_end_line = line_num
+            ps.ch_rel = move rel
+            ps.ch_blame = move blame
+            ps.ch_refs.clear()
+            return
+        }
+    } else if strip_kw_ci_idx(tb, "rule") is .Some(rs) {
+        let meta = empty_meta()
+        let bi = split_trailing_bracket_bytes(tb[rs..tn], mut meta)
+        if bi.err_code == 1 {
+            diags.push(diag_new(line_num, "error", "E017", "unterminated quote before ']'"))
+        } else if bi.err_code == 2 {
+            diags.push(diag_new(line_num, "error", "E017", "unmatched ']'"))
+        }
+        if bi.has_meta && !meta.invalid.is_empty() {
+            let joined = join_invalid_meta(meta.invalid.view_of())
+            diags.push(diag_new(line_num, "warning", "W004", "Unrecognized metadata: ${joined}"))
+        }
+        let rest_b = tb[rs..tn]
+        if parse_quoted_prefix_bytes(rest_b[bi.body_start..bi.body_end]) is .Some(q) {
+            let blame = resolve_blame(header, bi.has_meta, meta, line_num, mut diags)
+            ps.block_kind = 3
+            ps.rl_name = move q.text
+            ps.rl_line = line_num
+            ps.rl_end_line = line_num
+            ps.rl_where_line = line_num
+            ps.rl_blame = move blame
+            ps.rl_where_expr = ""
+            ps.rl_style = .None
+            ps.rl_tags.clear()
+            ps.rl_apply_tags.clear()
+            return
+        }
+    }
+    let bad = bytes_to_str_fast(tb)
+    diags.push(diag_new(line_num, "error", "E009", "Unexpected top-level '${bad}'"))
+}
+
+fn parse_chain_or_rule_line_bytes(
+    tb: [u8],
+    line_num: u64,
+    mut ps: ParseState,
+    mut diags: Vec<Diagnostic>,
+) {
+    if ps.block_kind == 2 {
+        ps.ch_end_line = line_num
+        let segs = split_chain_segments_bytes(tb)
+        let si: u64 = 0
+        while si < segs.len() {
+            if parse_ref_canonical(segs[si]) is .Some(canon) {
+                ps.ch_refs.push(move canon)
+            } else {
+                let seg = segs[si]
+                diags.push(diag_new(line_num, "error", "E004", "Invalid chain ref '${seg}'"))
+            }
+            si += 1
+        }
+        return
+    }
+    // Rule line
+    ps.rl_end_line = line_num
+    let tn = tb.len()
+    if strip_kw_ci_idx(tb, "where") is .Some(rs) {
+        let re = trim_ascii_end_idx(tb, rs, tn)
+        ps.rl_where_line = line_num
+        ps.rl_where_expr = bytes_to_str_fast(tb[rs..re])
+        return
+    }
+    let mark_rs: Option<u64> = strip_kw_ci_idx(tb, "mark")
+    if mark_rs is .None { mark_rs = strip_kw_ci_idx(tb, "hl") }
+    if mark_rs is .None { mark_rs = strip_kw_ci_idx(tb, "highlight") }
+    if mark_rs is .Some(rs) {
+        let e0 = find_ws_idx(tb, rs)
+        if canonical_mark_style_bytes(tb[rs..e0]) is .Some(canon_st) {
+            ps.rl_style = .Some(canon_st)
+            ps.rl_tags.clear()
+            let p: u64 = e0
+            while p < tn {
+                let ts = trim_ascii_start_idx(tb, p, tn)
+                if ts >= tn { break }
+                let te = find_ws_idx(tb, ts)
+                if tb[ts] == 35u8 {
+                    ps.rl_tags.push(bytes_to_str_fast(tb[ts..te]))
+                }
+                p = te
+            }
+        } else {
+            let st = bytes_to_str_fast(tb[rs..e0])
+            diags.push(diag_new(line_num, "error", "E011", "Unknown style '${st}'"))
+        }
+        return
+    }
+    if strip_kw_ci_idx(tb, "tag") is .Some(rs) {
+        let parsed_tags = parse_tags_strict_bytes(tb[rs..tn], line_num, mut diags)
+        if parsed_tags.is_empty() {
+            diags.push(diag_new(line_num, "error", "E012", "Expected at least one #tag after 'tag' in rule"))
+        } else {
+            let ti: u64 = 0
+            while ti < parsed_tags.len() {
+                if !ps.rl_apply_tags.contains(parsed_tags[ti]) {
+                    ps.rl_apply_tags.push(parsed_tags[ti].clone())
+                }
+                ti += 1
+            }
+        }
+        return
+    }
+    diags.push(diag_new(line_num, "error", "E012", "Expected where, mark, or tag in rule"))
+}
+
+fn parse_xref_targets_bytes(
+    targets_raw: [u8],
+    bidir: bool,
+    line_num: u64,
+    anchor: str,
+    rel_str: str,
+    move blame: Blame,
+    mut artifacts: Vec<Artifact>,
+    mut diags: Vec<Diagnostic>,
+) {
+    let norm_owned: str = if has_utf8_dashes(targets_raw) { normalize_ref_dashes_bytes(targets_raw) } else { "" }
+    let tb2: [u8] = if norm_owned.is_empty() { targets_raw } else { norm_owned }
+    if std.bytes.find_byte(tb2, 0, tb2.len(), 44u8) == tb2.len() {
+        if parse_ref_canonical_bytes(tb2) is .Some(canon) {
+            artifacts.push(Artifact.Xref {
+                line: line_num,
+                from: anchor.clone(),
+                to: move canon,
+                bidirectional: bidir,
+                rel: rel_str.clone(),
+                blame: move blame,
+                from_chain: false,
+                source_file: .None,
+            })
+        } else {
+            let bad = bytes_to_str_fast(tb2)
+            diags.push(diag_new(line_num, "error", "E004", "Invalid xref target '${bad}'"))
+        }
+        return
+    }
+    let p: u64 = 0
+    while p <= tb2.len() {
+        let comma = std.bytes.find_byte(tb2, p, tb2.len(), 44u8)
+        let seg = tb2[p..comma]
+        if parse_ref_canonical_bytes(seg) is .Some(canon) {
+            artifacts.push(Artifact.Xref {
+                line: line_num,
+                from: anchor.clone(),
+                to: move canon,
+                bidirectional: bidir,
+                rel: rel_str.clone(),
+                blame: blame.clone(),
+                from_chain: false,
+                source_file: .None,
+            })
+        } else {
+            let bad = bytes_to_str_fast(seg)
+            diags.push(diag_new(line_num, "error", "E004", "Invalid xref target '${bad}'"))
+        }
+        if comma == tb2.len() { break }
+        p = comma + 1
+    }
+}
+
+/// Zero-copy `[u8]` statement dispatcher inside `@REF` blocks.
+fn parse_ref_statement_bytes(
+    tb: [u8],
+    indent: u64,
+    line_num: u64,
+    header: DocHeader,
+    mut ps: ParseState,
+    mut artifacts: Vec<Artifact>,
+    mut diags: Vec<Diagnostic>,
+) {
+    let meta = empty_meta()
+    let bi = split_trailing_bracket_bytes(tb, mut meta)
+    if bi.err_code == 1 {
+        diags.push(diag_new(line_num, "error", "E017", "unterminated quote before ']'"))
+        return
+    }
+    if bi.err_code == 2 {
+        diags.push(diag_new(line_num, "error", "E017", "unmatched ']'"))
+        return
+    }
+    if bi.has_meta && !meta.invalid.is_empty() {
+        let joined = join_invalid_meta(meta.invalid.view_of())
+        diags.push(diag_new(line_num, "warning", "W004", "Unrecognized metadata: ${joined}"))
+    }
+    let blame: Blame = if !bi.has_meta {
+        let st: str = if ps.header_actor_kind == ActorKind.Ai || ps.header_actor_kind == ActorKind.Tool || !ps.header_actor_valid {
+            "proposed"
+        } else {
+            "verified"
+        }
+        let hb: str = match header.by { .Some(b) => b.clone(), .None => "human:unknown" }
+        let hd: Option<str> = match header.date { .Some(d) => .Some(d.clone()), .None => .None }
+        Blame {
+            by: move hb,
+            actor_kind: ps.header_actor_kind,
+            via: .None,
+            status: st,
+            verified_by: .None,
+            verified_date: .None,
+            date: move hd,
+            extra_meta: Vec.new(),
+        }
+    } else {
+        resolve_blame(header, true, meta, line_num, mut diags)
+    }
+
+    let body = tb[bi.body_start..bi.body_end]
+    let bn = body.len()
+
+    // 1. `mark` / `hl` / `highlight`
+    let mark_rs: Option<u64> = strip_kw_ci_idx(body, "mark")
+    if mark_rs is .None { mark_rs = strip_kw_ci_idx(body, "hl") }
+    if mark_rs is .None { mark_rs = strip_kw_ci_idx(body, "highlight") }
+    if mark_rs is .Some(rs) {
+        let ws = find_ws_idx(body, rs)
+        let st_b = body[rs..ws]
+        let .Some(canon_st) = canonical_mark_style_bytes(st_b) else {
+            let st = bytes_to_str_fast(st_b)
+            diags.push(diag_new(line_num, "error", "E011", "Unknown mark style '${st}'"))
+            return
+        }
+        let as_s = trim_ascii_start_idx(body, ws, bn)
+        let as_e = trim_ascii_end_idx(body, as_s, bn)
+        let quote_opt: Option<str> = .None
+        let tag_s: u64 = as_s
+        let tag_e: u64 = as_e
+        if as_s < as_e && body[as_s] == 34u8 {
+            let .Some(q) = parse_quoted_prefix_bytes(body[as_s..as_e]) else {
+                diags.push(diag_new(line_num, "error", "E017", "Unterminated quote in mark"))
+                return
+            }
+            quote_opt = .Some(move q.text)
+            tag_s = as_s + q.rem_start
+        }
+        let tags = parse_tags_strict_bytes(body[tag_s..tag_e], line_num, mut diags)
+        let tr_opt: Option<str> = if bi.has_meta {
+            match meta.tr { .Some(t) => .Some(t.clone()), .None => .None }
+        } else {
+            .None
+        }
+        artifacts.push(Artifact.Mark {
+            line: line_num,
+            ref_str: ps.ref_anchor.clone(),
+            style: canon_st,
+            quote: move quote_opt,
+            tr: move tr_opt,
+            tags: move tags,
+            computed_tags: Vec.new(),
+            blame: move blame,
+            source_file: .None,
+        })
+        return
+    }
+
+    // 2. `xref`
+    if strip_kw_ci_idx(body, "xref") is .Some(rs) {
+        let rest_b = body[rs..bn]
+        let rel_str: str = if bi.has_meta {
+            match meta.rel { .Some(r) => r.clone(), .None => "see" }
+        } else {
+            "see"
+        }
+        if strip_leading_arrow_bytes(rest_b) is .Some(am) {
+            parse_xref_targets_bytes(
+                rest_b[am.rest_start..am.rest_end],
+                am.bidir,
+                line_num,
+                ps.ref_anchor,
+                rel_str,
+                move blame,
+                mut artifacts,
+                mut diags,
+            )
+        } else {
+            diags.push(diag_new(line_num, "error", "E013", "Expected -> or <-> in xref"))
+        }
+        return
+    }
+
+    // 3. `note:` block opener
+    if strip_note_colon_ci_idx(body) is .Some(ts) {
+        let tags = parse_tags_strict_bytes(body[ts..bn], line_num, mut diags)
+        ps.note_open = true
+        ps.note_ref = ps.ref_anchor.clone()
+        ps.note_line = line_num
+        ps.note_end_line = line_num
+        ps.note_indent = indent
+        ps.note_shorthand = false
+        ps.note_tags = move tags
+        ps.note_blame = move blame
+        ps.note_lines.clear()
+        return
+    }
+
+    // 4. `read`
+    if strip_kw_ci_idx(body, "read") is .Some(rs) {
+        let rest = body[rs..bn]
+        let plan_opt: Option<str> = if bi.has_meta {
+            match meta.plan { .Some(p) => .Some(p.clone()), .None => .None }
+        } else {
+            .None
+        }
+        let tr_opt: Option<str> = if bi.has_meta {
+            match meta.tr { .Some(t) => .Some(t.clone()), .None => .None }
+        } else {
+            .None
+        }
+        if std.bytes.find_byte(rest, 0, rest.len(), 44u8) == rest.len() {
+            let dtb = trim_ascii_bytes(rest)
+            if dtb.is_empty() {
+                diags.push(diag_new(line_num, "error", "E019", "Expected ISO date after 'read'"))
+                return
+            }
+            if !is_iso_date_bytes(dtb) {
+                let dt = bytes_to_str_fast(dtb)
+                diags.push(diag_new(line_num, "error", "E019", "Invalid read date '${dt}'"))
+            } else {
+                let dt = bytes_to_str_fast(dtb)
+                let rb = move blame
+                rb.date = .Some(dt.clone())
+                artifacts.push(Artifact.Read {
+                    line: line_num,
+                    ref_str: ps.ref_anchor.clone(),
+                    date: move dt,
+                    plan: move plan_opt,
+                    tr: move tr_opt,
+                    blame: move rb,
+                    source_file: .None,
+                })
+            }
+        } else {
+            let any_date: bool = false
+            let p: u64 = 0
+            while p <= rest.len() {
+                let comma = std.bytes.find_byte(rest, p, rest.len(), 44u8)
+                let ds = trim_ascii_start_idx(rest, p, comma)
+                let de = trim_ascii_end_idx(rest, ds, comma)
+                if ds < de {
+                    any_date = true
+                    let dtb = rest[ds..de]
+                    if !is_iso_date_bytes(dtb) {
+                        let dt = bytes_to_str_fast(dtb)
+                        diags.push(diag_new(line_num, "error", "E019", "Invalid read date '${dt}'"))
+                    } else {
+                        let dt = bytes_to_str_fast(dtb)
+                        let rb = blame.clone()
+                        rb.date = .Some(dt.clone())
+                        artifacts.push(Artifact.Read {
+                            line: line_num,
+                            ref_str: ps.ref_anchor.clone(),
+                            date: move dt,
+                            plan: plan_opt.clone(),
+                            tr: tr_opt.clone(),
+                            blame: move rb,
+                            source_file: .None,
+                        })
+                    }
+                }
+                if comma == rest.len() { break }
+                p = comma + 1
+            }
+            if !any_date {
+                diags.push(diag_new(line_num, "error", "E019", "Expected ISO date after 'read'"))
+            }
+        }
+        return
+    }
+
+    // 5. Legacy `note "..."`
+    if strip_kw_ci_idx(body, "note") is .Some(rs) {
+        let re = trim_ascii_end_idx(body, rs, bn)
+        let rest_b = body[rs..re]
+        if parse_legacy_note_quoted_bytes(rest_b) is .Some(ln) {
+            let tags = parse_tags_strict_bytes(rest_b[ln.tag_tail_start..ln.tag_tail_end], line_num, mut diags)
+            let txt_b: [u8] = ln.text
+            let inline_refs = extract_inline_refs_bytes(txt_b)
+            artifacts.push(Artifact.Note {
+                line: line_num,
+                end_line: line_num,
+                ref_str: ps.ref_anchor.clone(),
+                text: move ln.text,
+                inline_refs: move inline_refs,
+                tags: move tags,
+                computed_tags: Vec.new(),
+                blame: move blame,
+                source_file: .None,
+            })
+        } else {
+            diags.push(diag_new(line_num, "error", "E014", "Malformed note string"))
+        }
+        return
+    }
+
+    // 6. Shorthand `link`/`cf` + arrow or bare leading arrow (`->`/`<->`/`=>`/`→`/`↔`)
+    let link_rs: Option<u64> = strip_kw_ci_idx(body, "link")
+    if link_rs is .None { link_rs = strip_kw_ci_idx(body, "cf") }
+    if link_rs is .Some(rs) {
+        let rest_b = body[rs..bn]
+        if strip_leading_arrow_bytes(rest_b) is .Some(am) {
+            if am.rest_start < am.rest_end {
+                let rel_str: str = if bi.has_meta {
+                    match meta.rel { .Some(r) => r.clone(), .None => "see" }
+                } else {
+                    "see"
+                }
+                parse_xref_targets_bytes(
+                    rest_b[am.rest_start..am.rest_end],
+                    am.bidir,
+                    line_num,
+                    ps.ref_anchor,
+                    rel_str,
+                    move blame,
+                    mut artifacts,
+                    mut diags,
+                )
+                return
+            }
+        }
+    }
+    if strip_leading_arrow_bytes(body) is .Some(am) {
+        if am.rest_start < am.rest_end {
+            let rel_str: str = if bi.has_meta {
+                match meta.rel { .Some(r) => r.clone(), .None => "see" }
+            } else {
+                "see"
+            }
+            parse_xref_targets_bytes(
+                body[am.rest_start..am.rest_end],
+                am.bidir,
+                line_num,
+                ps.ref_anchor,
+                rel_str,
+                move blame,
+                mut artifacts,
+                mut diags,
+            )
+            return
+        }
+    }
+
+    let bad = bytes_to_str_fast(body)
+    diags.push(diag_new(line_num, "error", "E015", "Unknown statement '${bad}'"))
+}
+
+fn stable_sort_diags_by_line(mut diags: Vec<Diagnostic>) {
+    let n = diags.len()
+    let i: u64 = 1
+    while i < n {
+        let j: u64 = i
+        while j > 0 && diags[j - 1].line > diags[j].line {
+            let tmp = diags[j].clone()
+            diags[j] = diags[j - 1].clone()
+            diags[j - 1] = move tmp
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+pub fn parse_document_bytes(src: [u8]) -> ParsedDocument {
+    let header = DocHeader {
+        title: .None,
+        v11n: "eng",
+        by: .None,
+        date: .None,
+    }
+    let artifacts: Vec<Artifact> = Vec.with_capacity(src.len() / 64 + 4)
+    let chains: Vec<ChainDef> = Vec.new()
+    let rules: Vec<RuleDef> = Vec.new()
+    let drafts: Vec<DraftDef> = Vec.new()
+    let diags: Vec<Diagnostic> = Vec.new()
+
+    let ps = new_parse_state()
+    let open_draft: Option<OpenDraftState> = .None
+    let header_status_lines: Vec<HeaderStatusEntry> = Vec.new()
+
+    let pos: u64 = 0
+    let line_num: u64 = 0
+
+    while next_line_span(src, mut pos) is .Some((ls, le)) {
+        line_num += 1
+        let raw_line = src[ls..le]
+
+        if open_draft.is_some() {
+            let .Some(df) = std.mem.replace(mut open_draft, .None) else { continue }
+            if is_draft_fence_close_bytes(raw_line, df.open_indent, df.fence_len) {
+                let first_non_empty: u64 = df.body_lines.len()
+                let last_non_empty: u64 = 0
+                let bi: u64 = 0
+                while bi < df.body_lines.len() {
+                    let lb: [u8] = df.body_lines[bi]
+                    let stripped = strip_leading_indent_cols_bytes(lb, df.open_indent)
+                    if !trim_ascii_bytes(stripped).is_empty() {
+                        if first_non_empty == df.body_lines.len() { first_non_empty = bi }
+                        last_non_empty = bi + 1
+                    }
+                    bi += 1
+                }
+                if first_non_empty < last_non_empty {
+                    let tbuf = std.bytes.Bytes.new()
+                    let k: u64 = first_non_empty
+                    while k < last_non_empty {
+                        if k > first_non_empty { tbuf.push_byte(10u8) }
+                        let lb: [u8] = df.body_lines[k]
+                        let stripped = strip_leading_indent_cols_bytes(lb, df.open_indent)
+                        let te = trim_ascii_end_idx(stripped, 0, stripped.len())
+                        tbuf.push_bytes(stripped[0..te])
+                        k += 1
+                    }
+                    let text = try { std.text.from_utf8_slice(tbuf.view_of())? } catch {
+                        std.Malformed { .. } => std.text.from_utf8_lossy(tbuf.view_of())
+                    }
+                    let rhb: [u8] = df.raw_hint
+                    let parsed_hdr = parse_draft_fence_header_bytes(rhb)
+                    let tb_view: [u8] = text
+                    let inline_refs = extract_inline_refs_bytes(tb_view)
+                    let blame = resolve_blame(header, false, empty_meta(), df.open_line, mut diags)
+                    drafts.push(DraftDef {
+                        line: df.open_line,
+                        end_line: line_num,
+                        owner_ref: move df.owner_ref,
+                        hint: move parsed_hdr.hint,
+                        text: move text,
+                        inline_refs: move inline_refs,
+                        tags: move parsed_hdr.tags,
+                        computed_tags: Vec.new(),
+                        blame: move blame,
+                        source_file: .None,
+                    })
+                    diags.push(diag_new(
+                        df.open_line,
+                        "warning",
+                        "W007",
+                        "Unconverted draft block — click Convert to propose @REF entries",
+                    ))
+                }
+            } else {
+                let re = trim_ascii_end_idx(raw_line, 0, raw_line.len())
+                df.body_lines.push(bytes_to_str_fast(raw_line[0..re]))
+                open_draft = .Some(move df)
+            }
+            continue
+        }
+
+        let ts_rel = trim_ascii_start_idx(raw_line, 0, raw_line.len())
+        let te_rel = trim_ascii_end_idx(raw_line, ts_rel, raw_line.len())
+        let indent = leading_indent_cols_bytes(raw_line)
+        let trimmed_raw_b = raw_line[ts_rel..te_rel]
+
+        if ps.note_open {
+            if ps.note_shorthand {
+                if trimmed_raw_b.is_empty() {
+                    flush_open_note(src, mut ps, mut artifacts, mut diags)
+                    continue
+                }
+                if indent >= ps.note_indent && is_shorthand_bullet_bytes(trimmed_raw_b) {
+                    ps.note_lines.push(NoteLineSpan { indent: indent, start: ls + ts_rel, end: ls + te_rel })
+                    ps.note_end_line = line_num
+                    continue
+                }
+                if indent > ps.note_indent && !looks_like_ref_statement_start(trimmed_raw_b) {
+                    ps.note_lines.push(NoteLineSpan { indent: indent, start: ls + ts_rel, end: ls + te_rel })
+                    ps.note_end_line = line_num
+                    continue
+                }
+                flush_open_note(src, mut ps, mut artifacts, mut diags)
+            } else {
+                if trimmed_raw_b.is_empty() {
+                    if next_nonempty_indent_bytes(src, pos) > ps.note_indent {
+                        ps.note_lines.push(NoteLineSpan { indent: 0, start: ls, end: ls })
+                        ps.note_end_line = line_num
+                        continue
+                    }
+                    flush_open_note(src, mut ps, mut artifacts, mut diags)
+                    continue
+                }
+                if indent > ps.note_indent {
+                    ps.note_lines.push(NoteLineSpan { indent: indent, start: ls + ts_rel, end: ls + te_rel })
+                    ps.note_end_line = line_num
+                    continue
+                }
+                flush_open_note(src, mut ps, mut artifacts, mut diags)
+            }
+        }
+
+        if draft_fence_open_bytes(raw_line) is .Some(dfo) {
+            let owner_ref: Option<str> = if dfo.indent > 0 && ps.block_kind == 1 {
+                .Some(ps.ref_anchor.clone())
+            } else {
+                .None
+            }
+            if owner_ref.is_none() {
+                flush_active_block(src, mut ps, mut artifacts, mut chains, mut rules, mut diags)
+            }
+            open_draft = .Some(OpenDraftState {
+                open_line: line_num,
+                open_indent: dfo.indent,
+                fence_len: dfo.colons,
+                owner_ref: move owner_ref,
+                raw_hint: bytes_to_str_fast(raw_line[dfo.hint_start..dfo.hint_end]),
+                body_lines: Vec.new(),
+            })
+            continue
+        }
+
+        if ps.block_kind == 1 && is_shorthand_bullet_bytes(trimmed_raw_b) {
+            let blame = resolve_blame(header, false, empty_meta(), line_num, mut diags)
+            ps.note_open = true
+            ps.note_ref = ps.ref_anchor.clone()
+            ps.note_line = line_num
+            ps.note_end_line = line_num
+            ps.note_indent = indent
+            ps.note_shorthand = true
+            ps.note_tags = Vec.new()
+            ps.note_blame = move blame
+            ps.note_lines.clear()
+            ps.note_lines.push(NoteLineSpan { indent: indent, start: ls + ts_rel, end: ls + te_rel })
+            continue
+        }
+
+        let clean_end = strip_comment_end_idx(raw_line)
+        let cs = trim_ascii_start_idx(raw_line, 0, clean_end)
+        let ce = trim_ascii_end_idx(raw_line, cs, clean_end)
+        if cs >= ce {
+            continue
+        }
+        let code_b = raw_line[cs..ce]
+        let smart_owned: str = if has_utf8_smart_quotes(code_b) {
+            normalize_smart_quotes_bytes(code_b)
+        } else {
+            ""
+        }
+        let tb: [u8] = if smart_owned.is_empty() { code_b } else { smart_owned }
+
+        if indent == 0 {
+            flush_active_block(src, mut ps, mut artifacts, mut chains, mut rules, mut diags)
+            parse_top_level_bytes(tb, line_num, mut header, mut ps, mut header_status_lines, mut diags)
+            continue
+        }
+
+        if ps.block_kind == 0 {
+            diags.push(diag_new(line_num, "error", "E010", "Indented outside block"))
+            continue
+        }
+        if ps.block_kind == 2 || ps.block_kind == 3 {
+            parse_chain_or_rule_line_bytes(tb, line_num, mut ps, mut diags)
+            continue
+        }
+        parse_ref_statement_bytes(tb, indent, line_num, header, mut ps, mut artifacts, mut diags)
+    }
+
+    flush_active_block(src, mut ps, mut artifacts, mut chains, mut rules, mut diags)
+
+    if open_draft is .Some(df) {
+        diags.push(diag_new(df.open_line, "error", "E017", "Unterminated fenced draft block (missing closing :::)"))
+    }
+
+    if !header_status_lines.is_empty() {
+        let header_needs_verify: bool = match header.by {
+            .Some(hb) => match parse_actor(hb) {
+                .Some(.Ai) | .Some(.Tool) | .None => true
+                _ => false
+            }
+            .None => false
+        }
+        let hi: u64 = 0
+        while hi < header_status_lines.len() {
+            let entry = header_status_lines[hi]
+            if header_needs_verify && entry.status == "verified" {
+                diags.push(diag_new(entry.line, "error", "E003", "AI/tool header cannot set status verified"))
+            } else {
+                let st = entry.status
+                diags.push(diag_new(entry.line, "warning", "W005", "Redundant status '${st}'"))
+            }
+            hi += 1
+        }
+        stable_sort_diags_by_line(mut diags)
+    }
+
+    if header.by is .None {
+        let final_diags: Vec<Diagnostic> = Vec.with_capacity(diags.len() + 1)
+        final_diags.push(diag_new(1, "error", "E001", "Missing top-level 'by <actor>' header"))
+        let di: u64 = 0
+        while di < diags.len() {
+            final_diags.push(diags[di].clone())
+            di += 1
+        }
+        diags = move final_diags
+    }
+
+    ParsedDocument {
+        header: move header,
+        artifacts: move artifacts,
+        chains: move chains,
+        rules: move rules,
+        drafts: move drafts,
+        diagnostics: move diags,
+    }
+}
+
+pub fn parse_document(source: str) -> ParsedDocument {
+    let b: [u8] = source
+    parse_document_bytes(b)
+}
+
+// ---------- Direct-Slice JSON Serializer (`write_document_json_slice`) ----------
+
+@inline
+fn actor_kind_str(kind: ActorKind) -> str {
+    match kind {
+        .Human => "human"
+        .Source => "source"
+        .Ai => "ai"
+        .Group => "group"
+        .Rule => "rule"
+        .Tool => "tool"
+    }
+}
+
+fn out_json_blame(mut dst: [u8], mut w: SlicePos, b: Blame) {
+    let by_b: [u8] = b.by
+    let actor_id: [u8] = match split_once_byte(by_b, 58u8) {
+        .Some(ci) => by_b[ci + 1..by_b.len()]
+        .None => by_b
+    }
+    out_str(mut dst, mut w, "{\"by\":")
+    out_json_escaped(mut dst, mut w, b.by)
+    out_str(mut dst, mut w, ",\"actorKind\":")
+    out_json_escaped(mut dst, mut w, actor_kind_str(b.actor_kind))
+    out_str(mut dst, mut w, ",\"actorId\":")
+    out_json_escaped_bytes(mut dst, mut w, actor_id)
+    if b.via is .Some(v) {
+        out_str(mut dst, mut w, ",\"via\":")
+        out_json_escaped(mut dst, mut w, v)
+    }
+    out_str(mut dst, mut w, ",\"status\":")
+    out_json_escaped(mut dst, mut w, b.status)
+    out_str(mut dst, mut w, ",\"verifiedBy\":")
+    out_json_opt_str(mut dst, mut w, b.verified_by)
+    out_str(mut dst, mut w, ",\"verifiedDate\":")
+    out_json_opt_str(mut dst, mut w, b.verified_date)
+    out_str(mut dst, mut w, ",\"date\":")
+    out_json_opt_str(mut dst, mut w, b.date)
+    if !b.extra_meta.is_empty() {
+        out_str(mut dst, mut w, ",\"extraMeta\":")
+        out_json_str_array(mut dst, mut w, b.extra_meta.view_of())
+    }
+    out_byte(mut dst, mut w, 125u8)
+}
+
+/// Serializes `ParsedDocument` directly into caller slice `mut dst` (zero intermediate buffer copy).
+/// Returns byte length on success, `-2` if `dst` is too small.
+pub fn write_document_json_slice(doc: ParsedDocument, mut dst: [u8]) -> i64 {
+    let w = slice_pos_new()
+    out_str(mut dst, mut w, "{\"header\":{\"title\":")
+    out_json_opt_str(mut dst, mut w, doc.header.title)
+    out_str(mut dst, mut w, ",\"v11n\":")
+    out_json_escaped(mut dst, mut w, doc.header.v11n)
+    out_str(mut dst, mut w, ",\"by\":")
+    out_json_opt_str(mut dst, mut w, doc.header.by)
+    out_str(mut dst, mut w, ",\"date\":")
+    out_json_opt_str(mut dst, mut w, doc.header.date)
+    out_str(mut dst, mut w, "},\"artifacts\":[")
+
+    let idx: u64 = 0
+    while idx < doc.artifacts.len() {
+        if idx > 0 { out_byte(mut dst, mut w, 44u8) }
+        match doc.artifacts[idx] {
+            .Mark { line, ref_str, style, quote, tr, tags, computed_tags, blame, source_file } => {
+                out_str(mut dst, mut w, "{\"kind\":\"mark\",\"id\":\"")
+                if source_file is .Some(sf) {
+                    let sfb: [u8] = sf
+                    let k: u64 = 0
+                    while k < sfb.len() {
+                        if sfb[k] == 34u8 || sfb[k] == 92u8 { out_byte(mut dst, mut w, 95u8) } else { out_byte(mut dst, mut w, sfb[k]) }
+                        k += 1
+                    }
+                    out_byte(mut dst, mut w, 58u8)
+                }
+                out_str(mut dst, mut w, "mark:")
+                out_u64(mut dst, mut w, line)
+                out_byte(mut dst, mut w, 58u8)
+                out_u64(mut dst, mut w, idx)
+                out_str(mut dst, mut w, "\",\"line\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"endLine\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"ref\":")
+                out_json_escaped(mut dst, mut w, ref_str)
+                out_str(mut dst, mut w, ",\"style\":")
+                out_json_escaped(mut dst, mut w, style)
+                out_str(mut dst, mut w, ",\"quote\":")
+                out_json_opt_str(mut dst, mut w, quote)
+                out_str(mut dst, mut w, ",\"tr\":")
+                out_json_opt_str(mut dst, mut w, tr)
+                out_str(mut dst, mut w, ",\"tags\":")
+                out_json_str_array(mut dst, mut w, tags.view_of())
+                if !computed_tags.is_empty() {
+                    out_str(mut dst, mut w, ",\"computedTags\":")
+                    out_json_str_array(mut dst, mut w, computed_tags.view_of())
+                }
+                out_str(mut dst, mut w, ",\"blame\":")
+                out_json_blame(mut dst, mut w, blame)
+                if source_file is .Some(sf) {
+                    out_str(mut dst, mut w, ",\"sourceFile\":")
+                    out_json_escaped(mut dst, mut w, sf)
+                }
+                out_byte(mut dst, mut w, 125u8)
+            }
+            .Xref { line, from, to, bidirectional, rel, blame, from_chain, source_file } => {
+                out_str(mut dst, mut w, "{\"kind\":\"xref\",\"id\":\"")
+                if source_file is .Some(sf) {
+                    out_json_escaped_inner(mut dst, mut w, sf)
+                    out_byte(mut dst, mut w, 58u8)
+                }
+                if from_chain {
+                    out_str(mut dst, mut w, "chain:")
+                    out_u64(mut dst, mut w, line)
+                    out_byte(mut dst, mut w, 58u8)
+                    out_json_escaped_inner(mut dst, mut w, from)
+                    out_byte(mut dst, mut w, 58u8)
+                    out_json_escaped_inner(mut dst, mut w, to)
+                    out_byte(mut dst, mut w, 58u8)
+                    out_u64(mut dst, mut w, idx)
+                } else {
+                    out_str(mut dst, mut w, "xref:")
+                    out_u64(mut dst, mut w, line)
+                    out_byte(mut dst, mut w, 58u8)
+                    out_json_escaped_inner(mut dst, mut w, to)
+                    out_byte(mut dst, mut w, 58u8)
+                    out_u64(mut dst, mut w, idx)
+                }
+                out_str(mut dst, mut w, "\",\"line\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"endLine\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"from\":")
+                out_json_escaped(mut dst, mut w, from)
+                out_str(mut dst, mut w, ",\"to\":")
+                out_json_escaped(mut dst, mut w, to)
+                out_str(mut dst, mut w, ",\"bidirectional\":")
+                out_str(mut dst, mut w, if bidirectional { "true" } else { "false" })
+                out_str(mut dst, mut w, ",\"rel\":")
+                out_json_escaped(mut dst, mut w, rel)
+                out_str(mut dst, mut w, ",\"blame\":")
+                out_json_blame(mut dst, mut w, blame)
+                if source_file is .Some(sf) {
+                    out_str(mut dst, mut w, ",\"sourceFile\":")
+                    out_json_escaped(mut dst, mut w, sf)
+                }
+                out_byte(mut dst, mut w, 125u8)
+            }
+            .Note { line, end_line, ref_str, text, inline_refs, tags, computed_tags, blame, source_file } => {
+                out_str(mut dst, mut w, "{\"kind\":\"note\",\"id\":\"")
+                if source_file is .Some(sf) {
+                    out_json_escaped_inner(mut dst, mut w, sf)
+                    out_byte(mut dst, mut w, 58u8)
+                }
+                out_str(mut dst, mut w, "note:")
+                out_u64(mut dst, mut w, line)
+                out_byte(mut dst, mut w, 58u8)
+                out_u64(mut dst, mut w, idx)
+                out_str(mut dst, mut w, "\",\"line\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"endLine\":")
+                out_u64(mut dst, mut w, end_line)
+                out_str(mut dst, mut w, ",\"ref\":")
+                out_json_escaped(mut dst, mut w, ref_str)
+                out_str(mut dst, mut w, ",\"text\":")
+                out_json_escaped(mut dst, mut w, text)
+                if end_line > line {
+                    out_str(mut dst, mut w, ",\"outlineLines\":[")
+                    let tb: [u8] = text
+                    let lp: u64 = 0
+                    let first_ol: bool = true
+                    while next_line_span(tb, mut lp) is .Some((ols, ole)) {
+                        if !first_ol { out_byte(mut dst, mut w, 44u8) } else { first_ol = false }
+                        out_json_escaped_bytes(mut dst, mut w, tb[ols..ole])
+                    }
+                    out_byte(mut dst, mut w, 93u8)
+                }
+                out_str(mut dst, mut w, ",\"inlineRefs\":")
+                out_json_str_array(mut dst, mut w, inline_refs.view_of())
+                out_str(mut dst, mut w, ",\"tags\":")
+                out_json_str_array(mut dst, mut w, tags.view_of())
+                if !computed_tags.is_empty() {
+                    out_str(mut dst, mut w, ",\"computedTags\":")
+                    out_json_str_array(mut dst, mut w, computed_tags.view_of())
+                }
+                out_str(mut dst, mut w, ",\"blame\":")
+                out_json_blame(mut dst, mut w, blame)
+                if source_file is .Some(sf) {
+                    out_str(mut dst, mut w, ",\"sourceFile\":")
+                    out_json_escaped(mut dst, mut w, sf)
+                }
+                out_byte(mut dst, mut w, 125u8)
+            }
+            .Read { line, ref_str, date, plan, tr, blame, source_file } => {
+                out_str(mut dst, mut w, "{\"kind\":\"read\",\"id\":\"")
+                if source_file is .Some(sf) {
+                    out_json_escaped_inner(mut dst, mut w, sf)
+                    out_byte(mut dst, mut w, 58u8)
+                }
+                out_str(mut dst, mut w, "read:")
+                out_u64(mut dst, mut w, line)
+                out_byte(mut dst, mut w, 58u8)
+                out_json_escaped_inner(mut dst, mut w, date)
+                out_byte(mut dst, mut w, 58u8)
+                out_u64(mut dst, mut w, idx)
+                out_str(mut dst, mut w, "\",\"line\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"endLine\":")
+                out_u64(mut dst, mut w, line)
+                out_str(mut dst, mut w, ",\"ref\":")
+                out_json_escaped(mut dst, mut w, ref_str)
+                out_str(mut dst, mut w, ",\"date\":")
+                out_json_escaped(mut dst, mut w, date)
+                out_str(mut dst, mut w, ",\"plan\":")
+                out_json_opt_str(mut dst, mut w, plan)
+                out_str(mut dst, mut w, ",\"tr\":")
+                out_json_opt_str(mut dst, mut w, tr)
+                out_str(mut dst, mut w, ",\"blame\":")
+                out_json_blame(mut dst, mut w, blame)
+                if source_file is .Some(sf) {
+                    out_str(mut dst, mut w, ",\"sourceFile\":")
+                    out_json_escaped(mut dst, mut w, sf)
+                }
+                out_byte(mut dst, mut w, 125u8)
+            }
+        }
+        idx += 1
+    }
+
+    out_str(mut dst, mut w, "],\"chains\":[")
+    let ci: u64 = 0
+    while ci < doc.chains.len() {
+        if ci > 0 { out_byte(mut dst, mut w, 44u8) }
+        let c = doc.chains[ci]
+        out_str(mut dst, mut w, "{\"name\":")
+        out_json_escaped(mut dst, mut w, c.name)
+        out_str(mut dst, mut w, ",\"line\":")
+        out_u64(mut dst, mut w, c.line)
+        out_str(mut dst, mut w, ",\"endLine\":")
+        out_u64(mut dst, mut w, c.end_line)
+        out_str(mut dst, mut w, ",\"refs\":")
+        out_json_str_array(mut dst, mut w, c.refs.view_of())
+        out_str(mut dst, mut w, ",\"rel\":")
+        out_json_escaped(mut dst, mut w, c.rel)
+        out_str(mut dst, mut w, ",\"blame\":")
+        out_json_blame(mut dst, mut w, c.blame)
+        if c.source_file is .Some(sf) {
+            out_str(mut dst, mut w, ",\"sourceFile\":")
+            out_json_escaped(mut dst, mut w, sf)
+        }
+        out_byte(mut dst, mut w, 125u8)
+        ci += 1
+    }
+
+    out_str(mut dst, mut w, "],\"rules\":[")
+    let ri: u64 = 0
+    while ri < doc.rules.len() {
+        if ri > 0 { out_byte(mut dst, mut w, 44u8) }
+        let r = doc.rules[ri]
+        out_str(mut dst, mut w, "{\"name\":")
+        out_json_escaped(mut dst, mut w, r.name)
+        out_str(mut dst, mut w, ",\"line\":")
+        out_u64(mut dst, mut w, r.line)
+        out_str(mut dst, mut w, ",\"endLine\":")
+        out_u64(mut dst, mut w, r.end_line)
+        out_str(mut dst, mut w, ",\"whereExpr\":")
+        out_json_escaped(mut dst, mut w, r.where_expr)
+        out_str(mut dst, mut w, ",\"style\":")
+        out_json_opt_str(mut dst, mut w, r.style)
+        out_str(mut dst, mut w, ",\"tags\":")
+        out_json_str_array(mut dst, mut w, r.tags.view_of())
+        out_str(mut dst, mut w, ",\"applyTags\":")
+        out_json_str_array(mut dst, mut w, r.apply_tags.view_of())
+        out_str(mut dst, mut w, ",\"blame\":")
+        out_json_blame(mut dst, mut w, r.blame)
+        if r.source_file is .Some(sf) {
+            out_str(mut dst, mut w, ",\"sourceFile\":")
+            out_json_escaped(mut dst, mut w, sf)
+        }
+        out_byte(mut dst, mut w, 125u8)
+        ri += 1
+    }
+
+    out_str(mut dst, mut w, "],\"drafts\":[")
+    let dri: u64 = 0
+    while dri < doc.drafts.len() {
+        if dri > 0 { out_byte(mut dst, mut w, 44u8) }
+        let dr = doc.drafts[dri]
+        out_str(mut dst, mut w, "{\"id\":\"")
+        if dr.source_file is .Some(sf) {
+            out_json_escaped_inner(mut dst, mut w, sf)
+            out_byte(mut dst, mut w, 58u8)
+        }
+        out_str(mut dst, mut w, "draft:")
+        out_u64(mut dst, mut w, dr.line)
+        out_byte(mut dst, mut w, 58u8)
+        out_u64(mut dst, mut w, dri)
+        out_str(mut dst, mut w, "\",\"line\":")
+        out_u64(mut dst, mut w, dr.line)
+        out_str(mut dst, mut w, ",\"endLine\":")
+        out_u64(mut dst, mut w, dr.end_line)
+        out_str(mut dst, mut w, ",\"ownerRef\":")
+        out_json_opt_str(mut dst, mut w, dr.owner_ref)
+        out_str(mut dst, mut w, ",\"hint\":")
+        out_json_opt_str(mut dst, mut w, dr.hint)
+        out_str(mut dst, mut w, ",\"text\":")
+        out_json_escaped(mut dst, mut w, dr.text)
+        out_str(mut dst, mut w, ",\"inlineRefs\":")
+        out_json_str_array(mut dst, mut w, dr.inline_refs.view_of())
+        out_str(mut dst, mut w, ",\"tags\":")
+        out_json_str_array(mut dst, mut w, dr.tags.view_of())
+        if !dr.computed_tags.is_empty() {
+            out_str(mut dst, mut w, ",\"computedTags\":")
+            out_json_str_array(mut dst, mut w, dr.computed_tags.view_of())
+        }
+        out_str(mut dst, mut w, ",\"blame\":")
+        out_json_blame(mut dst, mut w, dr.blame)
+        if dr.source_file is .Some(sf) {
+            out_str(mut dst, mut w, ",\"sourceFile\":")
+            out_json_escaped(mut dst, mut w, sf)
+        }
+        out_byte(mut dst, mut w, 125u8)
+        dri += 1
+    }
+
+    out_str(mut dst, mut w, "],\"diagnostics\":[")
+    let di: u64 = 0
+    while di < doc.diagnostics.len() {
+        if di > 0 { out_byte(mut dst, mut w, 44u8) }
+        let d = doc.diagnostics[di]
+        out_str(mut dst, mut w, "{\"line\":")
+        out_u64(mut dst, mut w, d.line)
+        out_str(mut dst, mut w, ",\"severity\":")
+        out_json_escaped(mut dst, mut w, d.severity)
+        out_str(mut dst, mut w, ",\"code\":")
+        out_json_escaped(mut dst, mut w, d.code)
+        out_str(mut dst, mut w, ",\"message\":")
+        out_json_escaped(mut dst, mut w, d.message)
+        if d.source_file is .Some(sf) {
+            out_str(mut dst, mut w, ",\"sourceFile\":")
+            out_json_escaped(mut dst, mut w, sf)
+        }
+        out_byte(mut dst, mut w, 125u8)
+        di += 1
+    }
+    out_str(mut dst, mut w, "]}")
+    if w.overflow { -2i64 } else { w.pos.to_i64() }
+}
+
+pub fn document_to_json_bytes(doc: ParsedDocument) -> std.bytes.Bytes {
+    let cap: u64 = doc.artifacts.len() * 384 + doc.chains.len() * 192 + doc.rules.len() * 256 + doc.drafts.len() * 256 + doc.diagnostics.len() * 128 + 1024
+    while true {
+        let out = std.bytes.Bytes.with_capacity(cap)
+        out.resize(cap, 0u8)
+        let n = write_document_json_slice(doc, mut out.slice_mut(0, cap))
+        if n >= 0 {
+            out.truncate(n.to_u64())
+            return out
+        }
+        cap *= 2
+    }
+    std.bytes.Bytes.new()
+}
+
+// ---------- Proposal Validation (`validate_proposal_fragment`) ----------
+
+fn check_proposal_blame(blame: Blame) -> Option<str> {
+    let via_kind: Option<ActorKind> = match blame.via {
+        .Some(v) => parse_actor(v)
+        .None => .None
+    }
+    let direct_non_human: bool = blame.actor_kind == ActorKind.Ai
+        || blame.actor_kind == ActorKind.Source
+        || blame.actor_kind == ActorKind.Tool
+    let mediated: bool = via_kind == .Some(ActorKind.Ai) || via_kind == .Some(ActorKind.Tool)
+    if !direct_non_human && !mediated {
+        let by = blame.by
+        return .Some("Actor '${by}' is not allowed under leaf:propose; attribute proposals to ai:<id>, tool:<id>, source:<id>, or via tool:<id>/ai:<id>.")
+    }
+    if blame.verified_by.is_some()
+        || ((blame.actor_kind == ActorKind.Ai || blame.actor_kind == ActorKind.Tool || mediated)
+            && blame.status != "proposed")
+    {
+        return .Some("Artifacts written under leaf:propose cannot carry human verification.")
+    }
+    .None
+}
+
+pub fn validate_proposal_fragment_bytes(src: [u8]) -> ProposalValidation {
+    let doc = parse_document_bytes(src)
+    let i: u64 = 0
+    while i < doc.diagnostics.len() {
+        let d = doc.diagnostics[i]
+        if d.severity == "error" {
+            let code = d.code
+            let msg = d.message
+            return ProposalValidation {
+                ok: false,
+                kind: "validation_error",
+                error: .Some("Validation failed (${code}): ${msg}"),
+                diagnostics: move doc.diagnostics,
+            }
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < doc.diagnostics.len() {
+        let d = doc.diagnostics[j]
+        if d.code == "W004" || d.code == "W007" {
+            let code = d.code
+            let msg = d.message
+            return ProposalValidation {
+                ok: false,
+                kind: "strict_meta",
+                error: .Some("Strict proposal check failed (${code}): ${msg}"),
+                diagnostics: move doc.diagnostics,
+            }
+        }
+        j += 1
+    }
+    let ai: u64 = 0
+    while ai < doc.artifacts.len() {
+        let err_opt: Option<str> = match doc.artifacts[ai] {
+            .Xref { from_chain, blame, .. } => if from_chain { .None } else { check_proposal_blame(blame) }
+            .Mark { blame, .. } => check_proposal_blame(blame)
+            .Note { blame, .. } => check_proposal_blame(blame)
+            .Read { blame, .. } => check_proposal_blame(blame)
+        }
+        if err_opt is .Some(detail) {
+            return ProposalValidation { ok: false, kind: "forbidden_actor", error: .Some(move detail), diagnostics: move doc.diagnostics }
+        }
+        ai += 1
+    }
+    let ci: u64 = 0
+    while ci < doc.chains.len() {
+        if check_proposal_blame(doc.chains[ci].blame) is .Some(detail) {
+            return ProposalValidation { ok: false, kind: "forbidden_actor", error: .Some(move detail), diagnostics: move doc.diagnostics }
+        }
+        ci += 1
+    }
+    let ri: u64 = 0
+    while ri < doc.rules.len() {
+        if check_proposal_blame(doc.rules[ri].blame) is .Some(detail) {
+            return ProposalValidation { ok: false, kind: "forbidden_actor", error: .Some(move detail), diagnostics: move doc.diagnostics }
+        }
+        ri += 1
+    }
+    if doc.artifacts.is_empty() && doc.chains.is_empty() && doc.rules.is_empty() {
+        if doc.header.by is .Some(hb) {
+            let ok_hdr: bool = match parse_actor(hb) {
+                .Some(.Ai) | .Some(.Source) | .Some(.Tool) => true
+                _ => false
+            }
+            if !ok_hdr {
+                return ProposalValidation {
+                    ok: false,
+                    kind: "forbidden_actor",
+                    error: .Some("leaf:propose tokens must attribute fragments to ai:<id>, tool:<id>, or source:<id>."),
+                    diagnostics: move doc.diagnostics,
+                }
+            }
+        }
+    }
+    ProposalValidation { ok: true, kind: "ok", error: .None, diagnostics: move doc.diagnostics }
+}
+
+pub fn write_proposal_validation_json_slice(pv: ProposalValidation, mut dst: [u8]) -> i64 {
+    let w = slice_pos_new()
+    out_str(mut dst, mut w, "{\"ok\":")
+    out_str(mut dst, mut w, if pv.ok { "true" } else { "false" })
+    out_str(mut dst, mut w, ",\"kind\":")
+    out_json_escaped(mut dst, mut w, pv.kind)
+    out_str(mut dst, mut w, ",\"error\":")
+    out_json_opt_str(mut dst, mut w, pv.error)
+    out_str(mut dst, mut w, ",\"diagnostics\":[")
+    let i: u64 = 0
+    while i < pv.diagnostics.len() {
+        if i > 0 { out_byte(mut dst, mut w, 44u8) }
+        let d = pv.diagnostics[i]
+        out_str(mut dst, mut w, "{\"line\":")
+        out_u64(mut dst, mut w, d.line)
+        out_str(mut dst, mut w, ",\"severity\":")
+        out_json_escaped(mut dst, mut w, d.severity)
+        out_str(mut dst, mut w, ",\"code\":")
+        out_json_escaped(mut dst, mut w, d.code)
+        out_str(mut dst, mut w, ",\"message\":")
+        out_json_escaped(mut dst, mut w, d.message)
+        out_byte(mut dst, mut w, 125u8)
+        i += 1
+    }
+    out_str(mut dst, mut w, "]}")
+    if w.overflow { -2i64 } else { w.pos.to_i64() }
+}
+
+// ---------- Zero-Alloc `[u8]`-First Canonical Formatter (`format_document_slice`) ----------
+
+fn out_escaped_leaf_quoted(mut dst: [u8], mut w: SlicePos, s: str) {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 92u8 { out_str(mut dst, mut w, "\\\\") }
+        else if c == 34u8 { out_str(mut dst, mut w, "\\\"") }
+        else if c == 13u8 || c == 10u8 { out_byte(mut dst, mut w, 32u8) }
+        else { out_byte(mut dst, mut w, c) }
+        i += 1
+    }
+}
+
+fn out_meta_bracket(mut dst: [u8], mut w: SlicePos, meta: Meta) {
+    if !meta.invalid.is_empty() {
+        let parts: Vec<str> = Vec.new()
+        if meta.rel is .Some(r) { parts.push("rel ${r}") }
+        if meta.plan is .Some(p) {
+            let pb = std.bytes.Bytes.new()
+            pb.push_str("plan \"")
+            let pbytes: [u8] = p
+            let k: u64 = 0
+            while k < pbytes.len() {
+                let c = pbytes[k]
+                if c == 92u8 { pb.push_str("\\\\") }
+                else if c == 34u8 { pb.push_str("\\\"") }
+                else if c == 13u8 || c == 10u8 { pb.push_byte(32) }
+                else { pb.push_byte(c) }
+                k += 1
+            }
+            pb.push_byte(34)
+            parts.push(try { std.text.from_utf8_slice(pb.view_of())? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(pb.view_of()) })
+        }
+        if meta.by is .Some(b) {
+            let fb = format_actor_str(b)
+            parts.push("by ${fb}")
+        }
+        if meta.via is .Some(v) {
+            let fv = format_actor_str(v)
+            parts.push("via ${fv}")
+        }
+        if meta.verified_by is .Some(vb) {
+            let fv = format_actor_str(vb)
+            match meta.verified_date {
+                .Some(d) => parts.push("verified ${fv} ${d}")
+                .None => parts.push("verified ${fv}")
+            }
+        }
+        if meta.date is .Some(d) { parts.push("date ${d}") }
+        if meta.tr is .Some(t) { parts.push("tr ${t}") }
+        let i: u64 = 0
+        while i < meta.invalid.len() {
+            let ib: [u8] = meta.invalid[i]
+            let tb = trim_ascii_bytes(ib)
+            if !tb.is_empty() {
+                let t = bytes_to_str_fast(tb)
+                if !parts.contains(t) { parts.push(move t) }
+            }
+            i += 1
+        }
+        if !parts.is_empty() {
+            out_str(mut dst, mut w, " [")
+            let j: u64 = 0
+            while j < parts.len() {
+                if j > 0 { out_str(mut dst, mut w, ", ") }
+                out_str(mut dst, mut w, parts[j])
+                j += 1
+            }
+            out_byte(mut dst, mut w, 93u8)
+        }
+        return
+    }
+
+    let any: bool = false
+    if meta.rel is .Some(r) {
+        out_str(mut dst, mut w, if any { ", rel " } else { any = true; " [rel " })
+        out_str(mut dst, mut w, r)
+    }
+    if meta.plan is .Some(p) {
+        out_str(mut dst, mut w, if any { ", plan \"" } else { any = true; " [plan \"" })
+        out_escaped_leaf_quoted(mut dst, mut w, p)
+        out_byte(mut dst, mut w, 34u8)
+    }
+    if meta.by is .Some(b) {
+        out_str(mut dst, mut w, if any { ", by " } else { any = true; " [by " })
+        let bb: [u8] = b
+        out_format_actor_bytes(mut dst, mut w, bb)
+    }
+    if meta.via is .Some(v) {
+        out_str(mut dst, mut w, if any { ", via " } else { any = true; " [via " })
+        let vb: [u8] = v
+        out_format_actor_bytes(mut dst, mut w, vb)
+    }
+    if meta.verified_by is .Some(vb) {
+        out_str(mut dst, mut w, if any { ", verified " } else { any = true; " [verified " })
+        let vbb: [u8] = vb
+        out_format_actor_bytes(mut dst, mut w, vbb)
+        if meta.verified_date is .Some(d) {
+            out_byte(mut dst, mut w, 32u8)
+            out_str(mut dst, mut w, d)
+        }
+    }
+    if meta.date is .Some(d) {
+        out_str(mut dst, mut w, if any { ", date " } else { any = true; " [date " })
+        out_str(mut dst, mut w, d)
+    }
+    if meta.tr is .Some(t) {
+        out_str(mut dst, mut w, if any { ", tr " } else { any = true; " [tr " })
+        out_str(mut dst, mut w, t)
+    }
+    if any { out_byte(mut dst, mut w, 93u8) }
+}
+
+@derive(Copy, Eq)
+enum FmtLastLine {
+    None,
+    Blank,
+    Comment,
+    Content,
+}
+
+@derive(Copy)
+struct FmtState {
+    last: FmtLastLine,
+    last_nonempty_end: u64,
+    in_note: bool,
+    note_indent: u64,
+    has_note_body_base: bool,
+    note_body_base: u64,
+    in_shorthand_bullet: bool,
+    shorthand_indent: u64,
+    in_ref: bool,
+    in_rule: bool,
+    in_chain: bool,
+}
+
+@inline
+fn fmt_finish_content(mut dst: [u8], mut w: SlicePos, mut st: FmtState) {
+    out_byte(mut dst, mut w, 10u8)
+    st.last = FmtLastLine.Content
+    st.last_nonempty_end = w.pos
+}
+
+@inline
+fn fmt_push_comment(mut dst: [u8], mut w: SlicePos, mut st: FmtState, line: [u8]) {
+    out_bytes(mut dst, mut w, line)
+    out_byte(mut dst, mut w, 10u8)
+    st.last = FmtLastLine.Comment
+    st.last_nonempty_end = w.pos
+}
+
+@inline
+fn fmt_push_blank(mut dst: [u8], mut w: SlicePos, mut st: FmtState) {
+    out_byte(mut dst, mut w, 10u8)
+    st.last = FmtLastLine.Blank
+}
+
+@inline
+fn fmt_blank_if_nonempty(mut dst: [u8], mut w: SlicePos, mut st: FmtState) {
+    if st.last == FmtLastLine.Content || st.last == FmtLastLine.Comment {
+        fmt_push_blank(mut dst, mut w, mut st)
+    }
+}
+
+@inline
+fn fmt_blank_if_content(mut dst: [u8], mut w: SlicePos, mut st: FmtState) {
+    if st.last == FmtLastLine.Content {
+        fmt_push_blank(mut dst, mut w, mut st)
+    }
+}
+
+@inline
+fn out_comment_tail(mut dst: [u8], mut w: SlicePos, src: [u8], has_ic: bool, ic_s: u64, ic_e: u64) {
+    if has_ic {
+        out_byte(mut dst, mut w, 32u8)
+        out_bytes(mut dst, mut w, src[ic_s..ic_e])
+    }
+}
+
+fn out_chain_line_bytes(
+    mut dst: [u8],
+    mut w: SlicePos,
+    mut st: FmtState,
+    tb: [u8],
+    src: [u8],
+    has_ic: bool,
+    ic_s: u64,
+    ic_e: u64,
+) {
+    out_str(mut dst, mut w, "  ")
+    let segs = split_chain_segments_bytes(tb)
+    let i: u64 = 0
+    while i < segs.len() {
+        if i > 0 { out_str(mut dst, mut w, " -> ") }
+        let sb: [u8] = segs[i]
+        if !out_canonical_ref_bytes(mut dst, mut w, sb) {
+            out_bytes(mut dst, mut w, sb)
+        }
+        i += 1
+    }
+    out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+    fmt_finish_content(mut dst, mut w, mut st)
+}
+
+fn out_xref_targets_formatted(
+    mut dst: [u8],
+    mut w: SlicePos,
+    bidir: bool,
+    targets: [u8],
+) {
+    out_str(mut dst, mut w, if bidir { "  xref <-> " } else { "  xref -> " })
+    let p: u64 = 0
+    let idx: u64 = 0
+    while p <= targets.len() {
+        let comma = std.bytes.find_byte(targets, p, targets.len(), 44u8)
+        if idx > 0 { out_str(mut dst, mut w, ", ") }
+        let ts2 = trim_ascii_start_idx(targets, p, comma)
+        let te2 = trim_ascii_end_idx(targets, ts2, comma)
+        let seg = targets[ts2..te2]
+        if has_utf8_dashes(seg) {
+            let norm = normalize_ref_dashes_bytes(seg)
+            let nb: [u8] = norm
+            if !out_canonical_ref_bytes(mut dst, mut w, nb) {
+                out_bytes(mut dst, mut w, nb)
+            }
+        } else {
+            if !out_canonical_ref_bytes(mut dst, mut w, seg) {
+                out_bytes(mut dst, mut w, seg)
+            }
+        }
+        idx += 1
+        if comma == targets.len() { break }
+        p = comma + 1
+    }
+}
+
+/// Zero-allocation `[u8]` formatter for a single code line (handles top-level, chain, rule, and `@REF` statements).
+fn format_code_line_bytes(
+    tb: [u8],
+    indent: u64,
+    src: [u8],
+    has_ic: bool,
+    ic_s: u64,
+    ic_e: u64,
+    mut dst: [u8],
+    mut w: SlicePos,
+    mut st: FmtState,
+) {
+    let tn = tb.len()
+    if indent == 0 {
+        st.in_rule = false
+        st.in_chain = false
+        if tn > 0 && tb[0] == 64u8 { // '@' (most frequent top-level line)
+            fmt_blank_if_content(mut dst, mut w, mut st)
+            let raw_ref = tb[1..tn]
+            out_byte(mut dst, mut w, 64u8)
+            if has_utf8_dashes(raw_ref) {
+                let norm = normalize_ref_dashes_bytes(raw_ref)
+                let nb: [u8] = norm
+                if !out_canonical_ref_bytes(mut dst, mut w, nb) {
+                    out_bytes(mut dst, mut w, trim_ascii_bytes(nb))
+                }
+            } else {
+                if !out_canonical_ref_bytes(mut dst, mut w, raw_ref) {
+                    out_bytes(mut dst, mut w, trim_ascii_bytes(raw_ref))
+                }
+            }
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            st.in_ref = true
+            return
+        }
+        if strip_kw_ci_idx(tb, "status").is_some() || strip_kw_ci_idx(tb, "translation").is_some() {
+            st.in_ref = false
+            return
+        }
+        if strip_kw_ci_idx(tb, "title") is .Some(rs) {
+            st.in_ref = false
+            let re = trim_ascii_end_idx(tb, rs, tn)
+            out_str(mut dst, mut w, "title ")
+            out_bytes(mut dst, mut w, tb[rs..re])
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
+        if strip_kw_ci_idx(tb, "v11n") is .Some(rs) {
+            st.in_ref = false
+            let re = trim_ascii_end_idx(tb, rs, tn)
+            out_str(mut dst, mut w, "v11n ")
+            if canonical_v11n_bytes(tb[rs..re]) is .Some(cv) {
+                out_str(mut dst, mut w, cv)
+            } else {
+                out_bytes(mut dst, mut w, tb[rs..re])
+            }
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
+        if strip_kw_ci_idx(tb, "by") is .Some(rs) {
+            st.in_ref = false
+            out_str(mut dst, mut w, "by ")
+            out_format_actor_bytes(mut dst, mut w, tb[rs..tn])
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
+        if strip_kw_ci_idx(tb, "date") is .Some(rs) {
+            st.in_ref = false
+            let re = trim_ascii_end_idx(tb, rs, tn)
+            out_str(mut dst, mut w, "date ")
+            out_bytes(mut dst, mut w, tb[rs..re])
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
+        if strip_kw_ci_idx(tb, "chain") is .Some(rs) {
+            if rs < tn && tb[rs] == 34u8 {
+                let meta = empty_meta()
+                let rest = tb[rs..tn]
+                let bi = split_trailing_bracket_bytes(rest, mut meta)
+                fmt_blank_if_content(mut dst, mut w, mut st)
+                out_str(mut dst, mut w, "chain ")
+                out_bytes(mut dst, mut w, rest[bi.body_start..bi.body_end])
+                if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+                out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+                fmt_finish_content(mut dst, mut w, mut st)
+                st.in_ref = false
+                st.in_chain = true
+                return
+            }
+        }
+        if strip_kw_ci_idx(tb, "rule") is .Some(rs) {
+            if rs < tn && tb[rs] == 34u8 {
+                let meta = empty_meta()
+                let rest = tb[rs..tn]
+                let bi = split_trailing_bracket_bytes(rest, mut meta)
+                fmt_blank_if_content(mut dst, mut w, mut st)
+                out_str(mut dst, mut w, "rule ")
+                out_bytes(mut dst, mut w, rest[bi.body_start..bi.body_end])
+                if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+                out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+                fmt_finish_content(mut dst, mut w, mut st)
+                st.in_ref = false
+                st.in_rule = true
+                return
+            }
+        }
+    }
+
+    if st.in_chain && contains_chain_arrow_bytes(tb) {
+        out_chain_line_bytes(mut dst, mut w, mut st, tb, src, has_ic, ic_s, ic_e)
+        return
+    }
+
+    if st.in_rule {
+        let meta = empty_meta()
+        let bi = split_trailing_bracket_bytes(tb, mut meta)
+        let body = tb[bi.body_start..bi.body_end]
+        let bn = body.len()
+        out_str(mut dst, mut w, "  ")
+        if strip_kw_ci_idx(body, "where") is .Some(rs) {
+            out_str(mut dst, mut w, "where ")
+            out_bytes(mut dst, mut w, body[rs..bn])
+        } else if strip_kw_ci_idx(body, "tag") is .Some(rs) {
+            let rc = out_sorted_tags_bytes(mut dst, mut w, "tag ", body[rs..bn])
+            if rc <= 0 {
+                out_str(mut dst, mut w, "tag ")
+                out_bytes(mut dst, mut w, body[rs..bn])
+            }
+        } else {
+            let mrs: Option<u64> = strip_kw_ci_idx(body, "mark")
+            if mrs is .None { mrs = strip_kw_ci_idx(body, "hl") }
+            if mrs is .None { mrs = strip_kw_ci_idx(body, "highlight") }
+            if mrs is .Some(rs) {
+                let ws = find_ws_idx(body, rs)
+                let st_b = body[rs..ws]
+                let as_s = trim_ascii_start_idx(body, ws, bn)
+                let as_e = trim_ascii_end_idx(body, as_s, bn)
+                let saved = w.pos
+                out_str(mut dst, mut w, "mark ")
+                if canonical_mark_style_bytes(st_b) is .Some(cs) {
+                    out_str(mut dst, mut w, cs)
+                } else {
+                    out_bytes(mut dst, mut w, st_b)
+                }
+                if as_s < as_e {
+                    if out_sorted_tags_bytes(mut dst, mut w, " ", body[as_s..as_e]) < 0 {
+                        w.pos = saved
+                        out_str(mut dst, mut w, "mark ")
+                        if canonical_mark_style_bytes(st_b) is .Some(cs) {
+                            out_str(mut dst, mut w, cs)
+                        } else {
+                            out_bytes(mut dst, mut w, st_b)
+                        }
+                        out_byte(mut dst, mut w, 32u8)
+                        out_bytes(mut dst, mut w, body[as_s..as_e])
+                    }
+                }
+            } else {
+                out_bytes(mut dst, mut w, body)
+            }
+        }
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        return
+    }
+
+    // Standard `@REF` statement line (zero heap allocs!)
+    let meta = empty_meta()
+    let bi = split_trailing_bracket_bytes(tb, mut meta)
+    let body = tb[bi.body_start..bi.body_end]
+    let bn = body.len()
+
+    // 1. `mark` / `hl` / `highlight`
+    let mrs: Option<u64> = strip_kw_ci_idx(body, "mark")
+    if mrs is .None { mrs = strip_kw_ci_idx(body, "hl") }
+    if mrs is .None { mrs = strip_kw_ci_idx(body, "highlight") }
+    if mrs is .Some(rs) {
+        let ws = find_ws_idx(body, rs)
+        let st_b = body[rs..ws]
+        let as_s = trim_ascii_start_idx(body, ws, bn)
+        let as_e = trim_ascii_end_idx(body, as_s, bn)
+        out_str(mut dst, mut w, "  mark ")
+        if canonical_mark_style_bytes(st_b) is .Some(cs) {
+            out_str(mut dst, mut w, cs)
+        } else {
+            out_bytes(mut dst, mut w, st_b)
+        }
+        if as_s < as_e {
+            if body[as_s] == 34u8 {
+                if find_quoted_prefix_end_bytes(body[as_s..as_e]) is .Some(end_rel) {
+                    let q_end = as_s + end_rel + 1
+                    let tail_s = trim_ascii_start_idx(body, q_end, as_e)
+                    let saved = w.pos
+                    out_byte(mut dst, mut w, 32u8)
+                    out_bytes(mut dst, mut w, body[as_s..q_end])
+                    if out_sorted_tags_bytes(mut dst, mut w, " ", body[tail_s..as_e]) < 0 {
+                        w.pos = saved
+                        out_byte(mut dst, mut w, 32u8)
+                        out_bytes(mut dst, mut w, body[as_s..as_e])
+                    }
+                } else {
+                    out_byte(mut dst, mut w, 32u8)
+                    out_bytes(mut dst, mut w, body[as_s..as_e])
+                }
+            } else {
+                let saved = w.pos
+                if out_sorted_tags_bytes(mut dst, mut w, " ", body[as_s..as_e]) < 0 {
+                    w.pos = saved
+                    out_byte(mut dst, mut w, 32u8)
+                    out_bytes(mut dst, mut w, body[as_s..as_e])
+                }
+            }
+        }
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        return
+    }
+
+    // 2. `xref`
+    if strip_kw_ci_idx(body, "xref") is .Some(rs) {
+        let rest_b = body[rs..bn]
+        if strip_leading_arrow_bytes(rest_b) is .Some(am) {
+            out_xref_targets_formatted(mut dst, mut w, am.bidir, rest_b[am.rest_start..am.rest_end])
+        } else {
+            out_xref_targets_formatted(mut dst, mut w, false, rest_b)
+        }
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        return
+    }
+
+    // 3. `note:`
+    if strip_note_colon_ci_idx(body) is .Some(ts) {
+        out_str(mut dst, mut w, "  ")
+        let rc = out_sorted_tags_bytes(mut dst, mut w, "note: ", body[ts..bn])
+        if rc == 0 {
+            out_str(mut dst, mut w, "note:")
+        } else if rc < 0 {
+            let te = trim_ascii_end_idx(body, ts, bn)
+            if ts >= te {
+                out_str(mut dst, mut w, "note:")
+            } else {
+                out_str(mut dst, mut w, "note: ")
+                out_bytes(mut dst, mut w, body[ts..te])
+            }
+        }
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        st.in_note = true
+        st.note_indent = indent
+        return
+    }
+
+    // 4. `read`
+    if strip_kw_ci_idx(body, "read") is .Some(rs) {
+        out_str(mut dst, mut w, "  read ")
+        out_bytes(mut dst, mut w, body[rs..bn])
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        return
+    }
+
+    // 5. Legacy `note "..."` -> auto-convert to canonical `note:` block
+    if strip_kw_ci_idx(body, "note") is .Some(rs) {
+        let re = trim_ascii_end_idx(body, rs, bn)
+        let rest_b = body[rs..re]
+        if parse_legacy_note_quoted_bytes(rest_b) is .Some(ln) {
+            let ltb: [u8] = ln.text
+            if !trim_ascii_bytes(ltb).is_empty() {
+                let saved = w.pos
+                out_str(mut dst, mut w, "  note:")
+                if out_sorted_tags_bytes(mut dst, mut w, " ", rest_b[ln.tag_tail_start..ln.tag_tail_end]) >= 0 {
+                    if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+                    out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+                    fmt_finish_content(mut dst, mut w, mut st)
+                    let lp: u64 = 0
+                    while lp <= ltb.len() {
+                        let nl_pos = std.bytes.find_byte(ltb, lp, ltb.len(), 10u8)
+                        let line_end = if nl_pos > lp && ltb[nl_pos - 1] == 13u8 { nl_pos - 1 } else { nl_pos }
+                        let nl_slice = ltb[lp..line_end]
+                        if trim_ascii_bytes(nl_slice).is_empty() {
+                            fmt_push_blank(mut dst, mut w, mut st)
+                        } else {
+                            let n_end = trim_ascii_end_idx(nl_slice, 0, nl_slice.len())
+                            out_str(mut dst, mut w, "    ")
+                            out_bytes(mut dst, mut w, nl_slice[0..n_end])
+                            fmt_finish_content(mut dst, mut w, mut st)
+                        }
+                        if nl_pos == ltb.len() { break }
+                        lp = nl_pos + 1
+                    }
+                    return
+                }
+                w.pos = saved
+            }
+        }
+        // Fallback: preserve malformed/unconvertible note line with canonical tag sorting if valid
+        out_str(mut dst, mut w, "  note ")
+        if find_quoted_prefix_end_bytes(rest_b) is .Some(end_idx) {
+            let q_end = end_idx + 1
+            let tail_s = trim_ascii_start_idx(rest_b, q_end, rest_b.len())
+            let saved = w.pos
+            out_bytes(mut dst, mut w, rest_b[0..q_end])
+            if out_sorted_tags_bytes(mut dst, mut w, " ", rest_b[tail_s..rest_b.len()]) < 0 {
+                w.pos = saved
+                out_bytes(mut dst, mut w, rest_b)
+            }
+        } else {
+            out_bytes(mut dst, mut w, rest_b)
+        }
+        if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+        out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+        fmt_finish_content(mut dst, mut w, mut st)
+        return
+    }
+
+    // 6. Shorthand `link`/`cf` + arrow or bare leading arrow
+    let lrs: Option<u64> = strip_kw_ci_idx(body, "link")
+    if lrs is .None { lrs = strip_kw_ci_idx(body, "cf") }
+    if lrs is .Some(rs) {
+        let rest_b = body[rs..bn]
+        if strip_leading_arrow_bytes(rest_b) is .Some(am) {
+            if am.rest_start < am.rest_end {
+                out_xref_targets_formatted(mut dst, mut w, am.bidir, rest_b[am.rest_start..am.rest_end])
+                if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+                out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+                fmt_finish_content(mut dst, mut w, mut st)
+                return
+            }
+        }
+    }
+    if strip_leading_arrow_bytes(body) is .Some(am) {
+        if am.rest_start < am.rest_end {
+            out_xref_targets_formatted(mut dst, mut w, am.bidir, body[am.rest_start..am.rest_end])
+            if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
+    }
+
+    // 7. Bare chain line outside chain header
+    if contains_chain_arrow_bytes(tb) && strip_kw_ci_idx(body, "where").is_none() {
+        let segs = split_chain_segments_bytes(tb)
+        if !segs.is_empty() && parse_ref_canonical(segs[0]).is_some() {
+            out_chain_line_bytes(mut dst, mut w, mut st, tb, src, has_ic, ic_s, ic_e)
+            return
+        }
+    }
+
+    // 8. Fallback verbatim
+    out_str(mut dst, mut w, "  ")
+    if bytes_starts_with(body, "tag ") {
+        let rc = out_sorted_tags_bytes(mut dst, mut w, "tag ", body[4..bn])
+        if rc <= 0 { out_bytes(mut dst, mut w, body) }
+    } else {
+        out_bytes(mut dst, mut w, body)
+    }
+    if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+    out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+    fmt_finish_content(mut dst, mut w, mut st)
+}
+
+@derive(Copy)
+struct FmtDraftState {
+    open_indent: u64,
+    min_colons: u64,
+    owned_by_ref: bool,
+}
+
+/// Zero-allocation canonical `.leaf` formatter writing directly into caller slice `mut dst`.
+/// Returns byte length written on success, `-2` if `dst` is too small.
+pub fn format_document_slice(src: [u8], mut dst: [u8]) -> i64 {
+    let w = slice_pos_new()
+    let st = FmtState {
+        last: FmtLastLine.None,
+        last_nonempty_end: 0,
+        in_note: false,
+        note_indent: 0,
+        has_note_body_base: false,
+        note_body_base: 0,
+        in_shorthand_bullet: false,
+        shorthand_indent: 0,
+        in_ref: false,
+        in_rule: false,
+        in_chain: false,
+    }
+    let draft_fence: Option<FmtDraftState> = .None
+
+    let pos: u64 = 0
+    while next_line_span(src, mut pos) is .Some((ls, le)) {
+        let raw = src[ls..le]
+        if draft_fence is .Some(df) {
+            if is_draft_fence_close_bytes(raw, df.open_indent, df.min_colons) {
+                if df.owned_by_ref { out_str(mut dst, mut w, "  ") }
+                out_bytes(mut dst, mut w, trim_ascii_bytes(raw))
+                fmt_finish_content(mut dst, mut w, mut st)
+                draft_fence = .None
+            } else {
+                let re = trim_ascii_end_idx(raw, 0, raw.len())
+                if re == 0 {
+                    fmt_push_blank(mut dst, mut w, mut st)
+                } else {
+                    out_bytes(mut dst, mut w, raw[0..re])
+                    fmt_finish_content(mut dst, mut w, mut st)
+                }
+            }
+            continue
+        }
+
+        let ts_rel = trim_ascii_start_idx(raw, 0, raw.len())
+        let te_rel = trim_ascii_end_idx(raw, ts_rel, raw.len())
+        let indent = leading_indent_cols_bytes(raw)
+        let trimmed_raw = raw[ts_rel..te_rel]
+
+        if st.in_shorthand_bullet {
+            if trimmed_raw.is_empty() {
+                st.in_shorthand_bullet = false
+                fmt_blank_if_nonempty(mut dst, mut w, mut st)
+                continue
+            }
+            if indent >= st.shorthand_indent && is_shorthand_bullet_bytes(trimmed_raw) {
+                let extra = indent - st.shorthand_indent
+                out_str(mut dst, mut w, "    ")
+                if extra > 0 { out_spaces(mut dst, mut w, extra) }
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+                continue
+            }
+            if indent > st.shorthand_indent && !looks_like_ref_statement_start(trimmed_raw) {
+                let extra = indent - st.shorthand_indent
+                out_str(mut dst, mut w, "    ")
+                if extra > 0 { out_spaces(mut dst, mut w, extra) }
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+                continue
+            }
+            st.in_shorthand_bullet = false
+        }
+
+        if st.in_note {
+            if trimmed_raw.is_empty() {
+                if next_nonempty_indent_bytes(src, pos) > st.note_indent {
+                    fmt_push_blank(mut dst, mut w, mut st)
+                    continue
+                }
+                st.in_note = false
+                st.has_note_body_base = false
+                fmt_blank_if_nonempty(mut dst, mut w, mut st)
+                continue
+            }
+            if indent > st.note_indent {
+                let base: u64 = if st.has_note_body_base {
+                    if indent < st.note_body_base { st.note_body_base = indent }
+                    st.note_body_base
+                } else {
+                    st.has_note_body_base = true
+                    st.note_body_base = indent
+                    indent
+                }
+                let extra = if indent > base { indent - base } else { 0 }
+                out_str(mut dst, mut w, "    ")
+                if extra > 0 { out_spaces(mut dst, mut w, extra) }
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+                continue
+            }
+            st.in_note = false
+            st.has_note_body_base = false
+        }
+
+        if draft_fence_open_bytes(raw) is .Some(dfo) {
+            let owned_by_ref: bool = dfo.indent > 0 && st.in_ref && !st.in_rule && !st.in_chain
+            if owned_by_ref {
+                out_str(mut dst, mut w, "  ")
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+            } else {
+                st.in_ref = false
+                st.in_rule = false
+                st.in_chain = false
+                fmt_blank_if_content(mut dst, mut w, mut st)
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+            }
+            draft_fence = .Some(FmtDraftState {
+                open_indent: dfo.indent,
+                min_colons: dfo.colons,
+                owned_by_ref: owned_by_ref,
+            })
+            continue
+        }
+
+        if trimmed_raw.is_empty() {
+            fmt_blank_if_nonempty(mut dst, mut w, mut st)
+            continue
+        }
+        if trimmed_raw[0] == 35u8 { // '#'
+            if indent > 0 && (st.in_ref || st.in_rule || st.in_chain) {
+                out_str(mut dst, mut w, "  ")
+                out_bytes(mut dst, mut w, trimmed_raw)
+                fmt_finish_content(mut dst, mut w, mut st)
+            } else {
+                fmt_push_comment(mut dst, mut w, mut st, trimmed_raw)
+            }
+            continue
+        }
+
+        if st.in_ref && !st.in_rule && !st.in_chain && is_shorthand_bullet_bytes(trimmed_raw) {
+            out_str(mut dst, mut w, "  note:")
+            fmt_finish_content(mut dst, mut w, mut st)
+            out_str(mut dst, mut w, "    ")
+            out_bytes(mut dst, mut w, trimmed_raw)
+            fmt_finish_content(mut dst, mut w, mut st)
+            st.in_shorthand_bullet = true
+            st.shorthand_indent = indent
+            continue
+        }
+
+        let clean_end = strip_comment_end_idx(trimmed_raw)
+        let has_ic: bool = clean_end < trimmed_raw.len()
+        let ic_s: u64 = ls + ts_rel + clean_end
+        let ic_e: u64 = ls + ts_rel + trim_ascii_end_idx(trimmed_raw, clean_end, trimmed_raw.len())
+        let code_end = trim_ascii_end_idx(trimmed_raw, 0, clean_end)
+        let code_b = trimmed_raw[0..code_end]
+
+        if has_utf8_smart_quotes(code_b) {
+            let norm = normalize_smart_quotes_bytes(code_b)
+            let nb: [u8] = norm
+            format_code_line_bytes(nb, indent, src, has_ic, ic_s, ic_e, mut dst, mut w, mut st)
+        } else {
+            format_code_line_bytes(code_b, indent, src, has_ic, ic_s, ic_e, mut dst, mut w, mut st)
+        }
+    }
+
+    if w.overflow { return -2i64 }
+    let final_len = st.last_nonempty_end
+    if final_len == 0 {
+        if dst.is_empty() { return -2i64 }
+        dst[0] = 10u8
+        return 1i64
+    }
+    final_len.to_i64()
+}
+
+pub fn format_document_bytes(src: [u8]) -> std.bytes.Bytes {
+    let cap: u64 = src.len() + src.len() / 4 + 256
+    while true {
+        let out = std.bytes.Bytes.with_capacity(cap)
+        out.resize(cap, 0u8)
+        let n = format_document_slice(src, mut out.slice_mut(0, cap))
+        if n >= 0 {
+            out.truncate(n.to_u64())
+            return out
+        }
+        cap *= 2
+    }
+    std.bytes.Bytes.new()
+}
+
+pub fn format_document(source: str) -> str {
+    let b: [u8] = source
+    let out = format_document_bytes(b)
+    try { out.into_str()? } catch { std.Malformed { .. } => "\n" }
+}
+
+test "parser and formatter smoke test across canonical features" {
+    let src = "title \"Romans 8\"\nv11n eng\nby human:dylan\ndate 2026-12-15\n\n@Rom 8:1–4\n  hl yellow \"no condemnation\" #z #a [tr bsb]\n  xref <-> GAL.4.6 [rel quotes, by ai:claude, verified human:dylan 2026-12-15]\n  note: #study\n    - Connects with [[ROM.5.16]].\n  read 2026-12-15 [plan \"Annual\"]\n"
+    let doc = parse_document(src)
+    assert doc.header.title == .Some("Romans 8")
+    assert doc.header.by == .Some("human:dylan")
+    assert doc.artifacts.len() == 4
+    assert doc.diagnostics.len() == 1
+    assert doc.diagnostics[0].code == "W003"
+    let formatted = format_document(src)
+    assert formatted.contains("@ROM.8.1-4")
+    assert formatted.contains("mark gold \"no condemnation\" #a #z [tr BSB]")
+    assert format_document(formatted) == formatted
+}

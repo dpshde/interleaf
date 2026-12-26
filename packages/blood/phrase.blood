@@ -1,0 +1,374 @@
+/// Canonical phrase-mark matching for Interleaf (`mark <style> "phrase"`).
+/// Exact 100% parity port of `interleaf-core/src/phrase.rs` (Pass 1 whole-word,
+/// Pass 2 substring fallback, Hebrew/Greek folding, interior apostrophes, UTF-16 spans).
+namespace interleaf
+
+@derive(Copy, Eq)
+pub struct PhraseSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(Copy)
+struct NormChar {
+    ch: u32,
+    byte_start: u64,
+    byte_end: u64,
+}
+
+@inline
+fn is_combining_word_mark(cp: u32) -> bool {
+    (cp >= 0x0300 && cp <= 0x036F)
+        || (cp >= 0x0591 && cp <= 0x05BD)
+        || cp == 0x05BF
+        || (cp >= 0x05C1 && cp <= 0x05C2)
+        || (cp >= 0x05C4 && cp <= 0x05C5)
+        || cp == 0x05C7
+        || (cp >= 0x064B && cp <= 0x065F)
+        || (cp >= 0x1AB0 && cp <= 0x1AFF)
+        || (cp >= 0x1DC0 && cp <= 0x1DFF)
+        || (cp >= 0xFE20 && cp <= 0xFE2F)
+}
+
+@inline
+fn is_word_char_cp(cp: u32) -> bool {
+    if cp < 128 {
+        return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)
+    }
+    if is_combining_word_mark(cp) {
+        return true
+    }
+    if cp < 0x110000 && (cp < 0xD800 || cp > 0xDFFF) {
+        std.text.is_alphanumeric(std.text.Char(cp))
+    } else {
+        false
+    }
+}
+
+@inline
+fn is_ws_cp(cp: u32) -> bool {
+    if cp < 128 {
+        return cp == 32 || (cp >= 9 && cp <= 13)
+    }
+    if cp < 0x110000 && (cp < 0xD800 || cp > 0xDFFF) {
+        std.text.is_whitespace(std.text.Char(cp))
+    } else {
+        false
+    }
+}
+
+@inline
+fn fold_punctuation_cp(cp: u32) -> Option<u32> {
+    if cp == 0x2018 || cp == 0x2019 || cp == 0x02BC {
+        return .Some(39) // '\''
+    }
+    if cp == 0x201C || cp == 0x201D {
+        return .Some(34) // '"'
+    }
+    if cp == 0x2014 || cp == 0x2013 || cp == 0x2012 || cp == 0x2011 || cp == 0x2010 {
+        return .Some(45) // '-'
+    }
+    .None
+}
+
+@inline
+fn fold_lowercase_cp(cp: u32) -> u32 {
+    // Greek final sigma (ς U+03C2) folds to medial sigma (σ U+03C3).
+    if cp == 0x03C2 { 0x03C3 } else { cp }
+}
+
+@inline
+fn lower_single_cp(cp: u32) -> u32 {
+    if cp >= 65 && cp <= 90 {
+        return cp + 32
+    }
+    if cp < 128 {
+        return cp
+    }
+    if cp < 0x110000 && (cp < 0xD800 || cp > 0xDFFF) {
+        std.text.lower_char(std.text.Char(cp))
+    } else {
+        cp
+    }
+}
+
+@inline
+fn is_interior_apostrophe(hay: [NormChar], idx: u64) -> bool {
+    hay[idx].ch == 39
+        && idx > 0
+        && idx + 1 < hay.len()
+        && is_word_char_cp(hay[idx - 1].ch)
+        && is_word_char_cp(hay[idx + 1].ch)
+}
+
+fn normalize_text_mapped(text: str) -> Vec<NormChar> {
+    let n: u64 = text.len()
+    let out: Vec<NormChar> = Vec.with_capacity(n)
+    let in_space: bool = false
+    let pos: u64 = 0
+
+    while pos < n {
+        let dec: std.text.Decoded = std.text.decode_char(text, pos)
+        let cp: u32 = dec.c
+        let byte_start: u64 = pos
+        let byte_end: u64 = pos + dec.len
+        pos = byte_end
+
+        if is_ws_cp(cp) {
+            if in_space {
+                let last_idx: u64 = out.len() - 1
+                let prev = out[last_idx]
+                out[last_idx] = NormChar {
+                    ch: prev.ch,
+                    byte_start: prev.byte_start,
+                    byte_end: byte_end,
+                }
+            } else {
+                out.push(NormChar { ch: 32, byte_start: byte_start, byte_end: byte_end })
+                in_space = true
+            }
+            continue
+        }
+        in_space = false
+        match fold_punctuation_cp(cp) {
+            .Some(folded) => {
+                out.push(NormChar { ch: folded, byte_start: byte_start, byte_end: byte_end })
+            }
+            .None => {
+                if cp == 0x0130 {
+                    // Turkish capital dotted I -> 'i' + combining dot above (U+0307)
+                    out.push(NormChar { ch: 105, byte_start: byte_start, byte_end: byte_end })
+                    out.push(NormChar { ch: 0x0307, byte_start: byte_start, byte_end: byte_end })
+                } else {
+                    let lo: u32 = fold_lowercase_cp(lower_single_cp(cp))
+                    out.push(NormChar { ch: lo, byte_start: byte_start, byte_end: byte_end })
+                }
+            }
+        }
+    }
+    out
+}
+
+fn normalize_quote(quote: str) -> Vec<u32> {
+    let n: u64 = quote.len()
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let in_space: bool = false
+    let pos: u64 = 0
+
+    while pos < n {
+        let dec: std.text.Decoded = std.text.decode_char(quote, pos)
+        let cp: u32 = dec.c
+        pos += dec.len
+
+        if is_ws_cp(cp) {
+            if !out.is_empty() && !in_space {
+                out.push(32)
+                in_space = true
+            }
+            continue
+        }
+        in_space = false
+        match fold_punctuation_cp(cp) {
+            .Some(folded) => out.push(folded)
+            .None => {
+                if cp == 0x0130 {
+                    out.push(105)
+                    out.push(0x0307)
+                } else {
+                    out.push(fold_lowercase_cp(lower_single_cp(cp)))
+                }
+            }
+        }
+    }
+    // Trim trailing collapsed space (matches Rust quote.trim() outer Unicode whitespace removal)
+    while !out.is_empty() && out[out.len() - 1] == 32 {
+        let _ = try { out.pop()? } catch { NotFound { .. } => 0u32 }
+    }
+    out
+}
+
+@inline
+fn matches_at(hay: [NormChar], pos: u64, needle: [u32]) -> bool {
+    let j: u64 = 0
+    while j < needle.len() {
+        if hay[pos + j].ch != needle[j] {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// Finds canonical phrase highlight spans in `text` as UTF-8 byte ranges.
+pub fn find_phrase_spans_utf8(text: str, quote: str, find_all: bool) -> Vec<PhraseSpan> {
+    let needle_vec = normalize_quote(quote)
+    let q_len: u64 = needle_vec.len()
+    if q_len == 0 || text.is_empty() {
+        return Vec.new()
+    }
+    let hay_vec = normalize_text_mapped(text)
+    let h_len: u64 = hay_vec.len()
+    if q_len > h_len {
+        return Vec.new()
+    }
+    let hay: [NormChar] = hay_vec.view_of()
+    let needle: [u32] = needle_vec.view_of()
+
+    let need_left: bool = is_word_char_cp(needle[0])
+    let need_right: bool = is_word_char_cp(needle[q_len - 1])
+
+    // Pass 1: Whole-word boundary matches first.
+    let spans: Vec<PhraseSpan> = Vec.new()
+    let pos: u64 = 0
+    while pos + q_len <= h_len {
+        if matches_at(hay, pos, needle) {
+            let mid_left: bool = pos > 0 && hay[pos - 1].byte_start == hay[pos].byte_start
+            let mid_right: bool = pos + q_len < h_len
+                && hay[pos + q_len - 1].byte_end == hay[pos + q_len].byte_end
+            let left_ok: bool = !mid_left
+                && (!need_left
+                    || pos == 0
+                    || (!is_word_char_cp(hay[pos - 1].ch) && !is_interior_apostrophe(hay, pos - 1)))
+            let right_ok: bool = !mid_right
+                && (!need_right
+                    || pos + q_len == h_len
+                    || (!is_word_char_cp(hay[pos + q_len].ch)
+                        && !is_interior_apostrophe(hay, pos + q_len)))
+            if left_ok && right_ok {
+                let end_byte: u64 = hay[pos + q_len - 1].byte_end
+                spans.push(PhraseSpan { start: hay[pos].byte_start, end: end_byte })
+                if !find_all {
+                    return spans
+                }
+                pos += q_len
+                while pos < h_len && hay[pos].byte_start < end_byte {
+                    pos += 1
+                }
+                continue
+            }
+        }
+        pos += 1
+    }
+
+    if !spans.is_empty() {
+        return spans
+    }
+
+    if q_len == 1 && need_left {
+        return spans
+    }
+
+    // Pass 2: Substring fallback when no whole-word match exists.
+    pos = 0
+    while pos + q_len <= h_len {
+        if matches_at(hay, pos, needle) {
+            let end_byte: u64 = hay[pos + q_len - 1].byte_end
+            spans.push(PhraseSpan { start: hay[pos].byte_start, end: end_byte })
+            if !find_all {
+                return spans
+            }
+            pos += q_len
+            while pos < h_len && hay[pos].byte_start < end_byte {
+                pos += 1
+            }
+            continue
+        }
+        pos += 1
+    }
+
+    spans
+}
+
+@inline
+fn utf16_units_in_range(text: str, from: u64, to: u64) -> u64 {
+    let units: u64 = 0
+    let p: u64 = from
+    while p < to {
+        let dec = std.text.decode_char(text, p)
+        units += if dec.c > 0xFFFF { 2 } else { 1 }
+        p += dec.len
+    }
+    units
+}
+
+/// Finds canonical phrase highlight spans in `text` as UTF-16 code-unit ranges.
+pub fn find_phrase_spans_utf16(text: str, quote: str, find_all: bool) -> Vec<PhraseSpan> {
+    let utf8_spans = find_phrase_spans_utf8(text, quote, find_all)
+    if utf8_spans.is_empty() {
+        return utf8_spans
+    }
+    let out: Vec<PhraseSpan> = Vec.with_capacity(utf8_spans.len())
+    let cursor_byte: u64 = 0
+    let cursor_utf16: u64 = 0
+    let n: u64 = text.len()
+
+    let i: u64 = 0
+    while i < utf8_spans.len() {
+        let sp = utf8_spans[i]
+        i += 1
+        if sp.start < cursor_byte
+            || sp.end < sp.start
+            || sp.end > n
+            || !text.is_char_boundary(sp.start)
+            || !text.is_char_boundary(sp.end)
+        {
+            continue
+        }
+        cursor_utf16 += utf16_units_in_range(text, cursor_byte, sp.start)
+        let start_u16: u64 = cursor_utf16
+        cursor_utf16 += utf16_units_in_range(text, sp.start, sp.end)
+        let end_u16: u64 = cursor_utf16
+        cursor_byte = sp.end
+        out.push(PhraseSpan { start: start_u16, end: end_u16 })
+    }
+    out
+}
+
+pub fn out_phrase_spans_json(mut dst: [u8], mut w: SlicePos, spans: [PhraseSpan]) {
+    out_byte(mut dst, mut w, 91u8) // '['
+    let i: u64 = 0
+    while i < spans.len() {
+        if i > 0 {
+            out_byte(mut dst, mut w, 44u8)
+        }
+        out_str(mut dst, mut w, "{\"start\":")
+        out_u64(mut dst, mut w, spans[i].start)
+        out_str(mut dst, mut w, ",\"end\":")
+        out_u64(mut dst, mut w, spans[i].end)
+        out_byte(mut dst, mut w, 125u8)
+        i += 1
+    }
+    out_byte(mut dst, mut w, 93u8) // ']'
+}
+
+test "phrase spans match Rust semantics across English, Hebrew, Greek, emojis, and contractions" {
+    let v = "Therefore, there is now no condemnation for those who are in Christ Jesus."
+    let sp = find_phrase_spans_utf8(v, "no", false)
+    assert sp.len() == 1
+    assert sp[0].start == 24 && sp[0].end == 26
+
+    let sp2 = find_phrase_spans_utf8(v, "condemn", false)
+    assert sp2.len() == 1
+    assert v[sp2[0].start..sp2[0].end] == "condemn"
+
+    assert find_phrase_spans_utf8(v, "n", false).is_empty()
+
+    let grk = "ἐν ἀρχῇ ἦν ὁ λόγος"
+    let sp_grk = find_phrase_spans_utf8(grk, "ΛΌΓΟΣ", false)
+    assert sp_grk.len() == 1
+    assert grk[sp_grk[0].start..sp_grk[0].end] == "λόγος"
+
+    let heb = "בְּרֵאשִׁית בָּרָא אֱלֹהִים׃"
+    let sp_heb = find_phrase_spans_utf8(heb, "אֱלֹהִים", false)
+    assert sp_heb.len() == 1
+    assert heb[sp_heb[0].start..sp_heb[0].end] == "אֱלֹהִים"
+
+    let he_v = "He’s here and he knows."
+    let sp_he = find_phrase_spans_utf8(he_v, "he", false)
+    assert sp_he.len() == 1 && sp_he[0].start > 5
+
+    let emo = "“Therefore, there is now no condemnation” — 📖 in Christ."
+    let u16s = find_phrase_spans_utf16(emo, "in Christ", false)
+    assert u16s.len() == 1
+    assert u16s[0].start == 47 && u16s[0].end == 56
+}

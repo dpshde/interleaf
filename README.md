@@ -97,6 +97,7 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 | **Swift / Apple** | `.package(url: "https://github.com/dpshde/interleaf", from: "0.16.1")` | Prebuilt 5-slice Apple XCFramework (`ios-arm64`, Simulator, macOS) — zero Cargo install required. |
 | **Android / Kotlin** | `implementation("bible.interleaf:interleaf-android:0.16.1")` | 16 KB page-aligned 3-ABI AAR (`arm64-v8a`, `armeabi-v7a`, `x86_64`) + UTF-8 `ByteArray` JNI on Maven Central & [GitHub Releases](https://github.com/dpshde/interleaf/releases). |
 | **Go** | `github.com/dpshde/interleaf/cli/leaf` | Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`. |
+| **Blood** | `blood pkg add github:dpshde/leaf-blood@v0.16.1` *(or `github:dpshde/interleaf@v0.16.1 --path packages/blood`)* | Pure-Blood `caps: []`, `0 std.Unsafe` Part I (`v1.0-rc1`) library (native + `wasm32`), differential-verified byte-for-byte against Rust `interleaf-core`. |
 | **C ABI** | `crates/interleaf-ffi/include/interleaf_ffi.h` | Zero-dependency C header backing SwiftPM, Python, Android JNI, and custom FFI hosts. |
 
 ---
@@ -150,7 +151,7 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`SPEC.md` & `STABILITY.md`** — Formal two-part specification (**Part I `v1.0-rc1`** durable format + **Part II** optional rules, query & authoring extensions), all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`), and `v1.0.0` 30-year archival freeze criteria.
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite verified across Rust, TypeScript, npm, Go, Python, and SwiftPM.
 * **`crates/`** — Zero-external-crate (`std`-only) Rust workspace: `interleaf-core` (format, canon, parser, formatter, 3-way merge, queries, mutators), `interleaf-import` (importers & exporters), `interleaf-wasm` (WASM bridge), and `interleaf-ffi` (C ABI).
-* **`packages/`** — Published SDK wrappers (`interleaf`, `interleaf-embed`, `python/`, `swift/`, `android/`).
+* **`packages/`** — Published SDK wrappers (`interleaf`, `interleaf-embed`, `python/`, `swift/`, `android/`, `blood/`).
 * **`cli/`** — Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`interleaf`), and importable Go package (`cli/leaf`).
 * **`editors/`** — Shared TextMate grammar (`interleaf.tmLanguage.json`), VS Code extension (`vscode/`), Obsidian plugin (`obsidian/`), and GitHub Linguist kit (`linguist/`).
 * **`src/`** — Local-first Web Reader (`interleaf.bible`): flowing USFM & verse-by-verse views, inline highlights, wide-margin sidenotes, offline BSB & KJV corpus, Strong's lookup, `⌘K` Omnibox, zero-server `/s#...` share links, raw `.leaf` editor, local folder/Obsidian sync, and optional live sync & GitHub backup.

@@ -1,0 +1,961 @@
+/// Self-contained conformance test suite pinned to Interleaf `vectors/v0.1.json`.
+/// Runs with `test_caps: []` (zero filesystem/network/env capabilities).
+namespace interleaf
+
+fn has_diag_code(diags: [Diagnostic], severity: str, code: str) -> bool {
+    let i: u64 = 0
+    while i < diags.len() {
+        if diags[i].severity == severity && diags[i].code == code {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn count_severity(diags: [Diagnostic], severity: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < diags.len() {
+        if diags[i].severity == severity {
+            n += 1
+        }
+        i += 1
+    }
+    n
+}
+
+fn first_artifact_blame(doc: ParsedDocument) -> Option<Blame> {
+    if doc.artifacts.is_empty() { return .None }
+    match doc.artifacts[0] {
+        .Mark { blame, .. } => .Some(blame.clone())
+        .Xref { blame, .. } => .Some(blame.clone())
+        .Note { blame, .. } => .Some(blame.clone())
+        .Read { blame, .. } => .Some(blame.clone())
+    }
+}
+
+fn first_artifact_ref(doc: ParsedDocument) -> Option<str> {
+    if doc.artifacts.is_empty() { return .None }
+    match doc.artifacts[0] {
+        .Mark { ref_str, .. } => .Some(ref_str.clone())
+        .Xref { from, .. } => .Some(from.clone())
+        .Note { ref_str, .. } => .Some(ref_str.clone())
+        .Read { ref_str, .. } => .Some(ref_str.clone())
+    }
+}
+
+test "conformance: vectors/v0.1.json refs (31/31)" {
+    {
+        assert parse_ref("ROM.8.1") == .Some("ROM.8.1")
+        assert human_ref_label("ROM.8.1") == "Romans 8:1"
+        let vs = expand_ref("ROM.8.1")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "ROM.8.1"
+    }
+    {
+        assert parse_ref("Rom 8:1-4") == .Some("ROM.8.1-4")
+        assert human_ref_label("Rom 8:1-4") == "Romans 8:1–4"
+        let vs = expand_ref("Rom 8:1-4")
+        assert vs.len() == 4u64
+        assert vs[0u64] == "ROM.8.1"
+        assert vs[1u64] == "ROM.8.2"
+        assert vs[2u64] == "ROM.8.3"
+        assert vs[3u64] == "ROM.8.4"
+    }
+    {
+        assert parse_ref("rom8:15") == .Some("ROM.8.15")
+        assert human_ref_label("rom8:15") == "Romans 8:15"
+        let vs = expand_ref("rom8:15")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "ROM.8.15"
+    }
+    {
+        assert parse_ref("ps 51 1") == .Some("PSA.51.1")
+        assert human_ref_label("ps 51 1") == "Psalms 51:1"
+        let vs = expand_ref("ps 51 1")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "PSA.51.1"
+    }
+    {
+        assert parse_ref("ISA.52.13-53.12") == .Some("ISA.52.13-53.12")
+        assert human_ref_label("ISA.52.13-53.12") == "Isaiah 52:13–53:12"
+        let vs = expand_ref("ISA.52.13-53.12")
+        assert vs.len() >= 15u64
+    }
+    {
+        assert parse_ref("Isa 52:13-53:12") == .Some("ISA.52.13-53.12")
+        assert human_ref_label("Isa 52:13-53:12") == "Isaiah 52:13–53:12"
+        let vs = expand_ref("Isa 52:13-53:12")
+        assert vs.len() >= 15u64
+    }
+    {
+        assert parse_ref("GEN.1.1-2.3") == .Some("GEN.1.1-2.3")
+        assert human_ref_label("GEN.1.1-2.3") == "Genesis 1:1–2:3"
+        let vs = expand_ref("GEN.1.1-2.3")
+        assert vs.len() >= 34u64
+    }
+    {
+        assert parse_ref("ROM.7.24-8.4") == .Some("ROM.7.24-8.4")
+        assert human_ref_label("ROM.7.24-8.4") == "Romans 7:24–8:4"
+        let vs = expand_ref("ROM.7.24-8.4")
+        assert vs.len() >= 6u64
+    }
+    {
+        assert parse_ref("ROM.13.14") == .Some("ROM.13.14")
+        assert human_ref_label("ROM.13.14") == "Romans 13:14"
+        let vs = expand_ref("ROM.13.14")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "ROM.13.14"
+    }
+    {
+        assert parse_ref("ROM.13.15") == .None
+    }
+    {
+        assert parse_ref("MAT.12.50") == .Some("MAT.12.50")
+        assert human_ref_label("MAT.12.50") == "Matthew 12:50"
+        let vs = expand_ref("MAT.12.50")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "MAT.12.50"
+    }
+    {
+        assert parse_ref("MAT.12.51") == .None
+    }
+    {
+        assert parse_ref("ROM.99.1") == .None
+    }
+    {
+        assert parse_ref("ROM.8.999") == .None
+    }
+    {
+        assert parse_ref("TOB.4.15") == .Some("TOB.4.15")
+        assert human_ref_label("TOB.4.15") == "Tobit 4:15"
+        let vs = expand_ref("TOB.4.15")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "TOB.4.15"
+    }
+    {
+        assert parse_ref("Wisdom 2:23") == .Some("WIS.2.23")
+        assert human_ref_label("Wisdom 2:23") == "Wisdom of Solomon 2:23"
+        let vs = expand_ref("Wisdom 2:23")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "WIS.2.23"
+    }
+    {
+        assert parse_ref("Sirach 2:1-3") == .Some("SIR.2.1-3")
+        assert human_ref_label("Sirach 2:1-3") == "Sirach 2:1–3"
+        let vs = expand_ref("Sirach 2:1-3")
+        assert vs.len() == 3u64
+        assert vs[0u64] == "SIR.2.1"
+        assert vs[1u64] == "SIR.2.2"
+        assert vs[2u64] == "SIR.2.3"
+    }
+    {
+        assert parse_ref("1 Maccabees 2:50") == .Some("1MA.2.50")
+        assert human_ref_label("1 Maccabees 2:50") == "1 Maccabees 2:50"
+        let vs = expand_ref("1 Maccabees 2:50")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "1MA.2.50"
+    }
+    {
+        assert parse_ref("2MA.12.45") == .Some("2MA.12.45")
+        assert human_ref_label("2MA.12.45") == "2 Maccabees 12:45"
+        let vs = expand_ref("2MA.12.45")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "2MA.12.45"
+    }
+    {
+        assert parse_ref("BAR.6.1-73") == .Some("BAR.6.1-73")
+        assert human_ref_label("BAR.6.1-73") == "Baruch 6:1–73"
+        let vs = expand_ref("BAR.6.1-73")
+        assert vs.len() >= 73u64
+    }
+    {
+        assert parse_ref("S3Y.1.29") == .Some("S3Y.1.29")
+        assert human_ref_label("S3Y.1.29") == "Song of the Three Young Men 1:29"
+        let vs = expand_ref("S3Y.1.29")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "S3Y.1.29"
+    }
+    {
+        assert parse_ref("PS2.1.1") == .Some("PS2.1.1")
+        assert human_ref_label("PS2.1.1") == "Psalm 151 1:1"
+        let vs = expand_ref("PS2.1.1")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "PS2.1.1"
+    }
+    {
+        assert parse_ref("4MA.1.1") == .Some("4MA.1.1")
+        assert human_ref_label("4MA.1.1") == "4 Maccabees 1:1"
+        let vs = expand_ref("4MA.1.1")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "4MA.1.1"
+    }
+    {
+        assert parse_ref("DAG.13.1-64") == .Some("DAG.13.1-64")
+        assert human_ref_label("DAG.13.1-64") == "Daniel (Greek) 13:1–64"
+        let vs = expand_ref("DAG.13.1-64")
+        assert vs.len() >= 64u64
+    }
+    {
+        assert parse_ref("TOB.15.1") == .None
+    }
+    {
+        assert parse_ref("WIS.1.17") == .None
+    }
+    {
+        assert parse_ref("JHN.3.16-JHN.4.2") == .Some("JHN.3.16-4.2")
+        assert human_ref_label("JHN.3.16-JHN.4.2") == "John 3:16–4:2"
+        let vs = expand_ref("JHN.3.16-JHN.4.2")
+        assert vs.len() >= 23u64
+    }
+    {
+        assert parse_ref("1CO.12.31-1CO.13.4") == .Some("1CO.12.31-13.4")
+        assert human_ref_label("1CO.12.31-1CO.13.4") == "1 Corinthians 12:31–13:4"
+        let vs = expand_ref("1CO.12.31-1CO.13.4")
+        assert vs.len() >= 5u64
+    }
+    {
+        assert parse_ref("JON.3-JON.4") == .Some("JON.3-4")
+        assert human_ref_label("JON.3-JON.4") == "Jonah 3–4"
+        let vs = expand_ref("JON.3-JON.4")
+        assert vs.len() >= 21u64
+    }
+    {
+        assert parse_ref("JHN.3.16-JHN.3.18") == .Some("JHN.3.16-18")
+        assert human_ref_label("JHN.3.16-JHN.3.18") == "John 3:16–18"
+        let vs = expand_ref("JHN.3.16-JHN.3.18")
+        assert vs.len() == 3u64
+        assert vs[0u64] == "JHN.3.16"
+        assert vs[1u64] == "JHN.3.17"
+        assert vs[2u64] == "JHN.3.18"
+    }
+    {
+        assert parse_ref("GEN.50.26-EXO.1.1") == .None
+    }
+}
+
+test "conformance: vectors/v0.1.json documents part 1 (26 vectors)" {
+    { // strict-missing-by
+        let src = "@ROM.8.1\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E001")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-invalid-actor
+        let src = "by dylan\n@ROM.8.1\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E002")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-ai-cannot-self-verify-header
+        let src = "by ai:gemini-4-neon\nstatus verified\n@ROM.8.1\n  mark blue\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E003")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-ai-cannot-self-verify-inline
+        let src = "by human:dylan\n@ROM.8.1\n  xref -> ROM.5.1 [by ai:claude-sonnet-4, status verified]\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E003")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-only-human-can-verify
+        let src = "by ai:gemini-4-neon\n@ROM.8.1\n  mark blue [verified ai:claude-sonnet-4]\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E005")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // structural-ai-proposed-by-default
+        let src = "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\"\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "ai:claude-sonnet-4"
+        assert b.status == "proposed"
+        assert b.verified_by == .None
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // structural-ai-verified-by-human
+        let src = "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\" [verified human:dylan 2026-12-15]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "ai:claude-sonnet-4"
+        assert b.status == "verified"
+        assert b.verified_by == .Some("human:dylan")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // multiline-outline-note-with-quotes
+        let src = "by human:dylan\n@ROM.8.1-2\n  note: #justification\n    - \"No condemnation\" answers [[ROM.5.16]].\n    - Union with Christ replaces defeat in ch. 7.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        match doc.artifacts[0] {
+            .Note { inline_refs, .. } => {
+                assert inline_refs.len() == 1u64
+                assert inline_refs[0u64] == "ROM.5.16"
+            }
+            _ => assert false
+        }
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // cross-chapter-pericope-block
+        let src = "by human:dylan\n@ISA.52.13-53.12\n  note: #servant\n    Fourth Servant Song\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        assert first_artifact_ref(doc) == .Some("ISA.52.13-53.12")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // catholic-deuterocanon-document
+        let src = "v11n eng\nby human:dylan\n@WIS.2.23\n  note: #wisdom\n    God created mankind for incorruption.\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 3u64
+        assert first_artifact_ref(doc) == .Some("WIS.2.23")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-reject-unsupported-v11n
+        let src = "v11n org\nby human:dylan\n@ROM.8.1\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E007")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // forward-compatible-unknown-meta-warns
+        let src = "by human:dylan\n@ROM.8.1\n  mark gold [lemma G2631, date 2026-12-18]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W004")
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // chain-default-rel-see
+        let src = "by human:dylan\nchain \"Grace Thread\"\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 2u64
+        assert !doc.chains.is_empty()
+        assert doc.chains[0].rel == "see"
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // chain-explicit-rel-fulfills
+        let src = "by human:dylan\nchain \"Seed of the Woman\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 2u64
+        assert !doc.chains.is_empty()
+        assert doc.chains[0].rel == "fulfills"
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // multiline-note-with-blank-paragraph-line
+        let src = "by human:dylan\n@ROM.8.1\n  note: #study\n    First paragraph.\n\n    Second paragraph after blank line!\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-reject-stray-trailing-token
+        let src = "by human:dylan\n@ROM.8.1\n  mark blue \"no condemnation\" stray_word #tag\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E018")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // brackets-inside-quoted-note
+        let src = "by human:dylan\n@ROM.8.1\n  note \"See [bracketed text] in the manuscript\"\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // read-touch-log-and-plan
+        let src = "by human:dylan\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 3u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // read-invalid-date-rejected
+        let src = "by human:dylan\n@ROM.8\n  read 2026-13-45\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E019")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // book-and-chapter-level-notes
+        let src = "by human:dylan\n@ROM\n  note: #intro\n    Paul's letter to Rome.\n@ROM.8\n  note: #overview\n    No condemnation to no separation.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 2u64
+        assert first_artifact_ref(doc) == .Some("ROM")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // strict-rule-unknown-where-field
+        let src = "by human:dylan\nrule \"Typo\"\n  where stongs = G4151\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E016")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // per-statement-tr-open-code
+        let src = "by human:dylan\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  mark gold \"lovingkindness\" #chesed [tr KJV]\n  read 2026-12-15 [tr ESV]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 3u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // deprecated-header-translation-warns
+        let src = "translation BSB\nby human:dylan\n@ROM.8.1\n  mark gold [translation KJV]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W002")
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // rule-auto-tag-notes
+        let src = "by human:dylan\n@ROM.8.1\n  note:\n    Covenant acquittal in Christ.\nrule \"Tag covenant notes\"\n  where kind = note and text ~ /covenant/i\n  tag #covenant #promise\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // rule-tag-rejects-invalid-token
+        let src = "by human:dylan\nrule \"Bad tag\"\n  where kind = note\n  tag not_a_tag\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E018")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // rule-canonical-has-predicate
+        let src = "by human:dylan\nrule \"Annotated Romans 8\"\n  where ref in ROM.8 and has note\n  mark gold #annotated\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+}
+
+test "conformance: vectors/v0.1.json documents part 2 (26 vectors)" {
+    { // via-tool-mediation-proposed
+        let src = "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, date 2026-12-20]\n    Plans are good, but ultimately it's God who establishes our steps.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "human:dylan"
+        assert b.status == "proposed"
+        assert b.via == .Some("tool:capture")
+        assert b.verified_by == .None
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // via-ai-mediation-human-verified
+        let src = "by human:dylan\n@1CO.10.23\n  note: [via ai:cf-gemma-4-26b, verified human:dylan 2026-12-20, date 2026-12-20]\n    We like laws, but laws don't require faith.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "human:dylan"
+        assert b.status == "verified"
+        assert b.via == .Some("ai:cf-gemma-4-26b")
+        assert b.verified_by == .Some("human:dylan")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // via-tool-status-verified-rejected
+        let src = "by human:dylan\n@PRO.16.9\n  note: [via tool:capture, status verified]\n    Plans are good.\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E003")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // quoted-spaced-human-and-source-actors
+        let src = "by human:\"Dylan Shade\"\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:\"Dylan Shade\" 2026-12-20]\n  note: [by source:\"Lewis, C. S.\"]\n    Grace does not annul justice.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 2u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "ai:claude-sonnet-4"
+        assert b.status == "verified"
+        assert b.verified_by == .Some("human:Dylan Shade")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // unquoted-spaced-verified-fails-closed
+        let src = "by ai:claude-sonnet-4\n@ROM.8.1\n  mark gold [verified human:Dylan Shade 2026-12-20]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W004")
+        assert doc.artifacts.len() == 1u64
+        let .Some(b) = first_artifact_blame(doc) else { assert false; return }
+        assert b.by == "ai:claude-sonnet-4"
+        assert b.status == "proposed"
+        assert b.verified_by == .None
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // ai-actor-with-space-rejected
+        let src = "by human:\"Dylan Shade\"\n@ROM.8.1\n  mark gold [by ai:\"claude 4\"]\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E002")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-top-level-warns-w007
+        let src = "by human:dylan\n\n::: Prov 16:9 #sermon\nPlans are good, God establishes our steps.\n:::\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W007")
+        assert doc.artifacts.len() == 0u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-indented-owned-by-ref-warns-w007
+        let src = "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Stirred up their spirits.\n  :::\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W007")
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-empty-closed-silent
+        let src = "by human:dylan\n\n:::\n:::\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 0u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-four-colons-embeds-triple-colons
+        let src = "by human:dylan\n\n::::\nLiteral ::: inside draft\n::::\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W007")
+        assert doc.artifacts.len() == 0u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-inside-note-body-literal
+        let src = "by human:dylan\n\n@ROM.8.1\n  note:\n    :::\n    Literal colons inside note prose.\n    :::\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-unclosed-top-level-e017
+        let src = "by human:dylan\n\n:::\nStill typing a rough thought\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E017")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // draft-fence-unclosed-indented-e017
+        let src = "by human:dylan\n\n@HAG.1.14\n  mark gold\n  :::\n  Still typing inside passage\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E017")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-invalid-ref-out-of-bounds-e004
+        let src = "by human:dylan\n@ROM.13.15\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E004")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-incomplete-rule-e006
+        let src = "by human:dylan\nrule \"Missing action\"\n  where ref in ROM.8\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E006")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-unexpected-top-level-e009
+        let src = "by human:dylan\nRomans 8:1\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E009")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-indented-outside-block-e010
+        let src = "by human:dylan\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E010")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-unknown-mark-style-e011
+        let src = "by human:dylan\n@ROM.8.1\n  mark chartreuse\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E011")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-malformed-rule-body-e012
+        let src = "by human:dylan\nrule \"Bad body\"\n  where ref in ROM.8\n  bogus line\n  mark gold\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E012")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-malformed-xref-arrow-e013
+        let src = "by human:dylan\n@ROM.8.1\n  xref ROM.5.1\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E013")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-malformed-legacy-note-e014
+        let src = "by human:dylan\n@ROM.8.1\n  note \"unterminated\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E014")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-unknown-statement-in-ref-e015
+        let src = "by human:dylan\n@ROM.8.1\n  bookmark favorite\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E015")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-chain-too-short-w001
+        let src = "by human:dylan\nchain \"Single hop\"\n  ROM.8.1\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W001")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-non-canonical-ref-w003
+        let src = "by human:dylan\n@Rom 8:1\n  mark gold\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W003")
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-redundant-status-w005
+        let src = "by human:dylan\n@ROM.8.1\n  mark gold [status verified]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W005")
+        assert doc.artifacts.len() == 1u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // diag-empty-note-block-w006
+        let src = "by human:dylan\n@ROM.8.1\n  note:\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert has_diag_code(doc.diagnostics.view_of(), "warning", "W006")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+}
+
+test "conformance: vectors/v0.1.json phraseMatches (9/9)" {
+    { // word-boundary-over-midword-prefix
+        let spans = find_phrase_spans_utf16("Therefore, there is now no condemnation for those who are in Christ Jesus.", "no", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 24u64
+        assert spans[0u64].end == 26u64
+    }
+    { // trailing-space-matches-clean-whole-word
+        let spans = find_phrase_spans_utf16("Therefore, there is now no condemnation for those who are in Christ Jesus.", "no ", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 24u64
+        assert spans[0u64].end == 26u64
+    }
+    { // substring-fallback-when-no-whole-word
+        let spans = find_phrase_spans_utf16("Therefore, there is now no condemnation for those who are in Christ Jesus.", "condemn", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 27u64
+        assert spans[0u64].end == 34u64
+    }
+    { // single-char-word-whole-match
+        let spans = find_phrase_spans_utf16("Jesus answered, “I am the way and the truth and the life.”", "I", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 17u64
+        assert spans[0u64].end == 18u64
+    }
+    { // single-char-word-no-midword-fallback
+        let spans = find_phrase_spans_utf16("Therefore, there is now no condemnation for those who are in Christ Jesus.", "n", false)
+        assert spans.len() == 0u64
+    }
+    { // smart-apostrophe-dash-and-whitespace-fold
+        let spans = find_phrase_spans_utf16("God’s   steadfast love—endures forever! “Abba, Father!”", "God's steadfast love-endures", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 0u64
+        assert spans[0u64].end == 30u64
+    }
+    { // punctuation-bounded-phrase
+        let spans = find_phrase_spans_utf16("And by Him we cry, “Abba, Father!”", "Abba, Father!", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 20u64
+        assert spans[0u64].end == 33u64
+    }
+    { // find-all-skips-midword-occurrences
+        let spans = find_phrase_spans_utf16("Now no one says no to nowhere.", "no", true)
+        assert spans.len() == 2u64
+        assert spans[0u64].start == 4u64
+        assert spans[0u64].end == 6u64
+        assert spans[1u64].start == 16u64
+        assert spans[1u64].end == 18u64
+    }
+    { // context-disambiguates-repeated-word
+        let spans = find_phrase_spans_utf16("For in Christ Jesus the law of the Spirit of life set you free from the law of sin and death.", "law of sin", false)
+        assert spans.len() == 1u64
+        assert spans[0u64].start == 72u64
+        assert spans[0u64].end == 82u64
+    }
+}
+
+test "lib: ergonomic str wrappers and strict helpers" {
+    assert parse_ref("Romans 8:28-30") == .Some("ROM.8.28-30")
+    let exp = expand_ref("ROM.8.28-30")
+    assert exp.len() == 3u64
+    assert exp[0] == "ROM.8.28"
+    assert exp[2] == "ROM.8.30"
+    assert ref_in_scope("ROM.8.28", "ROM.8")
+    assert ref_in_scope("ROM.8.28", "Pauline")
+    assert !ref_in_scope("PSA.23.1", "NT")
+    assert compare_refs("GEN.1.1", "REV.22.21") < 0
+    assert classify_ref_scope("ROM") == 1
+    assert classify_ref_scope("ROM.8") == 2
+    assert classify_ref_scope("ROM.8.1") == 3
+    assert classify_ref_scope("ROM.8.1-4") == 4
+    let inline = extract_inline_refs("Compare [[GEN.3.15]] with [[ROM.8.3]].")
+    assert inline.len() == 2u64
+    assert inline[0] == "GEN.3.15"
+    assert inline[1] == "ROM.8.3"
+    assert canonical_mark_style("yellow") == .Some("gold")
+    let .Some(rom) = lookup_book("Romans") else { assert false; return }
+    assert book_code(rom) == "ROM"
+    assert book_name(rom) == "Romans"
+    assert book_chapters(rom) == 16u16
+    assert max_verse(rom, 8u16) == .Some(39u16)
+
+    let clean = "by human:dylan\n@ROM.8.1\n  mark gold \"no condemnation\" #grace\n"
+    assert is_valid(clean)
+    assert is_strict_clean(clean)
+    assert check(clean).is_empty()
+    let doc = parse_document(clean)
+    assert !has_errors(doc)
+    assert !has_warnings(doc)
+    let json = document_to_json(doc)
+    assert !json.is_empty()
+
+    let ai_prop = validate_proposal("by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue #study\n")
+    assert ai_prop.ok
+    let bad_prop = validate_proposal("by human:dylan\n@ROM.8.1\n  mark gold\n")
+    assert !bad_prop.ok
+
+    // v0.16.1 DraftDef & where_syntax draft parity
+    let draft_src = "by human:dylan\n@ROM.8.1\n  ::: rom 8:2 #Grace, #study\n    Rough note referencing [[GEN.3.15]].\n  :::\n"
+    let ddoc = parse_document(draft_src)
+    assert ddoc.drafts.len() == 1u64
+    assert ddoc.drafts[0].owner_ref == .Some("ROM.8.1")
+    assert ddoc.drafts[0].hint == .Some("ROM.8.2")
+    assert ddoc.drafts[0].tags.len() == 2u64
+    assert ddoc.drafts[0].tags[0] == "#grace"
+    assert ddoc.drafts[0].tags[1] == "#study"
+    assert ddoc.drafts[0].inline_refs.len() == 1u64
+    assert ddoc.drafts[0].inline_refs[0] == "GEN.3.15"
+    assert validate_where_expr("has draft and kind = draft")
+}
+
+test "prop: canonical refs are strictly idempotent across all 85 books" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let book_idx: u64 = random.pick(85)
+    let chapters: u16 = eng_book_chapters(book_idx)
+    let ch: u16 = random.uint_span(1, chapters.to_u64()).to_u16()
+    let max_v: u16 = eng_max_verse_by_order(book_idx, ch) ?? 1u16
+    let v1: u16 = random.uint_span(1, max_v.to_u64()).to_u16()
+    let v2: u16 = random.uint_span(v1.to_u64(), max_v.to_u64()).to_u16()
+
+    let code = BOOK_CODES[book_idx]
+    let raw = std.bytes.Bytes.with_capacity(24)
+    raw.push_str(code)
+    raw.push_byte(32)
+    raw.push_u64(ch.to_u64())
+    if random.bool() {
+        raw.push_byte(58)
+        raw.push_u64(v1.to_u64())
+        if v2 > v1 && random.bool() {
+            raw.push_byte(45)
+            raw.push_u64(v2.to_u64())
+        }
+    }
+    let .Some(c1) = parse_ref_canonical_bytes(raw.view_of()) else {
+        assert false
+        return
+    }
+    let .Some(c2) = parse_ref_canonical(c1) else {
+        assert false
+        return
+    }
+    assert c1 == c2
+}
+
+test "prop: AI and tool actors can never self-verify without a human verifier" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let actors: [str; 6] = [
+        "human:dylan", "source:tsk", "ai:claude-4", "tool:importer", "group:study", "rule:auto",
+    ]
+    let by_idx = random.pick(6)
+    let has_via = random.bool()
+    let via_idx = random.pick(6)
+    let has_ver = random.bool()
+    let ver_idx = random.pick(6)
+    let try_status = random.bool()
+
+    let doc_buf = std.bytes.Bytes.with_capacity(192)
+    doc_buf.push_str("by human:dylan\n@ROM.8.1\n  mark gold [by ")
+    doc_buf.push_str(actors[by_idx])
+    if has_via {
+        doc_buf.push_str(", via ")
+        doc_buf.push_str(actors[via_idx])
+    }
+    if has_ver {
+        doc_buf.push_str(", verified ")
+        doc_buf.push_str(actors[ver_idx])
+    }
+    if try_status {
+        doc_buf.push_str(", status verified")
+    }
+    doc_buf.push_str("]\n")
+
+    let doc = parse_document_bytes(doc_buf.view_of())
+    assert doc.artifacts.len() == 1
+    let needs_v: bool = (by_idx == 2 || by_idx == 3) || (has_via && (via_idx == 2 || via_idx == 3))
+    let has_human_ver: bool = has_ver && ver_idx == 0
+    let expected_status: str = if needs_v && !has_human_ver { "proposed" } else { "verified" }
+    match doc.artifacts[0] {
+        .Mark { blame, .. } => assert blame.status == expected_status
+        _ => assert false
+    }
+}
+
+test "prop: format_document is strictly idempotent on generated .leaf documents" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let styles: [str; 9] = ["gold", "yellow", "blue", "cyan", "green", "pink", "purple", "orange", "u"]
+    let tags: [str; 4] = ["#grace", "#spirit", "#study", "#covenant"]
+
+    let buf = std.bytes.Bytes.with_capacity(512)
+    buf.push_str("Title \"Prop Study\"\nBy Human:dylan\n")
+    let n_blocks = random.uint_span(1, 4)
+    let bi: u64 = 0
+    while bi < n_blocks {
+        let bk = random.pick(66)
+        buf.push_byte(64)
+        buf.push_str(BOOK_CODES[bk])
+        buf.push_str(".1.1\n")
+        let n_stmts = random.uint_span(1, 3)
+        let si: u64 = 0
+        while si < n_stmts {
+            let kind = random.pick(4)
+            if kind == 0 {
+                buf.push_str("  hl ")
+                buf.push_str(styles[random.pick(9)])
+                buf.push_byte(32)
+                buf.push_str(tags[random.pick(4)])
+                buf.push_byte(32)
+                buf.push_str(tags[random.pick(4)])
+                buf.push_byte(10)
+            } else if kind == 1 {
+                buf.push_str("  xref -> ROM.8.1 [rel parallel]\n")
+            } else if kind == 2 {
+                buf.push_str("  note \"Legacy inline note referencing [[ROM.8.1]].\" ")
+                buf.push_str(tags[random.pick(4)])
+                buf.push_byte(10)
+            } else {
+                buf.push_str("  read 2026-12-15 [plan \"Canon\"]\n")
+            }
+            si += 1
+        }
+        bi += 1
+    }
+
+    let src = buf.into_str()?
+    let f1 = format_document(src)
+    let f2 = format_document(f1)
+    assert f1 == f2
+}

@@ -18,6 +18,8 @@ const PYTHON_PYPROJECT_PATH = path.join(ROOT, "packages/python/pyproject.toml");
 const PYTHON_LICENSE_PATH = path.join(ROOT, "packages/python/LICENSE");
 const ANDROID_POM_PATH = path.join(ROOT, "packages/android/pom.xml");
 const ANDROID_LICENSE_PATH = path.join(ROOT, "packages/android/LICENSE");
+const BLOOD_PKG_PATH = path.join(ROOT, "packages/blood/package.blood");
+const BLOOD_LICENSE_PATH = path.join(ROOT, "packages/blood/LICENSE");
 const SWIFT_PACKAGE_PATH = path.join(ROOT, "Package.swift");
 const CLI_MAIN_GO_PATH = path.join(ROOT, "cli/cmd/interleaf/main.go");
 const VSCODE_PKG_PATH = path.join(ROOT, "editors/vscode/package.json");
@@ -32,6 +34,7 @@ const IOS_PROJ_GEN_SCRIPT = path.join(ROOT, "scripts/generate-ios-xcodeproj.py")
 const ROOT_README_PATH = path.join(ROOT, "README.md");
 const SWIFT_README_PATH = path.join(ROOT, "packages/swift/README.md");
 const ANDROID_README_PATH = path.join(ROOT, "packages/android/README.md");
+const BLOOD_README_PATH = path.join(ROOT, "packages/blood/README.md");
 
 function bumpSemver(current, spec) {
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current || "");
@@ -193,10 +196,40 @@ function replaceReadmeAndroidVersion(md, version) {
     .replace(/(interleaf-android-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(\.aar)/g, `$1${version}$3`);
 }
 
+function readBloodPackageVersion(bloodSrc) {
+  const m = /^\s*version\s*:\s*"([^"]+)"/m.exec(bloodSrc);
+  return m ? m[1] : null;
+}
+
+function replaceBloodPackageVersion(bloodSrc, version) {
+  const next = bloodSrc.replace(/^(\s*version\s*:\s*")([^"]+)(")/m, `$1${version}$3`);
+  if (next === bloodSrc && readBloodPackageVersion(bloodSrc) !== version) {
+    throw new Error("Could not update version in packages/blood/package.blood");
+  }
+  return next;
+}
+
+function readReadmeBloodVersion(md) {
+  const m = /github:dpshde\/(?:leaf-blood|interleaf)@v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(md);
+  return m ? m[1] : null;
+}
+
+function replaceReadmeBloodVersion(md, version) {
+  return md
+    .replace(/(github:dpshde\/leaf-blood@v)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g, `$1${version}`)
+    .replace(/(github:dpshde\/interleaf@v)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)( --path packages\/blood)/g, `$1${version}$3`);
+}
+
 function syncLicense() {
   const src = fs.readFileSync(ROOT_LICENSE_PATH);
   let updated = false;
-  for (const dest of [NPM_LICENSE_PATH, EMBED_LICENSE_PATH, PYTHON_LICENSE_PATH, ANDROID_LICENSE_PATH]) {
+  for (const dest of [
+    NPM_LICENSE_PATH,
+    EMBED_LICENSE_PATH,
+    PYTHON_LICENSE_PATH,
+    ANDROID_LICENSE_PATH,
+    BLOOD_LICENSE_PATH,
+  ]) {
     if (fs.existsSync(path.dirname(dest)) && (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(src))) {
       fs.writeFileSync(dest, src);
       updated = true;
@@ -292,9 +325,17 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(SWIFT_PACKAGE_PATH, replaceSwiftPackageVersion(swiftSrc, nextVersion));
   }
 
+  if (fs.existsSync(BLOOD_PKG_PATH)) {
+    const bloodSrc = fs.readFileSync(BLOOD_PKG_PATH, "utf8");
+    fs.writeFileSync(BLOOD_PKG_PATH, replaceBloodPackageVersion(bloodSrc, nextVersion));
+  }
+
   if (fs.existsSync(ROOT_README_PATH)) {
     const md = fs.readFileSync(ROOT_README_PATH, "utf8");
-    fs.writeFileSync(ROOT_README_PATH, replaceReadmeAndroidVersion(replaceReadmeSwiftVersion(md, nextVersion), nextVersion));
+    fs.writeFileSync(
+      ROOT_README_PATH,
+      replaceReadmeBloodVersion(replaceReadmeAndroidVersion(replaceReadmeSwiftVersion(md, nextVersion), nextVersion), nextVersion),
+    );
   }
   if (fs.existsSync(SWIFT_README_PATH)) {
     const md = fs.readFileSync(SWIFT_README_PATH, "utf8");
@@ -303,6 +344,10 @@ if (rawNextVersion !== null) {
   if (fs.existsSync(ANDROID_README_PATH)) {
     const md = fs.readFileSync(ANDROID_README_PATH, "utf8");
     fs.writeFileSync(ANDROID_README_PATH, replaceReadmeAndroidVersion(md, nextVersion));
+  }
+  if (fs.existsSync(BLOOD_README_PATH)) {
+    const md = fs.readFileSync(BLOOD_README_PATH, "utf8");
+    fs.writeFileSync(BLOOD_README_PATH, replaceReadmeBloodVersion(md, nextVersion));
   }
 
   syncLicense();
@@ -352,6 +397,9 @@ const versions = {
   ...(fs.existsSync(SWIFT_PACKAGE_PATH)
     ? { "Package.swift (releaseVersion)": readSwiftPackageVersion(fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8")) }
     : {}),
+  ...(fs.existsSync(BLOOD_PKG_PATH)
+    ? { "packages/blood/package.blood": readBloodPackageVersion(fs.readFileSync(BLOOD_PKG_PATH, "utf8")) }
+    : {}),
   ...(fs.existsSync(VSCODE_PKG_PATH)
     ? { "editors/vscode/package.json": JSON.parse(fs.readFileSync(VSCODE_PKG_PATH, "utf8")).version }
     : {}),
@@ -380,6 +428,7 @@ const versions = {
     ? {
         "README.md (SwiftPM snippet)": readReadmeSwiftVersion(fs.readFileSync(ROOT_README_PATH, "utf8")),
         "README.md (Android Maven snippet)": readReadmeAndroidVersion(fs.readFileSync(ROOT_README_PATH, "utf8")),
+        "README.md (Blood snippet)": readReadmeBloodVersion(fs.readFileSync(ROOT_README_PATH, "utf8")),
       }
     : {}),
   ...(fs.existsSync(SWIFT_README_PATH)
@@ -387,6 +436,9 @@ const versions = {
     : {}),
   ...(fs.existsSync(ANDROID_README_PATH)
     ? { "packages/android/README.md (Android Maven snippet)": readReadmeAndroidVersion(fs.readFileSync(ANDROID_README_PATH, "utf8")) }
+    : {}),
+  ...(fs.existsSync(BLOOD_README_PATH)
+    ? { "packages/blood/README.md (Blood snippet)": readReadmeBloodVersion(fs.readFileSync(BLOOD_README_PATH, "utf8")) }
     : {}),
 };
 

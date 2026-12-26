@@ -33,6 +33,9 @@ const ALLOWED_RELEASE_PATHS = [
   "packages/python/LICENSE",
   "packages/android/pom.xml",
   "packages/android/LICENSE",
+  "packages/blood/package.blood",
+  "packages/blood/LICENSE",
+  "packages/blood/README.md",
   "crates/Cargo.toml",
   "crates/Cargo.lock",
   "crates/interleaf-import/Cargo.toml",
@@ -62,6 +65,7 @@ const PUBLISHED_PREFIXES = [
   "packages/swift/Sources/",
   "packages/swift/README.md",
   "packages/android/",
+  "packages/blood/",
   "Package.swift",
   "cli/",
 ];
@@ -219,6 +223,7 @@ function extractContracts(readFn) {
     mutationOps: new Set(),
     npmApi: new Set(),
     embedApi: new Set(),
+    bloodApi: new Set(),
     cliBin: new Set(),
     cliCmds: new Set(),
   };
@@ -250,6 +255,11 @@ function extractContracts(readFn) {
 
   const embedDts = readFn("packages/interleaf-embed/index.d.ts") ?? "";
   extractDtsExports(embedDts, sets.embedApi);
+
+  const bloodLib = readFn("packages/blood/lib.blood") ?? "";
+  for (const m of bloodLib.matchAll(/^pub\s+(?:fn|struct|enum|type)\s+([a-zA-Z0-9_]+)/gm)) {
+    sets.bloodApi.add(m[1]);
+  }
 
   const interleafCliGo = readFn("cli/cmd/interleaf/main.go");
   const legacyLeafCliGo = readFn("cli/cmd/leaf/main.go");
@@ -631,6 +641,8 @@ const verifyTasks = [
   ":::",
   "check:android-jni",
   ":::",
+  "check:blood",
+  ":::",
   "check:editors",
 ];
 if (builtSwiftZip) {
@@ -735,6 +747,21 @@ if (builtSwiftZip && hasGh) {
       "--notes",
       releaseNotes,
     ]);
+  }
+}
+
+if (hasGh && fs.existsSync(path.join(ROOT, "scripts/sync-blood-repo.mjs"))) {
+  const bloodRepo = process.env.BLOOD_MIRROR_REPO || "dpshde/leaf-blood";
+  let bloodRepoExists = false;
+  try {
+    capture("gh", ["repo", "view", bloodRepo, "--json", "name"]);
+    bloodRepoExists = true;
+  } catch {
+    bloodRepoExists = false;
+  }
+  if (bloodRepoExists) {
+    console.log(`[release] Syncing standalone Blood package mirror (${bloodRepo}@${tag})...`);
+    run("node", ["scripts/sync-blood-repo.mjs", "--publish", "--repo", bloodRepo, ...(watch ? [] : ["--no-watch"])]);
   }
 }
 

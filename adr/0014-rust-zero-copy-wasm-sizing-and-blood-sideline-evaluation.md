@@ -101,3 +101,10 @@ Re-run `../interleaf-blood/run-versus.sh` on each major Blood release (`>= 0.1.0
    - Blood language & C-ABI freeze (`>= 0.1` stability policy) and `wasm32-unknown-unknown --lto full` closing the `--opt z` WASM size floor (`<=` Rust `interleaf_wasm.wasm.gz`).
    - Apple `ld`-compatible `--emit staticlib` for `ios-arm64` / `ios-sim-arm64` / `macos-arm64` XCFrameworks, plus Android NDK (`arm64-v8a`, `armeabi-v7a`, `x86_64`) staticlib/JNI support (currently unsupported in Blood `0.0.19`).
    - Verified zero-regression parity across all 7 live channels (Web/Workers WASM, npm, PyPI, SwiftPM, Maven Central, GitHub CLI releases, and `crates.io` transition plan).
+
+## Amendment (2026-12-25): Zero-Drift Pure-Blood Part I Client Package (`packages/blood/` + `dpshde/leaf-blood`)
+
+While all production Interleaf host runtimes (Web, Cloudflare Workers, iOS, Go CLI/TUI, npm, PyPI, SwiftPM, Android JNI) remain 100% single-source Rust (`adr/0003`) until Gate A / Gate B clear, the verified zero-capability (`caps: []`, `0 std.Unsafe`, zero external deps) Part I Blood library is promoted as an independent published client package under `packages/blood/` (mirrored automatically to `dpshde/leaf-blood` via `scripts/sync-blood-repo.mjs` on every release):
+
+- **Zero-drift mechanical enforcement (`mise run check:blood`, `mise run check:drift`, `mise run check:registries`):** `scripts/verify-blood-pkg.mjs` runs on CI and every release (`--require-compiler` in GitHub Actions with SHA-256-verified Blood `v0.0.23`), enforcing `caps: []`, `0 std.Unsafe`, `LICENSE` & lockstep `package.blood` version parity, full `vectors/v0.1.json` coverage, `blood check` / `blood test` / `600`-case VM property fuzz / `blood lint` (`0` findings), **live byte-for-byte Rust-vs-Blood differential JSON + `formatDocument` parity** across all document vectors and `examples/*.leaf`, and an isolated external `.Git` + `wasm32` consumer build.
+- **Counts toward `STABILITY.md` `v1.0.0` freeze gate:** Serves as a real, mechanically audited independent Part I (`v1.0-rc1`) parser implementation without adding any runtime dependency to Rust or host platforms.

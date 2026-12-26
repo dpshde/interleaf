@@ -34,6 +34,7 @@ packages/swift/dist/
 packages/python/dist/
 packages/python/interleaf_core/__pycache__/
 packages/android/dist/
+packages/blood/.blood/
 ios/Frameworks/InterleafCore.xcframework/
 ios/build/
 ios/**/xcuserdata/

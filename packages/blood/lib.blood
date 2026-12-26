@@ -1,0 +1,146 @@
+/// Interleaf `.leaf` Part I (`v1.0-rc1`) pure-Blood library.
+///
+/// Zero capabilities (`caps: []`), zero `std.Unsafe`, zero external dependencies.
+/// Implements the 85-book Paratext `eng.vrs` canon, Scripture reference parsing,
+/// `.leaf` document parsing & canonical formatting, strict human/AI/tool provenance,
+/// Unicode phrase span matching, `where`-syntax validation, and canonical JSON output.
+namespace interleaf
+
+/// Parse a Scripture reference (canonical or human alias) into canonical `v11n: eng` form.
+pub fn parse_ref(raw: str) -> Option<str> {
+    parse_ref_canonical(raw)
+}
+
+/// Expand any valid book, chapter, verse, or cross-chapter pericope ref into canonical verses.
+pub fn expand_ref(raw: str) -> Vec<str> {
+    let b: [u8] = raw
+    let bytes = expand_ref_bytes(b)
+    let view = bytes.view_of()
+    let out: Vec<str> = Vec.new()
+    if view.is_empty() {
+        return move out
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < view.len() {
+        if view[i] == 10u8 {
+            let s = try { std.text.from_utf8_slice(view[start..i])? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(view[start..i]) }
+            if !s.is_empty() {
+                out.push(move s)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < view.len() {
+        let s = try { std.text.from_utf8_slice(view[start..view.len()])? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(view[start..view.len()]) }
+        if !s.is_empty() {
+            out.push(move s)
+        }
+    }
+    move out
+}
+
+/// Return true if `ref_str` overlaps or falls within `scope_str` (book, chapter, range, or section).
+pub fn ref_in_scope(ref_str: str, scope_str: str) -> bool {
+    let rb: [u8] = ref_str
+    let sb: [u8] = scope_str
+    ref_in_scope_bytes(rb, sb)
+}
+
+/// Compare two canonical references in canonical 85-book order (`-1`, `0`, or `1`).
+pub fn compare_refs(a: str, b: str) -> i32 {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    compare_canonical_ref_bytes(ab, bb)
+}
+
+/// Classify reference granularity (`0` invalid, `1` book, `2` chapter, `3` verse, `4` range).
+pub fn classify_ref_scope(ref_str: str) -> i32 {
+    let rb: [u8] = ref_str
+    classify_ref_scope_bytes(rb)
+}
+
+/// Extract all valid canonical `[[REF]]` wikilinks from a note body.
+pub fn extract_inline_refs(text: str) -> Vec<str> {
+    let tb: [u8] = text
+    extract_inline_refs_bytes(tb)
+}
+
+/// Normalize a mark style name or compat alias (`yellow`, `hl`, `u`, etc.) to its canonical name.
+pub fn canonical_mark_style(raw: str) -> Option<str> {
+    let rb: [u8] = raw
+    canonical_mark_style_bytes(rb)
+}
+
+/// Return the canonical USFM 3.0 book code (e.g. `"ROM"`) for a validated `BookIdx`.
+pub fn book_code(idx: BookIdx) -> str {
+    BOOK_CODES[idx.to_u64()]
+}
+
+/// Return the human English book name (e.g. `"Romans"`) for a validated `BookIdx`.
+pub fn book_name(idx: BookIdx) -> str {
+    BOOK_NAMES[idx.to_u64()]
+}
+
+/// Return the chapter count in Paratext `eng.vrs` for a validated `BookIdx`.
+pub fn book_chapters(idx: BookIdx) -> u16 {
+    eng_book_chapters(idx.to_u64())
+}
+
+/// Return the maximum verse number for `(idx, chapter)` in `eng.vrs`, or `.None` if out of bounds.
+pub fn max_verse(idx: BookIdx, chapter: u16) -> Option<u16> {
+    eng_max_verse_by_order(idx.to_u64(), chapter)
+}
+
+/// Serialize a `ParsedDocument` to canonical JSON matching `interleaf-core` byte-for-byte.
+pub fn document_to_json(doc: ParsedDocument) -> str {
+    let bytes = document_to_json_bytes(doc)
+    try { bytes.into_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+/// Validate a `.leaf` fragment against `leaf:propose` provenance and strict metadata rules.
+pub fn validate_proposal(source: str) -> ProposalValidation {
+    let sb: [u8] = source
+    validate_proposal_fragment_bytes(sb)
+}
+
+/// Parse `source` and return all diagnostics (`E001`–`E019`, `W001`–`W007`).
+pub fn check(source: str) -> Vec<Diagnostic> {
+    let doc = parse_document(source)
+    move doc.diagnostics
+}
+
+/// Return true if `doc` has any error-severity diagnostics.
+pub fn has_errors(doc: ParsedDocument) -> bool {
+    let i: u64 = 0
+    while i < doc.diagnostics.len() {
+        if doc.diagnostics[i].severity == "error" {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Return true if `doc` has any warning-severity diagnostics.
+pub fn has_warnings(doc: ParsedDocument) -> bool {
+    let i: u64 = 0
+    while i < doc.diagnostics.len() {
+        if doc.diagnostics[i].severity == "warning" {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Return true if `source` parses with zero errors (warnings permitted).
+pub fn is_valid(source: str) -> bool {
+    !has_errors(parse_document(source))
+}
+
+/// Return true if `source` parses with zero errors AND zero warnings (`--strict` clean).
+pub fn is_strict_clean(source: str) -> bool {
+    parse_document(source).diagnostics.is_empty()
+}

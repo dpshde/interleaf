@@ -192,9 +192,19 @@ description = "Verify zero-drift VS Code extension, Obsidian plugin, TextMate gr
 depends = ["sync:packages"]
 run = "bun run scripts/verify-editors.ts"
 
+[tasks."check:blood"]
+description = "Verify zero-drift pure-Blood Part I package (packages/blood): caps:[], 0 std.Unsafe, LICENSE/vector coverage, blood check/test/fuzz/lint, live Rust-vs-Blood differential parity, and external .Git/wasm32 consumer"
+depends = ["sync:packages"]
+run = "node scripts/verify-blood-pkg.mjs"
+
+[tasks."sync:blood-repo"]
+description = "Stage or publish standalone pure-Blood mirror repo (dpshde/leaf-blood) from packages/blood/ (supports `-- --out <dir>` or `-- --publish`)"
+depends = ["sync:packages"]
+run = "node scripts/sync-blood-repo.mjs"
+
 [tasks."check:drift"]
-description = "Single zero-drift gate verifying lockstep versions across all 14 manifests, WASM/SearchPack/LICENSE mirrors, editors, npm/embed packages, and agentic/docs outputs"
-depends = ["sync:packages", "check:v11n", "check:editors", "check:pkg", "check:embed", "check:agentic"]
+description = "Single zero-drift gate verifying lockstep versions across all 15 manifests, WASM/SearchPack/LICENSE mirrors, editors, npm/embed/Blood packages, and agentic/docs outputs"
+depends = ["sync:packages", "check:v11n", "check:editors", "check:pkg", "check:embed", "check:blood", "check:agentic"]
 run = 'echo "Zero drift verified across all local manifests, mirrors, editors, packages, and docs."'
 
 [tasks."check:registries"]
@@ -283,8 +293,8 @@ description = "Verify TypeScript, conformance vectors, versification, search par
 depends = ["check:web", "check:rust"]
 
 [tasks."check:hosts"]
-description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, and VS Code/Obsidian/Linguist editors) without re-running Rust unit tests"
-depends = ["check:web", "check:capture", "check:api", "tui:test", "check:python", "check:android-jni", "check:editors"]
+description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, Blood package, and VS Code/Obsidian/Linguist editors) without re-running Rust unit tests"
+depends = ["check:web", "check:capture", "check:api", "tui:test", "check:python", "check:android-jni", "check:blood", "check:editors"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, and editors"
