@@ -30,6 +30,8 @@ import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 
 const GH_LIBRARY_REPO = "dpshde/interleaf-library";
 
+export type LibraryQuality = "clean" | "minor-artifacts" | "raw-ocr";
+
 interface CanonicalPackSpec {
   readonly id: string;
   readonly category: LibraryCategory;
@@ -40,6 +42,8 @@ interface CanonicalPackSpec {
   readonly description: string;
   readonly license: string;
   readonly licenseUrl: string | null;
+  readonly quality?: LibraryQuality;
+  readonly qualityNote?: string;
   readonly upstreamUrl: string;
   readonly kind: "single" | "sharded";
   readonly path?: string;
@@ -82,6 +86,8 @@ export interface CatalogPack {
   readonly description: string;
   readonly license: string;
   readonly licenseUrl: string | null;
+  readonly quality?: LibraryQuality;
+  readonly qualityNote?: string;
   readonly upstreamUrl: string;
   readonly kind: "single" | "sharded";
   readonly notes: number;
@@ -937,6 +943,8 @@ async function main(): Promise<void> {
           description: spec.description,
           license: spec.license,
           licenseUrl: spec.licenseUrl,
+          ...(spec.quality ? { quality: spec.quality } : {}),
+          ...(spec.qualityNote ? { qualityNote: spec.qualityNote } : {}),
           upstreamUrl: spec.upstreamUrl,
           kind: isSingle ? "single" : "sharded",
           notes: pNotes,

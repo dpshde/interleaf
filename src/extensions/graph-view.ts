@@ -35,6 +35,8 @@ import {
   formatCompactLicense,
   formatLibraryBytes,
   formatLibraryCounts,
+  formatLibraryQualityLabel,
+  formatLibraryQualityTitle,
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
   getCachedLibraryCatalog,
@@ -44,6 +46,7 @@ import {
   LIBRARY_GITHUB_REPO_URL,
   LIBRARY_GITHUB_REQUESTS_URL,
   LIBRARY_GITHUB_SUBMIT_URL,
+  matchesLibraryPackQuery,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   resolveLibraryUrl,
@@ -1891,11 +1894,28 @@ export function mountGraphView(root: HTMLElement): void {
 
       const row = el("div", "gp-lib-row");
       const top = el("div", "gp-lib-top");
+      const nameWrap = el("span", "gp-lib-title-wrap");
+      nameWrap.append(el("span", "gp-lib-name", pack.shortTitle));
+      const qLabel = formatLibraryQualityLabel(pack.quality);
+      if (qLabel && pack.quality) {
+        const badge = el("span", `gp-lib-quality is-${pack.quality}`, qLabel);
+        badge.title = formatLibraryQualityTitle(pack.quality, pack.qualityNote);
+        badge.setAttribute("aria-label", `Data quality: ${qLabel}`);
+        nameWrap.append(badge);
+      }
       top.append(
-        el("span", "gp-lib-name", pack.shortTitle),
+        nameWrap,
         el("span", "gp-lib-license", formatCompactLicense(pack.license)),
       );
       const desc = el("div", "gp-lib-desc", pack.description);
+      const qNoteEl =
+        pack.quality && pack.quality !== "clean" && pack.qualityNote?.trim()
+          ? el(
+              "div",
+              `gp-lib-quality-note${pack.quality === "raw-ocr" ? " is-raw-ocr" : ""}`,
+              pack.qualityNote.trim(),
+            )
+          : null;
       const atlasHint =
         sel.isFull && pack.graphBrBytes
           ? ` · ${formatLibraryBytes(pack.graphBrBytes)} Atlas`
@@ -1999,7 +2019,9 @@ export function mountGraphView(root: HTMLElement): void {
       openBtn.disabled = isBusy;
       actions.append(starBtn, shareBtn, dl, openBtn);
       foot.append(actions);
-      row.append(top, desc, meta, foot);
+      row.append(top, desc);
+      if (qNoteEl) row.append(qNoteEl);
+      row.append(meta, foot);
       return row;
     };
 
@@ -2271,11 +2293,7 @@ export function mountGraphView(root: HTMLElement): void {
         const crossLibrary =
           q && catalog
             ? sortLibraryPacksWithStarred(
-                catalog.packs.filter((pack) =>
-                  `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
-                    .toLowerCase()
-                    .includes(q),
-                ),
+                catalog.packs.filter((pack) => matchesLibraryPackQuery(pack, q)),
                 state.savedWorkspace?.starredLibraryPacks ?? [],
               )
             : [];
@@ -2408,10 +2426,7 @@ export function mountGraphView(root: HTMLElement): void {
           const filteredPacks = sortLibraryPacksWithStarred(
             catalog.packs.filter((pack) => {
               if (state.libraryCategory !== "all" && pack.category !== state.libraryCategory) return false;
-              if (!q) return true;
-              return `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
-                .toLowerCase()
-                .includes(q);
+              return matchesLibraryPackQuery(pack, q);
             }),
             state.savedWorkspace?.starredLibraryPacks ?? [],
           );

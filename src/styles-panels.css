@@ -7080,12 +7080,51 @@
   white-space: nowrap;
 }
 
+.library-quality-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.library-quality-badge.is-clean {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.library-quality-badge.is-minor-artifacts {
+  color: var(--guide);
+  background: var(--guide-soft);
+}
+
+.library-quality-badge.is-raw-ocr {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+
 .library-pack-desc {
   font-family: var(--font-ui);
   font-size: 13.5px;
   line-height: 1.48;
   color: var(--ink-soft);
   max-width: 50ch;
+}
+
+.library-pack-quality-note {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.42;
+  color: var(--guide);
+  max-width: 56ch;
+}
+
+.library-pack-quality-note.is-raw-ocr {
+  color: var(--accent-ink);
 }
 
 .library-pack-controls {

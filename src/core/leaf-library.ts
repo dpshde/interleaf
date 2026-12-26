@@ -19,6 +19,8 @@ export type LibraryCategory =
   | "creeds"
   | "xrefs";
 
+export type LibraryQuality = "clean" | "minor-artifacts" | "raw-ocr";
+
 export interface LibraryBookShard {
   readonly path: string;
   readonly notes: number;
@@ -41,6 +43,8 @@ export interface LibraryPack {
   readonly description: string;
   readonly license: string;
   readonly licenseUrl: string | null;
+  readonly quality?: LibraryQuality;
+  readonly qualityNote?: string;
   readonly upstreamUrl: string;
   readonly kind: "single" | "sharded";
   readonly notes: number;
@@ -188,6 +192,46 @@ export function formatCompactLicense(license: string): string {
   return license;
 }
 
+export function formatLibraryQualityLabel(quality: LibraryQuality | undefined): string {
+  switch (quality) {
+    case "clean":
+      return "Clean";
+    case "minor-artifacts":
+      return "Minor artifacts";
+    case "raw-ocr":
+      return "OCR / Raw";
+    default:
+      return "";
+  }
+}
+
+export function formatLibraryQualityTitle(
+  quality: LibraryQuality | undefined,
+  qualityNote?: string,
+): string {
+  const note = qualityNote?.trim();
+  if (note) return note;
+  switch (quality) {
+    case "clean":
+      return "Clean structured digital source — no known OCR or scraping artifacts.";
+    case "minor-artifacts":
+      return "Readable legacy or extracted text — occasional formatting or punctuation artifacts.";
+    case "raw-ocr":
+      return "Unproofed OCR or raw scrape — expect typos or rough verse boundaries.";
+    default:
+      return "";
+  }
+}
+
+export function matchesLibraryPackQuery(pack: LibraryPack, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const qLabel = formatLibraryQualityLabel(pack.quality);
+  return `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.by} ${pack.category} ${pack.quality ?? ""} ${qLabel} ${pack.qualityNote ?? ""}`
+    .toLowerCase()
+    .includes(q);
+}
+
 export function orderedPackBookCodes(pack: LibraryPack): string[] {
   if (!pack.books) return [];
   const available = new Set(Object.keys(pack.books));
@@ -332,6 +376,10 @@ export function mergeBuiltInLenses(catalog: LibraryCatalog | null): LibraryCatal
 
 export function getCachedLibraryCatalog(): LibraryCatalog | null {
   return cachedCatalog;
+}
+
+export function setCachedLibraryCatalog(catalog: LibraryCatalog | null): void {
+  cachedCatalog = catalog;
 }
 
 export async function fetchLibraryCatalog(force = false): Promise<LibraryCatalog> {

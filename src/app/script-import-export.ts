@@ -7,6 +7,8 @@ import {
   formatCompactLicense,
   formatLibraryBytes,
   formatLibraryCounts,
+  formatLibraryQualityLabel,
+  formatLibraryQualityTitle,
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
   getCachedLibraryCatalog,
@@ -18,6 +20,7 @@ import {
   LIBRARY_GITHUB_SUBMIT_URL,
   type LibraryPack,
   makeCustomSpaceLeafSource,
+  matchesLibraryPackQuery,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   resolveLibraryUrl,
@@ -1135,13 +1138,30 @@ function renderLibraryPackRow(
   const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains, sel.rules);
   const wireSize = formatLibraryBytes(sel.brBytes);
   const license = formatCompactLicense(pack.license);
+  const qualityLabel = formatLibraryQualityLabel(pack.quality);
+  const qualityTitle = formatLibraryQualityTitle(pack.quality, pack.qualityNote);
+  const showQualityNote = Boolean(
+    pack.quality && pack.quality !== "clean" && pack.qualityNote && pack.qualityNote.trim(),
+  );
   return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
     h.div.class("library-pack-info").children(
       h.div.class("library-pack-top").children(
         h.span.class("library-pack-name").children(pack.shortTitle),
+        qualityLabel
+          ? h.span
+              .class("library-quality-badge", `is-${pack.quality}`)
+              .attr("title", qualityTitle)
+              .attr("aria-label", `Data quality: ${qualityLabel}`)
+              .children(qualityLabel)
+          : null,
         h.span.class("library-pack-meta").children(`${license} · ${counts}`),
       ),
       h.div.class("library-pack-desc").children(pack.description),
+      showQualityNote
+        ? h.div
+            .class("library-pack-quality-note", pack.quality === "raw-ocr" && "is-raw-ocr")
+            .children(pack.qualityNote!)
+        : null,
     ),
     h.div.class("library-pack-controls").children(
       pack.kind === "sharded" && bookCodes.length > 0
@@ -1745,14 +1765,7 @@ export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
       ? sortLibraryPacksWithStarred(
           catalog.packs.filter((p) => {
             if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
-            if (!q) return true;
-            return (
-              p.shortTitle.toLowerCase().includes(q) ||
-              p.title.toLowerCase().includes(q) ||
-              p.author.toLowerCase().includes(q) ||
-              p.description.toLowerCase().includes(q) ||
-              p.by.toLowerCase().includes(q)
-            );
+            return matchesLibraryPackQuery(p, q);
           }),
           model.starredLibraryPacks,
         )

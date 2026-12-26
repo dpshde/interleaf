@@ -38,6 +38,8 @@ interface CanonicalPackSpec {
   readonly description: string;
   readonly license: string;
   readonly licenseUrl: string | null;
+  readonly quality?: "clean" | "minor-artifacts" | "raw-ocr";
+  readonly qualityNote?: string;
   readonly upstreamUrl: string;
   readonly kind: "single" | "sharded";
   readonly path?: string;
@@ -238,6 +240,7 @@ async function main(): Promise<void> {
               pack_id: p.id, category: p.category, work_title: p.shortTitle,
               book: extractBook(a.ref) || e.bk || "", ref: a.ref, by: a.blame.by,
               tags: [...a.tags], inline_refs: [...a.inlineRefs], text: a.text,
+              quality: p.quality ?? "clean",
               license: p.license, public_domain: pd, leaf_path: e.rel, leaf_line: a.line,
             }) + "\n");
             noteRows++;
@@ -247,6 +250,7 @@ async function main(): Promise<void> {
               pack_id: p.id, category: p.category, work_title: p.shortTitle,
               from_book: extractBook(a.from) || e.bk || "", from_ref: a.from, to_ref: a.to,
               bidirectional: a.bidirectional, rel: a.rel, by: a.blame.by,
+              quality: p.quality ?? "clean",
               license: p.license, public_domain: pd, leaf_path: e.rel, leaf_line: a.line,
             }) + "\n");
             xrefRows++;
@@ -256,6 +260,7 @@ async function main(): Promise<void> {
           chainsOut.write(JSON.stringify({
             pack_id: p.id, category: p.category, work_title: p.shortTitle,
             name: c.name, refs: [...c.refs], rel: c.rel, by: c.blame.by,
+            quality: p.quality ?? "clean",
             license: p.license, public_domain: pd, leaf_path: e.rel, leaf_line: c.line,
           }) + "\n");
           chainRows++;
@@ -281,7 +286,10 @@ async function main(): Promise<void> {
       outPacks.push({
         id: p.id, category: p.category, title: p.title, shortTitle: p.shortTitle,
         author: p.author, by: p.by, description: p.description, license: p.license,
-        licenseUrl: p.licenseUrl, publicDomain: pd, upstreamUrl: p.upstreamUrl,
+        licenseUrl: p.licenseUrl, publicDomain: pd,
+        ...(p.quality ? { quality: p.quality } : {}),
+        ...(p.qualityNote ? { qualityNote: p.qualityNote } : {}),
+        upstreamUrl: p.upstreamUrl,
         kind: p.kind, notes: pNotes, xrefs: pXrefs, chains: pChains, rawBytes: packBytes,
         ...(p.kind === "single"
           ? { path: p.path ?? `leaf/${p.id}.leaf`, r2Path: p.r2Path ?? `${p.id}.leaf`, sha256: singleSha }
@@ -306,6 +314,7 @@ async function main(): Promise<void> {
       totals: {
         packs: outPacks.length,
         publicDomainPacks: outPacks.filter((p) => p.publicDomain).length,
+        cleanPacks: outPacks.filter((p) => p.quality === "clean").length,
         files: totalFiles,
         notes: noteRows,
         xrefs: xrefRows,
@@ -392,20 +401,20 @@ schemas = {
         ("pack_id", pa.string()), ("category", pa.string()), ("work_title", pa.string()),
         ("book", pa.string()), ("ref", pa.string()), ("by", pa.string()),
         ("tags", pa.list_(pa.string())), ("inline_refs", pa.list_(pa.string())),
-        ("text", pa.string()), ("license", pa.string()), ("public_domain", pa.bool_()),
+        ("text", pa.string()), ("quality", pa.string()), ("license", pa.string()), ("public_domain", pa.bool_()),
         ("leaf_path", pa.string()), ("leaf_line", pa.int32()),
     ]),
     "xrefs": pa.schema([
         ("pack_id", pa.string()), ("category", pa.string()), ("work_title", pa.string()),
         ("from_book", pa.string()), ("from_ref", pa.string()), ("to_ref", pa.string()),
         ("bidirectional", pa.bool_()), ("rel", pa.string()), ("by", pa.string()),
-        ("license", pa.string()), ("public_domain", pa.bool_()),
+        ("quality", pa.string()), ("license", pa.string()), ("public_domain", pa.bool_()),
         ("leaf_path", pa.string()), ("leaf_line", pa.int32()),
     ]),
     "chains": pa.schema([
         ("pack_id", pa.string()), ("category", pa.string()), ("work_title", pa.string()),
         ("name", pa.string()), ("refs", pa.list_(pa.string())), ("rel", pa.string()),
-        ("by", pa.string()), ("license", pa.string()), ("public_domain", pa.bool_()),
+        ("by", pa.string()), ("quality", pa.string()), ("license", pa.string()), ("public_domain", pa.bool_()),
         ("leaf_path", pa.string()), ("leaf_line", pa.int32()),
     ]),
 }
@@ -413,8 +422,12 @@ for name, schema in schemas.items():
     rows = [json.loads(line) for line in open(os.path.join(jsonl_dir, f"{name}.jsonl"), encoding="utf-8")]
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), os.path.join(hf_dir, "data", f"{name}-00000-of-00001.parquet"), compression="zstd", compression_level=9)
 api = HfApi()
-for fname in ["README.md", "LICENSE", "LICENSES.md"]:
-    api.hf_hub_download(repo_id=repo_id, repo_type="dataset", filename=fname, local_dir=hf_dir)
+api.hf_hub_download(repo_id=repo_id, repo_type="dataset", filename="README.md", local_dir=hf_dir)
+import shutil
+for fname in ["LICENSE", "LICENSES.md", "packs.json"]:
+    src = os.path.join(sys.argv[7], fname)
+    if os.path.exists(src):
+        shutil.copy2(src, os.path.join(hf_dir, fname))
 with tempfile.TemporaryDirectory() as tmp_cache:
     for cfg, exp in [("notes", exp_n), ("xrefs", exp_x), ("chains", exp_c)]:
         ds = load_dataset(hf_dir, cfg, split="train", cache_dir=tmp_cache)
@@ -424,7 +437,7 @@ print("HF synced:", commit.commit_url)
 `;
       execFileSync(
         "mise",
-        ["x", "uv@0.13.10", "--", "uv", "run", "--with", "pyarrow", "--with", "datasets", "--with", "huggingface_hub", "python", "-c", pyScript, jsonlDir, hfDir, HF_REPO, String(noteRows), String(xrefRows), String(chainRows)],
+        ["x", "uv@0.13.10", "--", "uv", "run", "--with", "pyarrow", "--with", "datasets", "--with", "huggingface_hub", "python", "-c", pyScript, jsonlDir, hfDir, HF_REPO, String(noteRows), String(xrefRows), String(chainRows), ghDir],
         { stdio: "inherit" },
       );
     }

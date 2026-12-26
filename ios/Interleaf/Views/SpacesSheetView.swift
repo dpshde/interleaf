@@ -54,6 +54,9 @@ struct SpacesSheetView: View {
                 || pack.author.lowercased().contains(q)
                 || pack.description.lowercased().contains(q)
                 || pack.by.lowercased().contains(q)
+                || (pack.quality?.rawValue.lowercased().contains(q) ?? false)
+                || (pack.quality?.label.lowercased().contains(q) ?? false)
+                || (pack.qualityNote?.lowercased().contains(q) ?? false)
         }
         return LeafLibraryClient.sortPacks(filtered, starredIds: store.starredLibraryPacks)
     }
@@ -982,6 +985,35 @@ struct SpacesSheetView: View {
     }
 
     @ViewBuilder
+    private func qualityBadge(_ quality: LeafLibraryQuality, palette p: ThemePalette) -> some View {
+        let fg: Color = {
+            switch quality {
+            case .clean: return p.ok
+            case .minorArtifacts: return p.guide
+            case .rawOcr: return p.accentInk
+            }
+        }()
+        let bg: Color = {
+            switch quality {
+            case .clean: return p.okSoft
+            case .minorArtifacts: return p.guideSoft
+            case .rawOcr: return p.accentSoft
+            }
+        }()
+        HStack(spacing: 3) {
+            Image(systemName: quality.symbolName)
+                .font(.system(size: 9, weight: .semibold))
+            Text(quality.label)
+                .font(InterleafFonts.mono(10, weight: .semibold))
+        }
+        .foregroundStyle(fg)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(bg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .accessibilityLabel("Data quality: \(quality.label)")
+    }
+
+    @ViewBuilder
     private func packRow(_ pack: LeafLibraryPack, palette p: ThemePalette) -> some View {
         let chosenBook = pack.isSharded
             ? (selectedBookByPack[pack.id] ?? pack.defaultBookCode(preferring: currentBookCode))
@@ -996,6 +1028,9 @@ struct SpacesSheetView: View {
                     Text(pack.shortTitle)
                         .font(InterleafFonts.ui(15, weight: .semibold))
                         .foregroundStyle(p.ink)
+                    if let quality = pack.quality {
+                        qualityBadge(quality, palette: p)
+                    }
                     Spacer(minLength: 0)
                     Text(pack.compactLicense)
                         .font(InterleafFonts.mono(10.5))
@@ -1006,6 +1041,15 @@ struct SpacesSheetView: View {
                     .font(InterleafFonts.ui(13))
                     .foregroundStyle(p.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let quality = pack.quality, quality != .clean,
+                   let note = pack.qualityNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !note.isEmpty {
+                    Text(note)
+                        .font(InterleafFonts.ui(11.5))
+                        .foregroundStyle(quality == .rawOcr ? p.accentInk : p.guide)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 Text(sel.summaryLine)
                     .font(InterleafFonts.mono(11))

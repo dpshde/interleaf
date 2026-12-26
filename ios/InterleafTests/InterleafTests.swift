@@ -2651,6 +2651,8 @@ by human:dylan
               "description": "Concise Reformation margin notes.",
               "license": "Public Domain",
               "licenseUrl": null,
+              "quality": "minor-artifacts",
+              "qualityNote": "Legacy SWORD digitization of 1599 notes.",
               "upstreamUrl": "https://bible.helloao.org/api/c/geneva/complete.simple.json",
               "kind": "sharded",
               "notes": 540,
@@ -2694,6 +2696,11 @@ by human:dylan
         XCTAssertNil(LeafLibraryClient.extractIncomingLibraryRequest(from: URL(string: "https://interleaf.bible/?library=../bad")!))
 
         let geneva = catalog.packs[1]
+        XCTAssertNil(qp.quality, "Older catalog payloads without quality decode cleanly as nil")
+        XCTAssertEqual(geneva.quality, .minorArtifacts)
+        XCTAssertEqual(geneva.quality?.label, "Minor artifacts")
+        XCTAssertEqual(geneva.qualityNote, "Legacy SWORD digitization of 1599 notes.")
+        XCTAssertTrue(CuratedLenses.packs.allSatisfy { $0.quality == .clean })
         XCTAssertEqual(geneva.orderedBookCodes, ["GEN", "ROM"], "Books must follow canonical Rust BibleCanon order")
         XCTAssertEqual(geneva.defaultBookCode(preferring: "ROM"), LeafLibraryPack.fullPackCode, "Sharded packs with a full .leaf must default to the complete full work")
         XCTAssertEqual(geneva.fullWorkLabel, "Full work (2 books)")

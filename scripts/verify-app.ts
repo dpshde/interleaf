@@ -32,7 +32,13 @@ import {
   splitTextWithUrls,
 } from "../src/app/def";
 import { checkScrollPosition } from "../src/app/gestures";
-import { sortLibraryPacksWithStarred } from "../src/core/leaf-library";
+import {
+  formatLibraryQualityLabel,
+  formatLibraryQualityTitle,
+  matchesLibraryPackQuery,
+  setCachedLibraryCatalog,
+  sortLibraryPacksWithStarred,
+} from "../src/core/leaf-library";
 import { listSelectableAnnotations } from "../src/core/leaf-merge";
 import {
   buildLibraryReaderHref,
@@ -5144,6 +5150,70 @@ date 2026-12-18
   assert(
     unstarred1.starredLibraryPacks.length === 0,
     "ToggleStarLibraryPack toggles back off cleanly",
+  );
+
+  // Library dataset quality markers
+  assert(
+    CURATED_LENS_PACKS.every((p) => p.quality === "clean"),
+    "All curated Study Lenses declare quality='clean'",
+  );
+  assert(
+    formatLibraryQualityLabel("clean") === "Clean" &&
+      formatLibraryQualityLabel("minor-artifacts") === "Minor artifacts" &&
+      formatLibraryQualityLabel("raw-ocr") === "OCR / Raw" &&
+      formatLibraryQualityLabel(undefined) === "",
+    "formatLibraryQualityLabel maps all 3 quality tiers cleanly",
+  );
+  assert(
+    formatLibraryQualityTitle("minor-artifacts", "Legacy SWORD text") === "Legacy SWORD text" &&
+      formatLibraryQualityTitle("clean").includes("no known OCR"),
+    "formatLibraryQualityTitle prefers explicit qualityNote with calm defaults",
+  );
+  const legacyPack: LibraryPack = {
+    ...CURATED_LENS_PACKS[0]!,
+    id: "legacy-test",
+    quality: "minor-artifacts",
+    qualityNote: "Legacy SWORD plaintext; occasional Masoretic offsets.",
+  };
+  const ocrPack: LibraryPack = {
+    ...CURATED_LENS_PACKS[0]!,
+    id: "ocr-test",
+    quality: "raw-ocr",
+    qualityNote: "Unproofed OCR scan; expect typos.",
+  };
+  assert(
+    matchesLibraryPackQuery(legacyPack, "minor artifacts") &&
+      matchesLibraryPackQuery(legacyPack, "masoretic") &&
+      !matchesLibraryPackQuery(legacyPack, "raw-ocr"),
+    "matchesLibraryPackQuery matches quality labels and qualityNote",
+  );
+  setCachedLibraryCatalog({
+    version: 1,
+    bucket: "interleaf-library",
+    updatedAt: "2026-12-25T00:00:00Z",
+    totals: {
+      packs: 3,
+      files: 3,
+      notes: 0,
+      xrefs: 0,
+      chains: 0,
+      rules: 9,
+      rawBytes: 1200,
+      brBytes: 1200,
+      gzBytes: 1200,
+    },
+    packs: [CURATED_LENS_PACKS[0]!, legacyPack, ocrPack],
+  });
+  const qualityViewJson = JSON.stringify(App.view({ ...libOpenPanel, libraryReady: true, libraryLoading: false }, {}));
+  setCachedLibraryCatalog(null);
+  assert(
+    qualityViewJson.includes("library-quality-badge") &&
+      qualityViewJson.includes("Clean") &&
+      qualityViewJson.includes("Minor artifacts") &&
+      qualityViewJson.includes("OCR / Raw") &&
+      qualityViewJson.includes("Legacy SWORD plaintext; occasional Masoretic offsets.") &&
+      qualityViewJson.includes("Unproofed OCR scan; expect typos."),
+    "Library tab renders all 3 quality marker badges and non-clean quality notes",
   );
 }
 

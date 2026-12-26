@@ -734,10 +734,45 @@
   gap: 8px;
 }
 
+.gp-lib-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
 .gp-lib-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
+}
+
+.gp-lib-quality {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.gp-lib-quality.is-clean {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.gp-lib-quality.is-minor-artifacts {
+  color: var(--guide);
+  background: var(--guide-soft);
+}
+
+.gp-lib-quality.is-raw-ocr {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .gp-lib-license {
@@ -751,6 +786,16 @@
   font-size: 12px;
   line-height: 1.42;
   color: var(--ink-soft);
+}
+
+.gp-lib-quality-note {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--guide);
+}
+
+.gp-lib-quality-note.is-raw-ocr {
+  color: var(--accent-ink);
 }
 
 .gp-lib-meta {

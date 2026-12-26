@@ -30,6 +30,36 @@ enum LeafLibraryCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     }
 }
 
+enum LeafLibraryQuality: String, Codable, Equatable, Sendable {
+    case clean = "clean"
+    case minorArtifacts = "minor-artifacts"
+    case rawOcr = "raw-ocr"
+
+    var label: String {
+        switch self {
+        case .clean: return "Clean"
+        case .minorArtifacts: return "Minor artifacts"
+        case .rawOcr: return "OCR / Raw"
+        }
+    }
+
+    var defaultNote: String {
+        switch self {
+        case .clean: return "Clean structured digital source — no known OCR or scraping artifacts."
+        case .minorArtifacts: return "Readable legacy or extracted text — occasional formatting or punctuation artifacts."
+        case .rawOcr: return "Unproofed OCR or raw scrape — expect typos or rough verse boundaries."
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .clean: return "checkmark.seal"
+        case .minorArtifacts: return "exclamationmark.triangle"
+        case .rawOcr: return "doc.text.viewfinder"
+        }
+    }
+}
+
 struct LeafLibraryBookShard: Codable, Equatable, Sendable {
     let path: String
     let notes: Int
@@ -74,6 +104,8 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
     let description: String
     let license: String
     let licenseUrl: String?
+    let quality: LeafLibraryQuality?
+    let qualityNote: String?
     let upstreamUrl: String
     let kind: String
     let notes: Int
@@ -97,6 +129,8 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
         description: String,
         license: String,
         licenseUrl: String?,
+        quality: LeafLibraryQuality? = nil,
+        qualityNote: String? = nil,
         upstreamUrl: String,
         kind: String,
         notes: Int,
@@ -119,6 +153,8 @@ struct LeafLibraryPack: Codable, Identifiable, Equatable, Sendable {
         self.description = description
         self.license = license
         self.licenseUrl = licenseUrl
+        self.quality = quality
+        self.qualityNote = qualityNote
         self.upstreamUrl = upstreamUrl
         self.kind = kind
         self.notes = notes
