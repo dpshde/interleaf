@@ -737,6 +737,7 @@ export type ImportFormat =
   | "patristic"
   | "thml"
   | "andcross"
+  | "treatise"
   | "json";
 
 export interface ImportOptions {
@@ -953,7 +954,7 @@ export interface InterleafEngine {
   ): LeafContainerEmbedResult;
 }
 
-export type LeafContainerFormat = "png" | "pdf";
+export type LeafContainerFormat = "png" | "pdf" | "epub";
 
 export interface LeafContainerExtractResult {
   readonly ok: boolean;

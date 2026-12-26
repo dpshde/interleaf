@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -402,6 +404,66 @@ func TestCLIBatchCommands(t *testing.T) {
 	fromPDFRaw, _ := os.ReadFile(importedFromPDF)
 	if !strings.Contains(string(fromPDFRaw), "@PHP.4.7") || !strings.Contains(string(fromPDFRaw), "Peace that transcends") {
 		t.Fatalf("expected stamped PDF .leaf content:\n%s", string(fromPDFRaw))
+	}
+
+	// 8b. Import Tier 3 Markdown treatise, DEFLATE-compressed EPUB, and Tier 4 unreferenced plain text
+	mdTreatisePath := filepath.Join(dir, "sermon.md")
+	mdTreatise := "# Grace in Trials\n\n## Endurance\nPaul writes that suffering produces endurance (Rom. 5:3-5), echoing James (Jas. 1.2-4).\n\nUncited pastoral paragraph skipped cleanly.\n"
+	if err := os.WriteFile(mdTreatisePath, []byte(mdTreatise), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mdTreatiseOut := filepath.Join(dir, "sermon.leaf")
+	if err := run([]string{"import", mdTreatisePath, "--out", mdTreatiseOut}); err != nil {
+		t.Fatalf("import treatise md failed: %v", err)
+	}
+	mdTreatiseLeaf, _ := os.ReadFile(mdTreatiseOut)
+	if !strings.Contains(string(mdTreatiseLeaf), "@ROM.5.3-5") || !strings.Contains(string(mdTreatiseLeaf), "xref <-> JAS.1.2-4") || strings.Contains(string(mdTreatiseLeaf), "Uncited pastoral") {
+		t.Fatalf("expected deduped Tier 3 Markdown treatise .leaf:\n%s", string(mdTreatiseLeaf))
+	}
+
+	var epubBuf bytes.Buffer
+	zw := zip.NewWriter(&epubBuf)
+	writeZipFile := func(name, body string, method uint16) {
+		hdr := &zip.FileHeader{Name: name, Method: method}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeZipFile("mimetype", "application/epub+zip", zip.Store)
+	writeZipFile("META-INF/container.xml", `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`, zip.Deflate)
+	writeZipFile("OEBPS/content.opf", `<?xml version="1.0"?><package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Life Together</dc:title><dc:creator>Dietrich Bonhoeffer</dc:creator></metadata><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>`, zip.Deflate)
+	writeZipFile("OEBPS/ch1.xhtml", `<html><body><h1><span class="num">I</span>Community</h1><p><span class="sc">behold, how</span> good it is (<a href="https://route.bible/psa.133.1">Ps. 133.1</a>) and gathered in <i>Christ</i> (<a href="https://route.bible/jhn.11.52">John 11.52</a>).</p></body></html>`, zip.Deflate)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	epubPath := filepath.Join(dir, "life-together.epub")
+	if err := os.WriteFile(epubPath, epubBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	epubOut := filepath.Join(dir, "life-together.leaf")
+	if err := run([]string{"import", epubPath, "--out", epubOut}); err != nil {
+		t.Fatalf("import epub failed: %v", err)
+	}
+	epubLeaf, _ := os.ReadFile(epubOut)
+	if !strings.Contains(string(epubLeaf), `by source:"Dietrich Bonhoeffer"`) || !strings.Contains(string(epubLeaf), "@PSA.133.1") || !strings.Contains(string(epubLeaf), "xref <-> JHN.11.52") || !strings.Contains(string(epubLeaf), "*Christ*") {
+		t.Fatalf("expected deduped EPUB .leaf:\n%s", string(epubLeaf))
+	}
+
+	rawNotePath := filepath.Join(dir, "rough.txt")
+	if err := os.WriteFile(rawNotePath, []byte("For God so loved the world that he gave his one and only Son\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rawNoteOut := filepath.Join(dir, "rough.leaf")
+	if err := run([]string{"import", rawNotePath, "--out", rawNoteOut}); err != nil {
+		t.Fatalf("import raw unreferenced txt failed: %v", err)
+	}
+	rawNoteLeaf, _ := os.ReadFile(rawNoteOut)
+	if !strings.Contains(string(rawNoteLeaf), "@JHN.3.16") || !strings.Contains(string(rawNoteLeaf), "via tool:convert") {
+		t.Fatalf("expected Tier 4 offline convert fallback on unreferenced txt:\n%s", string(rawNoteLeaf))
 	}
 
 	// 9. Pretty single-document reading preview (`interleaf read --pretty`)

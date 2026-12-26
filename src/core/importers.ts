@@ -25,6 +25,7 @@ export type ImportFormat =
   | "patristic"
   | "thml"
   | "andcross"
+  | "treatise"
   | "json";
 
 export interface ImportOptions {

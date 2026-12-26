@@ -11,8 +11,9 @@ mod thml;
 
 pub use container::{
     decode_base64, detect_container_format, embed_leaf_in_container, embed_leaf_in_pdf,
-    embed_leaf_in_png, encode_base64, extract_leaf_from_container, extract_leaf_from_pdf,
-    extract_leaf_from_png, is_pdf, is_png, ContainerExtractResult, ContainerFormat,
+    embed_leaf_in_png, encode_base64, extract_leaf_from_container, extract_leaf_from_epub,
+    extract_leaf_from_pdf, extract_leaf_from_png, is_epub, is_pdf, is_png, ContainerExtractResult,
+    ContainerFormat,
 };
 pub use export::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
@@ -826,14 +827,58 @@ pub fn extract_embedded_leaf_from_html(html: &str) -> Option<String> {
 }
 
 /// Converts Logos Print/Export HTML, AndBible Study Pad HTML, Interleaf archival HTML,
-/// or saved web pages into clean Markdown/text for `import_markdown_or_text`.
+/// EPUB XHTML chapters, or saved web pages into clean Markdown/text for `import_markdown_or_text`.
 pub fn html_to_import_text(html: &str) -> String {
+    html_to_import_text_with_options(html, false)
+}
+
+fn tag_has_class_token(tag_body: &str, token: &str) -> bool {
+    let low = tag_body.to_ascii_lowercase();
+    let Some(pos) = low.find("class=") else {
+        return false;
+    };
+    let rest = tag_body[pos + 6..].trim_start();
+    let val = if let Some(after) = rest.strip_prefix('"') {
+        after.split('"').next().unwrap_or("")
+    } else if let Some(after) = rest.strip_prefix('\'') {
+        after.split('\'').next().unwrap_or("")
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    val.split_whitespace()
+        .any(|t| t.eq_ignore_ascii_case(token))
+}
+
+fn tag_is_noteref(tag_body: &str) -> bool {
+    let low = tag_body.to_ascii_lowercase();
+    low.contains("doc-noteref") || low.contains("epub:type=\"noteref\"") || low.contains("epub:type='noteref'")
+}
+
+fn looks_like_citation_label(txt: &str) -> bool {
+    let t = txt.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.len() <= 40 && t.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    normalize_external_ref(t).is_some()
+}
+
+pub(crate) fn html_to_import_text_with_options(html: &str, preserve_italics: bool) -> String {
     let mut out = String::with_capacity(html.len());
     let mut i = 0usize;
     let bytes = html.as_bytes();
     let mut skip_tag: Option<&'static str> = None;
     let mut in_blockquote = false;
+    let mut in_heading = false;
+    let mut in_heading_num = false;
+    let mut in_small_caps = false;
+    let mut sc_buf = String::new();
+    let mut in_italic = false;
+    let mut italic_buf = String::new();
     let mut in_anchor_href: Option<String> = None;
+    let mut in_noteref = false;
     let mut anchor_buf = String::new();
     let mut line_has_content = false;
 
@@ -864,6 +909,7 @@ pub fn html_to_import_text(html: &str) -> String {
             i = i + 1 + rel_end + 1;
 
             let is_close = tag_raw.starts_with('/');
+            let is_self_close = !is_close && tag_raw.ends_with('/');
             let tag_body = tag_raw.trim_start_matches('/').trim_end_matches('/').trim();
             let tag_name = tag_body
                 .split(|c: char| c.is_ascii_whitespace() || c == '/')
@@ -878,7 +924,7 @@ pub fn html_to_import_text(html: &str) -> String {
                 continue;
             }
 
-            if !is_close {
+            if !is_close && !is_self_close {
                 match tag_name.as_str() {
                     "script" => { skip_tag = Some("script"); continue; }
                     "style" => { skip_tag = Some("style"); continue; }
@@ -891,10 +937,10 @@ pub fn html_to_import_text(html: &str) -> String {
 
             if !is_close {
                 match tag_name.as_str() {
-                    "h1" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("# "); line_has_content = true; }
-                    "h2" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("## "); line_has_content = true; }
-                    "h3" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("### "); line_has_content = true; }
-                    "h4" | "h5" | "h6" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("#### "); line_has_content = true; }
+                    "h1" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("# "); line_has_content = true; in_heading = true; }
+                    "h2" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("## "); line_has_content = true; in_heading = true; }
+                    "h3" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("### "); line_has_content = true; in_heading = true; }
+                    "h4" | "h5" | "h6" => { push_nl(&mut out, &mut line_has_content, false); out.push_str("#### "); line_has_content = true; in_heading = true; }
                     "blockquote" => {
                         push_nl(&mut out, &mut line_has_content, false);
                         in_blockquote = true;
@@ -929,15 +975,50 @@ pub fn html_to_import_text(html: &str) -> String {
                             line_has_content = true;
                         }
                     }
-                    "a" => {
-                        in_anchor_href = extract_href_attr(tag_body);
+                    "span" if !is_self_close => {
+                        if in_heading && tag_has_class_token(tag_body, "num") {
+                            in_heading_num = true;
+                        } else if !in_heading
+                            && in_anchor_href.is_none()
+                            && (tag_has_class_token(tag_body, "sc")
+                                || tag_has_class_token(tag_body, "smallcaps")
+                                || tag_has_class_token(tag_body, "small-caps"))
+                        {
+                            in_small_caps = true;
+                            sc_buf.clear();
+                        }
+                    }
+                    "i" | "em" if preserve_italics && !is_self_close && !in_heading && in_anchor_href.is_none() => {
+                        in_italic = true;
+                        italic_buf.clear();
+                    }
+                    "a" if !is_self_close => {
+                        if tag_is_noteref(tag_body) {
+                            in_noteref = true;
+                        } else {
+                            in_anchor_href = extract_href_attr(tag_body);
+                        }
                         anchor_buf.clear();
                     }
                     _ => {}
                 }
             } else {
                 match tag_name.as_str() {
-                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "li" | "tr" | "article" | "section" | "header" | "footer" => {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        in_heading = false;
+                        in_heading_num = false;
+                        push_nl(&mut out, &mut line_has_content, false);
+                        if !out.ends_with("\n\n") {
+                            out.push('\n');
+                        }
+                    }
+                    "p" => {
+                        push_nl(&mut out, &mut line_has_content, in_blockquote);
+                        if !in_blockquote && !out.ends_with("\n\n") {
+                            out.push('\n');
+                        }
+                    }
+                    "div" | "li" | "tr" | "article" | "section" | "header" | "footer" => {
                         push_nl(&mut out, &mut line_has_content, in_blockquote);
                     }
                     "blockquote" => {
@@ -951,16 +1032,102 @@ pub fn html_to_import_text(html: &str) -> String {
                             out.push_str("==");
                         }
                     }
-                    "a" => {
-                        let txt = anchor_buf.trim().to_string();
-                        if let Some(href) = in_anchor_href.take() {
-                            if !txt.is_empty() {
-                                out.push_str(&txt);
-                                line_has_content = true;
-                            } else if let Some(canon) = extract_ref_from_href(&href) {
-                                out.push_str(&canon);
+                    "span" => {
+                        if in_heading_num {
+                            in_heading_num = false;
+                            if !out.ends_with('.') && !out.ends_with(' ') {
+                                out.push_str(". ");
+                            } else if out.ends_with('.') {
+                                out.push(' ');
+                            }
+                        } else if in_small_caps {
+                            in_small_caps = false;
+                            let trimmed_sc = sc_buf.trim_start();
+                            let at_sentence_start = !line_has_content
+                                || out.ends_with('\n')
+                                || out.ends_with('‘')
+                                || out.ends_with('\'')
+                                || out.ends_with('“')
+                                || out.ends_with('"');
+                            if at_sentence_start && trimmed_sc.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
+                                let mut cs = sc_buf.chars();
+                                let mut fixed = String::with_capacity(sc_buf.len());
+                                let mut capped = false;
+                                for ch in cs.by_ref() {
+                                    if !capped && ch.is_ascii_alphabetic() {
+                                        fixed.push(ch.to_ascii_uppercase());
+                                        capped = true;
+                                    } else {
+                                        fixed.push(ch);
+                                    }
+                                }
+                                out.push_str(&fixed);
+                            } else {
+                                out.push_str(&sc_buf);
+                            }
+                            if sc_buf.chars().any(|c| !c.is_whitespace()) {
                                 line_has_content = true;
                             }
+                            sc_buf.clear();
+                        }
+                    }
+                    "i" | "em" if in_italic => {
+                        in_italic = false;
+                        let lead_len = italic_buf.len() - italic_buf.trim_start().len();
+                        let trail_len = italic_buf.len() - italic_buf.trim_end().len();
+                        let lead = &italic_buf[..lead_len];
+                        let body_trimmed = &italic_buf[lead_len..italic_buf.len().saturating_sub(trail_len)];
+                        let trail = &italic_buf[italic_buf.len().saturating_sub(trail_len)..];
+                        let core = body_trimmed.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+                        let punct = &body_trimmed[core.len()..];
+                        if !core.is_empty() && !core.contains('*') {
+                            out.push_str(lead);
+                            out.push('*');
+                            out.push_str(core);
+                            out.push('*');
+                            out.push_str(punct);
+                            out.push_str(trail);
+                            line_has_content = true;
+                        } else if !italic_buf.is_empty() {
+                            out.push_str(&italic_buf);
+                            if italic_buf.chars().any(|c| !c.is_whitespace()) {
+                                line_has_content = true;
+                            }
+                        }
+                        italic_buf.clear();
+                    }
+                    "a" => {
+                        if in_noteref {
+                            in_noteref = false;
+                            anchor_buf.clear();
+                            continue;
+                        }
+                        let txt = anchor_buf.trim().to_string();
+                        if let Some(href) = in_anchor_href.take() {
+                            if let Some(canon) = extract_ref_from_href(&href) {
+                                if in_heading {
+                                    out.push_str(&canon);
+                                } else if looks_like_citation_label(&txt) {
+                                    out.push_str("[[");
+                                    out.push_str(&canon);
+                                    out.push_str("]]");
+                                    if txt.ends_with("ff.") {
+                                        out.push_str(" ff.");
+                                    }
+                                } else {
+                                    out.push_str(&txt);
+                                    out.push_str(" [[");
+                                    out.push_str(&canon);
+                                    out.push_str("]]");
+                                }
+                                line_has_content = true;
+                            } else if !txt.is_empty() {
+                                out.push_str(&txt);
+                                line_has_content = true;
+                            }
+                        } else if !txt.is_empty() {
+                            out.push_str(&txt);
+                            line_has_content = true;
                         }
                         anchor_buf.clear();
                     }
@@ -996,8 +1163,15 @@ pub fn html_to_import_text(html: &str) -> String {
             }
         }
 
+        if in_noteref {
+            continue;
+        }
         if in_anchor_href.is_some() {
             anchor_buf.push_str(&collapsed);
+        } else if in_small_caps {
+            sc_buf.push_str(&collapsed);
+        } else if in_italic {
+            italic_buf.push_str(&collapsed);
         } else {
             let text_piece = if !line_has_content {
                 collapsed.trim_start()
@@ -2753,6 +2927,7 @@ fn import_markdown_or_text(
     content: &str,
     default_style: &str,
     default_tr: Option<&str>,
+    default_title: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> (Vec<RawEntry>, usize, MarkdownDocMeta) {
     let lines: Vec<&str> = content.lines().collect();
@@ -2811,6 +2986,11 @@ fn import_markdown_or_text(
             }
         }
     }
+
+    if meta.title.is_none() {
+        meta.title = default_title.map(str::to_string);
+    }
+    let frontmatter_or_default_title = meta.title.clone();
 
     // Do not stamp frontmatter union `tags:` from generated Interleaf vault files onto every verse
     if is_generated {
@@ -3606,9 +3786,377 @@ fn import_markdown_or_text(
     );
 
     if entries.is_empty() && meta.chains.is_empty() && meta.rules.is_empty() && !content.trim().is_empty() {
+        meta.title = frontmatter_or_default_title;
+        let (prose_entries, prose_skipped) =
+            import_thematic_prose_lines(&lines[start_idx..], &doc_tags, &mut meta);
+        if !prose_entries.is_empty() {
+            return (prose_entries, prose_skipped, meta);
+        }
         warnings.push("No Bible reference headings or passage anchors found in text/Markdown input.".into());
     }
 
+    (entries, skipped, meta)
+}
+
+fn strip_heading_prefix_for_tag(raw: &str) -> &str {
+    let t = raw.trim().trim_matches('*').trim();
+    // Strip leading "Chapter N:", "Part I.", "I.", "II.", "1.", "1)"
+    let lower = t.to_ascii_lowercase();
+    let after_kw = if lower.starts_with("chapter ") || lower.starts_with("section ") {
+        t[8..].trim_start()
+    } else if lower.starts_with("part ") {
+        t[5..].trim_start()
+    } else {
+        t
+    };
+    let mut parts = after_kw.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("");
+    let rest = parts.next().map(str::trim).unwrap_or("");
+    if !rest.is_empty() {
+        let stripped = first.trim_end_matches(|c: char| matches!(c, '.' | ':' | ')' | '—' | '–' | '-'));
+        let is_num = !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit());
+        let is_roman = !stripped.is_empty()
+            && stripped.len() <= 6
+            && stripped
+                .chars()
+                .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
+        if is_num || is_roman {
+            let rest_clean = rest
+                .trim_start_matches(|c: char| matches!(c, '.' | ':' | '—' | '–' | '-' | ' '))
+                .trim();
+            if !rest_clean.is_empty() {
+                return rest_clean;
+            }
+        }
+    }
+    t
+}
+
+fn section_tag_from_heading(heading: &str) -> Option<String> {
+    let cleaned = strip_heading_prefix_for_tag(heading);
+    // Drop leading English article ("The Day with Others" -> "Day with Others") for compact tags
+    let trimmed = cleaned
+        .strip_prefix("The ")
+        .or_else(|| cleaned.strip_prefix("the "))
+        .or_else(|| cleaned.strip_prefix("A "))
+        .or_else(|| cleaned.strip_prefix("An "))
+        .unwrap_or(cleaned);
+    let tag = normalize_tag(trimmed)?;
+    if tag.len() > 2 && tag.len() <= 36 {
+        Some(tag)
+    } else {
+        None
+    }
+}
+
+/// Tier 3 Treatise Inversion: converts thematic prose (books, essays, sermons, EPUB chapters)
+/// whose headings are topics rather than Scripture references into a deduplicated `.leaf` layer:
+/// - Each cited paragraph is emitted **once** under its lead `@REF` with `H1 — H2` breadcrumb
+///   and clickable `[[CANON_REF]]` inline links.
+/// - Companion references in the same paragraph become deduplicated bidirectional `xref <->` edges.
+/// - Chapters/sections with `>= 2` distinct citations emit an ordered `chain`.
+/// - Uncited prose paragraphs are skipped cleanly (zero false-positive verse guessing).
+fn import_thematic_prose_lines(
+    lines: &[&str],
+    doc_tags: &[String],
+    meta: &mut MarkdownDocMeta,
+) -> (Vec<RawEntry>, usize) {
+    use interleaf_core::refs::extract_inline_refs;
+    use std::collections::HashSet;
+
+    let h1_count = lines
+        .iter()
+        .filter(|l| {
+            let t = l.trim();
+            t.starts_with("# ") && !t.starts_with("##")
+        })
+        .count();
+    let multi_chapter = h1_count >= 2;
+
+    let mut entries: Vec<RawEntry> = Vec::new();
+    let mut skipped = 0usize;
+    let mut current_h1: Option<String> = None;
+    let mut current_h2: Option<String> = None;
+    let mut para_lines: Vec<String> = Vec::new();
+    let mut seen_xref_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut chapter_order: Vec<String> = Vec::new();
+    let mut chapter_refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    let flush_para = |para_lines: &mut Vec<String>,
+                      current_h1: &Option<String>,
+                      current_h2: &Option<String>,
+                      doc_tags: &[String],
+                      meta: &MarkdownDocMeta,
+                      entries: &mut Vec<RawEntry>,
+                      skipped: &mut usize,
+                      seen_xref_pairs: &mut HashSet<(String, String)>,
+                      chapter_order: &mut Vec<String>,
+                      chapter_refs: &mut BTreeMap<String, Vec<String>>| {
+        if para_lines.is_empty() {
+            return;
+        }
+        let joined = para_lines.join(" ");
+        para_lines.clear();
+        let raw_para = joined.trim();
+        if raw_para.is_empty() {
+            return;
+        }
+        let unlinked = unlinkify_route_bible_md(raw_para);
+        let linked = commentary::link_inline_refs(&unlinked);
+        let raw_refs = extract_inline_refs(&linked);
+        let mut canons: Vec<String> = Vec::new();
+        for r in raw_refs {
+            if !canons.contains(&r) {
+                canons.push(r);
+            }
+        }
+        if canons.is_empty() {
+            *skipped += 1;
+            return;
+        }
+
+        let anchor = canons[0].clone();
+        for comp in &canons[1..] {
+            let pair = if anchor <= *comp {
+                (anchor.clone(), comp.clone())
+            } else {
+                (comp.clone(), anchor.clone())
+            };
+            if seen_xref_pairs.insert(pair) {
+                entries.push(RawEntry {
+                    ref_str: anchor.clone(),
+                    kind: "xref",
+                    to: Some(comp.clone()),
+                    bidirectional: true,
+                    rel: Some("see".into()),
+                    date: meta.date.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+
+        let breadcrumb = match (current_h1.as_deref(), current_h2.as_deref()) {
+            (Some(h1), Some(h2)) => {
+                if !multi_chapter && meta.title.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(h1)) {
+                    Some(h2.to_string())
+                } else {
+                    Some(format!("{h1} — {h2}"))
+                }
+            }
+            (Some(h1), None) => {
+                if !multi_chapter && meta.title.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(h1)) {
+                    None
+                } else {
+                    Some(h1.to_string())
+                }
+            }
+            (None, Some(h2)) => Some(h2.to_string()),
+            (None, None) => None,
+        };
+
+        let note_text = match breadcrumb {
+            Some(ref crumb) => format!("{crumb}\n{linked}"),
+            None => linked.clone(),
+        };
+
+        let mut tags = doc_tags.to_vec();
+        if multi_chapter {
+            if let Some(h1) = current_h1.as_deref() {
+                if let Some(ctag) = section_tag_from_heading(h1) {
+                    if !tags.contains(&ctag) {
+                        tags.push(ctag);
+                    }
+                }
+            }
+        } else if let Some(h2) = current_h2.as_deref() {
+            if let Some(stag) = section_tag_from_heading(h2) {
+                if !tags.contains(&stag) {
+                    tags.push(stag);
+                }
+            }
+        }
+        for t in extract_inline_tags(&linked) {
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+
+        entries.push(RawEntry {
+            ref_str: anchor,
+            kind: "note",
+            text: Some(note_text),
+            date: meta.date.clone(),
+            tags,
+            ..Default::default()
+        });
+
+        let chain_key = if multi_chapter {
+            current_h1
+                .clone()
+                .or_else(|| meta.title.clone())
+                .unwrap_or_else(|| "Scripture Thread".into())
+        } else {
+            meta.title
+                .clone()
+                .or_else(|| current_h1.clone())
+                .unwrap_or_else(|| "Scripture Thread".into())
+        };
+        if !chapter_refs.contains_key(&chain_key) {
+            chapter_order.push(chain_key.clone());
+        }
+        let list = chapter_refs.entry(chain_key).or_default();
+        for c in canons {
+            if !list.contains(&c) {
+                list.push(c);
+            }
+        }
+    };
+
+    for raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            flush_para(
+                &mut para_lines,
+                &current_h1,
+                &current_h2,
+                doc_tags,
+                meta,
+                &mut entries,
+                &mut skipped,
+                &mut seen_xref_pairs,
+                &mut chapter_order,
+                &mut chapter_refs,
+            );
+            continue;
+        }
+        // Horizontal rule separates sections/paragraphs
+        if trimmed.len() >= 3
+            && (trimmed.chars().all(|c| c == '-')
+                || trimmed.chars().all(|c| c == '*')
+                || trimmed.chars().all(|c| c == '_'))
+        {
+            flush_para(
+                &mut para_lines,
+                &current_h1,
+                &current_h2,
+                doc_tags,
+                meta,
+                &mut entries,
+                &mut skipped,
+                &mut seen_xref_pairs,
+                &mut chapter_order,
+                &mut chapter_refs,
+            );
+            continue;
+        }
+        if let Some(h1_raw) = trimmed.strip_prefix("# ").filter(|_| !trimmed.starts_with("##")) {
+            flush_para(
+                &mut para_lines,
+                &current_h1,
+                &current_h2,
+                doc_tags,
+                meta,
+                &mut entries,
+                &mut skipped,
+                &mut seen_xref_pairs,
+                &mut chapter_order,
+                &mut chapter_refs,
+            );
+            let clean = h1_raw.trim().trim_matches('*').trim().to_string();
+            if !clean.is_empty() {
+                if !multi_chapter && meta.title.is_none() {
+                    meta.title = Some(clean.clone());
+                }
+                current_h1 = Some(clean);
+                current_h2 = None;
+            }
+            continue;
+        }
+        if let Some(h_rest) = trimmed
+            .strip_prefix("## ")
+            .or_else(|| trimmed.strip_prefix("### "))
+            .or_else(|| trimmed.strip_prefix("#### "))
+        {
+            flush_para(
+                &mut para_lines,
+                &current_h1,
+                &current_h2,
+                doc_tags,
+                meta,
+                &mut entries,
+                &mut skipped,
+                &mut seen_xref_pairs,
+                &mut chapter_order,
+                &mut chapter_refs,
+            );
+            let clean = h_rest.trim().trim_matches('*').trim().to_string();
+            if !clean.is_empty() {
+                current_h2 = Some(clean);
+            }
+            continue;
+        }
+
+        let clean_line = trimmed.strip_prefix("> ").unwrap_or(trimmed).trim();
+        if !clean_line.is_empty() {
+            para_lines.push(clean_line.to_string());
+        }
+    }
+
+    flush_para(
+        &mut para_lines,
+        &current_h1,
+        &current_h2,
+        doc_tags,
+        meta,
+        &mut entries,
+        &mut skipped,
+        &mut seen_xref_pairs,
+        &mut chapter_order,
+        &mut chapter_refs,
+    );
+
+    if !entries.is_empty() {
+        for key in chapter_order {
+            if let Some(refs) = chapter_refs.remove(&key) {
+                if refs.len() >= 2 {
+                    let chain_name = match meta.title.as_deref() {
+                        Some(t) if !t.eq_ignore_ascii_case(&key) && !key.starts_with(t) => {
+                            format!("{t} — {key}")
+                        }
+                        _ => key,
+                    };
+                    meta.chains.push(RawChain {
+                        name: chain_name,
+                        rel: "see".into(),
+                        refs,
+                        by: None,
+                        verified_by: None,
+                        verified_date: None,
+                        date: meta.date.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    (entries, skipped)
+}
+
+pub(crate) fn import_treatise_text(
+    content: &str,
+    default_title: Option<&str>,
+    default_by: Option<&str>,
+    default_date: Option<&str>,
+    extra_tags: &[String],
+) -> (Vec<RawEntry>, usize, MarkdownDocMeta) {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut meta = MarkdownDocMeta {
+        title: default_title.map(str::to_string),
+        by: default_by.map(str::to_string),
+        date: default_date.map(str::to_string),
+        ..Default::default()
+    };
+    let (entries, skipped) = import_thematic_prose_lines(&lines, extra_tags, &mut meta);
     (entries, skipped, meta)
 }
 
@@ -4844,15 +5392,44 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 import_json(content, default_style, default_tr.as_deref(), &mut warnings)
             } else {
-                let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+                let (e, s, m) = import_markdown_or_text(
+                    content,
+                    default_style,
+                    default_tr.as_deref(),
+                    opts.title.as_deref(),
+                    &mut warnings,
+                );
                 detected_title = m.title.clone();
                 md_meta = Some(m);
                 (e, s)
             }
         }
         "html" => {
-            let md_text = html_to_import_text(content);
-            let (e, s, m) = import_markdown_or_text(&md_text, default_style, default_tr.as_deref(), &mut warnings);
+            let md_text = html_to_import_text_with_options(content, true);
+            let (e, s, m) = import_markdown_or_text(
+                &md_text,
+                default_style,
+                default_tr.as_deref(),
+                opts.title.as_deref(),
+                &mut warnings,
+            );
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
+        "treatise" => {
+            let md_text = if content.trim_start().starts_with('<') {
+                html_to_import_text_with_options(content, true)
+            } else {
+                content.to_string()
+            };
+            let (e, s, m) = import_treatise_text(
+                &md_text,
+                opts.title.as_deref(),
+                opts.by.as_deref(),
+                None,
+                &[],
+            );
             detected_title = m.title.clone();
             md_meta = Some(m);
             (e, s)
@@ -4864,21 +5441,39 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
                 import_json(content, default_style, default_tr.as_deref(), &mut warnings)
             } else if trimmed.starts_with('<') {
                 let md_text = html_to_import_text(content);
-                let (e, s, m) = import_markdown_or_text(&md_text, default_style, default_tr.as_deref(), &mut warnings);
+                let (e, s, m) = import_markdown_or_text(
+                    &md_text,
+                    default_style,
+                    default_tr.as_deref(),
+                    opts.title.as_deref(),
+                    &mut warnings,
+                );
                 detected_title = m.title.clone();
                 md_meta = Some(m);
                 (e, s)
             } else if first_line.contains(',') && !first_line.contains(':') {
                 import_csv(content, default_style, default_tr.as_deref(), &mut warnings)
             } else {
-                let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+                let (e, s, m) = import_markdown_or_text(
+                    content,
+                    default_style,
+                    default_tr.as_deref(),
+                    opts.title.as_deref(),
+                    &mut warnings,
+                );
                 detected_title = m.title.clone();
                 md_meta = Some(m);
                 (e, s)
             }
         }
         _ => {
-            let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+            let (e, s, m) = import_markdown_or_text(
+                content,
+                default_style,
+                default_tr.as_deref(),
+                opts.title.as_deref(),
+                &mut warnings,
+            );
             detected_title = m.title.clone();
             md_meta = Some(m);
             (e, s)

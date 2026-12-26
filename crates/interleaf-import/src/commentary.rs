@@ -878,17 +878,17 @@ fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, String
     // Verify book token before scanning chapter/verse numbers
     let code = resolve_book_code(book_raw)?;
 
-    // Branch A: Arabic chapter:verse (`Rom 8:1`, `Pe2 3:13`, `Isa 28:17-18`)
+    // Branch A: Arabic chapter:verse or European chapter.verse (`Rom 8:1`, `Ps. 133.1`, `Isa 28:17-18`)
     if bytes[pos].is_ascii_digit() {
         let ch_start = pos;
         while pos < len && bytes[pos].is_ascii_digit() {
             pos += 1;
         }
-        if pos == ch_start || pos >= len || bytes[pos] != b':' {
+        if pos == ch_start || pos >= len || !matches!(bytes[pos], b':' | b'.') {
             return None;
         }
         let ch_str = &text[ch_start..pos];
-        pos += 1; // consume ':'
+        pos += 1; // consume ':' or '.'
 
         let v1_start = pos;
         while pos < len && bytes[pos].is_ascii_digit() {

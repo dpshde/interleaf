@@ -2423,3 +2423,62 @@ Notice how verse 16 flows into verse 17 #gospel.
     );
     assert_clean_idempotent_leaf(&res.source, "bible-rs-markdown");
 }
+
+#[test]
+fn thematic_prose_markdown_and_html_treatise_inversion() {
+    // 1. Plain Markdown sermon/essay with topical headings & inline citations (colon and dot forms)
+    let md_sermon = r#"# Grace in Suffering
+
+## 1. Endurance Under Trial
+Paul teaches that suffering produces endurance (Rom. 5:3-5), echoing James's call to count trials as joy (Jas. 1.2-4).
+
+Uncited pastoral reflection with zero Scripture citations should be skipped cleanly.
+
+## 2. Sovereign Purpose
+God works all things for good (Rom. 8:28), just as Joseph testified to his brothers (Gen. 50:20).
+"#;
+    let res = import_to_leaf(
+        md_sermon,
+        &ImportOptions {
+            filename: Some("grace-in-suffering.md".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.imported_notes, 2, "expected 2 deduped notes:\n{}", res.source);
+    assert!(res.source.contains("title \"Grace in Suffering\""), "{}", res.source);
+    assert!(res.source.contains("@ROM.5.3-5"), "{}", res.source);
+    assert!(res.source.contains("xref <-> JAS.1.2-4"), "{}", res.source);
+    assert!(res.source.contains("@ROM.8.28"), "{}", res.source);
+    assert!(res.source.contains("xref <-> GEN.50.20"), "{}", res.source);
+    assert!(res.source.contains("[[JAS.1.2-4]]") && res.source.contains("[[GEN.50.20]]"), "{}", res.source);
+    assert!(!res.source.contains("Uncited pastoral reflection"), "{}", res.source);
+    assert!(
+        res.source.contains("chain \"Grace in Suffering\"\n  ROM.5.3-5 -> JAS.1.2-4 -> ROM.8.28 -> GEN.50.20"),
+        "{}",
+        res.source
+    );
+    assert_clean_idempotent_leaf(&res.source, "md-sermon-treatise");
+
+    // 2. HTML treatise with route.bible links (including relative display label "1.7" & "ff.")
+    let html_essay = r#"<!doctype html>
+<html><body>
+<h1><span class="num">I</span>Fellowship in the Light</h1>
+<p><span class="sc">god is</span> light (<a href="https://route.bible/1jn.1.5">I John 1.5</a>), and walking in the <i>light</i> brings fellowship (<a href="https://route.bible/1jn.1.7">1.7</a>; <a href="https://route.bible/jas.3.2">James 3.2ff.</a>).</p>
+</body></html>"#;
+    let html_res = import_to_leaf(
+        html_essay,
+        &ImportOptions {
+            filename: Some("fellowship.html".into()),
+            by: Some("source:Dietrich Bonhoeffer".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(html_res.imported_notes, 1, "{}", html_res.source);
+    assert!(html_res.source.contains("@1JN.1.5"), "{}", html_res.source);
+    assert!(html_res.source.contains("xref <-> JAS.3.2, 1JN.1.7") || html_res.source.contains("xref <-> 1JN.1.7, JAS.3.2"), "{}", html_res.source);
+    assert!(html_res.source.contains("God is light ([[1JN.1.5]])"), "{}", html_res.source);
+    assert!(html_res.source.contains("*light*"), "{}", html_res.source);
+    assert!(html_res.source.contains("([[1JN.1.7]]; [[JAS.3.2]] ff.)"), "{}", html_res.source);
+    assert_clean_idempotent_leaf(&html_res.source, "html-treatise");
+}

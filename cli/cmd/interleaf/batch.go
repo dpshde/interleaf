@@ -88,7 +88,7 @@ func collectImportPaths(inputs []string) ([]string, error) {
 		".md": true, ".markdown": true, ".html": true, ".htm": true,
 		".txt": true, ".csv": true, ".tsv": true, ".json": true,
 		".jsonl": true, ".ndjson": true, ".leaf": true,
-		".png": true, ".pdf": true,
+		".png": true, ".pdf": true, ".epub": true,
 	}
 	var out []string
 	for _, raw := range inputs {
@@ -449,7 +449,7 @@ func cmdMerge(args []string) error {
 
 func cmdImport(args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	fromFmt := fs.String("from", "auto", "Input format: auto|route-bible|bible-rs|markdown|obsidian|html|csv|tsv|olive-tree|readwise|youversion|logos|tsk|helloao|creeds|unfoldingword|patristic|json|leaf")
+	fromFmt := fs.String("from", "auto", "Input format: auto|route-bible|bible-rs|markdown|obsidian|html|treatise|csv|tsv|olive-tree|readwise|youversion|logos|tsk|helloao|creeds|unfoldingword|patristic|thml|andcross|json|leaf")
 	fromShort := fs.String("f", "", "Shorthand for --from")
 	byFlag := fs.String("by", "", "Author/source actor (default human:reader)")
 	titleFlag := fs.String("title", "", "Document title")
@@ -497,6 +497,53 @@ func cmdImport(args []string) error {
 		if err != nil {
 			return err
 		}
+		importedTotal := res.ImportedMarks + res.ImportedNotes + res.ImportedXrefs + res.ImportedReads
+		// Tier 4 fallback: unreferenced plain text / Markdown notes route through offline ConvertDraftBlocks
+		if importedTotal == 0 && (fmtOpt == "auto" || fmtOpt == "markdown") && (res.Format == "markdown" || res.Format == "plain") {
+			trimmed := strings.TrimSpace(content)
+			if trimmed != "" {
+				actor := strings.TrimSpace(*byFlag)
+				if actor == "" {
+					actor = "human:reader"
+				}
+				trCode := strings.TrimSpace(*trFlag)
+				if trCode == "" {
+					trCode = "BSB"
+				}
+				fence := ":::"
+				for _, ln := range strings.Split(trimmed, "\n") {
+					t := strings.TrimSpace(ln)
+					if len(t) >= len(fence) && strings.Trim(t, ":") == "" {
+						fence = strings.Repeat(":", len(t)+1)
+					}
+				}
+				wrapped := fmt.Sprintf("by %s\n\n%s\n%s\n%s\n", actor, fence, trimmed, fence)
+				conv := leaf.ConvertDraftBlocksWithOptions(wrapped, leaf.ConvertDraftOptions{
+					ActiveTranslation: trCode,
+					Today:             time.Now().Format("2006-01-02"),
+					KeepProse:         true,
+				})
+				if conv.ConvertedArtifacts > 0 {
+					convDoc := leaf.Parse(conv.Source)
+					if convDoc != nil {
+						for _, a := range convDoc.Artifacts {
+							switch a.Kind {
+							case "mark":
+								totalMarks++
+							case "note":
+								totalNotes++
+							case "xref":
+								totalXrefs++
+							case "read":
+								totalReads++
+							}
+						}
+					}
+					layers = append(layers, leaf.SourceFile{Name: name, Source: conv.Source})
+					return nil
+				}
+			}
+		}
 		totalMarks += res.ImportedMarks
 		totalNotes += res.ImportedNotes
 		totalXrefs += res.ImportedXrefs
@@ -509,7 +556,7 @@ func cmdImport(args []string) error {
 		return nil
 	}
 
-	isBinaryContainer := func(b []byte) bool {
+	isBinaryContainer := func(name string, b []byte) bool {
 		if len(b) >= 24 && bytes.Equal(b[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
 			return true
 		}
@@ -517,16 +564,31 @@ func cmdImport(args []string) error {
 		if headLen > 1024 {
 			headLen = 1024
 		}
-		return bytes.Contains(b[:headLen], []byte("%PDF-"))
+		if bytes.Contains(b[:headLen], []byte("%PDF-")) {
+			return true
+		}
+		if len(b) >= 30 && bytes.Equal(b[:4], []byte{'P', 'K', 3, 4}) {
+			epubHead := len(b)
+			if epubHead > 128 {
+				epubHead = 128
+			}
+			if strings.EqualFold(filepath.Ext(name), ".epub") || bytes.Contains(b[:epubHead], []byte("application/epub+zip")) {
+				return true
+			}
+		}
+		return false
 	}
 
 	importRawBytes := func(name string, b []byte) error {
-		if isBinaryContainer(b) {
+		if isBinaryContainer(name, b) {
 			res, err := leaf.ExtractLeafContainer(b)
 			if err != nil {
 				return fmt.Errorf("extract .leaf from %q: %w", name, err)
 			}
 			if !res.OK || res.Leaf == nil || strings.TrimSpace(*res.Leaf) == "" {
+				if res.Format != nil && *res.Format == "epub" {
+					return fmt.Errorf("no recognizable Scripture citations found in EPUB %q", name)
+				}
 				return fmt.Errorf("no embedded Interleaf .leaf data found in %q", name)
 			}
 			leafName := strings.TrimSuffix(name, filepath.Ext(name)) + ".leaf"

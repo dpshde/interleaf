@@ -18,13 +18,20 @@ const PNG_SIG: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const PNG_ITXT: [u8; 4] = *b"iTXt";
 const PNG_IEND: [u8; 4] = *b"IEND";
 const PNG_KEYWORD: &[u8] = b"interleaf";
+const ZIP_LOCAL_SIG: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+const ZIP_CD_SIG: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
+const ZIP_EOCD_SIG: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 
 const MAX_CONTAINER_BYTES: usize = 64 * 1024 * 1024; // 64 MiB defensive bound
+const MAX_EPUB_ENTRIES: usize = 2_048;
+const MAX_EPUB_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_EPUB_TOTAL_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerFormat {
     Png,
     Pdf,
+    Epub,
 }
 
 impl ContainerFormat {
@@ -32,6 +39,7 @@ impl ContainerFormat {
         match self {
             ContainerFormat::Png => "png",
             ContainerFormat::Pdf => "pdf",
+            ContainerFormat::Epub => "epub",
         }
     }
 }
@@ -177,11 +185,24 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     find_subslice(&bytes[..bytes.len().min(1024)], b"%PDF-").is_some()
 }
 
+pub fn is_epub(bytes: &[u8]) -> bool {
+    if bytes.len() < 30 || bytes[..4] != ZIP_LOCAL_SIG {
+        return false;
+    }
+    if find_subslice(&bytes[..bytes.len().min(128)], b"application/epub+zip").is_some() {
+        return true;
+    }
+    ZipArchive::parse(bytes)
+        .is_ok_and(|z| z.find_entry_ci("META-INF/container.xml").is_some())
+}
+
 pub fn detect_container_format(bytes: &[u8]) -> Option<ContainerFormat> {
     if is_png(bytes) {
         Some(ContainerFormat::Png)
     } else if is_pdf(bytes) {
         Some(ContainerFormat::Pdf)
+    } else if is_epub(bytes) {
+        Some(ContainerFormat::Epub)
     } else {
         None
     }
@@ -211,6 +232,16 @@ pub fn extract_leaf_from_container(bytes: &[u8]) -> ContainerExtractResult {
                 filename,
             }
         }
+        ContainerFormat::Epub => {
+            let (leaf, filename) = extract_leaf_from_epub_with_name(bytes)
+                .map(|(l, n)| (Some(l), n))
+                .unwrap_or((None, None));
+            ContainerExtractResult {
+                format: Some(ContainerFormat::Epub),
+                leaf,
+                filename,
+            }
+        }
     }
 }
 
@@ -230,6 +261,9 @@ pub fn embed_leaf_in_container(
         ContainerFormat::Pdf => {
             let fname = embedded_name.unwrap_or("study.leaf");
             embed_leaf_in_pdf(bytes, leaf, fname)?
+        }
+        ContainerFormat::Epub => {
+            return Err("Embedding .leaf inside EPUB containers is not supported (expected PNG or PDF)".to_string());
         }
     };
     Ok((format, out))
@@ -1211,6 +1245,741 @@ pub fn extract_leaf_from_pdf(pdf: &[u8]) -> Option<String> {
     extract_leaf_from_pdf_with_name(pdf).map(|(text, _)| text)
 }
 
+// ============================================================================
+// EPUB (ZIP + RFC 1951 Raw DEFLATE + OPF Spine -> Single-Source Treatise Import)
+// ============================================================================
+
+struct BitReader<'a> {
+    src: &'a [u8],
+    pos: usize,
+    bitbuf: u32,
+    bitcnt: u8,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(src: &'a [u8]) -> Self {
+        Self {
+            src,
+            pos: 0,
+            bitbuf: 0,
+            bitcnt: 0,
+        }
+    }
+
+    fn bits(&mut self, need: u8) -> Result<u32, String> {
+        if need == 0 {
+            return Ok(0);
+        }
+        while self.bitcnt < need {
+            let b = *self
+                .src
+                .get(self.pos)
+                .ok_or_else(|| "Unexpected EOF in DEFLATE stream".to_string())?;
+            self.pos += 1;
+            self.bitbuf |= u32::from(b) << self.bitcnt;
+            self.bitcnt += 8;
+        }
+        let val = self.bitbuf & ((1u32 << need) - 1);
+        self.bitbuf >>= need;
+        self.bitcnt -= need;
+        Ok(val)
+    }
+
+    fn align_byte(&mut self) {
+        self.bitbuf = 0;
+        self.bitcnt = 0;
+    }
+
+    fn read_bytes(&mut self, count: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .pos
+            .checked_add(count)
+            .ok_or_else(|| "DEFLATE byte count overflow".to_string())?;
+        let slice = self
+            .src
+            .get(self.pos..end)
+            .ok_or_else(|| "Unexpected EOF in stored DEFLATE block".to_string())?;
+        self.pos = end;
+        Ok(slice)
+    }
+}
+
+struct HuffTable {
+    counts: [u16; 16],
+    symbols: Vec<u16>,
+}
+
+impl HuffTable {
+    fn build(lengths: &[u8]) -> Result<Self, String> {
+        let mut counts = [0u16; 16];
+        for &len in lengths {
+            if len > 15 {
+                return Err("Invalid Huffman code length".to_string());
+            }
+            if len > 0 {
+                counts[len as usize] = counts[len as usize]
+                    .checked_add(1)
+                    .ok_or_else(|| "Huffman table overflow".to_string())?;
+            }
+        }
+        let mut left: i32 = 1;
+        for len in 1..=15 {
+            left <<= 1;
+            left -= i32::from(counts[len]);
+            if left < 0 {
+                return Err("Oversubscribed Huffman table".to_string());
+            }
+        }
+        let mut offs = [0u16; 16];
+        for len in 1..15 {
+            offs[len + 1] = offs[len] + counts[len];
+        }
+        let total: usize = counts.iter().skip(1).map(|&c| c as usize).sum();
+        let mut symbols = vec![0u16; total];
+        for (sym, &len) in lengths.iter().enumerate() {
+            if len > 0 {
+                let idx = offs[len as usize] as usize;
+                symbols[idx] = sym as u16;
+                offs[len as usize] += 1;
+            }
+        }
+        Ok(Self { counts, symbols })
+    }
+
+    fn decode(&self, br: &mut BitReader<'_>) -> Result<u16, String> {
+        let mut code: i32 = 0;
+        let mut first: i32 = 0;
+        let mut index: usize = 0;
+        for len in 1..=15 {
+            code |= br.bits(1)? as i32;
+            let count = i32::from(self.counts[len]);
+            if code - count < first {
+                let pos = index + (code - first) as usize;
+                return self
+                    .symbols
+                    .get(pos)
+                    .copied()
+                    .ok_or_else(|| "Invalid Huffman symbol index".to_string());
+            }
+            index += count as usize;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        Err("Invalid Huffman code in DEFLATE stream".to_string())
+    }
+}
+
+fn inflate_codes(
+    br: &mut BitReader<'_>,
+    lit_table: &HuffTable,
+    dist_table: &HuffTable,
+    out: &mut Vec<u8>,
+    max_out: usize,
+) -> Result<(), String> {
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+
+    loop {
+        let sym = lit_table.decode(br)?;
+        if sym < 256 {
+            if out.len() >= max_out {
+                return Err("DEFLATE output exceeds maximum bound".to_string());
+            }
+            out.push(sym as u8);
+        } else if sym == 256 {
+            return Ok(());
+        } else {
+            let len_idx = (sym as usize).saturating_sub(257);
+            if len_idx >= LEN_BASE.len() {
+                return Err("Invalid DEFLATE length symbol".to_string());
+            }
+            let length = usize::from(LEN_BASE[len_idx]) + br.bits(LEN_EXTRA[len_idx])? as usize;
+            let dist_sym = dist_table.decode(br)? as usize;
+            if dist_sym >= DIST_BASE.len() {
+                return Err("Invalid DEFLATE distance symbol".to_string());
+            }
+            let dist = usize::from(DIST_BASE[dist_sym]) + br.bits(DIST_EXTRA[dist_sym])? as usize;
+            if dist == 0 || dist > out.len() {
+                return Err("Invalid DEFLATE back-reference distance".to_string());
+            }
+            if out.len().saturating_add(length) > max_out {
+                return Err("DEFLATE output exceeds maximum bound".to_string());
+            }
+            for _ in 0..length {
+                let b = out[out.len() - dist];
+                out.push(b);
+            }
+        }
+    }
+}
+
+/// Zero-dependency, `#![forbid(unsafe_code)]`, bounded RFC 1951 raw DEFLATE decoder.
+fn inflate_raw(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    let mut br = BitReader::new(src);
+    let mut out = Vec::with_capacity(src.len().saturating_mul(2).min(max_out));
+    loop {
+        let bfinal = br.bits(1)?;
+        let btype = br.bits(2)?;
+        match btype {
+            0 => {
+                br.align_byte();
+                let hdr = br.read_bytes(4)?;
+                let len = u16::from_le_bytes([hdr[0], hdr[1]]);
+                let nlen = u16::from_le_bytes([hdr[2], hdr[3]]);
+                if len != !nlen {
+                    return Err("Corrupt stored DEFLATE block length".to_string());
+                }
+                let n = usize::from(len);
+                if out.len().saturating_add(n) > max_out {
+                    return Err("DEFLATE output exceeds maximum bound".to_string());
+                }
+                out.extend_from_slice(br.read_bytes(n)?);
+            }
+            1 => {
+                let mut lit_lens = [0u8; 288];
+                lit_lens[..=143].fill(8);
+                lit_lens[144..=255].fill(9);
+                lit_lens[256..=279].fill(7);
+                lit_lens[280..=287].fill(8);
+                let dist_lens = [5u8; 32];
+                let lit_table = HuffTable::build(&lit_lens)?;
+                let dist_table = HuffTable::build(&dist_lens)?;
+                inflate_codes(&mut br, &lit_table, &dist_table, &mut out, max_out)?;
+            }
+            2 => {
+                const CL_ORDER: [usize; 19] = [
+                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+                ];
+                let hlit = br.bits(5)? as usize + 257;
+                let hdist = br.bits(5)? as usize + 1;
+                let hclen = br.bits(4)? as usize + 4;
+                if hlit > 286 || hdist > 30 {
+                    return Err("Invalid dynamic DEFLATE header".to_string());
+                }
+                let mut cl_lens = [0u8; 19];
+                for &slot in CL_ORDER.iter().take(hclen) {
+                    cl_lens[slot] = br.bits(3)? as u8;
+                }
+                let cl_table = HuffTable::build(&cl_lens)?;
+                let total_codes = hlit + hdist;
+                let mut lengths = Vec::with_capacity(total_codes);
+                while lengths.len() < total_codes {
+                    let sym = cl_table.decode(&mut br)?;
+                    match sym {
+                        0..=15 => lengths.push(sym as u8),
+                        16 => {
+                            let prev = *lengths
+                                .last()
+                                .ok_or_else(|| "Invalid DEFLATE repeat code".to_string())?;
+                            let repeat = br.bits(2)? as usize + 3;
+                            if lengths.len() + repeat > total_codes {
+                                return Err("DEFLATE code length repeat overflow".to_string());
+                            }
+                            lengths.resize(lengths.len() + repeat, prev);
+                        }
+                        17 => {
+                            let repeat = br.bits(3)? as usize + 3;
+                            if lengths.len() + repeat > total_codes {
+                                return Err("DEFLATE zero repeat overflow".to_string());
+                            }
+                            lengths.resize(lengths.len() + repeat, 0);
+                        }
+                        18 => {
+                            let repeat = br.bits(7)? as usize + 11;
+                            if lengths.len() + repeat > total_codes {
+                                return Err("DEFLATE long zero repeat overflow".to_string());
+                            }
+                            lengths.resize(lengths.len() + repeat, 0);
+                        }
+                        _ => return Err("Invalid code-length symbol".to_string()),
+                    }
+                }
+                if lengths[256] == 0 {
+                    return Err("DEFLATE block missing end-of-block symbol".to_string());
+                }
+                let lit_table = HuffTable::build(&lengths[..hlit])?;
+                let dist_table = HuffTable::build(&lengths[hlit..])?;
+                inflate_codes(&mut br, &lit_table, &dist_table, &mut out, max_out)?;
+            }
+            _ => return Err("Invalid DEFLATE block type".to_string()),
+        }
+        if bfinal != 0 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+struct ZipEntry {
+    name: String,
+    method: u16,
+    crc: u32,
+    comp_size: usize,
+    uncomp_size: usize,
+    local_offset: usize,
+}
+
+struct ZipArchive<'a> {
+    bytes: &'a [u8],
+    entries: Vec<ZipEntry>,
+}
+
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let s = bytes.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let s = bytes.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+impl<'a> ZipArchive<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        if bytes.len() < 22 || bytes.len() > MAX_CONTAINER_BYTES {
+            return Err("Invalid ZIP size".to_string());
+        }
+        let min_eocd = bytes.len().saturating_sub(65_557);
+        let mut eocd_off = None;
+        let mut i = bytes.len() - 22;
+        loop {
+            if bytes[i..i + 4] == ZIP_EOCD_SIG {
+                let comment_len = usize::from(read_u16_le(bytes, i + 20).unwrap_or(0));
+                if i + 22 + comment_len == bytes.len() {
+                    eocd_off = Some(i);
+                    break;
+                }
+            }
+            if i == min_eocd {
+                break;
+            }
+            i -= 1;
+        }
+        let eocd = eocd_off.ok_or_else(|| "Missing ZIP End of Central Directory".to_string())?;
+        let cd_count = usize::from(read_u16_le(bytes, eocd + 10).ok_or("Truncated EOCD")?);
+        let cd_size = read_u32_le(bytes, eocd + 12).ok_or("Truncated EOCD")? as usize;
+        let cd_off = read_u32_le(bytes, eocd + 16).ok_or("Truncated EOCD")? as usize;
+        if cd_count > MAX_EPUB_ENTRIES {
+            return Err("ZIP archive exceeds entry limit".to_string());
+        }
+        let cd_end = cd_off
+            .checked_add(cd_size)
+            .ok_or_else(|| "ZIP central directory overflow".to_string())?;
+        if cd_end > eocd {
+            return Err("ZIP central directory out of bounds".to_string());
+        }
+
+        let mut entries = Vec::with_capacity(cd_count.min(256));
+        let mut cur = cd_off;
+        while cur < cd_end && entries.len() < MAX_EPUB_ENTRIES {
+            if bytes.get(cur..cur + 4) != Some(&ZIP_CD_SIG) {
+                return Err("Invalid ZIP central directory signature".to_string());
+            }
+            let method = read_u16_le(bytes, cur + 10).ok_or("Truncated CD header")?;
+            let crc = read_u32_le(bytes, cur + 16).ok_or("Truncated CD header")?;
+            let comp_size = read_u32_le(bytes, cur + 20).ok_or("Truncated CD header")? as usize;
+            let uncomp_size = read_u32_le(bytes, cur + 24).ok_or("Truncated CD header")? as usize;
+            let name_len = usize::from(read_u16_le(bytes, cur + 28).ok_or("Truncated CD header")?);
+            let extra_len = usize::from(read_u16_le(bytes, cur + 30).ok_or("Truncated CD header")?);
+            let comm_len = usize::from(read_u16_le(bytes, cur + 32).ok_or("Truncated CD header")?);
+            let local_offset = read_u32_le(bytes, cur + 42).ok_or("Truncated CD header")? as usize;
+            let name_start = cur + 46;
+            let name_end = name_start + name_len;
+            let name_bytes = bytes
+                .get(name_start..name_end)
+                .ok_or("Truncated ZIP entry filename")?;
+            let name = String::from_utf8_lossy(name_bytes).replace('\\', "/");
+            entries.push(ZipEntry {
+                name,
+                method,
+                crc,
+                comp_size,
+                uncomp_size,
+                local_offset,
+            });
+            cur = name_end
+                .checked_add(extra_len)
+                .and_then(|v| v.checked_add(comm_len))
+                .ok_or("ZIP central directory cursor overflow")?;
+        }
+        Ok(Self { bytes, entries })
+    }
+
+    fn find_entry_ci(&self, target: &str) -> Option<&ZipEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.name == target)
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .find(|e| e.name.eq_ignore_ascii_case(target))
+            })
+    }
+
+    fn read_entry(&self, entry: &ZipEntry, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let limit = max_bytes.min(MAX_EPUB_ENTRY_BYTES);
+        if entry.uncomp_size > limit {
+            return Err("ZIP entry exceeds size limit".to_string());
+        }
+        let off = entry.local_offset;
+        if self.bytes.get(off..off + 4) != Some(&ZIP_LOCAL_SIG) {
+            return Err("Invalid ZIP local header signature".to_string());
+        }
+        let fname_len = usize::from(read_u16_le(self.bytes, off + 26).ok_or("Truncated local header")?);
+        let extra_len = usize::from(read_u16_le(self.bytes, off + 28).ok_or("Truncated local header")?);
+        let data_start = off
+            .checked_add(30)
+            .and_then(|v| v.checked_add(fname_len))
+            .and_then(|v| v.checked_add(extra_len))
+            .ok_or("ZIP data offset overflow")?;
+        let data_end = data_start
+            .checked_add(entry.comp_size)
+            .ok_or("ZIP data end overflow")?;
+        let comp = self
+            .bytes
+            .get(data_start..data_end)
+            .ok_or("Truncated ZIP entry payload")?;
+        let raw = match entry.method {
+            0 => {
+                if comp.len() > limit {
+                    return Err("Stored ZIP entry exceeds size limit".to_string());
+                }
+                comp.to_vec()
+            }
+            8 => inflate_raw(comp, limit)?,
+            other => return Err(format!("Unsupported ZIP compression method {other}")),
+        };
+        if crc32(&raw) != entry.crc {
+            return Err("ZIP entry CRC-32 mismatch".to_string());
+        }
+        Ok(raw)
+    }
+}
+
+fn xml_attr_value(tag_attrs: &str, name: &str) -> Option<String> {
+    let bytes = tag_attrs.as_bytes();
+    let name_b = name.as_bytes();
+    let len = bytes.len();
+    let nlen = name_b.len();
+    let mut i = 0usize;
+    while i + nlen < len {
+        let at_start = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if at_start
+            && bytes[i..i + nlen].eq_ignore_ascii_case(name_b)
+            && bytes
+                .get(i + nlen)
+                .is_some_and(|b| *b == b'=' || b.is_ascii_whitespace())
+        {
+            let mut j = i + nlen;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'=' {
+                j += 1;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j] as char;
+                    let start = j + 1;
+                    if let Some(end_rel) = tag_attrs[start..].find(quote) {
+                        return Some(crate::decode_html_entities(
+                            &tag_attrs[start..start + end_rel],
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_xml_element_text(xml: &str, tag_suffix: &str) -> Option<String> {
+    let low = xml.to_ascii_lowercase();
+    let needle = format!("<{}", tag_suffix.to_ascii_lowercase());
+    let mut search_from = 0usize;
+    while let Some(rel) = low[search_from..].find(&needle) {
+        let start = search_from + rel;
+        let after = start + needle.len();
+        let next = low.as_bytes().get(after).copied();
+        if !matches!(next, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
+            search_from = after;
+            continue;
+        }
+        let gt_rel = low[after..].find('>')?;
+        if low[after..after + gt_rel].trim_end().ends_with('/') {
+            search_from = after + gt_rel + 1;
+            continue;
+        }
+        let inner_start = after + gt_rel + 1;
+        let close_needle = format!("</{}>", tag_suffix.to_ascii_lowercase());
+        let end_rel = low[inner_start..].find(&close_needle)?;
+        let raw = &xml[inner_start..inner_start + end_rel];
+        let mut plain = String::with_capacity(raw.len());
+        let mut in_tag = false;
+        for ch in raw.chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => plain.push(ch),
+                _ => {}
+            }
+        }
+        let cleaned = crate::decode_html_entities(&plain)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+        search_from = inner_start + end_rel + close_needle.len();
+    }
+    None
+}
+
+fn decode_percent_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(val) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn resolve_zip_rel_path(base_dir: &str, href: &str) -> String {
+    let no_frag = href.split(['#', '?']).next().unwrap_or(href);
+    let decoded = decode_percent_path(no_frag).replace('\\', "/");
+    let combined = if base_dir.is_empty() || decoded.starts_with('/') {
+        decoded.trim_start_matches('/').to_string()
+    } else {
+        format!("{base_dir}/{decoded}")
+    };
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    segs.join("/")
+}
+
+fn format_epub_author_actor(author: &str) -> Option<String> {
+    let clean = author.trim().replace('"', "");
+    if clean.is_empty() {
+        return None;
+    }
+    let candidate = format!("source:{clean}");
+    if interleaf_core::parser::parse_actor(&candidate).is_some() {
+        Some(candidate)
+    } else {
+        crate::commentary::slugify_source_actor(&clean)
+    }
+}
+
+fn slugify_filename_stem(title: &str) -> Option<String> {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let clean = slug.trim_matches('-');
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean[..clean.len().min(60)].trim_end_matches('-').to_string())
+    }
+}
+
+fn extract_leaf_from_epub_with_name(bytes: &[u8]) -> Option<(String, Option<String>)> {
+    let zip = ZipArchive::parse(bytes).ok()?;
+    let container_entry = zip.find_entry_ci("META-INF/container.xml")?;
+    let container_raw = zip.read_entry(container_entry, 256 * 1024).ok()?;
+    let container_xml = String::from_utf8(container_raw).ok()?;
+
+    // Locate OPF path from <rootfile ... full-path="..."/>
+    let mut opf_path: Option<String> = None;
+    let low_c = container_xml.to_ascii_lowercase();
+    let mut cur = 0usize;
+    while let Some(rel) = low_c[cur..].find("<rootfile") {
+        let start = cur + rel + 9;
+        let Some(gt) = container_xml[start..].find('>') else {
+            break;
+        };
+        let attrs = &container_xml[start..start + gt];
+        if let Some(fp) = xml_attr_value(attrs, "full-path") {
+            opf_path = Some(decode_percent_path(&fp).trim_start_matches('/').to_string());
+            break;
+        }
+        cur = start + gt + 1;
+    }
+    let opf_path = opf_path?;
+    let opf_dir = opf_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let opf_entry = zip.find_entry_ci(&opf_path)?;
+    let opf_raw = zip.read_entry(opf_entry, 1024 * 1024).ok()?;
+    let opf_xml = String::from_utf8(opf_raw).ok()?;
+
+    let title = extract_xml_element_text(&opf_xml, "dc:title")
+        .or_else(|| extract_xml_element_text(&opf_xml, "title"));
+    let creator = extract_xml_element_text(&opf_xml, "dc:creator")
+        .or_else(|| extract_xml_element_text(&opf_xml, "creator"));
+    let author_actor = creator.as_deref().and_then(format_epub_author_actor);
+
+    // Parse <manifest> items: id -> (href, is_html, is_nav)
+    let mut manifest: std::collections::BTreeMap<String, (String, bool, bool)> =
+        std::collections::BTreeMap::new();
+    let low_o = opf_xml.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = low_o[pos..].find("<item") {
+        let after = pos + rel + 5;
+        if !matches!(low_o.as_bytes().get(after), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            pos = after;
+            continue;
+        }
+        let Some(gt) = opf_xml[after..].find('>') else {
+            break;
+        };
+        let attrs = &opf_xml[after..after + gt];
+        if let (Some(id), Some(href)) = (xml_attr_value(attrs, "id"), xml_attr_value(attrs, "href")) {
+            let media = xml_attr_value(attrs, "media-type")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let props = xml_attr_value(attrs, "properties")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let is_html = media.contains("html")
+                || href.to_ascii_lowercase().ends_with(".xhtml")
+                || href.to_ascii_lowercase().ends_with(".html")
+                || href.to_ascii_lowercase().ends_with(".htm");
+            let is_nav = props.split_whitespace().any(|p| p == "nav");
+            manifest.insert(id, (href, is_html, is_nav));
+        }
+        pos = after + gt + 1;
+    }
+
+    // Walk <spine> itemrefs in reading order
+    let mut chapter_chunks: Vec<String> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut spos = 0usize;
+    while let Some(rel) = low_o[spos..].find("<itemref") {
+        let after = spos + rel + 8;
+        if !matches!(low_o.as_bytes().get(after), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            spos = after;
+            continue;
+        }
+        let Some(gt) = opf_xml[after..].find('>') else {
+            break;
+        };
+        let attrs = &opf_xml[after..after + gt];
+        spos = after + gt + 1;
+        if xml_attr_value(attrs, "linear")
+            .is_some_and(|v| v.eq_ignore_ascii_case("no"))
+        {
+            continue;
+        }
+        let Some(idref) = xml_attr_value(attrs, "idref") else {
+            continue;
+        };
+        let Some((href, is_html, is_nav)) = manifest.get(&idref) else {
+            continue;
+        };
+        if !is_html || *is_nav {
+            continue;
+        }
+        let entry_path = resolve_zip_rel_path(opf_dir, href);
+        let Some(entry) = zip.find_entry_ci(&entry_path) else {
+            continue;
+        };
+        let remaining = MAX_EPUB_TOTAL_TEXT_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            break;
+        }
+        let Ok(raw) = zip.read_entry(entry, remaining) else {
+            continue;
+        };
+        total_bytes += raw.len();
+        let xhtml = String::from_utf8_lossy(&raw);
+        let md = crate::html_to_import_text_with_options(&xhtml, true);
+        let trimmed = md.trim();
+        if !trimmed.is_empty() {
+            chapter_chunks.push(trimmed.to_string());
+        }
+    }
+
+    if chapter_chunks.is_empty() {
+        return None;
+    }
+
+    let combined_md = chapter_chunks.join("\n\n");
+    let mut extra_tags = Vec::new();
+    if let Some(ref t) = title {
+        if let Some(tag) = interleaf_core::workspace::normalize_tag(t) {
+            if tag.len() > 2 && tag.len() <= 36 {
+                extra_tags.push(tag);
+            }
+        }
+    }
+    let imported = crate::import_to_leaf(
+        &combined_md,
+        &crate::ImportOptions {
+            format: Some("markdown".into()),
+            by: author_actor,
+            title: title.clone(),
+            extra_tags,
+            ..Default::default()
+        },
+    );
+    let total_artifacts = imported.imported_marks
+        + imported.imported_notes
+        + imported.imported_xrefs
+        + imported.imported_reads;
+    if total_artifacts == 0 || imported.source.trim().is_empty() {
+        return None;
+    }
+
+    let filename = title
+        .as_deref()
+        .and_then(slugify_filename_stem)
+        .map(|s| format!("{s}.leaf"));
+    Some((imported.source, filename))
+}
+
+pub fn extract_leaf_from_epub(bytes: &[u8]) -> Option<String> {
+    extract_leaf_from_epub_with_name(bytes).map(|(leaf, _)| leaf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1369,5 +2138,142 @@ mod tests {
         evil_png.extend_from_slice(&[0u8; 32]);
         assert_eq!(extract_leaf_from_png(&evil_png), None);
         assert!(embed_leaf_in_png(&evil_png, "by human:dylan\n").is_err());
+    }
+
+    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let local_off = out.len() as u32;
+            let c = crc32(data);
+            let nb = name.as_bytes();
+            out.extend_from_slice(&ZIP_LOCAL_SIG);
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // method 0 = stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&c.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(nb);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&ZIP_CD_SIG);
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version made
+            cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+            cd.extend_from_slice(&0u16.to_le_bytes()); // method 0
+            cd.extend_from_slice(&0u16.to_le_bytes()); // time
+            cd.extend_from_slice(&0u16.to_le_bytes()); // date
+            cd.extend_from_slice(&c.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes()); // extra
+            cd.extend_from_slice(&0u16.to_le_bytes()); // comment
+            cd.extend_from_slice(&0u16.to_le_bytes()); // disk
+            cd.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            cd.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_off = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&ZIP_EOCD_SIG);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn deflate_inflate_raw_stored_fixed_and_bounds() {
+        // Stored block: BFINAL=1, BTYPE=00 -> 0x01, LEN=5, NLEN=!5, "hello"
+        let stored = [0x01u8, 0x05, 0x00, 0xFA, 0xFF, b'h', b'e', b'l', b'l', b'o'];
+        assert_eq!(inflate_raw(&stored, 64).unwrap(), b"hello");
+        // Bound check (zip bomb guard)
+        assert!(inflate_raw(&stored, 3).is_err());
+
+        // Fixed Huffman RFC 1951 vector for "hellohello" (uses LZ77 back-reference)
+        let fixed_hello = [0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0xCF, 0x00, 0x11, 0x00];
+        let out = inflate_raw(&fixed_hello, 64).unwrap();
+        assert_eq!(out, b"hellohello");
+
+        // Dynamic Huffman (BTYPE=2) RFC 1951 vector generated by zlib wbits=-15
+        let dynamic_bytes: [u8; 140] = [
+            213, 140, 193, 10, 194, 48, 16, 68, 127, 101, 188, 181, 160, 139, 105, 21, 20, 111,
+            245, 164, 32, 120, 246, 22, 205, 218, 4, 98, 86, 146, 149, 226, 223, 27, 253, 11, 97,
+            24, 118, 134, 183, 51, 176, 151, 232, 230, 240, 50, 97, 20, 113, 176, 201, 253, 194,
+            51, 178, 45, 54, 41, 66, 85, 193, 93, 50, 174, 153, 213, 103, 78, 80, 129, 155, 56,
+            198, 122, 140, 181, 226, 140, 144, 240, 74, 65, 223, 51, 52, 231, 66, 48, 125, 79, 166,
+            197, 240, 183, 227, 7, 76, 161, 82, 163, 253, 49, 213, 30, 104, 46, 124, 243, 21, 88,
+            210, 102, 177, 109, 191, 127, 123, 159, 67, 81, 52, 71, 241, 9, 198, 208, 186, 219,
+            225, 100, 85, 9, 221, 138, 122, 211, 210, 7,
+        ];
+        let expected_dyn = concat!(
+            "Behold, how good and how pleasant it is for brethren to dwell together in unity! (Ps. 133.1) ",
+            "Behold, how good and how pleasant it is for brethren to dwell together in unity! (Ps. 133.1) ",
+            "Behold, how good and how pleasant it is for brethren to dwell together in unity! (Ps. 133.1) ",
+            "I will gather them (Zech. 10.8-9) in Christ (John 11.52; Matt. 24.31)."
+        );
+        assert_eq!(inflate_raw(&dynamic_bytes, 1024).unwrap(), expected_dyn.as_bytes());
+    }
+
+    #[test]
+    fn epub_container_extracts_deduped_treatise_leaf() {
+        let epub = build_stored_zip(&[
+            ("mimetype", b"application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "OEBPS/content.opf",
+                br#"<?xml version="1.0"?><package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Life Together</dc:title><dc:creator>Dietrich Bonhoeffer</dc:creator></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="nav" linear="no"/><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>"#,
+            ),
+            ("OEBPS/nav.xhtml", br#"<html><body><h1>Contents</h1></body></html>"#),
+            (
+                "OEBPS/ch1.xhtml",
+                br#"<html><body><h1><span class="num">I</span>Community</h1><p><span class="sc">behold, how</span> good it is (<a class="bref" href="https://route.bible/psa.133.1">Ps. 133.1</a>).</p><p>Uncited reflection with no verse anchor should be skipped.</p><p>Gather them (<a class="bref" href="https://route.bible/zec.10.8-9">Zech. 10.8, 9</a>) in <i>Christ</i> (<a class="bref" href="https://route.bible/jhn.11.52">John 11.52</a>; <a class="bref" href="https://route.bible/mat.24.31">Matt. 24.31</a>).</p></body></html>"#,
+            ),
+            (
+                "OEBPS/ch2.xhtml",
+                br#"<html><body><h1><span class="num">II</span>Ministry</h1><h2>Meekness</h2><p>Think soberly (Rom. 12:3) and be of the same mind (<a href="https://route.bible/rom.12.16">12.16</a>).</p></body></html>"#,
+            ),
+        ]);
+
+        assert!(is_epub(&epub));
+        assert_eq!(detect_container_format(&epub), Some(ContainerFormat::Epub));
+        assert!(embed_leaf_in_container(&epub, "by human:dylan\n", None).is_err());
+
+        let res = extract_leaf_from_container(&epub);
+        assert_eq!(res.format, Some(ContainerFormat::Epub));
+        assert_eq!(res.filename.as_deref(), Some("life-together.leaf"));
+        let leaf = res.leaf.expect("expected extracted .leaf");
+        let parsed = interleaf_core::parser::parse_document(&leaf);
+        assert!(parsed.diagnostics.is_empty(), "diagnostics: {:?}\n{leaf}", parsed.diagnostics);
+        assert!(leaf.contains("title \"Life Together\""));
+        assert!(leaf.contains("by source:\"Dietrich Bonhoeffer\""));
+        assert!(leaf.contains("Behold, how good it is ([[PSA.133.1]])."), "small-caps restored:\n{leaf}");
+        assert!(leaf.contains("*Christ*"), "italic emphasis preserved:\n{leaf}");
+        assert!(!leaf.contains("Uncited reflection"), "uncited prose skipped:\n{leaf}");
+        // Multi-ref paragraph deduped: 1 note at @ZEC.10.8-9 with bidirectional xref <-> to JHN.11.52 and MAT.24.31
+        assert_eq!(
+            parsed.artifacts.iter().filter(|a| matches!(a, interleaf_core::parser::Artifact::Note { .. })).count(),
+            3,
+            "expected exactly 3 deduped notes:\n{leaf}"
+        );
+        assert!(leaf.contains("@ZEC.10.8-9"));
+        assert!(leaf.contains("xref <-> MAT.24.31, JHN.11.52") || leaf.contains("xref <-> JHN.11.52, MAT.24.31"), "{leaf}");
+        assert!(leaf.contains("chain \"Life Together — I. Community\""), "{leaf}");
+        assert!(leaf.contains("chain \"Life Together — II. Ministry\""), "{leaf}");
     }
 }

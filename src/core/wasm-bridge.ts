@@ -785,7 +785,7 @@ export function planCaptureWasm(request: Record<string, unknown>): {
     : { ok: false, upgradedCount: 0, xrefCount: 0, plan: {} };
 }
 
-export type LeafContainerFormat = "png" | "pdf";
+export type LeafContainerFormat = "png" | "pdf" | "epub";
 
 export interface ContainerExtractResult {
   readonly ok: boolean;

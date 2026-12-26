@@ -1406,7 +1406,7 @@ Usage:
                                                          Convert fenced draft blocks (:::...:::) into proposed @REF entries offline (v6-Det)
   interleaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs (or --git-driver %O %A %B for Git 3-way merge)
   interleaf git setup [--global|--print]                 Configure Git semantic 3-way merge driver and @REF diff headers for *.leaf
-  interleaf import <path... | -> [options]               Import .leaf, stamped .png/.pdf, route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON
+  interleaf import <path... | -> [options]               Import .leaf, .epub, stamped .png/.pdf, route.bible, Markdown/Obsidian, HTML, treatise, CSV, YouVersion, Logos, TSK, HelloAO, Creeds, unfoldingWord, Patristic, JSON, or raw notes
   interleaf stamp <file.png|file.pdf> [study.leaf]       Embed a .leaf study file inside a PNG (iTXt) or PDF (/EmbeddedFiles) container
   interleaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
   interleaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder

@@ -2423,12 +2423,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
   const loadUploadedFile = (file: File): void => {
     const lower = file.name.toLowerCase();
-    if (lower.endsWith(".png") || lower.endsWith(".pdf")) {
+    if (lower.endsWith(".png") || lower.endsWith(".pdf") || lower.endsWith(".epub")) {
       void file.arrayBuffer().then((buf) => {
         withWasm(() => {
           const extracted = extractLeafFromContainer(new Uint8Array(buf));
           if (extracted.ok && extracted.leaf) {
-            importFilename = extracted.filename || file.name.replace(/\.(?:png|pdf)$/i, ".leaf");
+            importFilename = extracted.filename || file.name.replace(/\.(?:png|pdf|epub)$/i, ".leaf");
             importInputText = extracted.leaf;
             importFeedback = "";
             importFeedbackActionHref = null;
@@ -2438,7 +2438,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           }
           importFeedbackKind = "info";
           importFeedbackShowWorkbench = false;
-          if (lower.endsWith(".pdf")) {
+          if (lower.endsWith(".epub")) {
+            importFeedbackActionHref = null;
+            importFeedbackActionLabel = null;
+            importFeedback = `${file.name} contained no recognizable Scripture citations to anchor in .leaf.`;
+          } else if (lower.endsWith(".pdf")) {
             importFeedbackActionHref = null;
             importFeedbackActionLabel = null;
             importFeedback = `${file.name} has no embedded Interleaf .leaf data. Drop stamped Interleaf PDFs here, or export notes as .leaf, Markdown, CSV, or plain text.`;

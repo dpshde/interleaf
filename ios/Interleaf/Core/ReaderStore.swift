@@ -3617,6 +3617,14 @@ final class ReaderStore {
                 } else if firstError == nil {
                     firstError = "This PDF has no embedded Interleaf .leaf data."
                 }
+            } else if PngLeafMeta.isEpub(rawData) || url.pathExtension.lowercased() == "epub" {
+                let extracted = PngLeafMeta.extractContainer(from: rawData)
+                if extracted.ok, let epubLeaf = extracted.leaf {
+                    let baseName = extracted.filename ?? "\(url.deletingPathExtension().lastPathComponent).leaf"
+                    texts.append((baseName, epubLeaf))
+                } else if firstError == nil {
+                    firstError = "This EPUB contained no recognizable Scripture citations to anchor in .leaf."
+                }
             } else if OfflineVisionOCR.isSupportedImageURL(url) || OfflineVisionOCR.isSupportedImageData(rawData) {
                 ocrImages.append((url.lastPathComponent, rawData))
             } else if let content = String(data: rawData, encoding: .utf8),

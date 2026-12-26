@@ -3,11 +3,14 @@ import Foundation
 /// Thin wrapper over the single-source Rust container engine (`crates/interleaf-import/src/container.rs`
 /// via `InterleafFFI.embedLeafContainer` / `InterleafFFI.extractLeafContainer`).
 ///
-/// Supports both PNG (`iTXt` keyword `"interleaf"`, ISO/IEC 15948) and PDF
-/// (`/EmbeddedFiles` + `/AF` incremental update, ISO 32000-1 / PDF/A-3).
+/// Supports PNG (`iTXt` keyword `"interleaf"`, ISO/IEC 15948), PDF
+/// (`/EmbeddedFiles` + `/AF` incremental update, ISO 32000-1 / PDF/A-3), and
+/// EPUB (ZIP + OPF spine treatise inversion, read-only extraction).
 enum PngLeafMeta {
     private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     private static let pdfSignature: [UInt8] = Array("%PDF-".utf8)
+    private static let zipSignature: [UInt8] = [0x50, 0x4B, 0x03, 0x04]
+    private static let epubMime: [UInt8] = Array("application/epub+zip".utf8)
 
     static func isPng(_ data: Data) -> Bool {
         data.count >= 24 && data.prefix(8).elementsEqual(pngSignature)
@@ -17,6 +20,12 @@ enum PngLeafMeta {
         guard data.count >= 5 else { return false }
         let head = data.prefix(1024)
         return head.range(of: Data(pdfSignature)) != nil
+    }
+
+    static func isEpub(_ data: Data) -> Bool {
+        guard data.count >= 30, data.prefix(4).elementsEqual(zipSignature) else { return false }
+        let head = data.prefix(128)
+        return head.range(of: Data(epubMime)) != nil
     }
 
     /// Embeds UTF-8 `.leaf` source inside a PNG (`iTXt`) or PDF (`/EmbeddedFiles`) container.

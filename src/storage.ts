@@ -186,17 +186,21 @@ async function readImportableFile(file: File): Promise<ImportedDiskFile> {
   const lower = file.name.toLowerCase();
   const isPng = file.type === "image/png" || lower.endsWith(".png");
   const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
-  if (isPng || isPdf) {
+  const isEpub = file.type === "application/epub+zip" || lower.endsWith(".epub");
+  if (isPng || isPdf || isEpub) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const extracted = extractLeafFromContainer(bytes);
     if (extracted.ok && extracted.leaf) {
-      const fallbackName = file.name.replace(/\.(?:png|pdf)$/i, ".leaf");
+      const fallbackName = file.name.replace(/\.(?:png|pdf|epub)$/i, ".leaf");
       return {
         filename: extracted.filename || fallbackName,
         content: extracted.leaf,
       };
     }
-    return { filename: file.name, content: isPdf ? "\u0000pdf" : "\u0000image" };
+    return {
+      filename: file.name,
+      content: isEpub ? "\u0000epub" : isPdf ? "\u0000pdf" : "\u0000image",
+    };
   }
   if (/\.(jpe?g|webp|heic)$/i.test(lower)) {
     return { filename: file.name, content: "\u0000image" };
@@ -1165,13 +1169,16 @@ function detectBinaryFileKind(filename: string, content: string): string | null 
       ? "This PNG has no embedded Interleaf .leaf metadata. Drop engraved or stamped Interleaf PNGs here, or use capture.interleaf.bible to transcribe handwritten photos."
       : `Photo .${ext} files require handwriting OCR — drop them on capture.interleaf.bible to transcribe into .leaf.`;
   }
+  if (content === "\u0000epub") {
+    return "This EPUB contained no recognizable Scripture citations to anchor in .leaf.";
+  }
   if (content === "\u0000pdf" || content.startsWith("%PDF-") || ext === "pdf") {
     return "This PDF has no embedded Interleaf .leaf data. Drop stamped Interleaf PDFs here, or export your notes as .leaf, Markdown (.md), CSV, or plain text.";
   }
   if (content.startsWith("SQLite format 3") || ext === "sqlite" || ext === "db" || ext === "sqlite3") {
     return "SQLite database files cannot be imported directly. Export your notes from Logos, Accordance, or Bible software as CSV, JSON, Markdown, or plain text first.";
   }
-  if (content.startsWith("PK\u0003\u0004") || ext === "docx" || ext === "xlsx" || ext === "zip" || ext === "epub") {
+  if (content.startsWith("PK\u0003\u0004") || ext === "docx" || ext === "xlsx" || ext === "zip") {
     return `Archive or Office files (.${ext || "zip"}) cannot be imported directly. Export plain text, Markdown (.md), CSV, or .leaf instead.`;
   }
   if (ext === "png") {
