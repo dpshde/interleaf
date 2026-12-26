@@ -1,9 +1,9 @@
 name: Setup Interleaf Toolchain
-description: Install mise, optional Rust (wasm32), Node.js, Bun (cached), optional Go, and JS dependencies once for CI and Release workflows.
+description: Install mise, optional Rust (wasm32 + kache), Node.js, Bun (cached), optional Go, incremental TS cache, and JS dependencies once for CI and Release workflows.
 
 inputs:
   install-rust:
-    description: "Install Rust stable + wasm32-unknown-unknown toolchain"
+    description: "Install Rust stable + wasm32-unknown-unknown toolchain and restore kache compile cache"
     required: false
     default: "true"
   install-go:
@@ -32,6 +32,15 @@ runs:
       with:
         targets: wasm32-unknown-unknown
 
+    - name: Cache kache Rust compile store (content-addressed)
+      if: inputs.install-rust == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/kache
+        key: kache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('crates/Cargo.lock', 'crates/Cargo.toml', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**') }}
+        restore-keys: |
+          kache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
+
     - name: Setup Node.js
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
@@ -49,6 +58,16 @@ runs:
         key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'package.json') }}
         restore-keys: |
           bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache incremental TypeScript build info
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          .tmp/tsconfig.root.tsbuildinfo
+          .tmp/tsconfig.capture.tsbuildinfo
+        key: tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tsconfig.json', 'capture/tsconfig.json', 'src/**', 'worker/**', 'capture/src/**') }}
+        restore-keys: |
+          tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Setup Go
       if: inputs.install-go == 'true'

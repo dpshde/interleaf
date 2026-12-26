@@ -12,6 +12,8 @@ run = "node scripts/install-hooks.mjs --verbose"
 
 [tasks.wasm]
 description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser, Worker, and JS hosts"
+tools = { "github:kunobi-ninja/kache" = "1.0.0" }
+env = { RUSTC_WRAPPER = "kache" }
 sources = [
   "crates/Cargo.toml",
   "crates/interleaf-core/Cargo.toml",
@@ -79,12 +81,13 @@ run = "node scripts/check-deploy-safe.mjs && bunx cf deploy"
 # --- Verification checks (composed cleanly via `depends`) ---
 
 [tasks.typecheck]
-description = "Type-check TypeScript sources without emitting"
-run = "bunx tsc --noEmit"
+description = "Type-check TypeScript sources without emitting (incremental via .tmp/tsconfig.root.tsbuildinfo)"
+run = "bunx tsc --noEmit --incremental --tsBuildInfoFile .tmp/tsconfig.root.tsbuildinfo"
 
 [tasks."check:core"]
 description = "Verify only the zero-dependency Rust core & conformance vectors (default Part I core and full feature, no Node/Vite/Cloudflare)"
-env = { RUSTFLAGS = "-D dead_code -D unused_imports" }
+tools = { "github:kunobi-ninja/kache" = "1.0.0" }
+env = { RUSTC_WRAPPER = "kache", RUSTFLAGS = "-D dead_code -D unused_imports" }
 run = """
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features full
@@ -92,7 +95,8 @@ cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features full
 
 [tasks."check:rust"]
 description = "Run the full Rust workspace test suite across default Part I core and full feature tiers with dead_code and unused_imports denied"
-env = { RUSTFLAGS = "-D dead_code -D unused_imports" }
+tools = { "github:kunobi-ninja/kache" = "1.0.0" }
+env = { RUSTC_WRAPPER = "kache", RUSTFLAGS = "-D dead_code -D unused_imports" }
 run = """
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
 cargo check --tests --manifest-path crates/Cargo.toml -p interleaf-import &&
@@ -215,7 +219,7 @@ run = "bun run scripts/verify-registries.ts"
 description = "Verify isolated Interleaf Capture Worker (capture/): TypeScript, zero-mutation & offline v6-Det tests, and Vite + Cloudflare bundle"
 depends = ["wasm", "sync:agentic"]
 dir = "capture"
-run = "bunx tsc -p tsconfig.json --noEmit && bun test tests/ && bunx vite build"
+run = "bunx tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../.tmp/tsconfig.capture.tsbuildinfo && bun test tests/ && bunx vite build"
 
 [tasks."capture:dev"]
 description = "Start local Interleaf Capture Worker dev server on port 4182"
@@ -237,12 +241,16 @@ run = "bunx cf deploy --prebuilt"
 [tasks."check:crates"]
 description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
 depends = ["check:rust"]
+tools = { "github:kunobi-ninja/kache" = "1.0.0" }
+env = { RUSTC_WRAPPER = "kache" }
 run = "cargo publish --dry-run --allow-dirty --manifest-path crates/Cargo.toml --workspace"
 
 # --- Native C-FFI Packages (Python/PyPI wheel, SwiftPM XCFramework, Android AAR) ---
 
 [tasks."ffi:host"]
 description = "Build native host interleaf-ffi cdylib (with stripped host paths) and stamp crates/target/release/.ffi-host.stamp"
+tools = { "github:kunobi-ninja/kache" = "1.0.0" }
+env = { RUSTC_WRAPPER = "kache" }
 sources = [
   "crates/Cargo.toml",
   "crates/interleaf-core/Cargo.toml",

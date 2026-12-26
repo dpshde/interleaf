@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   release:
     name: Build & Publish interleaf binaries
@@ -113,6 +116,7 @@ jobs:
         # CPU-sensitive web UI micro-benchmarks never contend with fat-LTO WASM or block publishes.
         env:
           INTERLEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           INTERLEAF_VERSION="${INTERLEAF_VERSION#v}" mise run check:v11n ::: check:pkg ::: check:embed ::: check:editors ::: check:android-jni ::: check:blood ::: tui:test ::: tui:cross
           cat cli/dist/checksums.txt

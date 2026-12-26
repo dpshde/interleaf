@@ -12,7 +12,7 @@
     "build": "bun run build:wasm && bun run sync:agentic && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4179",
     "deploy:manual": "node scripts/check-deploy-safe.mjs && bun run build:wasm && bun run sync:agentic && node scripts/check-deploy-safe.mjs && cf deploy",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile .tmp/tsconfig.root.tsbuildinfo",
     "build:cli": "cd cli && mkdir -p bin && ver=\"${INTERLEAF_VERSION:-$(node ../scripts/version.mjs --full)}\" && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.version=${ver}\" -o bin/interleaf ./cmd/interleaf",
     "check": "bun run typecheck && bun run build:wasm && node scripts/sync-packages.mjs && bun run scripts/verify-vectors.ts && bun run scripts/verify-v11n.ts && bun run scripts/verify-search.ts && bun run scripts/verify-convert.ts && bun run scripts/verify-npm-pkg.ts && bun run scripts/verify-embed-pkg.ts && bun run scripts/verify-graph.ts && bun run scripts/verify-share.ts && bun run scripts/verify-engrave.ts && bun run scripts/verify-app.ts && bun run scripts/verify-youversion-oauth.ts && bun run scripts/verify-user-leaf.ts && cargo test --manifest-path crates/Cargo.toml && (cd cli && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...) && bun run sync:agentic && vite build && node scripts/check-agentic.mjs && (cd capture && bunx tsc -p tsconfig.json --noEmit && bun test tests/ && bunx vite build)"
   },

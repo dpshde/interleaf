@@ -6,22 +6,29 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel back-to-back main pushes so post-merge CI and cache warmups finish cleanly.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check-web-core:
     name: Verify Web, WASM, API, Python & Rust Core
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Cache CI WASM, host FFI & verified Rust stamp
         id: rust-cache
@@ -50,6 +57,7 @@ jobs:
           # Shipping builds (release.yml & local build:wasm) keep crates/Cargo.toml fat LTO.
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.rust-cache.outputs.cache-hit }}" = "true" ] \
             && [ -f crates/target/.ci-rust-verified ] \
@@ -71,10 +79,21 @@ jobs:
     name: Verify Go CLI/TUI/MCP, Blood Package & Android JNI
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Cache verified Blood parity stamp (exact input hash)
+        id: blood-verified
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/.ci-blood-verified
+          key: ci-blood-v1-0.0.23-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/blood/**', 'cli/leaf/interleaf_wasm.wasm.gz', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE', 'package.json', 'scripts/verify-blood-pkg.mjs') }}
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -88,14 +107,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache SHA-256 verified Blood toolchain (v0.0.23)
-        id: blood-cache
+      - name: Cache SHA-256 verified Blood toolchain (v0.0.23, on parity miss only)
+        if: steps.blood-verified.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/blood-tc-0.0.23
           key: blood-tc-v0.0.23-linux-x86_64
 
-      - name: Install SHA-256 verified Blood toolchain
+      - name: Install SHA-256 verified Blood toolchain (on parity miss only)
+        if: steps.blood-verified.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           BLOOD_VER="0.0.23"
@@ -115,13 +135,21 @@ jobs:
       - name: Hydrate committed WASM & verify Go CLI/TUI/MCP, Blood, and Android JNI in parallel
         run: |
           set -euo pipefail
-          # Decompress the committed single-source WASM for zero-dependency packages/interleaf differential checks
           gunzip -c cli/leaf/interleaf_wasm.wasm.gz > packages/interleaf/interleaf_wasm.wasm
 
           (cd cli && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...) &
           pid_go=$!
 
-          node scripts/verify-blood-pkg.mjs --require-compiler &
+          (
+            if [ "${{ steps.blood-verified.outputs.cache-hit }}" = "true" ] && [ -f .tmp/.ci-blood-verified ]; then
+              echo "[check:blood] Blood package, WASM, vectors & examples unchanged since last green CI — running static guards only."
+              node scripts/verify-blood-pkg.mjs
+            else
+              node scripts/verify-blood-pkg.mjs --require-compiler
+              mkdir -p .tmp
+              date -u +"%Y-%m-%dT%H:%M:%SZ" > .tmp/.ci-blood-verified
+            fi
+          ) &
           pid_blood=$!
 
           (./scripts/build-android-aar.sh --check-c && ./scripts/build-android-aar.sh --check-kotlin) &
