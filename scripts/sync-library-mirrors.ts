@@ -261,6 +261,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const checkOnly = args.includes("--check");
   const dryRun = args.includes("--dry-run");
+  const uploadStaged = args.includes("--upload-staged");
   const r2Only = args.includes("--r2-only");
   const hfOnly = args.includes("--hf-only");
   const skipR2 = args.includes("--skip-r2") || hfOnly;
@@ -498,6 +499,7 @@ async function main(): Promise<void> {
     if (!skipR2) {
       const pubArgs = ["run", "scripts/publish-library-r2.ts", `--source-dir=${ghDir}`];
       if (dryRun) pubArgs.push("--build-only");
+      if (uploadStaged) pubArgs.push("--upload-staged");
       execFileSync("bun", pubArgs, { stdio: "inherit" });
     }
 

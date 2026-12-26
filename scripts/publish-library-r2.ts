@@ -509,8 +509,27 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
+let nextRequestSlotAt = 0;
+let rateLimitPauseUntil = 0;
+
+async function waitForR2Slot(): Promise<void> {
+  while (true) {
+    const now = Date.now();
+    const waitUntil = Math.max(nextRequestSlotAt, rateLimitPauseUntil);
+    if (now < waitUntil) {
+      await new Promise((r) => setTimeout(r, waitUntil - now));
+      continue;
+    }
+    // Cloudflare R2 API allows 1,200 requests / 300s (4 req/s); pace at ~3.3 req/s
+    nextRequestSlotAt = now + 300;
+    return;
+  }
+}
+
 async function uploadR2Object(bucket: string, key: string, filePath: string, contentType: string): Promise<void> {
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const maxAttempts = 6;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    await waitForR2Slot();
     const proc = Bun.spawn(
       [
         "bunx",
@@ -532,16 +551,180 @@ async function uploadR2Object(bucket: string, key: string, filePath: string, con
     const exit = await proc.exited;
     if (exit === 0) return;
     const errTxt = await new Response(proc.stderr).text();
-    if (attempt === 3) {
+    const isRateLimit = /429|10500|rate_limit/i.test(errTxt);
+    if (attempt === maxAttempts) {
       throw new Error(`R2 upload failed for '${key}' (exit ${exit}): ${errTxt.trim()}`);
     }
-    await new Promise((r) => setTimeout(r, attempt * 800));
+    const backoffMs = isRateLimit ? Math.min(180_000, attempt * 35_000) : attempt * 1_500;
+    if (isRateLimit) {
+      rateLimitPauseUntil = Math.max(rateLimitPauseUntil, Date.now() + backoffMs);
+      console.log(`  [rate-limit] pausing ${Math.round(backoffMs / 1000)}s before retrying '${key}' (attempt ${attempt}/${maxAttempts})...`);
+    }
+    await new Promise((r) => setTimeout(r, backoffMs));
   }
+}
+
+interface UploadQueueItem {
+  readonly key: string;
+  readonly filePath: string;
+  readonly contentType: string;
+  readonly sha256: string;
+}
+
+async function fetchLiveUnchangedKeys(stagedCatalog: LibraryCatalog): Promise<Set<string>> {
+  const unchanged = new Set<string>();
+  try {
+    const res = await fetch("https://interleaf.bible/library/catalog.json", {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return unchanged;
+    const live = (await res.json()) as LibraryCatalog;
+    if (!live || !Array.isArray(live.packs)) return unchanged;
+
+    const livePackSig = new Map<string, string>();
+    const liveGraphSig = new Map<string, string>();
+    const liveBookSig = new Map<string, string>();
+    for (const p of live.packs) {
+      livePackSig.set(p.path, `${p.sha256}:${p.brBytes}:${p.gzBytes}`);
+      if (p.graphPath) {
+        liveGraphSig.set(p.graphPath, `${p.sha256}:${p.graphRawBytes}:${p.graphBrBytes}:${p.graphGzBytes}:${p.graphLinks}`);
+      }
+      if (p.books) {
+        for (const b of Object.values(p.books)) {
+          liveBookSig.set(b.path, `${b.sha256}:${b.brBytes}:${b.gzBytes}`);
+        }
+      }
+    }
+
+    for (const p of stagedCatalog.packs) {
+      if (livePackSig.get(p.path) === `${p.sha256}:${p.brBytes}:${p.gzBytes}`) {
+        unchanged.add(`${p.path}.br`);
+        unchanged.add(`${p.path}.gz`);
+      }
+      if (
+        p.graphPath &&
+        liveGraphSig.get(p.graphPath) === `${p.sha256}:${p.graphRawBytes}:${p.graphBrBytes}:${p.graphGzBytes}:${p.graphLinks}`
+      ) {
+        unchanged.add(`${p.graphPath}.br`);
+        unchanged.add(`${p.graphPath}.gz`);
+      }
+      if (p.books) {
+        for (const b of Object.values(p.books)) {
+          if (liveBookSig.get(b.path) === `${b.sha256}:${b.brBytes}:${b.gzBytes}`) {
+            unchanged.add(`${b.path}.br`);
+            unchanged.add(`${b.path}.gz`);
+          }
+        }
+      }
+    }
+  } catch {
+    // Offline or first publish — fall back to local hash cache only.
+  }
+  return unchanged;
+}
+
+async function uploadR2Queue(
+  bucket: string,
+  uploadQueue: readonly UploadQueueItem[],
+  stagedCatalog: LibraryCatalog,
+  hashCachePath: string,
+  forceUpload: boolean,
+): Promise<void> {
+  let uploadedHashes: Record<string, string> = {};
+  if (!forceUpload && fs.existsSync(hashCachePath)) {
+    try {
+      uploadedHashes = JSON.parse(fs.readFileSync(hashCachePath, "utf8")) as Record<string, string>;
+    } catch {
+      uploadedHashes = {};
+    }
+  }
+
+  const liveUnchanged = forceUpload ? new Set<string>() : await fetchLiveUnchangedKeys(stagedCatalog);
+  const allPending = uploadQueue.filter(
+    (item) => uploadedHashes[item.key] !== item.sha256 && !liveUnchanged.has(item.key),
+  );
+  // Always publish catalog.json.{br,gz} last so readers never observe dangling references
+  const dataPending = allPending.filter((item) => !item.key.startsWith("catalog.json."));
+  const catalogPending = allPending.filter((item) => item.key.startsWith("catalog.json."));
+
+  const totalPending = dataPending.length + catalogPending.length;
+  console.log(
+    `\nUploading ${totalPending}/${uploadQueue.length} objects to R2 bucket '${bucket}' (skipping ${uploadQueue.length - totalPending} unchanged)...`,
+  );
+
+  const flushCache = (): void => {
+    fs.mkdirSync(path.dirname(hashCachePath), { recursive: true });
+    fs.writeFileSync(hashCachePath, `${JSON.stringify(uploadedHashes, null, 2)}\n`, "utf8");
+  };
+
+  const tUp = Date.now();
+  let done = 0;
+  try {
+    await mapConcurrent(dataPending, 4, async (item) => {
+      await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
+      uploadedHashes[item.key] = item.sha256;
+      done++;
+      if (done % 25 === 0 || done === dataPending.length) {
+        flushCache();
+      }
+      if (done % 50 === 0 || done === totalPending) {
+        const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
+        console.log(`  uploaded ${done}/${totalPending} (${elapsed}s)`);
+      }
+    });
+    for (const item of catalogPending) {
+      await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
+      uploadedHashes[item.key] = item.sha256;
+      done++;
+      if (done === totalPending) {
+        const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
+        console.log(`  uploaded ${done}/${totalPending} (${elapsed}s)`);
+      }
+    }
+    for (const item of uploadQueue) {
+      if (liveUnchanged.has(item.key)) uploadedHashes[item.key] = item.sha256;
+    }
+  } finally {
+    flushCache();
+  }
+}
+
+function collectStagedUploadQueue(stageDir: string, stagedCatalog: LibraryCatalog): UploadQueueItem[] {
+  const queue: UploadQueueItem[] = [];
+  const seen = new Set<string>();
+  const addPair = (relPath: string, contentType: string): void => {
+    for (const ext of [".br", ".gz"]) {
+      const key = `${relPath}${ext}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const filePath = path.join(stageDir, key);
+      if (!fs.existsSync(filePath)) {
+        throw new Error(`Missing staged file '${filePath}' (run without --upload-staged to rebuild)`);
+      }
+      const sha256 = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+      queue.push({ key, filePath, contentType, sha256 });
+    }
+  };
+
+  for (const p of stagedCatalog.packs) {
+    addPair(p.path, "text/plain; charset=utf-8");
+    if (p.books) {
+      for (const b of Object.values(p.books)) {
+        addPair(b.path, "text/plain; charset=utf-8");
+      }
+    }
+    if (p.graphPath) {
+      addPair(p.graphPath, "application/json; charset=utf-8");
+    }
+  }
+  addPair("catalog.json", "application/json; charset=utf-8");
+  return queue;
 }
 
 async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   const buildOnly = args.has("--build-only");
+  const uploadStaged = args.has("--upload-staged");
   const fromPipes = args.has("--from-pipes") || args.has("--skip-export");
   const skipExport = args.has("--skip-export");
   const graphsOnly = args.has("--graphs-only");
@@ -561,6 +744,18 @@ async function main(): Promise<void> {
   const leafDir = path.join(root, "exports/leaf");
   const stageDir = path.join(root, "exports/r2-stage");
   const hashCachePath = path.join(root, "exports/r2-uploaded-hashes.json");
+
+  if (uploadStaged) {
+    const stagedCatPath = path.join(stageDir, "catalog.json");
+    if (!fs.existsSync(stagedCatPath)) {
+      throw new Error(`--upload-staged requires ${stagedCatPath} (run without --upload-staged first).`);
+    }
+    const stagedCatalog = JSON.parse(fs.readFileSync(stagedCatPath, "utf8")) as LibraryCatalog;
+    const queue = collectStagedUploadQueue(stageDir, stagedCatalog);
+    await uploadR2Queue(bucket, queue, stagedCatalog, hashCachePath, forceUpload);
+    console.log(`\nPublished staged Open .leaf Library (${stagedCatalog.packs.length} packs) to R2 bucket '${bucket}' cleanly.`);
+    return;
+  }
 
   const stagePackGraph = (
     packId: string,
@@ -1011,32 +1206,7 @@ async function main(): Promise<void> {
         return;
       }
 
-      let uploadedHashes: Record<string, string> = {};
-      if (!forceUpload && fs.existsSync(hashCachePath)) {
-        try {
-          uploadedHashes = JSON.parse(fs.readFileSync(hashCachePath, "utf8")) as Record<string, string>;
-        } catch {
-          uploadedHashes = {};
-        }
-      }
-
-      const pending = uploadQueue.filter((item) => uploadedHashes[item.key] !== item.sha256);
-      console.log(
-        `\nUploading ${pending.length}/${uploadQueue.length} objects to R2 bucket '${bucket}' (skipping ${uploadQueue.length - pending.length} unchanged)...`,
-      );
-      const tUp = Date.now();
-      let done = 0;
-      await mapConcurrent(pending, 12, async (item) => {
-        await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
-        uploadedHashes[item.key] = item.sha256;
-        done++;
-        if (done % 50 === 0 || done === pending.length) {
-          const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
-          console.log(`  uploaded ${done}/${pending.length} (${elapsed}s)`);
-        }
-      });
-
-      fs.writeFileSync(hashCachePath, `${JSON.stringify(uploadedHashes, null, 2)}\n`, "utf8");
+      await uploadR2Queue(bucket, uploadQueue, catalog, hashCachePath, forceUpload);
       console.log(`\nPublished Open .leaf Library from ${GH_LIBRARY_REPO} to R2 bucket '${bucket}' cleanly.`);
       return;
     } finally {
@@ -1319,33 +1489,7 @@ async function main(): Promise<void> {
   }
 
   // 3. Incremental parallel upload to Cloudflare R2
-  let uploadedHashes: Record<string, string> = {};
-  if (!forceUpload && fs.existsSync(hashCachePath)) {
-    try {
-      uploadedHashes = JSON.parse(fs.readFileSync(hashCachePath, "utf8")) as Record<string, string>;
-    } catch {
-      uploadedHashes = {};
-    }
-  }
-
-  const pending = uploadQueue.filter((item) => uploadedHashes[item.key] !== item.sha256);
-  console.log(
-    `\nUploading ${pending.length}/${uploadQueue.length} objects to R2 bucket '${bucket}' (skipping ${uploadQueue.length - pending.length} unchanged)...`,
-  );
-
-  const tUp = Date.now();
-  let done = 0;
-  await mapConcurrent(pending, 12, async (item) => {
-    await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
-    uploadedHashes[item.key] = item.sha256;
-    done++;
-    if (done % 50 === 0 || done === pending.length) {
-      const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
-      console.log(`  uploaded ${done}/${pending.length} (${elapsed}s)`);
-    }
-  });
-
-  fs.writeFileSync(hashCachePath, `${JSON.stringify(uploadedHashes, null, 2)}\n`, "utf8");
+  await uploadR2Queue(bucket, uploadQueue, catalog, hashCachePath, forceUpload);
   console.log(`\nPublished Open .leaf Library to R2 bucket '${bucket}' cleanly.`);
 }
 
