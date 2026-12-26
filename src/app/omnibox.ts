@@ -92,6 +92,7 @@ import {
 } from "./def";
 import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget, snapshotCanonicalCursor } from "./script-scope";
 import { collectPrimaryProposals } from "./triage-modal";
+import { SCRIPTURE_LABEL_TITLE } from "../engrave/scripture-label-wasm";
 
 interface FilterOption {
   readonly id: string;
@@ -439,6 +440,17 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     subtitle: "Files, import/export, sync, history, JSON & skill",
     action: Msg.TogglePanel({ panel: "script" }),
   };
+  const nutritionLabelEntry: OmniEntry = {
+    id: "a:nutrition-label",
+    kind: "action",
+    badge: "",
+    icon: "label",
+    ctaLabel: "Open",
+    section: "Actions",
+    title: SCRIPTURE_LABEL_TITLE,
+    subtitle: "Canonical diet, coverage & provenance nutrition label",
+    action: Msg.OpenNutritionLabel({}),
+  };
 
   if (!raw) {
     const aiUnverifiedCount = doc.artifacts.filter((a) => isUnverifiedAi(a.blame)).length;
@@ -544,6 +556,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       firstTutorialEntry,
       ...(openDraftEntry ? [openDraftEntry] : []),
       secondTutorialEntry,
+      nutritionLabelEntry,
       switchTrEntry,
       openScriptEntry,
     );
@@ -578,6 +591,28 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.SelectChapter({ chapter: ch }),
       });
     }
+    return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+  }
+
+  // Direct `label <ql>` / `scripture label <ql>` / `nutrition [label|facts] <ql>` prefix command -> open Scripture Label pre-scoped to any QL subset
+  const isBareLabelPhrase =
+    /^(?:nutrition(?:\s+(?:label|facts))?|(?:scripture|leaf)\s+label|label)$/i.test(raw);
+  const labelCmdMatch = !isBareLabelPhrase
+    ? /^(?:(?:scripture|nutrition|leaf)\s+label|nutrition\s+facts|nutrition|label)\s+(.+)$/i.exec(raw)
+    : null;
+  if (labelCmdMatch) {
+    const scopeQ = labelCmdMatch[1].trim();
+    entries.push({
+      id: `label:cmd:${scopeQ}`,
+      kind: "action",
+      badge: "QL",
+      icon: "label",
+      ctaLabel: "Open",
+      section: "Actions",
+      title: `${SCRIPTURE_LABEL_TITLE} · ${scopeQ}`,
+      subtitle: `Canonical diet, coverage & provenance for ${scopeQ}`,
+      action: Msg.OpenNutritionLabel({ query: scopeQ }),
+    });
     return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
   }
 
@@ -1085,6 +1120,24 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         subtitle: "Start a fresh empty .leaf file",
         action: Msg.StartBlankStudy(),
       },
+    },
+    {
+      match: [
+        "nutrition",
+        "nutrition label",
+        "nutrition facts",
+        "label",
+        "scripture label",
+        "leaf label",
+        "facts",
+        "diet",
+        "coverage",
+        "stats",
+        "canon",
+        "blind spots",
+        "profile",
+      ],
+      entry: nutritionLabelEntry,
     },
     {
       match: ["engrave", "card", "image", "png", "share", "notes", "chapter", "passage", "verse", "sheet", "carousel", "zip"],
@@ -1735,6 +1788,20 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             : Msg.JumpToRef({ ref: item.ref }),
       });
     }
+    if (!res.groupBy && res.target !== "drafts") {
+      entries.push({
+        id: "a:nutrition-query",
+        kind: "action",
+        badge: "QL",
+        icon: "label",
+        ctaLabel: "Open",
+        section: "Actions",
+        compact: true,
+        title: `${SCRIPTURE_LABEL_TITLE} · ${effectiveQuery}`,
+        subtitle: "Open canonical nutrition label for this query subset",
+        action: Msg.OpenNutritionLabel({ query: effectiveQuery }),
+      });
+    }
     const zeroMatchGuide =
       res.items.length === 0 && res.hint && res.hintQuery
         ? {
@@ -2052,6 +2119,34 @@ function renderOmniPreviewPane(
     verseRef = curVerseRef;
     verseText = VERSE_BY_REF.get(curVerseRef)?.text[nextTr] ?? null;
     secondaryText = `Currently reading ${model.translation}. Highlights and notes remain anchored to canonical verse coordinates across translations.`;
+  } else if (
+    active.id === "a:nutrition-label" ||
+    active.id === "a:nutrition-query" ||
+    active.id.startsWith("label:cmd:")
+  ) {
+    const scopedQ =
+      active.action._tag === "OpenNutritionLabel" && active.action.query
+        ? active.action.query.trim()
+        : "";
+    const directCount = doc.artifacts.filter(
+      (a) => !(a.kind === "xref" && a.id.startsWith("chain:")),
+    ).length;
+    kicker = scopedQ
+      ? `PREVIEW · ${SCRIPTURE_LABEL_TITLE.toUpperCase()} · QL`
+      : `PREVIEW · ${SCRIPTURE_LABEL_TITLE.toUpperCase()}`;
+    if (scopedQ) {
+      codeLines = [
+        {
+          lineNo: 1,
+          tokens: tools
+            ? tools.tokenizeQueryInput(scopedQ)
+            : [{ kind: "plain", text: scopedQ }],
+        },
+      ];
+    }
+    secondaryText = scopedQ
+      ? `Generate a scoped SVG or 2× PNG nutrition label for ${scopedQ} without altering your study.`
+      : `${directCount} artifact${directCount === 1 ? "" : "s"} in the active study — inspect canonical diet, coverage, hotspots, provenance, or drop any external .leaf file.`;
   } else if (active.id === "a:script") {
     const activeSrc = sourceForFile(null);
     const lineCount = activeSrc.split(/\r?\n/).length;
@@ -3087,6 +3182,22 @@ export function renderOmniboxModal(
                                 .attr("title", "Save query as a reusable Raw view")
                                 .on("click", Msg.OmniToggleSaveView({ query: saveableQuery }))
                                 .children(icon(h, I.bookmark, 13))
+                        : null,
+                      (canSaveView || (model.omniInput.trim().length > 0 && omniData.resultCount > 0)) &&
+                      !omniData.queryGuide &&
+                      parts?.target !== "drafts"
+                        ? h.button
+                            .class("qb-share-btn is-ico")
+                            .attr("type", "button")
+                            .attr("aria-label", `${SCRIPTURE_LABEL_TITLE} for this query`)
+                            .attr("title", `Open ${SCRIPTURE_LABEL_TITLE} for this query`)
+                            .on(
+                              "click",
+                              Msg.OpenNutritionLabel({
+                                query: saveableQuery ?? model.omniInput.trim(),
+                              }),
+                            )
+                            .children(icon(h, I.label, 13))
                         : null,
                       model.omniInput.trim().length > 0 && omniData.resultCount > 0 && parts?.target !== "drafts"
                         ? h.button

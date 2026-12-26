@@ -5217,4 +5217,226 @@ date 2026-12-18
   );
 }
 
+// ---------------------------------------------------------------------------
+// Scripture Label micro-app & Omnibox discovery / QL launch / external drop isolation
+// ---------------------------------------------------------------------------
+{
+  const omniEmpty = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: "" });
+  assert(
+    omniEmpty.entries.some(
+      (e) => e.id === "a:nutrition-label" && e.title === "Scripture Label",
+    ),
+    "Omnibox empty Quick Actions exposes Scripture Label",
+  );
+
+  for (const kw of [
+    "nutrition",
+    "nutrition label",
+    "nutrition facts",
+    "label",
+    "scripture label",
+    "leaf label",
+    "diet",
+    "coverage",
+    "stats",
+    "facts",
+    "canon",
+  ]) {
+    const res = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: kw });
+    assert(
+      res.entries.some(
+        (e) =>
+          e.id === "a:nutrition-label" &&
+          e.action._tag === "OpenNutritionLabel" &&
+          e.action.query === undefined,
+      ),
+      `Omnibox keyword '${kw}' must surface unfiltered Scripture Label action (a:nutrition-label)`,
+    );
+    assert(
+      !res.entries.some((e) => e.id.startsWith("label:cmd:")),
+      `Bare phrase '${kw}' must NOT be captured as a scoped QL command`,
+    );
+  }
+
+  // Prefix shorthand: `label <ql>` / `nutrition [label|facts] <ql>` launches pre-scoped
+  const prefixRes = buildOmniEntries({
+    ...booted.model,
+    openPanel: "omni",
+    omniInput: "label #justification",
+  });
+  assert(
+    prefixRes.entries.length === 1 &&
+      prefixRes.entries[0].id === "label:cmd:#justification" &&
+      prefixRes.entries[0].action._tag === "OpenNutritionLabel" &&
+      prefixRes.entries[0].action.query === "#justification",
+    "Omnibox `label <ql>` prefix emits top scoped Scripture Label command",
+  );
+
+  const nutLabelPrefixRes = buildOmniEntries({
+    ...booted.model,
+    openPanel: "omni",
+    omniInput: "nutrition label #grace",
+  });
+  assert(
+    nutLabelPrefixRes.entries.length === 1 &&
+      nutLabelPrefixRes.entries[0].id === "label:cmd:#grace" &&
+      nutLabelPrefixRes.entries[0].action._tag === "OpenNutritionLabel" &&
+      nutLabelPrefixRes.entries[0].action.query === "#grace",
+    "Omnibox `nutrition label #grace` prefix emits scoped `label:cmd:#grace` command",
+  );
+
+  const nutPrefixRes = buildOmniEntries({
+    ...booted.model,
+    openPanel: "omni",
+    omniInput: "nutrition ref in OT",
+  });
+  assert(
+    nutPrefixRes.entries[0]?.action._tag === "OpenNutritionLabel" &&
+      nutPrefixRes.entries[0].action.query === "ref in OT",
+    "Omnibox `nutrition <ql>` prefix emits top scoped Scripture Label command",
+  );
+
+  // Active QL query surfaces both `a:nutrition-query` action and token-bar icon button
+  const qlOmniModel: AppModel = {
+    ...booted.model,
+    openPanel: "omni",
+    omniInput: "notes where tag = #justification",
+  };
+  const qlOmni = buildOmniEntries(qlOmniModel);
+  assert(
+    qlOmni.entries.some(
+      (e) =>
+        e.id === "a:nutrition-query" &&
+        e.action._tag === "OpenNutritionLabel" &&
+        e.action.query === "notes where tag = #justification",
+    ),
+    "Active QL query in Omnibox offers scoped Scripture Label action row",
+  );
+  const qlOmniView = JSON.stringify(App.view(qlOmniModel, {}));
+  assert(
+    qlOmniView.includes("Scripture Label for this query"),
+    "Active QL token bar exposes compact Scripture Label icon button",
+  );
+
+  // Confirming `label #justification` via OmniConfirm closes Omnibox and opens Scripture Label
+  let nModel = step(
+    { ...booted.model, theme: "ink", openPanel: "omni", omniInput: "label #justification" },
+    { _tag: "OmniConfirm" },
+  ).model;
+  assert(
+    nModel.openPanel === "nutrition" &&
+      nModel.omniInput === "" &&
+      nModel.nutritionTheme === "ink" &&
+      nModel.nutritionEmbed === false &&
+      nModel.nutritionQuery === "#justification" &&
+      nModel.nutritionRendering === true,
+    "Confirming `label #justification` opens Scripture Label with Ink theme, Embed OFF, and QL pre-filled",
+  );
+
+  // Theme, Embed, Title, QL updates, and external `.leaf` isolation (never mutates `model.source`)
+  const originalSource = nModel.source;
+  nModel = step(nModel, { _tag: "SetNutritionTheme", theme: "vermilion" }).model;
+  assert(nModel.nutritionTheme === "vermilion", "SetNutritionTheme switches to Vermilion");
+  nModel = step(nModel, { _tag: "ToggleNutritionEmbed" }).model;
+  assert(nModel.nutritionEmbed === true, "ToggleNutritionEmbed flips opt-in Embed .leaf");
+  nModel = step(nModel, { _tag: "SetNutritionTitleOverride", value: "Custom Study" }).model;
+  assert(nModel.nutritionTitleOverride === "Custom Study", "SetNutritionTitleOverride stores override");
+  nModel = step(nModel, { _tag: "SetNutritionQuery", value: "ref in NT" }).model;
+  assert(nModel.nutritionQuery === "ref in NT", "SetNutritionQuery updates QL filter");
+  nModel = step(nModel, {
+    _tag: "SetNutritionExternalFile",
+    filename: "friend.leaf",
+    content: 'title "Friend Study"\nby human:clara\n@JHN.1.1\n  mark gold\n',
+  }).model;
+  assert(
+    nModel.nutritionExternalName === "friend.leaf" &&
+      nModel.nutritionExternalSource?.includes("@JHN.1.1") &&
+      nModel.source === originalSource,
+    "Loading external .leaf into Scripture Label must NEVER mutate model.source",
+  );
+
+  const modalViewJson = JSON.stringify(App.view(nModel, {}));
+  const nutritionBackdropIdx = modalViewJson.lastIndexOf("engrave-backdrop");
+  const nutritionModalSlice =
+    nutritionBackdropIdx >= 0 ? modalViewJson.slice(nutritionBackdropIdx) : "";
+  assert(
+    nutritionModalSlice.includes("Scripture Label") &&
+      nutritionModalSlice.includes("friend.leaf") &&
+      nutritionModalSlice.includes("Active study") &&
+      nutritionModalSlice.includes("Embed .leaf") &&
+      !/blood/i.test(nutritionModalSlice),
+    "Scripture Label modal renders clean UI with external source toggle and zero legacy copy",
+  );
+
+  // Export guard: stale/invalid-QL or in-flight renders disable exports and refuse export commands
+  const readyLabelModel = step(nModel, {
+    _tag: "NutritionLabelRendered",
+    ok: true,
+    requestSeq: nModel.nutritionReqSeq,
+    url: "blob:nutrition-ready",
+    stats: "500 × 818 · 10.2 KB",
+    error: null,
+  }).model;
+  assert(
+    step(readyLabelModel, { _tag: "DownloadNutritionSvg" }).commands.length === 1 &&
+      step(readyLabelModel, { _tag: "DownloadNutritionPng" }).commands.length === 1 &&
+      step(readyLabelModel, { _tag: "CopyNutritionSvg" }).commands.length === 1,
+    "Clean rendered Scripture Label enables SVG, PNG, and Copy export commands",
+  );
+
+  const erroredLabelModel = step(readyLabelModel, {
+    _tag: "SetNutritionQuery",
+    value: "artifacts where ???",
+  }).model;
+  const erroredDoneModel = step(erroredLabelModel, {
+    _tag: "NutritionLabelRendered",
+    ok: false,
+    requestSeq: erroredLabelModel.nutritionReqSeq,
+    url: null,
+    stats: "",
+    error: "Invalid QL syntax",
+  }).model;
+  assert(
+    erroredDoneModel.nutritionSvgUrl === "blob:nutrition-ready" &&
+      erroredDoneModel.nutritionError === "Invalid QL syntax" &&
+      step(erroredDoneModel, { _tag: "DownloadNutritionSvg" }).commands.length === 0 &&
+      step(erroredDoneModel, { _tag: "DownloadNutritionPng" }).commands.length === 0 &&
+      step(erroredDoneModel, { _tag: "CopyNutritionSvg" }).commands.length === 0,
+    "QL validation error blocks SVG/PNG/Copy export commands so stale/unfiltered .leaf cannot leak",
+  );
+  const erroredViewJson = JSON.stringify(App.view(erroredDoneModel, {}));
+  const erroredModalSlice = erroredViewJson.slice(erroredViewJson.lastIndexOf("engrave-backdrop"));
+  assert(
+    (erroredModalSlice.match(/"disabled":"true"/g)?.length ?? 0) === 3,
+    "QL validation error disables all 3 export buttons (SVG, PNG, Copy) in rendered UI",
+  );
+
+  nModel = step(nModel, { _tag: "ClearNutritionExternalFile" }).model;
+  assert(
+    nModel.nutritionExternalName === null && nModel.nutritionExternalSource === null,
+    "ClearNutritionExternalFile returns to active study",
+  );
+
+  // Saved View default when opening Scripture Label from Raw view scope
+  const savedViewModel: AppModel = {
+    ...booted.model,
+    viewMode: "raw",
+    scriptScope: "view",
+    savedViews: [{ id: "sv1", name: "Grace", query: "artifacts where tag = #justification" }],
+    activeViewId: "sv1",
+  };
+  const fromSavedView = step(savedViewModel, { _tag: "OpenNutritionLabel" }).model;
+  assert(
+    fromSavedView.openPanel === "nutrition" &&
+      fromSavedView.nutritionQuery === "artifacts where tag = #justification",
+    "Opening Scripture Label from active Saved Query View pre-fills its QL query",
+  );
+
+  const closedN = step(nModel, { _tag: "CloseNutritionLabel" }).model;
+  assert(
+    closedN.openPanel === "none" && !closedN.nutritionDropActive && closedN.nutritionSvgUrl === null,
+    "CloseNutritionLabel closes panel cleanly",
+  );
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);

@@ -10,6 +10,10 @@ const wasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_wasm.wasm")
 const WASM_HASH = fs.existsSync(wasmFilePath)
   ? crypto.createHash("sha256").update(fs.readFileSync(wasmFilePath)).digest("hex").slice(0, 10)
   : "dev";
+const labelWasmFilePath = path.resolve(process.cwd(), "src/engrave/scripture-label.wasm");
+const LABEL_WASM_HASH = fs.existsSync(labelWasmFilePath)
+  ? crypto.createHash("sha256").update(fs.readFileSync(labelWasmFilePath)).digest("hex").slice(0, 10)
+  : "dev";
 const searchPackBrPath = fs.existsSync(path.resolve(process.cwd(), "src/data/search-pack.json.br"))
   ? path.resolve(process.cwd(), "src/data/search-pack.json.br")
   : path.resolve(process.cwd(), "public/data/search-pack.json.br");
@@ -293,6 +297,7 @@ function landingSsrPlugin(): Plugin {
 export default defineConfig({
   define: {
     "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
+    "import.meta.env.VITE_LABEL_WASM_HASH": JSON.stringify(LABEL_WASM_HASH),
     "import.meta.env.VITE_SEARCH_PACK_HASH": JSON.stringify(SEARCH_PACK_HASH),
   },
   environments: {

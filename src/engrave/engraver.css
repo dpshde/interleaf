@@ -474,7 +474,8 @@
   justify-content: safe center;
 }
 
-.engrave-stage.is-rendering .engrave-card-img {
+.engrave-stage.is-rendering .engrave-card-img,
+.engrave-stage.is-rendering .nutrition-svg-img {
   opacity: 0.62;
 }
 
@@ -614,6 +615,191 @@
   outline-offset: 1px;
 }
 
+/* Scripture Label Micro-App Controls & Preview */
+.engrave-modal.is-drop-active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-lg);
+}
+
+.nutrition-drop-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: rgba(250, 248, 241, 0.9);
+  color: var(--accent-ink, var(--accent));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.theme-ink .nutrition-drop-veil {
+  background: rgba(27, 26, 24, 0.9);
+}
+
+.nutrition-source-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nutrition-source-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nutrition-source-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background var(--dur-fast, 110ms) var(--ease, ease), border-color var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.nutrition-source-btn:hover {
+  background: var(--hover);
+}
+
+.nutrition-source-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.nutrition-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.nutrition-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.nutrition-input.is-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.nutrition-input.has-clear {
+  padding-right: 30px;
+}
+
+.nutrition-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.nutrition-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.nutrition-input-clear {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nutrition-input-clear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.nutrition-input-clear:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.nutrition-btn-outline {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.nutrition-btn-outline:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.nutrition-btn-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nutrition-btn-outline:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.nutrition-svg-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(100%, 500px);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 28px -18px rgba(26, 24, 20, 0.36);
+  transition: opacity var(--dur-fast, 110ms) var(--ease, ease);
+}
+
 /* Mobile (`<= 860px` — full-height sheet, zero horizontal overflow at 390×844) */
 @media (max-width: 860px) {
   .engrave-backdrop {
@@ -651,7 +837,8 @@
     overflow-y: visible;
     padding: 14px 14px calc(22px + env(safe-area-inset-bottom, 0px));
   }
-  .engrave-select {
+  .engrave-select,
+  .nutrition-input {
     font-size: 16px;
   }
 }
@@ -666,7 +853,9 @@
   .engrave-seg-btn,
   .engrave-chip,
   .engrave-start-notes-cta,
-  .engrave-card-img {
+  .engrave-card-img,
+  .nutrition-source-btn,
+  .nutrition-svg-img {
     transition: none;
   }
 }

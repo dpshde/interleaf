@@ -64,7 +64,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
+export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage", "nutrition"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);
@@ -428,6 +428,20 @@ export const Model = Schema.Struct({
   engraveStats: Schema.String,
   engraveError: Schema.NullOr(Schema.String),
   engraveNotice: Schema.NullOr(Schema.String),
+  // Scripture Label micro-app (lazy zero-import WASM + QL subset slicing)
+  nutritionTheme: Schema.Literals(["paper", "ink", "vermilion"]),
+  nutritionEmbed: Schema.Boolean,
+  nutritionTitleOverride: Schema.String,
+  nutritionQuery: Schema.String,
+  nutritionExternalName: Schema.NullOr(Schema.String),
+  nutritionExternalSource: Schema.NullOr(Schema.String),
+  nutritionDropActive: Schema.Boolean,
+  nutritionReqSeq: Schema.Number,
+  nutritionRendering: Schema.Boolean,
+  nutritionSvgUrl: Schema.NullOr(Schema.String),
+  nutritionStats: Schema.String,
+  nutritionError: Schema.NullOr(Schema.String),
+  nutritionNotice: Schema.NullOr(Schema.String),
   // Proposal Triage session state (queue is derived purely from primaryDoc)
   triageSkippedKeys: Schema.Array(Schema.String),
   triageUndoStack: Schema.Array(TriageUndoEntry),
@@ -937,6 +951,29 @@ export const Msg = UiSchema.TaggedEnum({
   NativeShareEngrave: { title: Schema.String },
   EngraveNoticed: { message: Schema.String },
   ClearEngraveNotice: {},
+  // Scripture Label micro-app
+  OpenNutritionLabel: { query: Schema.optional(Schema.String) },
+  CloseNutritionLabel: {},
+  SetNutritionTheme: { theme: Schema.Literals(["paper", "ink", "vermilion"]) },
+  ToggleNutritionEmbed: {},
+  SetNutritionTitleOverride: { value: Schema.String },
+  SetNutritionQuery: { value: Schema.String },
+  PickNutritionFile: {},
+  SetNutritionExternalFile: { filename: Schema.String, content: Schema.String },
+  ClearNutritionExternalFile: {},
+  NutritionDropHover: { active: Schema.Boolean },
+  NutritionLabelRendered: {
+    ok: Schema.Boolean,
+    requestSeq: Schema.Number,
+    url: Schema.NullOr(Schema.String),
+    stats: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  DownloadNutritionSvg: {},
+  DownloadNutritionPng: {},
+  CopyNutritionSvg: {},
+  NutritionNoticed: { message: Schema.String },
+  ClearNutritionNotice: {},
   ObsidianLinkFolder: {},
   ObsidianSyncNow: {},
   ObsidianUnlinkFolder: {},
@@ -1498,6 +1535,8 @@ export const I = {
     "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
   export:
     "M216,112v96a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V112A16,16,0,0,1,56,96H80a8,8,0,0,1,0,16H56v96H200V112H176a8,8,0,0,1,0-16h24A16,16,0,0,1,216,112ZM93.66,69.66,120,43.31V136a8,8,0,0,0,16,0V43.31l26.34,26.35a8,8,0,0,0,11.32-11.32l-40-40a8,8,0,0,0-11.32,0l-40,40A8,8,0,0,0,93.66,69.66Z",
+  label:
+    "M200,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V40A16,16,0,0,0,200,24Zm0,192H56V40H200ZM80,76a10,10,0,0,1,10-10h76a10,10,0,0,1,0,20H90A10,10,0,0,1,80,76Zm0,40a8,8,0,0,1,8-8h80a8,8,0,0,1,0,16H88A8,8,0,0,1,80,116Zm0,32a8,8,0,0,1,8-8h56a8,8,0,0,1,0,16H88A8,8,0,0,1,80,148Zm0,32a8,8,0,0,1,8-8h72a8,8,0,0,1,0,16H88A8,8,0,0,1,80,180Z",
 } as const;
 
 export type IconName = keyof typeof I;

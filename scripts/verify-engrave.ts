@@ -25,6 +25,15 @@ import {
   extractLeafFromPng,
 } from "../src/engrave/png-meta";
 import { buildStoreZip, crc32 } from "../src/engrave/zip";
+import {
+  engraveScriptureLabelJson,
+  engraveScriptureLabelSvg,
+  initScriptureLabelWasm,
+  SCRIPTURE_LABEL_THEMES,
+  SCRIPTURE_LABEL_TITLE,
+  sliceLeafForScriptureLabel,
+} from "../src/engrave/scripture-label-wasm";
+import { demoStudyProvider } from "../src/demo-provider";
 
 let assertions = 0;
 function assert(cond: unknown, msg: string): void {
@@ -379,6 +388,203 @@ const extractedPdf2 = extractLeafFromContainer(reStampedPdf.bytes!);
 assert(
   extractedPdf2.ok && extractedPdf2.leaf === chapLeaf && extractedPdf2.filename === "romans-8-v2.leaf",
   "Re-stamping a PDF recovers the latest .leaf revision cleanly",
+);
+
+// 15. Scripture Label zero-import WASM + Rust QL subset slicing
+const labelWasmInfo = await initScriptureLabelWasm();
+assert(
+  labelWasmInfo.importCount === 0 && labelWasmInfo.wasmBytes > 100_000,
+  `Scripture Label WASM must have 0 imports and valid size (got imports=${labelWasmInfo.importCount}, bytes=${labelWasmInfo.wasmBytes})`,
+);
+
+const secretNoteText = "PRIVATE_UNSHARED_NOTE_MARKER_9911";
+const qlTestLeaf = `title "Pauline & Psalms Study"
+v11n eng
+by human:dylan
+date 2026-12-18
+
+@PSA.51.1
+  mark blue #mercy [date 2025-05-01]
+  note "${secretNoteText} — mercy in Psalm 51" #mercy [date 2025-05-01]
+  read 2025-05-01
+
+@ROM.8.1
+  mark gold #grace [date 2026-12-15]
+  note "Forensic acquittal in Christ — no condemnation ]]> safe CDATA" #grace [date 2026-12-15]
+  read 2026-12-15
+
+@JHN.3.16
+  note "God so loved the world" #love [date 2026-12-18, by ai:claude-sonnet-4]
+`;
+
+// Full label across all 3 themes, privacy default OFF, zero legacy engine wording
+for (const theme of SCRIPTURE_LABEL_THEMES) {
+  const svgRes = engraveScriptureLabelSvg({
+    source: qlTestLeaf,
+    titleOverride: "",
+    scopeLabel: "",
+    theme,
+    embed: false,
+  });
+  assert(
+    svgRes.svg.includes("<svg ") &&
+      svgRes.svg.trimEnd().endsWith("</svg>") &&
+      svgRes.width === 500 &&
+      svgRes.height > 400 &&
+      svgRes.svg.includes(SCRIPTURE_LABEL_TITLE) &&
+      svgRes.svg.includes("INTERLEAF · .LEAF") &&
+      svgRes.svg.includes("ENG V11N") &&
+      !svgRes.svg.includes('<metadata id="interleaf-leaf"') &&
+      !svgRes.svg.includes(secretNoteText) &&
+      !/blood/i.test(svgRes.svg),
+    `Scripture Label SVG (${theme}, embed=false) failed privacy/branding assertions`,
+  );
+}
+
+const fullJson = engraveScriptureLabelJson({
+  source: qlTestLeaf,
+  titleOverride: "",
+  scopeLabel: "",
+}).facts;
+assert(
+  fullJson.schema === "interleaf.scripture-label.v1" &&
+    fullJson.canon.scope === "protestant" &&
+    fullJson.canon.total_chapters === 1189 &&
+    fullJson.coverage.chapters_studied === 3 &&
+    fullJson.scope === null &&
+    !/blood/i.test(JSON.stringify(fullJson)),
+  `Full Scripture Label JSON unexpected: ${JSON.stringify(fullJson)}`,
+);
+
+// Deuterocanon auto-expansion (1,406 chapters)
+const dcLeaf = `${qlTestLeaf}\n@WIS.7.26\n  note "Radiance of eternal light" #wisdom\n`;
+const dcJson = engraveScriptureLabelJson({
+  source: dcLeaf,
+  titleOverride: "",
+  scopeLabel: "",
+}).facts;
+assert(
+  dcJson.canon.scope === "ecumenical" &&
+    dcJson.canon.includes_deuterocanon &&
+    dcJson.canon.total_chapters === 1406,
+  `Expected ecumenical 1,406-chapter canon for DC study, got ${JSON.stringify(dcJson.canon)}`,
+);
+
+// QL subset slicing: #grace excludes Psalm 51 private note even when embed=true!
+const graceSlice = sliceLeafForScriptureLabel(qlTestLeaf, "#grace", "BSB", demoStudyProvider);
+assert(
+  graceSlice.ok &&
+    graceSlice.scopeLabel === "#grace" &&
+    graceSlice.matchedArtifacts === 2 &&
+    graceSlice.slicedLeaf.includes("@ROM.8.1") &&
+    !graceSlice.slicedLeaf.includes(secretNoteText) &&
+    !graceSlice.slicedLeaf.includes("@PSA.51.1"),
+  `#grace QL slice should contain only ROM.8.1 artifacts and exclude Psalm 51 (got ${JSON.stringify(graceSlice)})`,
+);
+
+const graceSvgEmbed = engraveScriptureLabelSvg({
+  source: graceSlice.slicedLeaf,
+  titleOverride: "",
+  scopeLabel: graceSlice.scopeLabel,
+  theme: "paper",
+  embed: true,
+});
+assert(
+  graceSvgEmbed.svg.includes(">QL</tspan>") &&
+    graceSvgEmbed.svg.includes(">· #grace</tspan>") &&
+    graceSvgEmbed.svg.includes('<metadata id="interleaf-leaf"') &&
+    graceSvgEmbed.svg.includes("INTERLEAF · .LEAF · EMBEDDED") &&
+    graceSvgEmbed.svg.includes("]]]]><![CDATA[>") &&
+    !graceSvgEmbed.svg.includes(secretNoteText),
+  "QL-sliced SVG with embed=true must render QL scope, split ]]> safely, and NEVER leak excluded private notes",
+);
+
+const graceJson = engraveScriptureLabelJson({
+  source: graceSlice.slicedLeaf,
+  titleOverride: "",
+  scopeLabel: graceSlice.scopeLabel,
+}).facts;
+assert(
+  graceJson.scope === "#grace" &&
+    graceJson.coverage.chapters_studied === 1 &&
+    graceJson.artifacts.total === 2,
+  `QL-sliced JSON counts must reflect only #grace subset (got ${JSON.stringify(graceJson)})`,
+);
+
+// PNG iTXt with QL-sliced embed=true carries ONLY the sliced subset
+const slicedPng = embedLeafInPng(TINY_PNG, graceSlice.slicedLeaf);
+const extractedSlicedPng = extractLeafFromPng(slicedPng);
+assert(
+  extractedSlicedPng !== null &&
+    extractedSlicedPng.includes("@ROM.8.1") &&
+    !extractedSlicedPng.includes(secretNoteText),
+  "PNG iTXt embedded with QL-sliced leaf must never leak excluded private notes",
+);
+
+// QL scope query (`ref in OT`) & date query (`date >= 2026-01-01`)
+const otSlice = sliceLeafForScriptureLabel(qlTestLeaf, "ref in OT", "BSB", demoStudyProvider);
+assert(
+  otSlice.ok &&
+    otSlice.slicedLeaf.includes("@PSA.51.1") &&
+    !otSlice.slicedLeaf.includes("@ROM.8.1") &&
+    !otSlice.slicedLeaf.includes("@JHN.3.16"),
+  "ref in OT QL slice must include only OT annotations",
+);
+
+const recentSlice = sliceLeafForScriptureLabel(qlTestLeaf, "date >= 2026-01-01", "BSB", demoStudyProvider);
+assert(
+  recentSlice.ok &&
+    recentSlice.slicedLeaf.includes("@ROM.8.1") &&
+    !recentSlice.slicedLeaf.includes("@PSA.51.1"),
+  "date >= 2026-01-01 QL slice must filter out 2025 entries",
+);
+
+// Corpus-backed Strong's QL query (`G2631` appears in ROM.8.1 in hydrated BSB corpus)
+const strongsSlice = sliceLeafForScriptureLabel(
+  qlTestLeaf,
+  "verses where strongs = G2631",
+  "BSB",
+  demoStudyProvider,
+);
+assert(
+  strongsSlice.ok &&
+    strongsSlice.slicedLeaf.includes("@ROM.8.1") &&
+    !strongsSlice.slicedLeaf.includes("@PSA.51.1") &&
+    !strongsSlice.slicedLeaf.includes(secretNoteText),
+  "Corpus-backed Strong's QL slice (G2631) must include ROM.8.1 and exclude Psalm 51",
+);
+
+// Valid 0-match QL succeeds cleanly with 0 artifacts
+const zeroSlice = sliceLeafForScriptureLabel(
+  qlTestLeaf,
+  "artifacts where tag = #nonexistent_tag_xyz",
+  "BSB",
+  demoStudyProvider,
+);
+assert(
+  zeroSlice.ok && zeroSlice.matchedArtifacts === 0,
+  "Valid 0-match QL query must succeed cleanly with 0 artifacts",
+);
+const zeroJson = engraveScriptureLabelJson({
+  source: zeroSlice.slicedLeaf,
+  titleOverride: "",
+  scopeLabel: zeroSlice.scopeLabel,
+}).facts;
+assert(
+  zeroJson.artifacts.total === 0 && zeroJson.coverage.chapters_studied === 0,
+  "0-match QL Scripture Label must report 0 artifacts and 0 studied chapters",
+);
+
+// Invalid QL syntax returns structured validation error
+const badQl = sliceLeafForScriptureLabel(
+  qlTestLeaf,
+  "artifacts where ??? invalid",
+  "BSB",
+  demoStudyProvider,
+);
+assert(
+  !badQl.ok && typeof badQl.error === "string" && badQl.error.length > 0,
+  "Invalid QL syntax must return ok=false with structured validation error",
 );
 
 console.log(`ALL NOTE ENGRAVER CHECKS PASSED (${assertions} assertions).`);

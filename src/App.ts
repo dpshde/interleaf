@@ -90,6 +90,7 @@ import {
 import { renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
+import { nutritionHandlers, renderNutritionModal } from "./app/nutrition-modal";
 import { renderTriageModal, triageHandlers } from "./app/triage-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
 import { ensurePanelStyles } from "./panel-styles";
@@ -168,6 +169,7 @@ const allHandlers: AppHandlerMap = {
   ...scriptDrawerHandlers,
   ...syncHandlers,
   ...engraverHandlers,
+  ...nutritionHandlers,
   ...triageHandlers,
 };
 
@@ -309,6 +311,19 @@ export const App = AppDef.make({
       engraveStats: "",
       engraveError: null,
       engraveNotice: null,
+      nutritionTheme: saved?.theme === "ink" ? "ink" : "paper",
+      nutritionEmbed: false,
+      nutritionTitleOverride: "",
+      nutritionQuery: "",
+      nutritionExternalName: null,
+      nutritionExternalSource: null,
+      nutritionDropActive: false,
+      nutritionReqSeq: 0,
+      nutritionRendering: false,
+      nutritionSvgUrl: null,
+      nutritionStats: "",
+      nutritionError: null,
+      nutritionNotice: null,
       triageSkippedKeys: [],
       triageUndoStack: [],
       triageVerifiedCount: 0,
@@ -612,7 +627,8 @@ export const App = AppDef.make({
                 !model.shareModalOpen &&
                 !model.engraveOpen &&
                 model.pendingConvert === null &&
-                model.openPanel !== "omni"
+                model.openPanel !== "omni" &&
+                model.openPanel !== "nutrition"
                   ? [
                       {
                         key: "h",
@@ -636,6 +652,7 @@ export const App = AppDef.make({
                     model.xrefPreview !== null ||
                     model.shareModalOpen ||
                     model.engraveOpen ||
+                    model.openPanel === "nutrition" ||
                     model.pendingConvert !== null ||
                     model.openPanel === "spaces-sheet" ||
                     isFullScreenScriptPanel(model) ||
@@ -644,8 +661,10 @@ export const App = AppDef.make({
                   message:
                     model.pendingConvert !== null
                       ? Msg.CancelPendingConvert()
-                      : model.engraveOpen
-                        ? Msg.CloseEngraver()
+                      : model.openPanel === "nutrition"
+                        ? Msg.CloseNutritionLabel()
+                        : model.engraveOpen
+                          ? Msg.CloseEngraver()
                         : model.shareModalOpen
                           ? Msg.CloseShareModal()
                           : model.xrefPreview !== null
@@ -765,7 +784,8 @@ export const App = AppDef.make({
                   !model.shareModalOpen &&
                   !model.engraveOpen &&
                   model.openPanel !== "omni" &&
-                  model.openPanel !== "triage"
+                  model.openPanel !== "triage" &&
+                  model.openPanel !== "nutrition"
                 ) {
                   const mod = ev.meta !== ev.ctrl;
                   const low = ev.key.toLowerCase();
@@ -806,7 +826,11 @@ export const App = AppDef.make({
       HtmlSubscription.onCustomEvent("interleaf:reader-activated", () => Msg.ReaderActivated()),
       HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
-        typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
+        typeof detail === "boolean"
+          ? model.openPanel === "nutrition"
+            ? Msg.NutritionDropHover({ active: detail })
+            : Msg.FileDropHover({ active: detail })
+          : undefined,
       ),
       HtmlSubscription.onCustomEvent("interleaf:drop-file", ({ detail }) => {
         if (
@@ -816,6 +840,9 @@ export const App = AppDef.make({
           typeof (detail as { content?: unknown }).content === "string"
         ) {
           const d = detail as { filename: string; content: string };
+          if (model.openPanel === "nutrition") {
+            return Msg.SetNutritionExternalFile({ filename: d.filename, content: d.content });
+          }
           return Msg.LoadedLeafFile({ file: { filename: d.filename, content: d.content } });
         }
         return undefined;
@@ -857,7 +884,8 @@ export const App = AppDef.make({
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts" &&
-      model.openPanel !== "triage"
+      model.openPanel !== "triage" &&
+      model.openPanel !== "nutrition"
         ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
         : []),
     ];
@@ -2514,6 +2542,11 @@ export const App = AppDef.make({
       // INLINE TYPOGRAPHIC WASHI NOTE ENGRAVER STUDIO
       // =====================================================================
       renderEngraverModal(h, model, ws),
+
+      // =====================================================================
+      // SCRIPTURE LABEL MICRO-APP
+      // =====================================================================
+      renderNutritionModal(h, model),
 
       // =====================================================================
       // PROPOSAL TRIAGE DESK
