@@ -1,6 +1,7 @@
 ---
 title: "Importing Studies"
-description: "Import from YouVersion, Logos, Obsidian, route.bible, bible-rs, Olive Tree, Readwise, HTML, CSV, TSK, and JSON—and export anywhere."
+seoTitle: "Export & Import Bible Notes (YouVersion, Logos, Obsidian → .leaf)"
+description: "Convert and export highlights and notes from YouVersion, Logos Bible Software, Obsidian Markdown, Olive Tree, Readwise, route.bible, and TSK into plain-text .leaf."
 section: "Workflows"
 order: 11
 ---

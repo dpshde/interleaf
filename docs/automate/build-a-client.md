@@ -1,6 +1,7 @@
 ---
 title: "Build a Client"
-description: "Build a .leaf client over offline local files (interleaf core), remote sync (/v1/leaf), or Git repositories."
+seoTitle: "Build a .leaf Bible Study Client — Rust, WASM, Python, Swift, Kotlin, Go & Blood SDKs"
+description: "Implement .leaf plain-text Bible study support using single-source interleaf-core SDKs across Rust, JS/WASM, Python, SwiftPM, Android AAR, Go, Blood, Git, or /v1/leaf."
 section: "Automate"
 order: 15.5
 ---

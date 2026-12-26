@@ -1074,10 +1074,11 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         <div class="il-footer-actions">
           <a class="il-btn-vermilion" href="/">Open Web Reader</a>
           <nav class="il-footer-links" aria-label="Project links">
+            <a href="/docs/what-is-interleaf">.leaf Format</a>
+            <a href="/docs">Docs</a>
+            <a href="/SPEC.md">SPEC.md</a>
             <a href="https://capture.interleaf.bible">Capture</a>
-            <a href="/SPEC.md">Specification (SPEC.md)</a>
-            <a href="/docs">Documentation</a>
-            <a href="/examples/romans-8-study.leaf">Sample .leaf File</a>
+            <a href="/about">About</a>
             <a href="https://github.com/dpshde/interleaf" rel="noreferrer">GitHub</a>
           </nav>
         </div>

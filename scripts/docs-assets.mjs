@@ -2268,7 +2268,8 @@ export const DOCS_JS = `(() => {
     }
 
     // Sync document metadata & footer links
-    const fullTitle = page.title + " · Interleaf Docs";
+    const titleBase = page.seoTitle || page.title;
+    const fullTitle = titleBase.includes("Interleaf") ? titleBase : titleBase + " · Interleaf Docs";
     document.title = fullTitle;
     const descMeta = document.querySelector('meta[name="description"]');
     if (descMeta && page.description) descMeta.setAttribute("content", page.description);
@@ -2795,7 +2796,7 @@ export const DOCS_JS = `(() => {
   // =========================================================================
   // INSTANT DOCS -> READER HANDOFF (< 50ms click to final pixel render)
   // =========================================================================
-  const READER_TITLE = "Interleaf — Plain-Text Bible Study Language & Reader";
+  const READER_TITLE = "Interleaf (.leaf) | Plain-Text Bible Study Format & Reader";
   const docsShellNodes = Array.from(document.body.children).filter((el) => el.tagName !== "SCRIPT");
   let readerWarmPromise = null;
   let readerCssLink = null;

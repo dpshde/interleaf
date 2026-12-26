@@ -1,6 +1,7 @@
 ---
 title: "Backup Logos Notes"
-description: "Export Logos Bible Software notes and highlights into a readable plain-text .leaf archive, Markdown, HTML, or Git repository."
+seoTitle: "Export & Backup Logos Bible Software Notes to Plain Text (.leaf / Markdown)"
+description: "Export Logos Bible Software notes and highlights into a readable plain-text .leaf archive, Markdown, HTML, or Git repository you own forever."
 section: "Workflows"
 order: 11.2
 ---

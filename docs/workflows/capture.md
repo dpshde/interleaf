@@ -1,6 +1,7 @@
 ---
 title: "Capture & Convert"
-description: "Ground ::: draft blocks offline via interleaf convert, or turn voice, handwriting photos, Supernote, and reMarkable into .leaf via capture.interleaf.bible."
+seoTitle: "Convert Voice, Supernote, reMarkable & Handwritten Bible Notes to .leaf"
+description: "Turn unreferenced sermon notes (:::), voice memos, handwritten Bible margins, Supernote .note, reMarkable .rmdoc, and emails into verbatim .leaf proposals."
 section: "Workflows"
 order: 11.5
 ---

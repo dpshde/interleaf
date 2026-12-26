@@ -1,6 +1,7 @@
 ---
 title: "Interactive Tour"
-description: "Learn Interleaf (.leaf) interactively: edit live plain-text Bible annotations, switch presets, run live WASM queries, and jump straight to the reference you need."
+seoTitle: "Interleaf (.leaf) Interactive Tour — Plain-Text Bible Study Format"
+description: "Learn the .leaf plain-text Bible study format interactively: edit live highlights, margin notes, and cross-references, run local WASM queries, and browse the spec."
 section: ""
 order: 1
 ---

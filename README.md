@@ -2,7 +2,7 @@
 
 **Digital notes you can pass on.** An open-source, human-editable plain-text Bible study format (`.leaf`), zero-dependency Rust core, offline CLI/TUI, and book-style web reader.
 
-**[Try Interleaf](https://interleaf.bible)** · **[Documentation](https://interleaf.bible/docs)** · **[Specification](./SPEC.md)** · **[Stability & v1.0 Gate](./STABILITY.md)** · **[Conformance Vectors](./vectors/v0.1.json)**
+**[Try Interleaf](https://interleaf.bible)** · **[Overview](https://interleaf.bible/landing)** · **[`.leaf` Format](https://interleaf.bible/docs/what-is-interleaf)** · **[Docs](https://interleaf.bible/docs)** · **[Spec](./SPEC.md)** · **[Stability](./STABILITY.md)** · **[Vectors](./vectors/v0.1.json)**
 
 ![Interleaf — Digital notes you can pass on](./assets/pwa/og.png)
 

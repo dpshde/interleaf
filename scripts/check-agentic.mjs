@@ -37,20 +37,25 @@ assert(html.includes('<html lang="en">'), "index.html missing html lang");
 assert(!/agent[- ]+first/i.test(html), "index.html must not contain 'agent-first' copy or title");
 
 // 1a. Verify public HTML/Markdown discovery pages never regress to 'agent-first' framing
-for (const rel of ["about/index.html", "docs/index.html", "docs/automate/agents/index.html", "llms.txt", "index.md", "SPEC.md", "skills/interleaf/SKILL.md"]) {
+for (const rel of ["about/index.html", "landing/index.html", "docs/index.html", "docs/automate/agents/index.html", "llms.txt", "index.md", "SPEC.md", "skills/interleaf/SKILL.md"]) {
   const txt = readDist(rel);
   assert(!/agent[- ]+first/i.test(txt), `dist/${rel} must not contain 'agent-first' copy`);
 }
 
-// 1b. Verify JSON-LD contains complete SoftwareApplication (with url) + Organization (with contactPoint + PostalAddress)
+// 1b. Verify JSON-LD contains complete SoftwareApplication (with live package version & url), WebSite, and Organization
+const rootPkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
 const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html);
 assert(ldMatch !== null, "Missing JSON-LD script block");
 const ld = JSON.parse(ldMatch[1]);
 const graph = Array.isArray(ld["@graph"]) ? ld["@graph"] : [ld];
 const org = graph.find((n) => n["@type"] === "Organization");
 const app = graph.find((n) => n["@type"] === "SoftwareApplication");
+const website = graph.find((n) => n["@type"] === "WebSite");
 assert(org && org.contactPoint?.email && org.address?.["@type"] === "PostalAddress", "Organization JSON-LD incomplete");
 assert(app && typeof app.url === "string" && app.url.startsWith("https://"), "SoftwareApplication JSON-LD missing url");
+assert(app.softwareVersion === rootPkg.version, `index.html JSON-LD softwareVersion (${app.softwareVersion}) != package.json (${rootPkg.version})`);
+assert(website && typeof website.url === "string" && website.url.startsWith("https://"), "index.html JSON-LD missing WebSite");
+assert(html.includes('href="/landing"'), "index.html fallback missing internal link to /landing");
 
 // 1c. Verify trust anchor pages (/about, /contact, /privacy) exist in HTML & Markdown with >= 500 chars each
 for (const slug of ["about", "contact", "privacy"]) {
@@ -59,6 +64,7 @@ for (const slug of ["about", "contact", "privacy"]) {
   const plainText = pageHtml.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   assert(plainText.length >= 500, `/${slug} HTML text too short (${plainText.length} < 500)`);
   assert(pageMd.length >= 500, `/${slug}.md too short (${pageMd.length} < 500)`);
+  assert(pageHtml.includes('href="/landing"'), `/${slug} missing internal link to /landing`);
 }
 
 // 2. Core agent discovery files present & non-empty
@@ -75,7 +81,6 @@ assert(
 );
 
 // 2b. Validate Official MCP Registry manifest (server.json) and Context7 config (context7.json)
-const rootPkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
 const mcpServer = JSON.parse(fs.readFileSync(path.join(process.cwd(), "server.json"), "utf8"));
 assert(mcpServer.name === "io.github.dpshde/interleaf", "server.json name must be io.github.dpshde/interleaf");
 assert(mcpServer.version === rootPkg.version, `server.json version (${mcpServer.version}) != package.json (${rootPkg.version})`);
@@ -99,12 +104,41 @@ for (const rule of context7.rules) {
 
 const robots = readDist("robots.txt");
 assert(
-  robots.includes("Allow: /") && /^Sitemap:\s+https?:\/\/.+\/sitemap\.xml$/m.test(robots),
+  robots.includes("Allow: /") &&
+    robots.includes("Disallow: /api/") &&
+    robots.includes("Disallow: /ios/") &&
+    robots.includes("Disallow: /live/") &&
+    /^Sitemap:\s+https?:\/\/.+\/sitemap\.xml$/m.test(robots),
   "robots.txt incomplete or using relative Sitemap URL",
 );
 
 const sitemap = readDist("sitemap.xml");
-assert(sitemap.includes("<urlset") && sitemap.includes("/llms.txt") && sitemap.includes("/openapi.json"), "sitemap.xml incomplete");
+assert(
+  sitemap.includes("<urlset") &&
+    sitemap.includes("/landing</loc>") &&
+    sitemap.includes("/graph</loc>") &&
+    sitemap.includes("/llms.txt</loc>") &&
+    sitemap.includes("/openapi.json</loc>"),
+  "sitemap.xml missing required canonical routes (/landing, /graph, /llms.txt, /openapi.json)",
+);
+assert(
+  !sitemap.includes(".wasm</loc>") &&
+    !sitemap.includes(".mjs</loc>") &&
+    !sitemap.includes(".d.ts</loc>") &&
+    !sitemap.includes("/docs</loc>"),
+  "sitemap.xml must exclude non-HTML binary/JS assets and duplicate /docs index alias",
+);
+for (const m of sitemap.matchAll(/<loc>(https:\/\/[^<]+)<\/loc>/g)) {
+  const loc = m[1];
+  const urlPath = new URL(loc).pathname;
+  if (urlPath === "/graph" || /\.[a-z0-9]+$/i.test(urlPath)) continue;
+  const htmlRel = urlPath === "/" ? "index.html" : `${urlPath.replace(/^\//, "")}/index.html`;
+  const routeHtml = readDist(htmlRel);
+  assert(
+    routeHtml.includes(`<link rel="canonical" href="${loc}"`),
+    `sitemap.xml entry ${loc} does not match canonical tag in dist/${htmlRel}`,
+  );
+}
 
 const openApi = JSON.parse(readDist("openapi.json"));
 assert(openApi.openapi === "3.1.0", "openapi.json must declare OpenAPI 3.1.0");
@@ -232,6 +266,9 @@ for (const slug of [
   const dHtml = readDist(`docs/${slug}/index.html`);
   const dMd = readDist(`docs/${slug}.md`);
   assert(dHtml.includes("<article") && dMd.includes("canonical_url:"), `docs/${slug} HTML or Markdown mirror malformed`);
+  assert(dHtml.includes('property="og:type" content="article"'), `docs/${slug} missing article OG type`);
+  const dLdMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(dHtml);
+  assert(dLdMatch !== null && JSON.parse(dLdMatch[1])["@type"] === "BreadcrumbList", `docs/${slug} missing BreadcrumbList JSON-LD`);
 
   // Every non-text fenced code block across every docs page must be syntax-highlighted
   // and preserve exact source text byte-for-byte when highlight spans are stripped.
@@ -419,6 +456,18 @@ assert(/rel="preload"[^>]*vermilion-kozo[^"]*\.webp/i.test(landingHtml), "landin
 assert(/rel="preload"[^>]*washi-cream[^"]*\.webp/i.test(landingHtml), "landing/index.html missing washi-cream plate preload");
 assert(!landingHtml.includes("fonts.googleapis.com"), "landing/index.html must not reference third-party Google Fonts");
 assert(!landingHtml.includes("interleaf_wasm.wasm"), "landing/index.html must not preload WASM ahead of hero paint");
+{
+  const landingLdMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(landingHtml);
+  assert(landingLdMatch !== null, "landing/index.html missing JSON-LD structured data");
+  const landingGraph = JSON.parse(landingLdMatch[1])["@graph"] ?? [];
+  const lApp = landingGraph.find((n) => n["@type"] === "SoftwareApplication");
+  assert(
+    lApp && lApp.softwareVersion === rootPkg.version,
+    `landing/index.html JSON-LD softwareVersion (${lApp?.softwareVersion}) != package.json (${rootPkg.version})`,
+  );
+  assert(landingGraph.some((n) => n["@type"] === "WebSite"), "landing/index.html JSON-LD missing WebSite");
+  assert(landingHtml.includes('href="/docs/what-is-interleaf"'), "landing/index.html footer missing link to /docs/what-is-interleaf");
+}
 const webPackBrFile = path.join(DIST, "data/corpus-web.ilpack.br");
 assert(
   fs.existsSync(webPackBrFile),
@@ -459,6 +508,19 @@ for (const [label, content] of [
   ["skills/interleaf/SKILL.md", readDist("skills/interleaf/SKILL.md")],
 ]) {
   assert(!/tentative\b/i.test(content), `${label} still contains stale "tentative" branding`);
+}
+
+// 6b. Verify Capture companion SEO metadata & robots.txt
+{
+  const captureHtml = fs.readFileSync(path.join(process.cwd(), "capture/index.html"), "utf8");
+  const captureRobots = fs.readFileSync(path.join(process.cwd(), "capture/public/robots.txt"), "utf8");
+  assert(
+    captureHtml.includes('name="description"') &&
+      captureHtml.includes('rel="canonical" href="https://capture.interleaf.bible/"') &&
+      captureHtml.includes('property="og:title"'),
+    "capture/index.html missing SEO metadata, canonical, or OG tags",
+  );
+  assert(captureRobots.includes("Allow: /") && captureRobots.includes("Disallow: /api/"), "capture/public/robots.txt incomplete");
 }
 
 console.log(`ALL AGENTIC READINESS CHECKS PASSED (${checks} assertions, SKILL.md digest & PWA verified).`);

@@ -1,6 +1,7 @@
 ---
 title: "Conformance & Architecture"
-description: "Workspace layout, single-source Rust/WASM/FFI/Go crates, and multi-client conformance vectors (vectors/v0.1.json)."
+seoTitle: ".leaf Conformance Suite & Single-Source Rust/WASM Architecture"
+description: "Multi-client .leaf conformance test vectors (vectors/v0.1.json) and single-source zero-dependency Rust core architecture across WASM, C-FFI, Go, Python, Swift, Android, and Blood."
 section: "Reference"
 order: 18
 ---

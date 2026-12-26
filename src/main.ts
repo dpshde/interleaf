@@ -16,7 +16,7 @@ function installPanelStylesPrewarm(): void {
   window.addEventListener("keydown", trigger, { capture: true, passive: true, once: true });
 }
 
-const READER_TITLE = "Interleaf | Plain-Text Bible Study Language & Reader";
+const READER_TITLE = "Interleaf (.leaf) | Plain-Text Bible Study Format & Reader";
 
 function syncPwaThemeChrome(): void {
   const isInk = document.documentElement.classList.contains("theme-ink");

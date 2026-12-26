@@ -1,7 +1,7 @@
 import { initInterleafWasm } from "../core/wasm-bridge";
 import "./landing.css";
 
-const READER_TITLE = "Interleaf | Plain-Text Bible Study Language & Reader";
+const READER_TITLE = "Interleaf (.leaf) | Plain-Text Bible Study Format & Reader";
 
 interface LandingHandle {
   readonly pause: () => void;

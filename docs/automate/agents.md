@@ -1,6 +1,7 @@
 ---
 title: "Agents & MCP"
-description: "Connect AI agents via SKILL.md, hosted Streamable HTTP MCP (/mcp), offline local stdio MCP (interleaf mcp), and PATCH /v1/leaf."
+seoTitle: "Interleaf (.leaf) MCP Server & AI Agent Skill — Safe Bible Study Proposals"
+description: "Connect AI assistants to plain-text .leaf Bible notes via SKILL.md, hosted Streamable HTTP MCP (/mcp), offline stdio MCP (interleaf mcp), and PATCH /v1/leaf."
 section: "Automate"
 order: 14
 ---

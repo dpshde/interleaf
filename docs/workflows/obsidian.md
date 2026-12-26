@@ -1,6 +1,7 @@
 ---
 title: "Obsidian Bible Study"
-description: "Keep lifelong Bible notes in one plain-text .leaf file instead of 31,102 Markdown verse files—with native Obsidian plugin viewing and two-way folder sync."
+seoTitle: "Obsidian Bible Study Without 31,102 Files — One Plain-Text .leaf Vault File"
+description: "Keep lifelong Bible notes in one plain-text .leaf file instead of 31,102 Markdown verse stubs—with the native Obsidian plugin, Rust WASM queries, and two-way folder sync."
 section: "Workflows"
 order: 11.3
 ---

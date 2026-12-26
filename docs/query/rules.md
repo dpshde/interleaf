@@ -1,6 +1,7 @@
 ---
 title: "Declarative Rules"
-description: "Compute non-destructive highlight layers (mark) and auto-tags (tag) over Strong's numbers, scopes, and artifacts."
+seoTitle: "Declarative Strong's Rules in .leaf — Non-Destructive Bible Study Layers"
+description: "Define declarative .leaf rules over Greek and Hebrew Strong's numbers, scopes, and regexes to compute non-destructive Bible highlights and auto-tags."
 section: "Rules & Queries"
 order: 8
 ---

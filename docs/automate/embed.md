@@ -1,6 +1,7 @@
 ---
 title: "Embed Widget"
-description: "Drop <interleaf-passage> onto any web page using interleaf-embed, interleaf (Rust WASM), and @faith-tools/bible-sdk."
+seoTitle: "Embed Annotated Bible Passages on Any Site with <interleaf-passage> (.leaf)"
+description: "Drop the framework-agnostic <interleaf-passage> Web Component and autolinkScripture onto any web page to render interactive plain-text .leaf Scripture highlights and margin notes."
 section: "Automate"
 order: 15
 ---

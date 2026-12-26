@@ -1481,6 +1481,9 @@ export default {
       const headers = new Headers(indexRes.headers);
       headers.set("Vary", "Accept");
       headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      if (isShareRoute) {
+        headers.set("X-Robots-Tag", "noindex, follow");
+      }
       if (!isShareRoute && request.method === "GET" && indexRes.ok) {
         const rawHtml = await indexRes.text();
         const patched = await rewriteGraphSocialHtml(rawHtml, url, env);

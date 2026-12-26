@@ -1,6 +1,7 @@
 ---
 title: "The CLI & TUI"
-description: "Terminal Bubbletea TUI, daily study commands, batch check/fmt/convert/query/import/export, and stdio MCP in one zero-CGo interleaf binary."
+seoTitle: "interleaf CLI & TUI — Offline Plain-Text .leaf Bible Study in the Terminal"
+description: "Single zero-CGo interleaf binary with offline Bubbletea TUI, BSB Scripture, .leaf validation, formatting, querying, YouVersion/Logos import, and local stdio MCP."
 section: "Automate"
 order: 13
 ---

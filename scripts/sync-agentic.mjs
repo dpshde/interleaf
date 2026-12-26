@@ -104,24 +104,35 @@ fs.writeFileSync(
   JSON.stringify(agentSkillsIndex, null, 2) + "\n",
 );
 
-// 3. Emit robots.txt (permissive, RFC 9309 absolute sitemap URL)
+// 3. Emit robots.txt (permissive, RFC 9309 absolute sitemap URL + disallow non-indexable routes)
 const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
 fs.writeFileSync(
   path.join(PUBLIC, "robots.txt"),
-  `User-agent: *\nAllow: /\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
+  [
+    "User-agent: *",
+    "Allow: /",
+    "Disallow: /api/",
+    "Disallow: /auth/",
+    "Disallow: /oauth/",
+    "Disallow: /ios/",
+    "Disallow: /live/",
+    "Disallow: /connect",
+    "",
+    `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
+    "",
+  ].join("\n"),
 );
 
-// 4. Emit openapi.json and sitemap.xml
+// 4. Emit openapi.json and canonical-only sitemap.xml (no non-HTML binaries, no duplicate /docs alias, no fake daily lastmod)
 fs.writeFileSync(
   path.join(PUBLIC, "openapi.json"),
   JSON.stringify(buildOpenApiSpec(SITE_ORIGIN), null, 2) + "\n",
 );
 const pages = [
   "/",
-  "/index.md",
-  "/docs",
+  "/landing",
+  "/graph",
   ...builtDocs.slugs.map((s) => `/docs/${s}`),
-  "/docs/llms-full.txt",
   "/about",
   "/contact",
   "/privacy",
@@ -129,23 +140,13 @@ const pages = [
   "/openapi.json",
   "/SPEC.md",
   "/skills/interleaf/SKILL.md",
-  "/.well-known/agent-skills/index.json",
-  "/vectors/v0.1.json",
-  "/interleaf-core.mjs",
-  "/interleaf-core.d.ts",
-  "/interleaf_wasm.wasm",
-  "/editors/interleaf.tmLanguage.json",
   "/examples/romans-8-study.leaf",
   "/examples/strongs-chesed.leaf",
 ];
-const today = new Date().toISOString().slice(0, 10);
 const sitemap = [
   '<?xml version="1.0" encoding="UTF-8"?>',
   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-  ...pages.map(
-    (p) =>
-      `  <url>\n    <loc>${SITE_ORIGIN}${p}</loc>\n    <lastmod>${today}</lastmod>\n  </url>`,
-  ),
+  ...pages.map((p) => `  <url>\n    <loc>${SITE_ORIGIN}${p}</loc>\n  </url>`),
   "</urlset>",
   "",
 ].join("\n");
@@ -160,6 +161,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 ## Documentation & Spec
 
+- [Interleaf Overview (/landing)](/landing): Interactive \`.leaf\` workbench, 60-year study timeline, syntax anatomy, live YouVersion/Logos/Obsidian converter, and 24-pack Open Library shelf
 - [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
 - [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` npm/WASM, SwiftPM \`InterleafCore\`, Python \`interleaf-core\`, Android \`interleaf-android.aar\`, Go \`cli/leaf\`, Rust \`interleaf-core\`, pure-Blood \`dpshde/leaf-blood\`), \`.leaf\` Git repos, and the optional reference Remote Sync API (\`/v1/leaf\`)
 - [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
@@ -301,6 +303,8 @@ interleaf bench
 
 ## Canonical Resources
 
+* [Interleaf Overview (/landing)](/landing)
+* [The \`.leaf\` File Format](/docs/what-is-interleaf)
 * [Interleaf Documentation](/docs)
 * [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes)
 * [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt)
@@ -323,9 +327,10 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${title} | Interleaf</title>
+    <title>${title} | Interleaf (.leaf)</title>
     <meta name="description" content="${description}" />
-    <meta property="og:title" content="${title} — Interleaf" />
+    <meta property="og:site_name" content="Interleaf" />
+    <meta property="og:title" content="${title} — Interleaf (.leaf)" />
     <meta property="og:description" content="${description}" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="${canonical}" />
@@ -333,10 +338,15 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Interleaf — Digital notes you can pass on. Plain-text .leaf Bible study format." />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${title} — Interleaf (.leaf)" />
+    <meta name="twitter:description" content="${description}" />
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
+    <meta name="twitter:image:alt" content="Interleaf — Digital notes you can pass on. Plain-text .leaf Bible study format." />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#fdfcf9" />
+    <meta name="theme-color" content="#fdfcf9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9i" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=9i" />
     <link rel="shortcut icon" href="/favicon.ico?v=9i" />
@@ -363,6 +373,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <main>
       <header>
         <a href="/"><span class="trust-mark" aria-hidden="true"><svg viewBox="0 0 100 100" width="20" height="20" fill="none"><rect width="100" height="100" rx="22" fill="#F8F6E7"/><g transform="translate(-0.34 0.15) rotate(14 50 50)"><path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/><defs><clipPath id="il-trust-nib"><path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/></clipPath></defs><g clip-path="url(#il-trust-nib)"><polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/><polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/><polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/><polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/><g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)"><path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/></g><polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/></g></g><rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="rgba(26,26,26,0.12)" stroke-width="1.5"/></svg></span>Interleaf Reader</a>
+        <a href="/landing">Overview</a>
         <a href="/docs">Docs</a>
         <a href="/about"${slug === "about" ? ' class="active"' : ""}>About</a>
         <a href="/contact"${slug === "contact" ? ' class="active"' : ""}>Contact</a>

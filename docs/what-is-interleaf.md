@@ -1,6 +1,7 @@
 ---
 title: "What's Interleaf"
-description: "Plain-text Bible study language (.leaf), zero-dependency Rust core, strict human/AI provenance, and replaceable readers."
+seoTitle: "The .leaf File Format & Interleaf — Plain-Text Bible Study Specification"
+description: "What is a .leaf file? Technical overview of Interleaf's open-source plain-text Bible study format: UTF-8 syntax, 85-book USFM versification, strict human/AI provenance, YouVersion/Logos/Obsidian comparison, and Rust/WASM architecture."
 section: ""
 order: 3
 ---
@@ -33,6 +34,15 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
   where ref in ROM.8 and strongs = G4151
   mark gold #pneuma
 ```
+
+## Format Facts
+
+| Property | Value |
+| --- | --- |
+| **Extension & media type** | `.leaf` · `text/plain; charset=utf-8` (LF, 2-space indent) |
+| **Versification & scope** | Canonical USFM 3.0 `v11n: eng` (85 books offline), translation-agnostic |
+| **Specification & license** | **Part I** core (`v1.0-rc1`) + optional **Part II** queries/rules ([`/SPEC.md`](/SPEC.md)) · MIT |
+| **Opening & editing** | Any text editor, VS Code, Obsidian, [Web Reader](/), [Overview](/landing), or `interleaf` CLI/TUI |
 
 ## Core Guarantees
 

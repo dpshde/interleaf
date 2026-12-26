@@ -1,6 +1,7 @@
 ---
 title: "Marks, Notes, Xrefs & Reads"
-description: "Part I statements: highlights (mark), notes (note:), cross-references (xref), read logs (read), #tags, [meta], and chains."
+seoTitle: ".leaf Annotations — Bible Highlights, Margin Notes, Cross-References & Read Logs"
+description: "Core Part I .leaf statements for plain-text Bible study: highlights (mark), multi-line outlines (note:), cross-references (xref), chains, reading logs (read), and #tags."
 section: "Language"
 order: 6
 ---

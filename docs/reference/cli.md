@@ -1,6 +1,7 @@
 ---
 title: "CLI Commands"
-description: "Subcommand and flag reference for interleaf — Interleaf's unified CLI, Bubbletea TUI, batch tool, and stdio MCP server."
+seoTitle: "interleaf CLI Command Reference — check, fmt, query, convert, import & mcp"
+description: "Complete subcommand and flag reference for the interleaf CLI, Bubbletea TUI, .leaf validator/formatter, query runner, importer/exporter, and stdio MCP server."
 section: "Reference"
 order: 16
 reference: "commands"

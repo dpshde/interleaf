@@ -1,6 +1,7 @@
 ---
 title: "Diagnostics"
-description: "Error codes (E001–E019) and warnings (W001–W007) in Interleaf v0.1 / Part I v1.0-rc1."
+seoTitle: ".leaf Diagnostic Codes Reference (E001–E019, W001–W007) — Interleaf"
+description: "Complete reference for all 25 Interleaf (.leaf) parser error codes (E001–E019) and non-fatal warnings (W001–W007) in Part I v1.0-rc1 and Part II."
 section: "Reference"
 order: 17
 reference: "diagnostics"

@@ -10,17 +10,18 @@
     <link rel="preload" href="/fonts/HelixMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/HelixMono-Medium.woff2" as="font" type="font/woff2" crossorigin />
     <!--INTERLEAF_LANDING_PLATE_PRELOADS-->
-    <title>Interleaf | Digital notes you can pass on</title>
+    <title>Interleaf (.leaf) | Plain-Text Bible Study Format — Digital Notes You Can Pass On</title>
     <meta
       name="description"
-      content="The last home for your Bible annotations outside a physical Bible. One plain-text .leaf file—no lock-in, readable in a hundred years."
+      content="The last home for your Bible annotations outside a physical Bible. Store highlights, margin notes, cross-references, and reading logs in one plain-text .leaf file—import from YouVersion, Logos, or Obsidian, readable in a hundred years."
     />
     <meta
       name="keywords"
       content="Interleaf, plain-text Bible study, Bible study language, .leaf format, strict AI blame, Strong's rules, Rust parser"
     />
     <meta name="is-agentic-site-type" content="documentation" />
-    <meta property="og:title" content="Interleaf — Digital notes you can pass on" />
+    <meta property="og:site_name" content="Interleaf" />
+    <meta property="og:title" content="Interleaf (.leaf) — Digital notes you can pass on" />
     <meta
       property="og:description"
       content="The last home for your Bible annotations outside a physical Bible. One plain-text .leaf file—no lock-in, readable in a hundred years."
@@ -33,9 +34,10 @@
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Interleaf — Digital notes you can pass on. The last home for your Bible annotations outside a physical Bible." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Interleaf — Digital notes you can pass on" />
+    <meta name="twitter:title" content="Interleaf (.leaf) — Digital notes you can pass on" />
     <meta name="twitter:description" content="The last home for your Bible annotations outside a physical Bible. One plain-text .leaf file—no lock-in, readable in a hundred years." />
     <meta name="twitter:image" content="https://interleaf.bible/og.png" />
+    <meta name="twitter:image:alt" content="Interleaf — Digital notes you can pass on. The last home for your Bible annotations outside a physical Bible." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#fdfcf9" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -49,6 +51,60 @@
     <link rel="canonical" href="https://interleaf.bible/landing" />
     <link rel="alternate" type="text/markdown" href="/index.md" title="Markdown mirror" />
     <link rel="describedby" href="/llms.txt" type="text/plain" title="LLM site index" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://interleaf.bible/#organization",
+            "name": "DPS Labs",
+            "url": "https://interleaf.bible/",
+            "logo": "https://interleaf.bible/icon-512.png",
+            "email": "dpshde@gmail.com",
+            "sameAs": [
+              "https://github.com/dpshde/interleaf",
+              "https://github.com/dpshde/interleaf-library",
+              "https://huggingface.co/datasets/dpshade22/open-bible-commentaries",
+              "https://route.bible"
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://interleaf.bible/#website",
+            "name": "Interleaf",
+            "alternateName": [".leaf", "Interleaf .leaf Format"],
+            "url": "https://interleaf.bible/",
+            "inLanguage": "en",
+            "publisher": {
+              "@id": "https://interleaf.bible/#organization"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://interleaf.bible/#software",
+            "name": "Interleaf",
+            "url": "https://interleaf.bible/landing",
+            "applicationCategory": "ReferenceApplication",
+            "operatingSystem": "Web, macOS, Linux, Windows, iOS, Android",
+            "fileFormat": "text/plain",
+            "screenshot": "https://interleaf.bible/og.png",
+            "description": "The last home for your Bible annotations outside a physical Bible. Store highlights, margin notes, cross-references, and reading logs in one plain-text .leaf file—import from YouVersion, Logos, or Obsidian, readable in a hundred years.",
+            "license": "https://opensource.org/licenses/MIT",
+            "codeRepository": "https://github.com/dpshde/interleaf",
+            "softwareVersion": "0.17.0",
+            "publisher": {
+              "@id": "https://interleaf.bible/#organization"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
+      }
+    </script>
     <script type="module" src="/src/landing/entry.ts"></script>
   </head>
   <body>

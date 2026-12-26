@@ -1,6 +1,7 @@
 ---
 title: "Quickstart"
-description: "Install interleaf, write and validate your first .leaf file, run queries, and open it in the reader or MCP."
+seoTitle: "Interleaf (.leaf) Quickstart — Create, Validate & Query Bible Study Files"
+description: "Install the interleaf CLI/TUI, write and validate your first plain-text .leaf Bible study file, run offline queries, and open it in the Web Reader or MCP."
 section: ""
 order: 2
 ---

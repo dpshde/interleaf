@@ -1,6 +1,7 @@
 ---
 title: "Document Structure"
-description: "Headers, indentation, comments, ::: draft containers, idempotent formatting, and auto-ordering modes."
+seoTitle: ".leaf File Syntax & Document Structure — Headers, Blocks & Formatting"
+description: "Syntax reference for .leaf plain-text Bible study files: required by headers, @REF passage blocks, indentation, ::: draft containers, idempotent fmt, and sorting."
 section: "Language"
 order: 4
 ---

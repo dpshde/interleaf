@@ -3,17 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Interleaf | Plain-Text Bible Study Language &amp; Reader</title>
+    <title>Interleaf (.leaf) | Plain-Text Bible Study Format &amp; Reader</title>
     <meta
       name="description"
-      content="Interleaf is an open-source, human-editable plain-text Bible study language (.leaf) with a zero-dependency Rust core, Strong's rules, strict human/AI attribution, and a calm book-style reader."
+      content="Interleaf is an open-source, human-editable plain-text Bible study file format (.leaf) with a zero-dependency Rust/WASM core, 85-book USFM versification, strict human/AI attribution, and an offline book-style reader."
     />
     <meta
       name="keywords"
       content="Interleaf, plain-text Bible study, Bible study language, .leaf format, strict AI blame, Strong's rules, Rust parser, WASM"
     />
     <meta name="is-agentic-site-type" content="documentation" />
-    <meta property="og:title" content="Interleaf — Digital notes you can pass on" />
+    <meta property="og:site_name" content="Interleaf" />
+    <meta property="og:title" content="Interleaf (.leaf) — Digital notes you can pass on" />
     <meta
       property="og:description"
       content="The last home for your Bible annotations outside a physical Bible. One plain-text .leaf file—no lock-in, readable in a hundred years."
@@ -26,9 +27,10 @@
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Interleaf — Digital notes you can pass on. The last home for your Bible annotations outside a physical Bible." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Interleaf — Digital notes you can pass on" />
+    <meta name="twitter:title" content="Interleaf (.leaf) — Digital notes you can pass on" />
     <meta name="twitter:description" content="The last home for your Bible annotations outside a physical Bible. One plain-text .leaf file—no lock-in, readable in a hundred years." />
     <meta name="twitter:image" content="https://interleaf.bible/og.png" />
+    <meta name="twitter:image:alt" content="Interleaf — Digital notes you can pass on. The last home for your Bible annotations outside a physical Bible." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#fdfcf9" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -65,8 +67,11 @@
             "name": "DPS Labs",
             "url": "https://interleaf.bible/",
             "email": "dpshde@gmail.com",
+            "logo": "https://interleaf.bible/icon-512.png",
             "sameAs": [
               "https://github.com/dpshde/interleaf",
+              "https://github.com/dpshde/interleaf-library",
+              "https://huggingface.co/datasets/dpshade22/open-bible-commentaries",
               "https://route.bible"
             ],
             "contactPoint": {
@@ -84,17 +89,29 @@
             }
           },
           {
+            "@type": "WebSite",
+            "@id": "https://interleaf.bible/#website",
+            "name": "Interleaf",
+            "alternateName": [".leaf", "Interleaf .leaf Format"],
+            "url": "https://interleaf.bible/",
+            "inLanguage": "en",
+            "publisher": {
+              "@id": "https://interleaf.bible/#organization"
+            }
+          },
+          {
             "@type": "SoftwareApplication",
             "@id": "https://interleaf.bible/#software",
             "name": "Interleaf",
             "url": "https://interleaf.bible/",
             "applicationCategory": "ReferenceApplication",
-            "operatingSystem": "Web, macOS, Linux, iOS",
-            "description": "Open-source, human-editable plain-text Bible study language (.leaf) with a zero-dependency Rust core, Strong's inductive rules, strict human/AI attribution, and a calm book-style reader.",
-            "keywords": "Interleaf, plain-text Bible study language, .leaf format, Bible cross-references, Strong's query language, strict AI blame",
+            "operatingSystem": "Web, macOS, Linux, Windows, iOS, Android",
+            "fileFormat": "text/plain",
+            "screenshot": "https://interleaf.bible/og.png",
+            "description": "Open-source, human-editable plain-text Bible study format (.leaf) with a zero-dependency Rust/WASM core, 85-book USFM versification, Strong's rules, strict human/AI attribution, and an offline book-style reader.",
             "license": "https://opensource.org/licenses/MIT",
             "codeRepository": "https://github.com/dpshde/interleaf",
-            "softwareVersion": "0.1.0",
+            "softwareVersion": "0.17.0",
             "publisher": {
               "@id": "https://interleaf.bible/#organization"
             },
@@ -159,7 +176,10 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
         <h2>Documentation &amp; Agent Discovery</h2>
         <nav aria-label="Interleaf documentation and agent resources">
           <ul>
+            <li><a href="/landing">Interleaf Overview — Interactive .leaf workbench, converter, and Open Library</a></li>
+            <li><a href="/docs/what-is-interleaf">The .leaf File Format — Plain-text specification, comparison table, and architecture</a></li>
             <li><a href="/docs">Interleaf Docs — Language, rules, query grammar, CLI, and workflow guide</a></li>
+            <li><a href="/graph">Graph View — Interactive Scripture cross-reference network</a></li>
             <li><a href="/docs/llms-full.txt">docs/llms-full.txt — Full documentation in one Markdown file for LLMs</a></li>
             <li><a href="/llms.txt">llms.txt — Curated site index for AI agents</a></li>
             <li><a href="/index.md">index.md — Markdown mirror of this page</a></li>

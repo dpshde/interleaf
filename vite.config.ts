@@ -6,6 +6,17 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 import { renderLandingSsrHtml } from "./src/landing/landing-ssr";
 
+const PKG_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8")) as {
+      version?: string;
+    };
+    return pkg.version || "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+})();
+
 const wasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_wasm.wasm");
 const WASM_HASH = fs.existsSync(wasmFilePath)
   ? crypto.createHash("sha256").update(fs.readFileSync(wasmFilePath)).digest("hex").slice(0, 10)
@@ -294,6 +305,18 @@ function landingSsrPlugin(): Plugin {
   };
 }
 
+function seoVersionPlugin(): Plugin {
+  return {
+    name: "interleaf-seo-version",
+    transformIndexHtml(html) {
+      return html.replace(
+        /"softwareVersion":\s*"[^"]+"/g,
+        `"softwareVersion": ${JSON.stringify(PKG_VERSION)}`,
+      );
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
@@ -312,7 +335,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [wasmPreloadHtml(), landingSsrPlugin(), markdownNegotiation(), cloudflare()],
+  plugins: [seoVersionPlugin(), wasmPreloadHtml(), landingSsrPlugin(), markdownNegotiation(), cloudflare()],
   server: {
     host: "0.0.0.0",
     port: 4179,

@@ -510,6 +510,28 @@ function renderSidebarNav(groups, activePage, includeBranches = true) {
     .join("");
 }
 
+function formatFullDocTitle(page) {
+  const base = page.seoTitle || page.title;
+  return base.includes("Interleaf") ? base : `${base} · Interleaf Docs`;
+}
+
+function buildDocBreadcrumbJsonLd(page, canonicalUrl) {
+  const items = [
+    { "@type": "ListItem", position: 1, name: "Interleaf", item: `${SITE_ORIGIN}/` },
+  ];
+  if (page.slug === "learn-in-y-minutes") {
+    items.push({ "@type": "ListItem", position: 2, name: "Interleaf Docs", item: canonicalUrl });
+  } else {
+    items.push({ "@type": "ListItem", position: 2, name: "Docs", item: `${SITE_ORIGIN}/docs/learn-in-y-minutes` });
+    items.push({ "@type": "ListItem", position: 3, name: page.title, item: canonicalUrl });
+  }
+  return JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: items,
+  }).replace(/<\//g, "<\\/");
+}
+
 function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") {
   const verQuery = assetVer ? `?v=${encodeURIComponent(assetVer)}` : "";
   const idx = pages.findIndex((p) => p.slug === page.slug);
@@ -517,7 +539,8 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
   const next = idx < pages.length - 1 ? pages[idx + 1] : null;
   const canonicalUrl = `${SITE_ORIGIN}/docs/${page.slug}`;
   const mdHref = `/docs/${page.slug}.md`;
-  const fullTitle = `${page.title} · Interleaf Docs`;
+  const fullTitle = formatFullDocTitle(page);
+  const jsonLd = buildDocBreadcrumbJsonLd(page, canonicalUrl);
   const sidebarNavHtml = renderSidebarNav(groups, page, true);
   const mobileNavHtml = renderSidebarNav(groups, page, false);
 
@@ -541,8 +564,8 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${escapeHtml(fullTitle)}</title>
     <meta name="description" content="${escapeHtml(page.description)}" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Interleaf Docs" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Interleaf" />
     <meta property="og:title" content="${escapeHtml(fullTitle)}" />
     <meta property="og:description" content="${escapeHtml(page.description)}" />
     <meta property="og:url" content="${canonicalUrl}" />
@@ -550,10 +573,13 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Interleaf — Plain-text .leaf Bible study format and documentation" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
+    <meta name="twitter:image:alt" content="Interleaf — Plain-text .leaf Bible study format and documentation" />
     <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(page.description)}" />
+    <script type="application/ld+json">${jsonLd}</script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#fdfcf9" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9i" />
@@ -635,8 +661,9 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
         </article>
         <div id="docs-pager-slot">${pagerHtml}</div>
         <footer class="doc-footer">
-          <span>Interleaf v0.1 · MIT · DPS Labs</span>
+          <span>Interleaf · Part I v1.0-rc1 · MIT · DPS Labs</span>
           <div class="doc-footer-links">
+            <a href="/landing">Overview</a>
             <a href="${mdHref}" data-doc-md>View as Markdown</a>
             <a href="/openapi.json">openapi.json</a>
             <a href="/docs/llms-full.txt">llms-full.txt</a>
@@ -698,6 +725,7 @@ export async function buildDocs() {
       return {
         slug,
         title: String(meta.title || slug),
+        seoTitle: typeof meta.seoTitle === "string" ? meta.seoTitle : "",
         description: String(meta.description || ""),
         section,
         order: typeof meta.order === "number" ? meta.order : 999,
@@ -787,6 +815,7 @@ export async function buildDocs() {
         {
           slug: p.slug,
           title: p.title,
+          seoTitle: p.seoTitle,
           description: p.description,
           section: p.section,
           reference: p.reference,
