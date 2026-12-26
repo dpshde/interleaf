@@ -16,4 +16,4 @@ name = "interleaf_import"
 path = "src/lib.rs"
 
 [dependencies]
-interleaf-core = { version = "0.17.1", path = "../interleaf-core" }
+interleaf-core = { version = "0.17.2", path = "../interleaf-core" }

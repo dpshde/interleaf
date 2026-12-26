@@ -17,14 +17,14 @@ Maintained in lockstep inside [`dpshde/interleaf`](https://github.com/dpshde/int
 Add the lightweight standalone mirror repo (auto-synced on every Interleaf release):
 
 ```sh
-blood pkg add github:dpshde/leaf-blood@v0.17.1 --name interleaf
+blood pkg add github:dpshde/leaf-blood@v0.17.2 --name interleaf
 blood pkg lock
 ```
 
 Or install directly from the main monorepo release tag:
 
 ```sh
-blood pkg add github:dpshde/interleaf@v0.17.1 --path packages/blood --name interleaf
+blood pkg add github:dpshde/interleaf@v0.17.2 --path packages/blood --name interleaf
 blood pkg lock
 ```
 
