@@ -2982,6 +2982,44 @@ export function suggestSavedViewName(query: string): string {
   return q.length <= 28 ? q : `${q.slice(0, 27)}…`;
 }
 
+export function extractXrefTargetRef(preview: string): string | null {
+  const m = /^\s*xref\s+(?:->|<->|--)\s+([^\s\[]+)/im.exec(preview);
+  return m ? m[1].trim() : null;
+}
+
+export function chaptersForPendingConvert(
+  p: Pick<PendingConvert, "artifacts" | "paraphraseLinks" | "anchorRef" | "evidenceRefs">,
+): string[] {
+  const chaps = new Set<string>();
+  const addRef = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const verses = expandRefToVerses(raw);
+    if (verses.length > 0) {
+      for (const v of verses.slice(0, 12)) {
+        const parts = v.split(".");
+        if (parts.length >= 2) chaps.add(`${parts[0]}.${parts[1]}`);
+      }
+      return;
+    }
+    const parsed = parseRef(raw);
+    if (parsed && parsed.chapter !== null) {
+      chaps.add(`${parsed.book}.${parsed.chapter}`);
+    }
+  };
+  for (const art of p.artifacts ?? []) {
+    addRef(art.ref);
+    if (art.kind === "xref") addRef(extractXrefTargetRef(art.preview));
+  }
+  for (const link of p.paraphraseLinks ?? []) {
+    addRef(link.toRef);
+  }
+  addRef(p.anchorRef);
+  for (const ev of p.evidenceRefs ?? []) {
+    addRef(ev.ref);
+  }
+  return Array.from(chaps);
+}
+
 export function loadBooksForChapters(chapters: readonly string[], translation: Translation): AppCmd[] {
   const seen = new Set<string>();
   const cmds: AppCmd[] = [];

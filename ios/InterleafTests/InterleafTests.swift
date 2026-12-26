@@ -4821,4 +4821,64 @@ by human:dylan
         XCTAssertTrue(extracted.contains("PUBLIC_GRACE_NOTE_ALLOWED"))
         XCTAssertFalse(extracted.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"), "PNG iTXt embed must contain ONLY QL-sliced .leaf")
     }
+
+    @MainActor
+    func testConvertPreviewSheetVerseAttachmentHelpersAndCorpusResolution() {
+        XCTAssertEqual(
+            ConvertPreviewSheet.extractXrefTargetRef(from: "@ROM.8.1\n  xref -> GAL.2.16 [via tool:convert]"),
+            "GAL.2.16"
+        )
+        XCTAssertEqual(
+            ConvertPreviewSheet.extractXrefTargetRef(from: "@ROM.8.1\n  xref <-> EPH.2.8-9"),
+            "EPH.2.8-9"
+        )
+        let markPhrase = ConvertPreviewSheet.extractMarkPhrase(from: "@ROM.8.1\n  mark gold \"no condemnation\" [via tool:convert]")
+        XCTAssertEqual(markPhrase?.quote, "no condemnation")
+        XCTAssertEqual(markPhrase?.style, .gold)
+
+        let store = ReaderStore()
+        store.source = """
+        by human:reader
+
+        ::: rom 8:1-2
+        No condemnation in Christ Jesus
+        :::
+        """
+        store.rawScope = .all
+        store.prepareConvertDraftBlocks()
+
+        guard let pending = store.pendingConvert else {
+            XCTFail("Expected pendingConvert for Romans 8:1-2 draft")
+            return
+        }
+        XCTAssertEqual(pending.artifacts.count, 1)
+        let art = pending.artifacts[0]
+        let verseRef = ConvertPreviewSheet.attachmentVerseRef(for: art)
+        XCTAssertEqual(verseRef, "ROM.8.1-2")
+        let expanded = BibleCanon.expandRefToVerses(verseRef)
+        XCTAssertEqual(expanded, ["ROM.8.1", "ROM.8.2"])
+        let v1 = store.corpus.verse("ROM.8.1")
+        let v2 = store.corpus.verse("ROM.8.2")
+        XCTAssertNotNil(v1, "Seed corpus must resolve ROM.8.1 for immediate Convert verse preview")
+        XCTAssertNotNil(v2, "Seed corpus must resolve ROM.8.2 for immediate Convert verse preview")
+        XCTAssertTrue((v1?.text(for: .bsb) ?? "").localizedCaseInsensitiveContains("no condemnation"))
+        XCTAssertFalse((v2?.text(for: .bsb) ?? "").isEmpty)
+
+        // Multi-artifact draft with xref resolves xref target ref (not source) for attachment verse preview
+        store.source = """
+        by human:reader
+
+        ::: #sermon
+        Rom 8:1 - No condemnation in Christ
+        cf. Gal 2:16
+        :::
+        """
+        store.prepareConvertDraftBlocks()
+        guard let multi = store.pendingConvert, multi.artifacts.count == 2 else {
+            XCTFail("Expected 2 parsed artifacts for multi-artifact draft")
+            return
+        }
+        XCTAssertEqual(ConvertPreviewSheet.attachmentVerseRef(for: multi.artifacts[0]), "ROM.8.1")
+        XCTAssertEqual(ConvertPreviewSheet.attachmentVerseRef(for: multi.artifacts[1]), "GAL.2.16")
+    }
 }

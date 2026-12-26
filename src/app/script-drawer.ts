@@ -15,15 +15,15 @@ import {
   ScrollActiveIntelliSenseItem,
   ScrollRawToLine,
 } from "../storage";
-import { humanRefLabel, type Translation } from "../core/bible";
+import { expandRefToVerses, humanRefLabel, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
 import { buildLineCursorMap } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { tokenizeScript } from "../core/highlight";
-import { completeLeaf, convertDraftBlocksWasm, isWasmReady } from "../core/wasm-bridge";
+import { completeLeaf, convertDraftBlocksWasm, findPhraseSpan, isWasmReady } from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
-import { demoStudyProvider, isSearchPackLoaded } from "../demo-provider";
+import { demoStudyProvider, isSearchPackLoaded, VERSE_BY_REF } from "../demo-provider";
 import {
   deleteLinesFromSource,
   formatScopedScript,
@@ -46,7 +46,9 @@ import {
   type AppCmd,
   type AppHandlerMap,
   type AppUpdate,
+  chaptersForPendingConvert,
   type DerivedWorkspace,
+  extractXrefTargetRef,
   getCachedScriptTokens,
   getDerivedWorkspace,
   I,
@@ -399,6 +401,22 @@ function runConvertDraftBlocks($: AppUpdate, targetLine?: number) {
   );
 }
 
+function extractMarkPhrase(preview: string): { readonly quote: string; readonly style: string } | null {
+  const m = /^\s*mark\s+(gold|blue|green|pink|purple|orange|underline)\s+"([^"]+)"/im.exec(preview);
+  return m ? { style: m[1].toLowerCase(), quote: m[2] } : null;
+}
+
+function convertAttachmentVerseRef(art: {
+  readonly kind: string;
+  readonly ref: string;
+  readonly preview: string;
+}): string {
+  if (art.kind === "xref") {
+    return extractXrefTargetRef(art.preview) ?? art.ref;
+  }
+  return art.ref;
+}
+
 function buildNextDraftPending(
   $: AppUpdate,
   targetSource: string,
@@ -501,34 +519,35 @@ function recomputePendingConvert(
     const resolvedDraftText = next.syncDraftTextFromFocused
       ? (res.focusedDraft?.text ?? "")
       : next.draftText;
-    return $.evolve({
-      pendingConvert: {
-        ...p,
-        rawSource: baseRawSource,
-        scopedTarget: baseScopedTarget,
-        draftLines: baseDraftLines,
-        hint: next.hint,
-        hintOpen: nextHintOpen,
-        keepProse: next.keepProse,
-        targetLine: targetLine ?? null,
-        draftIndex: nextDraftIndex,
-        artifacts: [...res.artifacts],
-        excludedArtifactIndices: [],
-        draftText: resolvedDraftText,
-        anchorRef: next.anchorRef,
-        evidenceRefs: [...next.evidenceRefs],
-        preview: res.preview,
-        nextSource: res.source,
-        convertedBlocks: res.convertedBlocks,
-        convertedArtifacts: res.convertedArtifacts,
-        remainingBlocks: res.remainingBlocks,
-        changed: res.changed,
-        hasElidedProse: res.hasElidedProse,
-        paraphraseLinks: [...res.paraphraseLinks],
-        evidenceCandidates: [...res.evidenceCandidates],
-        focusedDraft: res.focusedDraft ?? (next.syncDraftTextFromFocused ? null : (p.focusedDraft ?? null)),
-      },
-    });
+    const nextPending: PendingConvert = {
+      ...p,
+      rawSource: baseRawSource,
+      scopedTarget: baseScopedTarget,
+      draftLines: baseDraftLines,
+      hint: next.hint,
+      hintOpen: nextHintOpen,
+      keepProse: next.keepProse,
+      targetLine: targetLine ?? null,
+      draftIndex: nextDraftIndex,
+      artifacts: [...res.artifacts],
+      excludedArtifactIndices: [],
+      draftText: resolvedDraftText,
+      anchorRef: next.anchorRef,
+      evidenceRefs: [...next.evidenceRefs],
+      preview: res.preview,
+      nextSource: res.source,
+      convertedBlocks: res.convertedBlocks,
+      convertedArtifacts: res.convertedArtifacts,
+      remainingBlocks: res.remainingBlocks,
+      changed: res.changed,
+      hasElidedProse: res.hasElidedProse,
+      paraphraseLinks: [...res.paraphraseLinks],
+      evidenceCandidates: [...res.evidenceCandidates],
+      focusedDraft: res.focusedDraft ?? (next.syncDraftTextFromFocused ? null : (p.focusedDraft ?? null)),
+    };
+    const bookCmds = loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation);
+    const evolved = $.evolve({ pendingConvert: nextPending });
+    return bookCmds.length > 0 ? evolved.run(...bookCmds) : evolved;
   } catch {
     return $.evolve({
       pendingConvert: {
@@ -980,17 +999,22 @@ function applyConvertedDraftBlocks(
     openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
     rawFormatNotice: notice,
   };
-  const extraCmds: AppCmd[] =
-    savedScrollTop !== null
+  const preloadCmds = nextPendingConvert
+    ? loadBooksForChapters(chaptersForPendingConvert(nextPendingConvert), $.model.translation)
+    : [];
+  const extraCmds: AppCmd[] = [
+    clearNoticeCmd,
+    ...(savedScrollTop !== null
       ? [
-          clearNoticeCmd,
           PreserveRawPosition.make({
             scrollTop: savedScrollTop,
             cursor: nextCur,
             restoreSelection: wasTextareaFocused,
           }),
         ]
-      : [clearNoticeCmd];
+      : []),
+    ...preloadCmds,
+  ];
   return commitSourceChange($, patch, {
     commitSummary: "Convert draft notes into proposed entries",
     extraCmds,
@@ -1874,37 +1898,39 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       },
     );
   },
-  ConvertPreviewReady: ($, payload) =>
-    $.evolve({
-      pendingConvert: {
-        mode: payload.mode,
-        filename: payload.filename,
-        rawSource: payload.rawSource,
-        hint: payload.hint,
-        keepProse: payload.keepProse,
-        preview: payload.preview,
-        nextSource: payload.source,
-        convertedBlocks: payload.convertedBlocks,
-        convertedArtifacts: payload.convertedArtifacts,
-        remainingBlocks: payload.remainingBlocks,
-        changed: payload.changed,
-        hasElidedProse: payload.hasElidedProse,
-        paraphraseLinks: [...payload.paraphraseLinks],
-        evidenceCandidates: payload.evidenceCandidates ? [...payload.evidenceCandidates] : [],
-        focusedDraft: payload.focusedDraft ?? null,
-        artifacts: payload.artifacts ? [...payload.artifacts] : [],
-        excludedArtifactIndices: payload.excludedArtifactIndices ? [...payload.excludedArtifactIndices] : [],
-        hintOpen: Boolean(payload.hintOpen || payload.hint.trim().length > 0),
-        targetLine: payload.targetLine ?? null,
-        draftLines: payload.draftLines ? [...payload.draftLines] : [],
-        draftIndex: payload.draftIndex ?? 0,
-        stepAfterApply: Boolean(payload.stepAfterApply),
-        draftText: payload.draftText ?? payload.focusedDraft?.text ?? "",
-        anchorRef: payload.anchorRef ?? null,
-        evidenceRefs: payload.evidenceRefs ? [...payload.evidenceRefs] : [],
-        scopedTarget: payload.scopedTarget ?? null,
-      },
-    }),
+  ConvertPreviewReady: ($, payload) => {
+    const nextPending: PendingConvert = {
+      mode: payload.mode,
+      filename: payload.filename,
+      rawSource: payload.rawSource,
+      hint: payload.hint,
+      keepProse: payload.keepProse,
+      preview: payload.preview,
+      nextSource: payload.source,
+      convertedBlocks: payload.convertedBlocks,
+      convertedArtifacts: payload.convertedArtifacts,
+      remainingBlocks: payload.remainingBlocks,
+      changed: payload.changed,
+      hasElidedProse: payload.hasElidedProse,
+      paraphraseLinks: [...payload.paraphraseLinks],
+      evidenceCandidates: payload.evidenceCandidates ? [...payload.evidenceCandidates] : [],
+      focusedDraft: payload.focusedDraft ?? null,
+      artifacts: payload.artifacts ? [...payload.artifacts] : [],
+      excludedArtifactIndices: payload.excludedArtifactIndices ? [...payload.excludedArtifactIndices] : [],
+      hintOpen: Boolean(payload.hintOpen || payload.hint.trim().length > 0),
+      targetLine: payload.targetLine ?? null,
+      draftLines: payload.draftLines ? [...payload.draftLines] : [],
+      draftIndex: payload.draftIndex ?? 0,
+      stepAfterApply: Boolean(payload.stepAfterApply),
+      draftText: payload.draftText ?? payload.focusedDraft?.text ?? "",
+      anchorRef: payload.anchorRef ?? null,
+      evidenceRefs: payload.evidenceRefs ? [...payload.evidenceRefs] : [],
+      scopedTarget: payload.scopedTarget ?? null,
+    };
+    const bookCmds = loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation);
+    const evolved = $.evolve({ pendingConvert: nextPending });
+    return bookCmds.length > 0 ? evolved.run(...bookCmds) : evolved;
+  },
   StepConvertDraft: ($, { delta }) => {
     const p = $.model.pendingConvert;
     const lines = p?.draftLines ?? [];
@@ -3319,6 +3345,64 @@ function renderRawEditorBody(
   );
 }
 
+function renderConvertQuoteSpans(
+  h: Html.H<Msg>,
+  text: string,
+  phrase: { readonly quote: string; readonly style: string } | null,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  if (!phrase) return [h.text(text)];
+  const sp = findPhraseSpan(text, phrase.quote);
+  if (!sp) return [h.text(text)];
+  const before = text.slice(0, sp.start);
+  const match = text.slice(sp.start, sp.end);
+  const after = text.slice(sp.end);
+  return [
+    ...(before ? [h.text(before)] : []),
+    h.mark.key(`${keyPrefix}:q`).class("convert-quote-hl", `hl-${phrase.style}`).children(match),
+    ...(after ? [h.text(after)] : []),
+  ];
+}
+
+function renderConvertVerseInline(
+  h: Html.H<Msg>,
+  ref: string,
+  translation: Translation,
+  maxVerses: number,
+  keyPrefix: string,
+  phrase: { readonly quote: string; readonly style: string } | null = null,
+): {
+  readonly nodes: Array<View.Content<Msg>>;
+  readonly loaded: boolean;
+  readonly remainingVerses: number;
+} {
+  const allVerses = expandRefToVerses(ref);
+  const slice = allVerses.slice(0, maxVerses);
+  const loaded = slice
+    .map((vRef) => ({ vRef, entry: VERSE_BY_REF.get(vRef) }))
+    .filter((row): row is { vRef: string; entry: NonNullable<typeof row.entry> } => row.entry != null);
+  if (loaded.length === 0) {
+    return {
+      nodes: [h.span.class("convert-verse-loading").children("Loading passage text…")],
+      loaded: false,
+      remainingVerses: 0,
+    };
+  }
+  const remainingVerses = Math.max(0, allVerses.length - loaded.length);
+  const nodes: Array<View.Content<Msg>> = loaded.flatMap((row, idx) => {
+    const text = row.entry.text[translation] ?? row.entry.text.BSB;
+    return [
+      ...(idx > 0 ? [h.text(" ")] : []),
+      h.sup.key(`${keyPrefix}:n:${row.vRef}`).class("convert-vnum").children(String(row.entry.verse)),
+      ...renderConvertQuoteSpans(h, text, phrase, `${keyPrefix}:${row.vRef}`),
+    ];
+  });
+  if (remainingVerses > 0) {
+    nodes.push(h.text(" …"));
+  }
+  return { nodes, loaded: true, remainingVerses };
+}
+
 function summarizeConvertArtifact(art: {
   readonly kind: string;
   readonly preview: string;
@@ -3484,7 +3568,36 @@ export function renderConvertPreviewModal(
               )
             : null,
 
-          // 3. Full-bleed Matte Sumi Ink .leaf preview (DESIGN.md §1–2: zero nested code cards)
+          // 3. Original Scripture text preview on Paper (above the Matte Sumi Ink .leaf band, matching Triage)
+          !showEvidenceWorkbench && !showChecklist && artifacts.length === 1
+            ? (() => {
+                const art = artifacts[0];
+                const verseRef = convertAttachmentVerseRef(art);
+                const phrase = art.kind === "mark" ? extractMarkPhrase(art.preview) : null;
+                const excerpt = renderConvertVerseInline(
+                  h,
+                  verseRef,
+                  model.translation,
+                  12,
+                  `cs:${art.index}`,
+                  phrase,
+                );
+                return h.div.class("convert-scripture-pane").children(
+                  h.div.class("convert-scripture-head").children(
+                    h.span.class("convert-scripture-ref").children(humanRefLabel(verseRef)),
+                    h.div.class("convert-scripture-meta").children(
+                      excerpt.remainingVerses > 0
+                        ? h.span.class("convert-scripture-more").children(`+${excerpt.remainingVerses} more`)
+                        : null,
+                      h.span.class("convert-scripture-tr").children(model.translation),
+                    ),
+                  ),
+                  h.p.class("convert-scripture-text").children(...excerpt.nodes),
+                );
+              })()
+            : null,
+
+          // 3b. Full-bleed Matte Sumi Ink .leaf preview (DESIGN.md §1–2: zero nested code cards)
           showPreviewPane
             ? h.div.class("convert-preview-pane").children(
                 previewText
@@ -3497,7 +3610,7 @@ export function renderConvertPreviewModal(
               )
             : null,
 
-          // 4. Multi-item checklist on Fold White (1-click exclude any item to keep in :::)
+          // 4. Multi-item checklist on Fold White with original Scripture preview per attachment
           showChecklist
             ? h.div
                 .class("convert-checklist")
@@ -3506,7 +3619,21 @@ export function renderConvertPreviewModal(
                 .children(
                   ...artifacts.map((art) => {
                     const included = !excludedSet.has(art.index);
-                    const snippet = summarizeConvertArtifact(art);
+                    const xrefTarget = art.kind === "xref" ? extractXrefTargetRef(art.preview) : null;
+                    const verseRef = xrefTarget ?? art.ref;
+                    const phrase = art.kind === "mark" ? extractMarkPhrase(art.preview) : null;
+                    const excerpt = renderConvertVerseInline(
+                      h,
+                      verseRef,
+                      model.translation,
+                      2,
+                      `cc:${art.index}`,
+                      phrase,
+                    );
+                    const snippet = art.kind === "xref" ? "" : summarizeConvertArtifact(art);
+                    const refTitle = xrefTarget
+                      ? `${humanRefLabel(art.ref)} → ${humanRefLabel(xrefTarget)}`
+                      : humanRefLabel(art.ref);
                     return h.button
                       .key(`ca:${art.index}`)
                       .class("convert-check-row", !included && "is-excluded")
@@ -3515,13 +3642,18 @@ export function renderConvertPreviewModal(
                       .attr("aria-checked", included ? "true" : "false")
                       .on("click", Msg.ToggleConvertArtifact({ index: art.index }))
                       .children(
-                        h.span
-                          .class("convert-check-box", included && "is-checked")
-                          .attr("aria-hidden", "true")
-                          .children(included ? icon(h, I.check, 10) : null),
-                        h.span.class("convert-check-ref").children(humanRefLabel(art.ref)),
-                        snippet ? h.span.class("convert-check-snippet").children(snippet) : null,
-                        h.span.class("convert-check-kind").children(art.kind),
+                        h.div.class("convert-check-head").children(
+                          h.span
+                            .class("convert-check-box", included && "is-checked")
+                            .attr("aria-hidden", "true")
+                            .children(included ? icon(h, I.check, 10) : null),
+                          h.span.class("convert-check-ref").children(refTitle),
+                          h.span.class("convert-check-kind").children(art.kind),
+                        ),
+                        h.div.class("convert-check-body").children(
+                          h.p.class("convert-check-verse").children(...excerpt.nodes),
+                          snippet ? h.span.class("convert-check-snippet").children(snippet) : null,
+                        ),
                       );
                   }),
                 )
@@ -3636,30 +3768,40 @@ export function renderConvertPreviewModal(
               )
             : null,
 
-          // 6. Paraphrase cross-reference ties (when detected)
+          // 6. Paraphrase cross-reference ties with original verse text preview
           displayedParaphraseLinks.length > 0
             ? h.div
                 .class("convert-paraphrase-ties")
                 .attr("role", "list")
                 .attr("aria-label", "Recognized paraphrases tied to cross-references")
                 .children(
-                  ...displayedParaphraseLinks.map((link) =>
-                    h.div.class("convert-paraphrase-row").attr("role", "listitem").children(
-                      h.span.class("convert-paraphrase-quote").children(`“${link.paraphrase}”`),
-                      h.span.class("convert-paraphrase-tie").children(
-                        icon(h, I.arrow, 11),
-                        h.span.class("convert-paraphrase-ref").children(humanRefLabel(link.toRef)),
-                        link.rel !== "see"
-                          ? h.span.class("convert-paraphrase-rel").children(link.rel)
-                          : null,
-                        multiAnchorTies
-                          ? h.span
-                              .class("convert-paraphrase-from")
-                              .children(`on ${humanRefLabel(link.fromRef)}`)
-                          : null,
+                  ...displayedParaphraseLinks.map((link, idx) => {
+                    const verse = renderConvertVerseInline(
+                      h,
+                      link.toRef,
+                      model.translation,
+                      2,
+                      `cp:${idx}:${link.toRef}`,
+                    );
+                    return h.div.class("convert-paraphrase-row").attr("role", "listitem").children(
+                      h.div.class("convert-paraphrase-head").children(
+                        h.span.class("convert-paraphrase-quote").children(`“${link.paraphrase}”`),
+                        h.span.class("convert-paraphrase-tie").children(
+                          icon(h, I.arrow, 11),
+                          h.span.class("convert-paraphrase-ref").children(humanRefLabel(link.toRef)),
+                          link.rel !== "see"
+                            ? h.span.class("convert-paraphrase-rel").children(link.rel)
+                            : null,
+                          multiAnchorTies
+                            ? h.span
+                                .class("convert-paraphrase-from")
+                                .children(`on ${humanRefLabel(link.fromRef)}`)
+                            : null,
+                        ),
                       ),
-                    ),
-                  ),
+                      h.p.class("convert-paraphrase-verse").children(...verse.nodes),
+                    );
+                  }),
                 )
             : null,
 

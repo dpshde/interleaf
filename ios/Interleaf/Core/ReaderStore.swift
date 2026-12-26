@@ -3773,6 +3773,7 @@ final class ReaderStore {
                 || res.format == "plain"
                 || res.format == "leaf"
             if allowDraftFallback {
+                corpus.loadFullCorpusIfNeeded()
                 InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
                 corpus.ensureLocalSearchPackLoaded()
                 let wrapped = wrapRawDraftDoc(trimmed)

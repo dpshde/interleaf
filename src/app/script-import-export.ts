@@ -74,6 +74,7 @@ import {
   activeHumanActor,
   type AppCmd,
   type AppHandlerMap,
+  chaptersForPendingConvert,
   findFirstChapterInSource,
   I,
   icon,
@@ -582,34 +583,37 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     }
 
     if (pending.format === "draft-preview" && typeof pending.rawDraftText === "string") {
-      return $.evolve({
+      const nextPending = {
+        mode: "file" as const,
+        filename: pending.filename,
+        rawSource: pending.rawDraftText,
+        hint: "",
+        keepProse: false,
+        preview: pending.preview ?? "",
+        nextSource: pending.leafSource,
+        convertedBlocks: pending.convertedBlocks ?? 0,
+        convertedArtifacts: pending.convertedArtifacts ?? 0,
+        remainingBlocks: pending.remainingBlocks ?? 0,
+        changed: Boolean(pending.changed),
+        hasElidedProse: Boolean(pending.hasElidedProse),
+        paraphraseLinks: pending.paraphraseLinks ? [...pending.paraphraseLinks] : [],
+        evidenceCandidates: [],
+        focusedDraft: null,
+        artifacts: pending.artifacts ? [...pending.artifacts] : [],
+        excludedArtifactIndices: [],
+        hintOpen: false,
+        targetLine: null,
+        draftText: "",
+        anchorRef: null,
+        evidenceRefs: [],
+      };
+      const bookCmds = loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation);
+      const evolved = $.evolve({
         ...CLEAR_IMPORT_STATE,
         openPanel: "none" as const,
-        pendingConvert: {
-          mode: "file" as const,
-          filename: pending.filename,
-          rawSource: pending.rawDraftText,
-          hint: "",
-          keepProse: false,
-          preview: pending.preview ?? "",
-          nextSource: pending.leafSource,
-          convertedBlocks: pending.convertedBlocks ?? 0,
-          convertedArtifacts: pending.convertedArtifacts ?? 0,
-          remainingBlocks: pending.remainingBlocks ?? 0,
-          changed: Boolean(pending.changed),
-          hasElidedProse: Boolean(pending.hasElidedProse),
-          paraphraseLinks: pending.paraphraseLinks ? [...pending.paraphraseLinks] : [],
-          evidenceCandidates: [],
-          focusedDraft: null,
-          artifacts: pending.artifacts ? [...pending.artifacts] : [],
-          excludedArtifactIndices: [],
-          hintOpen: false,
-          targetLine: null,
-          draftText: "",
-          anchorRef: null,
-          evidenceRefs: [],
-        },
+        pendingConvert: nextPending,
       });
+      return bookCmds.length > 0 ? evolved.run(...bookCmds) : evolved;
     }
 
     if (pending.autoMountLayer) {

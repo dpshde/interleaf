@@ -10070,11 +10070,85 @@
   color: #a8a094;
 }
 
+/* Original Scripture text preview for recommended verse attachments */
+.convert-scripture-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 18px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(32vh, 220px);
+}
+
+.convert-scripture-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.convert-scripture-ref {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+}
+
+.convert-scripture-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.convert-scripture-more,
+.convert-scripture-tr {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+.convert-scripture-text {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  line-height: 1.58;
+  color: var(--ink);
+}
+
+.convert-vnum {
+  font-family: var(--font-mono);
+  font-size: 0.68em;
+  font-weight: 600;
+  color: var(--ink-faint);
+  margin-right: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.convert-quote-hl {
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.convert-verse-loading {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
 /* Clickable checklist for multi-artifact drafts (zero nested pagers) */
 .convert-checklist {
   display: flex;
   flex-direction: column;
-  max-height: min(26vh, 220px);
+  max-height: min(34vh, 280px);
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--bg);
@@ -10082,10 +10156,10 @@
 
 .convert-check-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 4px;
   width: 100%;
-  padding: 9px 16px;
+  padding: 10px 16px;
   border: none;
   border-top: 1px solid var(--border);
   background: transparent;
@@ -10113,6 +10187,14 @@
   opacity: 0.48;
 }
 
+.convert-check-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
 .convert-check-box {
   width: 15px;
   height: 15px;
@@ -10134,30 +10216,50 @@
 .convert-check-ref {
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--ink);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.convert-check-snippet {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--font-serif);
-  font-size: 13px;
-  color: var(--ink-soft);
+  color: var(--accent-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .convert-check-kind {
+  margin-left: auto;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-faint);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.convert-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 25px;
+  min-width: 0;
+}
+
+.convert-check-verse {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.convert-check-snippet {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .convert-workbench {
@@ -10376,7 +10478,7 @@
 .convert-paraphrase-ties {
   display: flex;
   flex-direction: column;
-  max-height: min(20vh, 140px);
+  max-height: min(24vh, 180px);
   overflow: auto;
   overscroll-behavior: contain;
   border-top: 1px solid var(--border);
@@ -10385,15 +10487,33 @@
 
 .convert-paraphrase-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 16px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 16px;
   border-top: 1px solid var(--border);
 }
 
 .convert-paraphrase-row:first-child {
   border-top: none;
+}
+
+.convert-paraphrase-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.convert-paraphrase-verse {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  line-height: 1.46;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .convert-paraphrase-quote {
@@ -10431,7 +10551,7 @@
 }
 
 @media (max-width: 560px) {
-  .convert-paraphrase-row {
+  .convert-paraphrase-head {
     flex-direction: column;
     align-items: flex-start;
     gap: 4px;

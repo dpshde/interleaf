@@ -4644,6 +4644,88 @@ struct ConvertPreviewSheet: View {
         return cur.mode == .inline ? cur.changed : cur.convertedArtifacts > 0
     }
 
+    static func extractXrefTargetRef(from preview: String) -> String? {
+        for rawLine in preview.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let parts = trimmed.split(separator: " ", omittingEmptySubsequences: true)
+            if parts.count >= 3, parts[0].lowercased() == "xref" {
+                let op = parts[1]
+                if op == "->" || op == "<->" || op == "--" {
+                    let target = String(parts[2]).trimmingCharacters(in: CharacterSet(charactersIn: "["))
+                    if !target.isEmpty { return target }
+                }
+            }
+        }
+        return nil
+    }
+
+    static func extractMarkPhrase(from preview: String) -> (quote: String, style: MarkStyle)? {
+        for rawLine in preview.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.lowercased().hasPrefix("mark ") else { continue }
+            let rest = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let spaceIdx = rest.firstIndex(of: " ") else { continue }
+            let styleRaw = String(rest[..<spaceIdx]).lowercased()
+            guard let style = MarkStyle(rawValue: styleRaw) else { continue }
+            let tail = rest[rest.index(after: spaceIdx)...].trimmingCharacters(in: .whitespaces)
+            guard tail.hasPrefix("\"") else { continue }
+            let afterOpen = tail.index(after: tail.startIndex)
+            if let closeIdx = tail[afterOpen...].firstIndex(of: "\""), closeIdx > afterOpen {
+                return (String(tail[afterOpen..<closeIdx]), style)
+            }
+        }
+        return nil
+    }
+
+    static func attachmentVerseRef(for art: CoreConvertArtifactPreview) -> String {
+        if art.kind == "xref", let target = extractXrefTargetRef(from: art.preview) {
+            return target
+        }
+        return art.ref
+    }
+
+    private func buildVersePreviewText(
+        ref: String,
+        maxVerses: Int,
+        phrase: (quote: String, style: MarkStyle)? = nil,
+        palette p: ThemePalette
+    ) -> (text: AttributedString?, count: Int, remainingVerses: Int) {
+        let allVerses = BibleCanon.expandRefToVerses(ref)
+        let slice = Array(allVerses.prefix(maxVerses))
+        let entries = slice.compactMap { store.corpus.verse($0) }
+        guard !entries.isEmpty else { return (nil, 0, 0) }
+
+        var result = AttributedString()
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 {
+                result.append(AttributedString(" "))
+            }
+            var numAttr = AttributedString("\(entry.verse) ")
+            numAttr.font = InterleafFonts.mono(10.5, weight: .semibold)
+            numAttr.foregroundColor = p.inkFaint
+            result.append(numAttr)
+
+            let body = entry.text(for: store.translation)
+            var bodyAttr = AttributedString(body)
+            if let phrase, !phrase.quote.isEmpty,
+               let sp = InterleafFFI.findPhraseSpan(in: body, quote: phrase.quote),
+               let strRange = Range(NSRange(location: sp.start, length: sp.end - sp.start), in: body),
+               let range = Range(strRange, in: bodyAttr) {
+                if phrase.style == .underline {
+                    bodyAttr[range].underlineStyle = .single
+                } else {
+                    bodyAttr[range].backgroundColor = p.highlightColor(for: phrase.style)
+                }
+            }
+            result.append(bodyAttr)
+        }
+        let remaining = max(0, allVerses.count - entries.count)
+        if remaining > 0 {
+            result.append(AttributedString(" …"))
+        }
+        return (result, entries.count, remaining)
+    }
+
     private static func summarizeArtifact(_ art: CoreConvertArtifactPreview) -> String {
         let lines = art.preview
             .components(separatedBy: .newlines)
@@ -4678,6 +4760,7 @@ struct ConvertPreviewSheet: View {
     }
 
     var body: some View {
+        let _ = store.corpus.revision
         let p = store.palette
         let cur = activePending
         let excludedSet = Set(cur.excludedArtifactIndices)
@@ -4840,7 +4923,59 @@ struct ConvertPreviewSheet: View {
                 Rectangle().fill(p.border).frame(height: 0.5)
             }
 
-            // 3. Full-bleed Matte Sumi Ink .leaf preview (zero nested card)
+            // 3. Original Scripture text preview on Paper (above Matte Sumi Ink .leaf band, matching Triage)
+            if !showEvidenceWorkbench && !showChecklist, let art = cur.artifacts.first, cur.artifacts.count == 1 {
+                let verseRef = Self.attachmentVerseRef(for: art)
+                let phrase = art.kind == "mark" ? Self.extractMarkPhrase(from: art.preview) : nil
+                let excerpt = buildVersePreviewText(ref: verseRef, maxVerses: 12, phrase: phrase, palette: p)
+                let bodyView = VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(BibleCanon.humanRefLabel(verseRef))
+                            .font(InterleafFonts.mono(11.5, weight: .semibold))
+                            .foregroundStyle(p.accentInk)
+                            .monospacedDigit()
+                        Spacer(minLength: 4)
+                        if excerpt.remainingVerses > 0 {
+                            Text("+\(excerpt.remainingVerses) more")
+                                .font(InterleafFonts.mono(10.5))
+                                .foregroundStyle(p.inkFaint)
+                                .monospacedDigit()
+                        }
+                        Text(store.translation.rawValue)
+                            .font(InterleafFonts.mono(10.5, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                    if let attr = excerpt.text {
+                        Text(attr)
+                            .font(InterleafFonts.serif(15.5))
+                            .lineSpacing(4.5)
+                            .foregroundStyle(p.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Loading passage text…")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+
+                if excerpt.count > 3 {
+                    ScrollView {
+                        bodyView
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: 210)
+                    .background(p.bg)
+                } else {
+                    bodyView
+                        .background(p.bg)
+                }
+
+                Rectangle().fill(p.border).frame(height: 0.5)
+            }
+
+            // 3b. Full-bleed Matte Sumi Ink .leaf preview (zero nested card)
             if showPreviewPane {
                 ScrollView {
                     if previewText.isEmpty {
@@ -4858,58 +4993,78 @@ struct ConvertPreviewSheet: View {
                             .padding(.vertical, 14)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: showEvidenceWorkbench ? 150 : (showChecklist ? 240 : .infinity))
+                .frame(maxWidth: .infinity, maxHeight: showEvidenceWorkbench ? 150 : (showChecklist ? 220 : .infinity))
                 .background(ThemePalette.ink.bg)
 
                 Rectangle().fill(p.border).frame(height: 0.5)
             }
 
-            // 4. Multi-item clickable checklist on Fold White (zero nested pager)
+            // 4. Multi-item clickable checklist on Fold White with original Scripture preview per attachment
             if showChecklist {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(cur.artifacts.enumerated()), id: \.element.index) { idx, art in
                             let included = !excludedSet.contains(art.index)
-                            let snippet = Self.summarizeArtifact(art)
+                            let xrefTarget = art.kind == "xref" ? Self.extractXrefTargetRef(from: art.preview) : nil
+                            let verseRef = xrefTarget ?? art.ref
+                            let phrase = art.kind == "mark" ? Self.extractMarkPhrase(from: art.preview) : nil
+                            let excerpt = buildVersePreviewText(ref: verseRef, maxVerses: 2, phrase: phrase, palette: p)
+                            let snippet = art.kind == "xref" ? "" : Self.summarizeArtifact(art)
+                            let refTitle = xrefTarget.map {
+                                "\(BibleCanon.humanRefLabel(art.ref)) → \(BibleCanon.humanRefLabel($0))"
+                            } ?? BibleCanon.humanRefLabel(art.ref)
                             if idx > 0 {
                                 Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
                             }
                             Button {
                                 store.togglePendingConvertArtifact(art.index)
                             } label: {
-                                HStack(spacing: 10) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(included ? p.accent : p.bg)
-                                            .frame(width: 17, height: 17)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                    .stroke(included ? p.accent : p.borderStrong, lineWidth: 1)
-                                            )
-                                        if included {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(p.bg)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 10) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(included ? p.accent : p.bg)
+                                                .frame(width: 17, height: 17)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                        .stroke(included ? p.accent : p.borderStrong, lineWidth: 1)
+                                                )
+                                            if included {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(p.bg)
+                                            }
+                                        }
+                                        Text(refTitle)
+                                            .font(InterleafFonts.mono(12, weight: .semibold))
+                                            .foregroundStyle(p.accentInk)
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Text(art.kind)
+                                            .font(InterleafFonts.mono(11))
+                                            .foregroundStyle(p.inkFaint)
+                                    }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        if let attr = excerpt.text {
+                                            Text(attr)
+                                                .font(InterleafFonts.serif(13.5))
+                                                .lineSpacing(3)
+                                                .foregroundStyle(p.ink)
+                                                .lineLimit(2)
+                                        }
+                                        if !snippet.isEmpty {
+                                            Text(snippet)
+                                                .font(InterleafFonts.ui(12))
+                                                .foregroundStyle(p.inkFaint)
+                                                .lineLimit(1)
                                         }
                                     }
-                                    Text(BibleCanon.humanRefLabel(art.ref))
-                                        .font(InterleafFonts.mono(12, weight: .medium))
-                                        .foregroundStyle(p.ink)
-                                        .monospacedDigit()
-                                        .lineLimit(1)
-                                    if !snippet.isEmpty {
-                                        Text(snippet)
-                                            .font(InterleafFonts.serif(13.5))
-                                            .foregroundStyle(p.inkSoft)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text(art.kind)
-                                        .font(InterleafFonts.mono(11))
-                                        .foregroundStyle(p.inkFaint)
+                                    .padding(.leading, 27)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 16)
-                                .padding(.vertical, 11)
+                                .padding(.vertical, 10)
                                 .opacity(included ? 1.0 : 0.48)
                                 .contentShape(Rectangle())
                             }
@@ -4917,7 +5072,7 @@ struct ConvertPreviewSheet: View {
                         }
                     }
                 }
-                .frame(maxHeight: 240)
+                .frame(maxHeight: 280)
             }
 
             // 5. Unanchored draft evidence workbench
@@ -5136,13 +5291,14 @@ struct ConvertPreviewSheet: View {
                 Spacer(minLength: 0)
             }
 
-            // 6. Paraphrase cross-reference ties (when detected)
+            // 6. Paraphrase cross-reference ties with original verse text preview
             if !cur.paraphraseLinks.isEmpty {
                 let multiAnchors = Set(cur.paraphraseLinks.map(\.fromRef)).count > 1
                 Rectangle().fill(p.border).frame(height: 0.5)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(cur.paraphraseLinks.enumerated()), id: \.element.id) { idx, link in
+                            let excerpt = buildVersePreviewText(ref: link.toRef, maxVerses: 2, phrase: nil, palette: p)
                             if idx > 0 {
                                 Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
                             }
@@ -5170,6 +5326,13 @@ struct ConvertPreviewSheet: View {
                                             .foregroundStyle(p.inkFaint)
                                     }
                                 }
+                                if let attr = excerpt.text {
+                                    Text(attr)
+                                        .font(InterleafFonts.serif(13))
+                                        .lineSpacing(3)
+                                        .foregroundStyle(p.inkSoft)
+                                        .lineLimit(2)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
@@ -5177,7 +5340,7 @@ struct ConvertPreviewSheet: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: 130)
+                .frame(maxWidth: .infinity, maxHeight: 180)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Recognized paraphrases tied to cross-references")
             }
@@ -5264,6 +5427,7 @@ struct ConvertPreviewSheet: View {
         }
         .background(p.bg.ignoresSafeArea())
         .onAppear {
+            store.corpus.loadFullCorpusIfNeeded()
             hintDraft = cur.hint
         }
     }

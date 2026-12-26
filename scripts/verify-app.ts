@@ -26,6 +26,7 @@ import { rawEditorHistory } from "../src/app/script-find-mc";
 import { CodeRowCache, refAtTextOffset, renderCodeHighlightLayer, urlAtTextOffset } from "../src/app/script-overlay";
 import {
   CHAPTER_SLIDE_DURATION_MS,
+  chaptersForPendingConvert,
   getDerivedWorkspace,
   graphUrlForModel,
   isReaderViewActive,
@@ -1029,6 +1030,46 @@ if (fs.existsSync(webIlpackBr)) {
   assert(
     decoded.complements["GEN.1"] && decoded.keyVerses["GEN.1"] && Object.keys(decoded.chapterHeadings).length > 1000,
     "ILPK route.bible echoes, keyVerses, or chapterHeadings missing",
+  );
+}
+
+// Before hydrating the full Bible corpus, ConvertPreviewReady for an unhydrated book (1SA.18.5-11)
+// must queue LoadBookBsb("1SA") so the Scripture preview text hydrates automatically on Web.
+{
+  const { convertDraftBlocksWasm: convPre } = await import("../src/core/wasm-bridge");
+  const preSrc = "by human:dylan\n\n::: 1 sam 18:5-11\nSaul envied David\n:::\n";
+  const preLine = parseDocument(preSrc).drafts[0]!.line;
+  const preRes = convPre(preSrc, {
+    activeTranslation: "BSB",
+    today: todayIsoDate(),
+    targetLine: preLine,
+  });
+  const preOut = step(
+    { ...booted.model, source: preSrc, layers: [], viewMode: "raw" as const, scriptScope: "all" as const },
+    {
+      _tag: "ConvertPreviewReady",
+      mode: "inline",
+      filename: null,
+      rawSource: preSrc,
+      hint: "",
+      keepProse: false,
+      targetLine: preLine,
+      draftLines: [preLine],
+      draftIndex: 0,
+      stepAfterApply: false,
+      excludedArtifactIndices: [],
+      hintOpen: false,
+      draftText: preRes.focusedDraft?.text ?? "",
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+      ...preRes,
+    },
+  );
+  const preCmdJson = JSON.stringify(preOut.commands);
+  assert(
+    preCmdJson.includes("LoadBookBsb") && preCmdJson.includes('"1SA"'),
+    `Unhydrated ConvertPreviewReady (1SA.18.5-11) must dispatch LoadBookBsb("1SA") (got: ${preCmdJson})`,
   );
 }
 
@@ -4312,7 +4353,7 @@ date 2026-12-18
     today: todayIsoDate(),
     targetLine: sermonLine,
   });
-  am = step(am, {
+  const sermonStep = step(am, {
     _tag: "ConvertPreviewReady",
     mode: "inline",
     filename: null,
@@ -4330,17 +4371,75 @@ date 2026-12-18
     evidenceRefs: [],
     scopedTarget: null,
     ...sermonRes,
-  }).model;
+  });
+  am = sermonStep.model;
   const convModalJson = JSON.stringify(App.view(am, {}));
   assert(
     am.pendingConvert?.artifacts?.length === 3 &&
       (am.pendingConvert?.excludedArtifactIndices?.length ?? 0) === 0 &&
       convModalJson.includes("convert-checklist") &&
+      convModalJson.includes("convert-check-verse") &&
       convModalJson.includes("convert-preview-pane") &&
       convModalJson.includes("Apply 3") &&
       !convModalJson.includes("convert-hint-bar") &&
       !convModalJson.includes('"Cancel"'),
-    "Multi-artifact ::: draft must render atomic checklist with Apply 3, hidden Hint bar, and zero redundant Cancel button",
+    "Multi-artifact ::: draft must render checklist with verse preview rows, Apply 3, hidden Hint bar, and zero Cancel button",
+  );
+  const sermonChaps = chaptersForPendingConvert(am.pendingConvert!);
+  assert(
+    sermonChaps.includes("ROM.8") && sermonChaps.includes("GAL.2") && sermonChaps.includes("PRO.16"),
+    `chaptersForPendingConvert must include note anchor and xref target chapters (got: ${sermonChaps.join(", ")})`,
+  );
+  assert(
+    convModalJson.includes("no condemnation for those who are in Christ Jesus") &&
+      convModalJson.includes("not justified by works of the law") &&
+      convModalJson.includes("heart plans his course"),
+    "Multi-artifact checklist must display original Scripture text for ROM.8.1, xref target GAL.2.16, and PRO.16.9",
+  );
+  assert(
+    convModalJson.includes("Romans 8:1 → Galatians 2:16"),
+    "Multi-artifact checklist must display xref direction (Romans 8:1 → Galatians 2:16)",
+  );
+
+  // Single-attachment ::: draft renders original Scripture text pane above the Matte Sumi Ink .leaf preview,
+  // including multi-verse ranges like 1SA.18.5-11 in full (7 verses)
+  const singleSamSource = "by human:dylan\n\n::: 1 sam 18:5-11\nSaul envied David\n:::\n";
+  const singleSamLine = parseDocument(singleSamSource).drafts[0]!.line;
+  const singleSamRes = convertDraftBlocksWasm(singleSamSource, {
+    activeTranslation: "BSB",
+    today: todayIsoDate(),
+    targetLine: singleSamLine,
+  });
+  const singleSamModel = step(
+    { ...baseScoped, source: singleSamSource, layers: [], viewMode: "raw" as const, scriptScope: "all" as const },
+    {
+      _tag: "ConvertPreviewReady",
+      mode: "inline",
+      filename: null,
+      rawSource: singleSamSource,
+      hint: "",
+      keepProse: false,
+      targetLine: singleSamLine,
+      draftLines: [singleSamLine],
+      draftIndex: 0,
+      stepAfterApply: false,
+      excludedArtifactIndices: [],
+      hintOpen: false,
+      draftText: singleSamRes.focusedDraft?.text ?? "",
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+      ...singleSamRes,
+    },
+  ).model;
+  const singleSamJson = JSON.stringify(App.view(singleSamModel, {}));
+  assert(
+    singleSamJson.includes("convert-scripture-pane") &&
+      singleSamJson.includes("1 Samuel 18:5–11") &&
+      singleSamJson.includes("kept a jealous eye on David") &&
+      !singleSamJson.includes("convert-scripture-more") &&
+      singleSamJson.indexOf("convert-scripture-pane") < singleSamJson.indexOf("convert-preview-pane"),
+    "Single-attachment Convert (1SA.18.5-11) must display all 7 original verses above the Matte Sumi Ink .leaf preview",
   );
   // Toggling Hint reveals the optional hint bar on demand
   am = step(am, { _tag: "ToggleConvertHint" }).model;
