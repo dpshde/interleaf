@@ -712,12 +712,13 @@ export function renderTriageModal(h: Html.H<Msg>, model: Model, ws: DerivedWorks
             h.div.class("triage-head-left").children(
               current
                 ? h.span.class("blame-pill is-ai").children(
-                    icon(h, I.sparkles, 11),
+                    icon(h, I.listChecks, 11),
+                    h.span.children(formatActorDisplay(current.blame.by, { compactAi: true })),
                     current.blame.via
-                      ? `${formatActorDisplay(current.blame.by, { compactAi: true })} · via ${formatActorDisplay(current.blame.via, { compactAi: true })}`
-                      : formatActorDisplay(current.blame.by, { compactAi: true }),
+                      ? h.span.children(`via ${formatActorDisplay(current.blame.via, { compactAi: true })}`)
+                      : null,
                   )
-                : h.span.class("triage-kicker").children(icon(h, I.sparkles, 12)),
+                : h.span.class("triage-kicker").children(icon(h, I.listChecks, 12)),
               remaining > 0
                 ? h.span.class("triage-counter").children(`${doneCount + 1} / ${sessionTotal}`)
                 : h.span.class("triage-counter").children(`${doneCount} / ${sessionTotal}`),

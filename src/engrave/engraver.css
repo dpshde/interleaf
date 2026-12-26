@@ -347,16 +347,57 @@
   color: var(--ink);
 }
 
-.engrave-chip.is-ai.is-on {
-  background: var(--ai-soft);
-  border-color: var(--ai);
-  color: var(--ai);
-}
-
 .engrave-chip:focus-visible {
   outline: none;
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Switch Rows (reusing shared .space-switch track/thumb, full-row clickable) */
+.engrave-switch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.engrave-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border: none;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.engrave-switch-row:hover {
+  background: var(--hover);
+}
+
+.engrave-switch-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.engrave-switch-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.space-switch.is-ai.is-on {
+  background: var(--ai);
 }
 
 /* Export Action Toolbar — exact 0px alignment & DESIGN.md 36px md buttons */
@@ -449,6 +490,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.engrave-meta-parts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.engrave-meta-embed {
+  color: var(--ok);
+}
+
 .engrave-err {
   padding: 8px 10px;
   border-radius: var(--radius-sm, 4px);
@@ -531,11 +583,25 @@
   padding: 0 2px;
 }
 
-.engrave-slide-label {
+.engrave-slide-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.engrave-slide-index {
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink-soft);
+  font-size: 11px;
+  color: var(--ink-faint);
   font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.engrave-slide-label {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--ink-soft);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -652,13 +718,18 @@
 .nutrition-source-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--ink-soft);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.nutrition-source-name.is-file {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
 }
 
 .nutrition-source-btn {
@@ -790,6 +861,86 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+.engrave-stage-wrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.engrave-stage-wrap > .engrave-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.engrave-zoom-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg);
+  color: var(--ink-soft);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px -6px rgba(26, 24, 20, 0.28);
+  transition: background var(--dur-fast, 110ms) var(--ease, ease), color var(--dur-fast, 110ms) var(--ease, ease), border-color var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.engrave-zoom-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.engrave-zoom-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.engrave-stage.is-label-fit {
+  overflow: hidden;
+  justify-content: center;
+  padding: clamp(16px, 2.2vw, 24px);
+}
+
+.engrave-stage.is-label-fit .engrave-card-frame {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.engrave-stage.is-label-fit .nutrition-svg-img {
+  max-height: calc(min(92dvh, 880px) - 104px);
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.engrave-stage.is-label-zoomed {
+  overflow-y: auto;
+  justify-content: flex-start;
+}
+
+.engrave-stage.is-label-zoomed .nutrition-svg-img {
+  width: min(100%, 500px);
+  max-width: min(100%, 500px);
+  height: auto;
+  cursor: zoom-out;
+}
+
 .nutrition-svg-img {
   display: block;
   width: auto;
@@ -823,11 +974,23 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .engrave-stage-wrap {
+    order: -1;
+  }
   .engrave-stage {
     order: -1;
     overflow-y: visible;
     padding: 16px 14px;
     border-bottom: 1px solid var(--border);
+  }
+  .engrave-stage.is-label-fit {
+    overflow: visible;
+  }
+  .engrave-stage.is-label-fit .engrave-card-frame {
+    height: auto;
+  }
+  .engrave-stage.is-label-fit .nutrition-svg-img {
+    max-height: 54dvh;
   }
   .engrave-card-img {
     max-height: 52dvh;
@@ -852,9 +1015,11 @@
 @media (prefers-reduced-motion: reduce) {
   .engrave-seg-btn,
   .engrave-chip,
+  .engrave-switch-row,
   .engrave-start-notes-cta,
   .engrave-card-img,
   .nutrition-source-btn,
+  .engrave-zoom-btn,
   .nutrition-svg-img {
     transition: none;
   }

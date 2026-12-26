@@ -1186,7 +1186,7 @@ export function renderMultiCursorBar(
         h.span.class("raw-mc-badge").children(
           h.span.class("raw-mc-dot").attr("aria-hidden", "true"),
           `${count} cursors`,
-          lines.length !== count ? h.span.class("raw-mc-sub").children(`· ${lines.length}L`) : null,
+          lines.length !== count ? h.span.class("raw-mc-sub").children(`(${lines.length}L)`) : null,
         ),
         h.div.class("raw-mc-input-box").children(
           h.input

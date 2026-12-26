@@ -542,7 +542,7 @@ function bulletSymbol(level: number): string {
 
 function formatFolio(index: number, total: number): string | null {
   if (total <= 1) return null;
-  return `${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+  return `${index + 1} / ${total}`;
 }
 
 interface MeasuredNoteUnit {
@@ -1398,7 +1398,7 @@ function layoutChapterFitSheet(
         height,
         paddingX,
         paddingY,
-        label: `${data.chapterLabel} · ${allEntries.length} ${allEntries.length === 1 ? "note" : "notes"}`,
+        label: `${data.chapterLabel} (${allEntries.length} ${allEntries.length === 1 ? "note" : "notes"})`,
         isCover: false,
         elements,
         footer: {
@@ -1579,7 +1579,7 @@ function paginateNotesIntoDeck(params: {
     }
 
     pending.push({
-      label: `${data.chapterLabel} · Overview`,
+      label: `${data.chapterLabel} Overview`,
       isCover: true,
       elements: coverEls,
     });

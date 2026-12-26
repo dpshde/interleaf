@@ -332,7 +332,7 @@ export function renderInlineNote(
       .key(`tg:${t}`)
       .class("tag-inline", isAuto && "is-auto")
       .attr("type", "button")
-      .attr("title", isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`)
+      .attr("title", isAuto ? `Auto-tagged by rule — click to query ${t}` : `Click to query ${t}`)
       .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
       .children(t);
   });

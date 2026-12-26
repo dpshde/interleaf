@@ -265,7 +265,7 @@ struct RawWorkspaceView: View {
                                         }
                                     } label: {
                                         Label(
-                                            isVertical ? "Duo · Raw on Bottom" : "Duo · Raw on Right",
+                                            isVertical ? "Duo: Raw on Bottom" : "Duo: Raw on Right",
                                             systemImage: isVertical ? "rectangle.bottomhalf.inset.filled" : "sidebar.right"
                                         )
                                     }
@@ -277,7 +277,7 @@ struct RawWorkspaceView: View {
                                         }
                                     } label: {
                                         Label(
-                                            isVertical ? "Duo · Raw on Top" : "Duo · Raw on Left",
+                                            isVertical ? "Duo: Raw on Top" : "Duo: Raw on Left",
                                             systemImage: isVertical ? "rectangle.tophalf.inset.filled" : "sidebar.left"
                                         )
                                     }
@@ -702,7 +702,7 @@ struct RawWorkspaceView: View {
                         Text("Drop into study.leaf")
                             .font(InterleafFonts.serif(18, weight: .semibold))
                             .foregroundStyle(p.ink)
-                        Text("Rough notes preview for Convert · Study exports preview for Import")
+                        Text("Rough notes preview for Convert. Study exports preview for Import.")
                             .font(InterleafFonts.ui(12.5))
                             .foregroundStyle(p.inkSoft)
                             .multilineTextAlignment(.center)
@@ -858,7 +858,7 @@ struct RawWorkspaceView: View {
             Group {
                 if hasConvertDrafts {
                     HStack(spacing: 5) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "arrow.right")
                             .font(.system(size: 12.5, weight: .semibold))
                         Text("Convert")
                             .font(InterleafFonts.ui(12.5, weight: .semibold))
@@ -1678,7 +1678,7 @@ struct RawWorkspaceView: View {
                         syncChapterDraft(force: true)
                     }
                 } label: {
-                    Image(systemName: isConvertFix ? "sparkles" : "wand.and.stars")
+                    Image(systemName: isConvertFix ? "arrow.right" : "checkmark")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(isConvertFix ? p.ai : p.accentInk)
                         .frame(width: 32, height: 32)
@@ -3020,7 +3020,7 @@ private struct ScriptKeywordLegendBar: View {
                                 } else {
                                     HStack(spacing: 4) {
                                         if isConvertBlock {
-                                            Image(systemName: "sparkles")
+                                            Image(systemName: "arrow.right")
                                                 .font(.system(size: 11.5, weight: .semibold))
                                         } else if isToday {
                                             Image(systemName: "calendar")
@@ -4666,7 +4666,7 @@ struct ConvertPreviewSheet: View {
             parts.append("\(cur.remainingBlocks) unmatched in :::")
         }
         if !parts.isEmpty {
-            return parts.joined(separator: " · ")
+            return parts.joined(separator: ", ")
         }
         return cur.changed ? "Remove empty draft" : "No passage match yet"
     }
@@ -5034,7 +5034,7 @@ struct ConvertPreviewSheet: View {
                 let artPos = min(max(cur.artifactIndex, 0), max(cur.artifacts.count - 1, 0)) + 1
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
-                        Text(art.kind.uppercased())
+                        Text(art.kind)
                             .font(InterleafFonts.mono(10.5, weight: .semibold))
                             .foregroundStyle(p.ai)
                             .padding(.horizontal, 7)
@@ -5203,7 +5203,7 @@ struct ConvertPreviewSheet: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isCurAccepted ? "arrow.uturn.backward" : "sparkles")
+                        Image(systemName: isCurAccepted ? "arrow.uturn.backward" : "checkmark")
                             .font(.system(size: 12.5, weight: .semibold))
                         Text(isCurAccepted ? "Undo" : "Apply")
                             .font(InterleafFonts.ui(13.5, weight: .semibold))

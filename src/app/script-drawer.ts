@@ -2672,7 +2672,7 @@ export function renderRawTopPill(
           .attr("title", fmtTitle)
           .on("click", canConvert ? Msg.ConvertDraftBlocks() : Msg.FormatSource())
           .children(
-            icon(h, canConvert ? I.sparkles : I.format, 14),
+            icon(h, canConvert ? I.arrow : I.format, 14),
             canConvert
               ? h.span.class("raw-fmt-lbl").children("Convert")
               : null,
@@ -3398,7 +3398,7 @@ function renderRawEditorBody(
                       .class("guide-fix-btn is-all")
                       .attr("type", "button")
                       .on("click", Msg.ApplyAllGuideFixes())
-                      .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
+                      .children(icon(h, I.check, 12), `Fix all (${fixableCount})`)
                   : null,
               ),
             ),
@@ -3518,7 +3518,7 @@ export function renderConvertPreviewModal(
   }
   const summaryLabel =
     summaryParts.length > 0
-      ? summaryParts.join(" · ")
+      ? summaryParts.join(", ")
       : p.changed
         ? "Remove empty draft"
         : "No passage match yet";
@@ -3797,7 +3797,7 @@ export function renderConvertPreviewModal(
                 .attr("disabled", canApply ? undefined : "true")
                 .on("click", Msg.ApplyPendingConvert())
                 .children(
-                  icon(h, isCurAccepted ? I.history : I.sparkles, 13),
+                  icon(h, isCurAccepted ? I.history : I.check, 13),
                   isCurAccepted ? "Undo" : "Apply",
                 ),
             ),
@@ -3885,10 +3885,10 @@ export function renderScriptDrawer(
 
   const syncSummary = model.accountUserId
     ? model.accountStatus === "connected"
-      ? historyCount > 0 ? `Live · ${historyCount}` : "Live"
+      ? historyCount > 0 ? `Live (${historyCount})` : "Live"
       : "Syncing"
     : model.obsFolderName
-      ? `Folder · ${historyCount}`
+      ? `Folder (${historyCount})`
       : `${historyCount}`;
   const isSyncLive = Boolean(model.accountUserId && model.accountStatus === "connected");
 
@@ -3997,10 +3997,7 @@ export function renderScriptDrawer(
                   h.span.class("slip-right").children(
                     h.span
                       .class("slip-status", isSyncLive && "is-live")
-                      .children(
-                        isSyncLive ? h.span.class("slip-live-dot").attr("aria-hidden", "true") : null,
-                        syncSummary,
-                      ),
+                      .children(syncSummary),
                     icon(h, I.chevRight, 12),
                   ),
                 ),
@@ -4023,21 +4020,18 @@ export function renderScriptDrawer(
                     .attr("title", "Import .leaf, route.bible, Logos, YouVersion, Obsidian, CSV, HTML, TSK, or JSON")
                     .on("click", Msg.ImportLeaf())
                     .children("File"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")
                     .attr("title", "Paste study text from clipboard")
                     .on("click", Msg.OpenPasteImport())
                     .children("Paste"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")
                     .attr("title", "Email notes, scans, voice memos, PDFs, or .leaf files straight to your study")
                     .on("click", Msg.OpenSyncPanel())
                     .children("Email"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")
@@ -4046,7 +4040,6 @@ export function renderScriptDrawer(
                     .children("Library"),
                   ...(showYouVersionImport
                     ? [
-                        h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                         h.button
                           .class("slip-inline-btn")
                           .attr("type", "button")
@@ -4085,7 +4078,6 @@ export function renderScriptDrawer(
                     .attr("type", "button")
                     .on("click", Msg.SetScriptTab({ tab: "ir" }))
                     .children("JSON"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")
@@ -4097,9 +4089,7 @@ export function renderScriptDrawer(
                 h.span.class("slip-left").children(icon(h, I.book, 14), "Interleaf"),
                 h.span.class("slip-inline-group").children(
                   h.a.class("slip-inline-btn").attr("href", "/landing").children("Landing"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.a.class("slip-inline-btn").attr("href", "/docs").children("Docs"),
-                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.button
                     .class("slip-inline-btn")
                     .attr("type", "button")

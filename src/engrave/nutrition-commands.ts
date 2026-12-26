@@ -151,7 +151,7 @@ export const RenderNutritionLabel = Command.make(
           ok: true,
           requestSeq: args.requestSeq,
           url,
-          stats: `${rendered.width} × ${rendered.height} · ${kb} KB`,
+          stats: `${rendered.width} × ${rendered.height}\n${kb} KB`,
           error: null,
         };
       } catch (err) {

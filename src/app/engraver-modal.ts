@@ -77,6 +77,7 @@ export type EngraverMsgTag =
   | "EngraveNoticed"
   | "ClearEngraveNotice"
   | "ToggleEngraveLabelEmbed"
+  | "ToggleEngraveLabelZoom"
   | "SetEngraveLabelTitle"
   | "SetEngraveLabelQuery"
   | "PickEngraveLabelFile"
@@ -274,6 +275,7 @@ export function openEngraverStep(
     engraveLabelSvgUrl: isLabel ? null : $.model.engraveLabelSvgUrl,
     engraveLabelStats: isLabel ? "" : $.model.engraveLabelStats,
     engraveLabelError: null,
+    engraveLabelZoomed: false,
   };
   return $.set(nextModel).run(
     isLabel
@@ -302,6 +304,7 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
       engraveLabelSvgUrl: null,
       engraveLabelStats: "",
       engraveLabelError: null,
+      engraveLabelZoomed: false,
     }).run(ClearEngraveDeckCache.make(), ClearNutritionLabelCache.make()),
 
   SetEngraveMode: ($, { mode }) => {
@@ -311,6 +314,7 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
         ...$.model,
         engraveMode: "label",
         engraveLabelDropActive: false,
+        engraveLabelZoomed: false,
         engraveLabelReqSeq: nextLabelSeq,
         engraveLabelRendering: true,
         engraveLabelError: null,
@@ -486,6 +490,9 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
   ClearEngraveNotice: ($) => $.evolve({ engraveNotice: null }),
 
   // Label scope handlers inside unified Engrave studio
+  ToggleEngraveLabelZoom: ($) =>
+    $.evolve({ engraveLabelZoomed: !$.model.engraveLabelZoomed }),
+
   ToggleEngraveLabelEmbed: ($) => {
     const nextSeq = $.model.engraveLabelReqSeq + 1;
     const nextModel: Model = {
@@ -765,7 +772,7 @@ export function renderEngraverModal(
                 isLabelMode && activeLabelSource
                   ? h.div.class("nutrition-source-bar").children(
                       h.span
-                        .class("nutrition-source-name")
+                        .class("nutrition-source-name", activeLabelSource.isExternal && "is-file")
                         .attr("title", activeLabelSource.name)
                         .children(activeLabelSource.name),
                       activeLabelSource.isExternal
@@ -782,7 +789,7 @@ export function renderEngraverModal(
                         .attr("aria-label", "Open external .leaf file")
                         .attr("title", "Engrave any .leaf file without changing your study")
                         .on("click", Msg.PickEngraveLabelFile())
-                        .children(icon(h, I.upload, 12), "Open"),
+                        .children(icon(h, I.upload, 12), "Open file"),
                     )
                   : isPassageMode && data
                     ? (() => {
@@ -905,7 +912,7 @@ export function renderEngraverModal(
                                           data.chapterKey === ch.chapter ? "selected" : undefined,
                                         )
                                         .children(
-                                          `${ch.label} · ${ch.noteCount} ${ch.noteCount === 1 ? "note" : "notes"}`,
+                                          `${ch.label} (${ch.noteCount} ${ch.noteCount === 1 ? "note" : "notes"})`,
                                         ),
                                     ),
                                   )
@@ -933,14 +940,14 @@ export function renderEngraverModal(
                   : null,
               ),
 
-              // 1b. Label QL Filter + Saved Views (Label mode only)
+              // 1b. Label Filter + Saved Views (Label mode only)
               isLabelMode
                 ? h.div.class("engrave-group").children(
                     h.div.class("engrave-field is-stacked").children(
                       h.label
                         .class("engrave-label")
                         .attr("for", "nutrition-ql-input")
-                        .children("QL"),
+                        .children("Filter"),
                       h.div.class("nutrition-input-wrap").children(
                         h.input
                           .class("nutrition-input is-mono", model.engraveLabelQuery.length > 0 && "has-clear")
@@ -955,8 +962,8 @@ export function renderEngraverModal(
                           ? h.button
                               .class("nutrition-input-clear")
                               .attr("type", "button")
-                              .attr("aria-label", "Clear QL filter")
-                              .attr("title", "Clear QL filter")
+                              .attr("aria-label", "Clear filter")
+                              .attr("title", "Clear filter")
                               .on("click", Msg.SetEngraveLabelQuery({ value: "" }))
                               .children(icon(h, I.close, 12))
                           : null,
@@ -1052,18 +1059,23 @@ export function renderEngraverModal(
                     ),
 
                 isLabelMode
-                  ? h.div.class("engrave-chips").attr("role", "group").attr("aria-label", "Privacy").children(
-                      h.button
-                        .class("engrave-chip", model.engraveLabelEmbed && "is-on")
-                        .attr("type", "button")
-                        .attr("aria-pressed", model.engraveLabelEmbed ? "true" : "false")
-                        .attr(
-                          "title",
-                          "Embed canonical .leaf inside SVG metadata and PNG iTXt (off by default)",
-                        )
-                        .on("click", Msg.ToggleEngraveLabelEmbed())
-                        .children(model.engraveLabelEmbed ? icon(h, I.check, 11) : null, "Embed .leaf"),
-                    )
+                  ? h.button
+                      .class("engrave-switch-row")
+                      .attr("type", "button")
+                      .attr("role", "switch")
+                      .attr("aria-checked", model.engraveLabelEmbed ? "true" : "false")
+                      .attr(
+                        "title",
+                        "Attach matching .leaf source inside the exported SVG or PNG so anyone can re-import it",
+                      )
+                      .on("click", Msg.ToggleEngraveLabelEmbed())
+                      .children(
+                        h.span.class("engrave-switch-label").children("Embed .leaf"),
+                        h.span
+                          .class("space-switch", model.engraveLabelEmbed && "is-on")
+                          .attr("aria-hidden", "true")
+                          .children(h.span.class("space-switch-thumb")),
+                      )
                   : null,
               ),
 
@@ -1072,38 +1084,65 @@ export function renderEngraverModal(
                 ? h.div.class("engrave-group").children(
                     h.div.class("engrave-field is-stacked").children(
                       h.span.class("engrave-label").children("Include"),
-                      h.div.class("engrave-chips").attr("role", "group").attr("aria-label", "Content").children(
+                      h.div.class("engrave-switch-list").attr("role", "group").attr("aria-label", "Content").children(
                         h.button
-                          .class("engrave-chip", model.engraveShowScripture && "is-on")
+                          .class("engrave-switch-row")
                           .attr("type", "button")
-                          .attr("aria-pressed", model.engraveShowScripture ? "true" : "false")
+                          .attr("role", "switch")
+                          .attr("aria-checked", model.engraveShowScripture ? "true" : "false")
                           .attr("title", "Show anchored Scripture excerpt and inline highlights above notes")
                           .on("click", Msg.ToggleEngraveFlag({ flag: "showScripture" }))
-                          .children(model.engraveShowScripture ? icon(h, I.check, 11) : null, "Scripture"),
+                          .children(
+                            h.span.class("engrave-switch-label").children("Scripture"),
+                            h.span
+                              .class("space-switch", model.engraveShowScripture && "is-on")
+                              .attr("aria-hidden", "true")
+                              .children(h.span.class("space-switch-thumb")),
+                          ),
                         h.button
-                          .class("engrave-chip", model.engraveShowTags && "is-on")
+                          .class("engrave-switch-row")
                           .attr("type", "button")
-                          .attr("aria-pressed", model.engraveShowTags ? "true" : "false")
+                          .attr("role", "switch")
+                          .attr("aria-checked", model.engraveShowTags ? "true" : "false")
                           .attr("title", "Show #tags on notes")
                           .on("click", Msg.ToggleEngraveFlag({ flag: "showTags" }))
-                          .children(model.engraveShowTags ? icon(h, I.check, 11) : null, "Tags"),
+                          .children(
+                            h.span.class("engrave-switch-label").children("Tags"),
+                            h.span
+                              .class("space-switch", model.engraveShowTags && "is-on")
+                              .attr("aria-hidden", "true")
+                              .children(h.span.class("space-switch-thumb")),
+                          ),
                         h.button
-                          .class("engrave-chip", model.engraveShowAuthor && "is-on")
+                          .class("engrave-switch-row")
                           .attr("type", "button")
-                          .attr("aria-pressed", model.engraveShowAuthor ? "true" : "false")
+                          .attr("role", "switch")
+                          .attr("aria-checked", model.engraveShowAuthor ? "true" : "false")
                           .attr("title", "Show author and date attribution")
                           .on("click", Msg.ToggleEngraveFlag({ flag: "showAuthor" }))
-                          .children(model.engraveShowAuthor ? icon(h, I.check, 11) : null, "Author"),
+                          .children(
+                            h.span.class("engrave-switch-label").children("Author"),
+                            h.span
+                              .class("space-switch", model.engraveShowAuthor && "is-on")
+                              .attr("aria-hidden", "true")
+                              .children(h.span.class("space-switch-thumb")),
+                          ),
                         model.engraveMode === "chapter" && hasChapterAi
                           ? h.button
-                              .class("engrave-chip is-ai", model.engraveIncludeAi && "is-on")
+                              .class("engrave-switch-row")
                               .attr("type", "button")
-                              .attr("aria-pressed", model.engraveIncludeAi ? "true" : "false")
+                              .attr("role", "switch")
+                              .attr("aria-checked", model.engraveIncludeAi ? "true" : "false")
                               .attr("title", "Include unverified AI-proposed notes in this chapter")
                               .on("click", Msg.ToggleEngraveFlag({ flag: "includeAi" }))
                               .children(
-                                model.engraveIncludeAi ? icon(h, I.check, 11) : null,
-                                data.hiddenAiCount > 0 ? `AI notes (+${data.hiddenAiCount})` : "AI notes",
+                                h.span.class("engrave-switch-label").children(
+                                  data.hiddenAiCount > 0 ? `AI notes (+${data.hiddenAiCount})` : "AI notes",
+                                ),
+                                h.span
+                                  .class("space-switch is-ai", model.engraveIncludeAi && "is-on")
+                                  .attr("aria-hidden", "true")
+                                  .children(h.span.class("space-switch-thumb")),
                               )
                           : null,
                       ),
@@ -1129,7 +1168,7 @@ export function renderEngraverModal(
                           .attr("disabled", canExportLabel ? undefined : "true")
                           .attr("title", "Download standalone SVG")
                           .on("click", Msg.DownloadEngraveLabelSvg())
-                          .children(icon(h, I.download, 14), "SVG"),
+                          .children(icon(h, I.download, 14), "Download SVG"),
                         h.button
                           .class("nutrition-btn-outline")
                           .attr("type", "button")
@@ -1138,23 +1177,27 @@ export function renderEngraverModal(
                           .on("click", Msg.DownloadEngraveLabelPng())
                           .children(icon(h, I.download, 14), "PNG"),
                         h.button
-                          .class("nutrition-btn-outline")
+                          .class("engrave-btn-ico")
                           .attr("type", "button")
                           .attr("disabled", canExportLabel ? undefined : "true")
+                          .attr("aria-label", "Copy SVG markup")
                           .attr("title", "Copy SVG markup")
                           .on("click", Msg.CopyEngraveLabelSvg())
-                          .children(icon(h, I.copy, 14), "Copy"),
+                          .children(icon(h, I.copy, 15)),
                       ),
 
                     h.div.class("engrave-meta-bar").children(
-                      h.span.children(
-                        model.engraveLabelRendering && !hasLabelPreview
-                          ? "Engraving…"
-                          : model.engraveLabelStats || "Ready",
+                      h.div.class("engrave-meta-parts").children(
+                        ...(model.engraveLabelRendering && !hasLabelPreview
+                          ? [h.span.children("Engraving…")]
+                          : (model.engraveLabelStats || "Ready")
+                              .split("\n")
+                              .filter(Boolean)
+                              .map((part) => h.span.children(part))),
                       ),
-                      h.span.children(
-                        model.engraveLabelEmbed ? "SVG · 2× PNG · .leaf" : "SVG · 2× PNG",
-                      ),
+                      model.engraveLabelEmbed
+                        ? h.span.class("engrave-meta-embed").children(".leaf embedded")
+                        : null,
                     ),
                   )
                 : h.div.class("engrave-actions").children(
@@ -1190,36 +1233,67 @@ export function renderEngraverModal(
                     ),
 
                     h.div.class("engrave-meta-bar").children(
-                      h.span.children(
-                        model.engraveRendering && !hasSlides
-                          ? "Engraving…"
-                          : model.engraveStats || "Ready",
+                      h.div.class("engrave-meta-parts").children(
+                        ...(model.engraveRendering && !hasSlides
+                          ? [h.span.children("Engraving…")]
+                          : (model.engraveStats || "Ready")
+                              .split("\n")
+                              .filter(Boolean)
+                              .map((part) => h.span.children(part))),
                       ),
-                      h.span.children("PNG · .leaf embedded"),
+                      h.span.children(".leaf embedded"),
                     ),
                   ),
             ),
 
             // Right Live Preview Stage
             isLabelMode
-              ? h.section
-                  .class(
-                    "engrave-stage is-single",
-                    model.engraveLabelRendering && "is-rendering",
-                  )
-                  .attr("aria-label", `${SCRIPTURE_LABEL_TITLE} preview`)
-                  .children(
-                    model.engraveLabelSvgUrl
-                      ? h.figure.class("engrave-card-frame").children(
-                          h.img
-                            .class("nutrition-svg-img")
-                            .attr("src", model.engraveLabelSvgUrl)
-                            .attr("alt", `${SCRIPTURE_LABEL_TITLE} preview`),
+              ? h.div.class("engrave-stage-wrap").children(
+                  model.engraveLabelSvgUrl
+                    ? h.button
+                        .class("engrave-zoom-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "aria-label",
+                          model.engraveLabelZoomed
+                            ? "Zoom out to fit full label"
+                            : "Zoom in to actual size",
                         )
-                      : h.div.class("engrave-empty-stage").children(
-                          model.engraveLabelRendering ? "Engraving…" : "Ready",
-                        ),
-                  )
+                        .attr("aria-pressed", model.engraveLabelZoomed ? "true" : "false")
+                        .attr(
+                          "title",
+                          model.engraveLabelZoomed ? "Fit full label" : "Zoom in (1:1)",
+                        )
+                        .on("click", Msg.ToggleEngraveLabelZoom())
+                        .children(icon(h, model.engraveLabelZoomed ? I.zoomOut : I.zoomIn, 15))
+                    : null,
+                  h.section
+                    .class(
+                      "engrave-stage is-single",
+                      model.engraveLabelZoomed ? "is-label-zoomed" : "is-label-fit",
+                      model.engraveLabelRendering && "is-rendering",
+                    )
+                    .attr("aria-label", `${SCRIPTURE_LABEL_TITLE} preview`)
+                    .children(
+                      model.engraveLabelSvgUrl
+                        ? h.figure.class("engrave-card-frame").children(
+                            h.img
+                              .class("nutrition-svg-img")
+                              .attr("src", model.engraveLabelSvgUrl)
+                              .attr("alt", `${SCRIPTURE_LABEL_TITLE} preview`)
+                              .attr(
+                                "title",
+                                model.engraveLabelZoomed
+                                  ? "Click to fit full label"
+                                  : "Click to zoom in",
+                              )
+                              .on("click", Msg.ToggleEngraveLabelZoom()),
+                          )
+                        : h.div.class("engrave-empty-stage").children(
+                            model.engraveLabelRendering ? "Engraving…" : "Ready",
+                          ),
+                    ),
+                )
               : h.section
                   .class(
                     "engrave-stage",
@@ -1244,8 +1318,11 @@ export function renderEngraverModal(
                               ),
                               isMulti
                                 ? h.div.class("engrave-slide-bar").children(
-                                    h.span.class("engrave-slide-label").children(
-                                      `${String(sl.index + 1).padStart(2, "0")} / ${String(sl.total).padStart(2, "0")} · ${sl.label}`,
+                                    h.div.class("engrave-slide-meta").children(
+                                      h.span.class("engrave-slide-index").children(
+                                        `${sl.index + 1} / ${sl.total}`,
+                                      ),
+                                      h.span.class("engrave-slide-label").children(sl.label),
                                     ),
                                     h.div.class("engrave-slide-tools").children(
                                       canCopyImg

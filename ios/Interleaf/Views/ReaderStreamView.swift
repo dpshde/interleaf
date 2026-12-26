@@ -352,7 +352,7 @@ struct ReaderStreamView: View {
 
                     // Quiet end-of-canon caption once Revelation 22 is reached
                     if nextChap == nil {
-                        Text("End of Scripture · Tap search to jump anywhere")
+                        Text("End of Scripture — tap search to jump anywhere")
                             .font(InterleafFonts.ui(12.5))
                             .foregroundStyle(p.inkFaint)
                             .frame(maxWidth: .infinity)
@@ -440,7 +440,7 @@ struct ReaderStreamView: View {
                     Text(label)
                         .font(InterleafFonts.ui(13, weight: .semibold))
                         .foregroundStyle(p.ink)
-                    Text("· Release to study")
+                    Text("Release to study")
                         .font(InterleafFonts.ui(12, weight: .medium))
                         .foregroundStyle(p.inkSoft)
                 }
@@ -728,7 +728,7 @@ struct ReaderStreamView: View {
                             .font(.system(size: 16, weight: .medium))
                         if chapReads.count > 0 {
                             Text("\(chapReads.count)×")
-                                .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
+                                .font(InterleafFonts.mono(11.5, weight: .medium))
                                 .monospacedDigit()
                         }
                     }
@@ -776,7 +776,7 @@ struct ReaderStreamView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(visibleChapNotes) { cn in
                     InterleavedNoteCardView(
-                        eyebrow: "CHAPTER NOTE",
+                        eyebrow: "Chapter note",
                         eyebrowTint: p.inkFaint,
                         note: cn,
                         palette: p,
@@ -993,7 +993,7 @@ struct ReaderStreamView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(previewNotes, id: \.note.id) { item in
                                         InterleavedNoteCardView(
-                                            eyebrow: "NOTE · \(item.verseLabel)",
+                                            eyebrow: item.verseLabel,
                                             eyebrowTint: p.accentInk,
                                             note: item.note,
                                             palette: p,
@@ -1025,7 +1025,7 @@ struct ReaderStreamView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(sectionNotes, id: \.note.id) { item in
                         InterleavedNoteCardView(
-                            eyebrow: "NOTE · \(item.verseLabel)",
+                            eyebrow: item.verseLabel,
                             eyebrowTint: p.accentInk,
                             note: item.note,
                             palette: p,
@@ -1232,8 +1232,7 @@ struct InterleavedNoteCardView: View {
                     .foregroundStyle(palette.accent.opacity(0.85))
 
                 Text(eyebrow)
-                    .font(InterleafFonts.mono(10, weight: .semibold))
-                    .tracking(0.6)
+                    .font(InterleafFonts.ui(11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(eyebrowTint)
 
@@ -1431,15 +1430,14 @@ private struct ChapterNoteStarterCardView: View {
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(starter.badge.uppercased())
-                                    .font(InterleafFonts.ui(9.5, weight: .semibold))
-                                    .tracking(0.65)
+                                Text(starter.badge)
+                                    .font(InterleafFonts.ui(11, weight: .medium))
                                     .foregroundStyle(
                                         isActive || isEcho ? palette.accentInk : palette.inkFaint
                                     )
                                     .lineLimit(1)
                                 Text(starter.label)
-                                    .font(InterleafFonts.serif(15.5, weight: isActive || isEcho ? .semibold : .medium))
+                                    .font(InterleafFonts.serif(15.5, weight: .medium))
                                     .foregroundStyle(
                                         isActive || isEcho ? palette.accentInk : palette.ink
                                     )

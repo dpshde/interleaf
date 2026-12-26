@@ -1154,7 +1154,7 @@ function renderLibraryPackRow(
               .attr("aria-label", `Data quality: ${qualityLabel}`)
               .children(qualityLabel)
           : null,
-        h.span.class("library-pack-meta").children(`${license} · ${counts}`),
+        h.span.class("library-pack-meta").children(`${license}, ${counts}`),
       ),
       h.div.class("library-pack-desc").children(pack.description),
       showQualityNote
@@ -1265,7 +1265,7 @@ export function renderYouVersionImportingBar(h: Html.H<Msg>, model: Model) {
         "Importing from YouVersion… ",
         h.span.class("import-fmt-pill").children("oauth"),
       ),
-      h.span.class("import-bar-meta").children("One-time read · token discarded immediately"),
+      h.span.class("import-bar-meta").children("One-time read, token discarded immediately"),
     ),
   );
 }
@@ -1293,7 +1293,7 @@ export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
         )
       : null,
     h.div.class("import-error-formats").children(
-      "Supported: .leaf · route.bible (.leaf, .jsonl) · bible-rs (.json, .md) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
+      "Supported: .leaf, route.bible (.leaf, .jsonl), bible-rs (.json, .md), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, JSON",
     ),
     h.div.class("import-bar-controls").children(
       isYvOAuth
@@ -1553,7 +1553,7 @@ export function renderPendingImportBar(
           authorLabel ? `by ${authorLabel}` : null,
         ]
           .filter(Boolean)
-          .join(" · "),
+          .join(" — "),
       ),
     ),
 
@@ -1596,7 +1596,7 @@ export function renderPendingImportBar(
             : null,
           h.div.class("import-ledger-foot").children(
             h.span.class("import-safe-hint").children(
-              `Separate .leaf space · ${PRIMARY_FILE_NAME} untouched`,
+              `Separate .leaf space (${PRIMARY_FILE_NAME} untouched)`,
             ),
             h.div.class("import-ledger-actions").children(
               h.button
@@ -2501,7 +2501,7 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
     preview.ok
       ? h.div.class("merge-preview-block").children(
           h.div.class("merge-preview-meta").children(
-            `Preview -> ${preview.outputName} · ${preview.added} merged · ${preview.skippedDuplicates} duplicates skipped · ${preview.appliedTags.length > 0 ? preview.appliedTags.join(" ") : "no added tags"}`,
+            `Preview → ${preview.outputName}: ${preview.added} merged, ${preview.skippedDuplicates} duplicates skipped, ${preview.appliedTags.length > 0 ? preview.appliedTags.join(" ") : "no added tags"}`,
           ),
           h.div.class("import-code-preview is-compact").children(
             renderCodeHighlightLayer(h, previewTokens, "", null, null),

@@ -4778,6 +4778,8 @@ by human:dylan
             XCTAssertTrue(res.svg.contains("ENG V11N"))
             XCTAssertEqual(res.width, 500)
             XCTAssertGreaterThan(res.height, 400)
+            XCTAssertEqual(res.dimensionsLabel, "500 × \(res.height)")
+            XCTAssertTrue(res.sizeLabel.hasSuffix(" KB"))
             XCTAssertFalse(res.svg.lowercased().contains("blood"), "Rendered SVG must contain zero 'blood' strings")
             XCTAssertFalse(res.svg.contains("interleaf-leaf"), "Embed OFF must not emit <metadata id='interleaf-leaf'>")
             XCTAssertFalse(res.svg.contains("SECRET_PRIVATE_NOTE_DO_NOT_EMBED"), "Embed OFF must not leak raw note text")

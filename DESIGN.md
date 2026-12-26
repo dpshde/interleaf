@@ -30,6 +30,10 @@ Interleaf is modeled on **historic interleaved Bibles**—printed Scripture boun
 7. **No staggered right-edge toolbar columns.** Stacked right-aligned actions within a single pane (e.g. `+ Note`, `QL`, `Reset`, `Highlighted`) must share an exact `0px` right edge; keep toggle button labels invariant in width across collapsed/expanded states.
 8. **Use `WASM`, not `WebAssembly`**, in UI and landing copy.
 9. **No verbose chrome or redundant captions.** Never add explanatory footer sentences, redundant kickers/status suffixes, `RAW .LEAF` code-box title bars, or wordy action buttons when a clean icon (`aria-label` + `title`) and the surface ground (Paper vs. Matte Sumi Ink) already make the meaning unmistakable.
+10. **No `IconSparkles` (`I.sparkles` / `"sparkles"` / `"wand.and.stars"`).** Match every icon literally to the action's meaning (`listChecks`/`checklist` for triage, `pencil`/`highlighter` for rules, `check`/`checkmark` for fixes/apply, `arrow`/`arrow.right` for convert, `search` for queries).
+11. **No separator-glued UI strings (`word · word`, `a | b`).** Use flex/stack spacing, parentheses, or separate spans instead of middots or pipes in chrome.
+12. **No ALL CAPS eyebrow labels or zero-padded counters (`01`, `02`) in app UI.** Use crisp sentence-case section headings and natural numerals (`1 / 4`), reserving badges strictly for exceptions (`proposed`, `draft`, validation errors) rather than plain metadata.
+13. **Real switches for standalone boolean settings, monospace for machine text only.** Render on/off settings as full-row switches reusing `.space-switch` (`role="switch"`, `aria-checked`) on Web and native `Toggle` on iOS; use monospace strictly for `.leaf` source, queries, IDs, filenames, Strong's codes, and keycaps, keeping labels, menus, and dropdown options in the UI body font (`--font-ui`).
 
 ---
 

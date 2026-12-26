@@ -263,7 +263,7 @@ struct PassageSheetView: View {
                                 InterleafHaptics.tap()
                                 store.quickRule = QuickRuleDraft(mode: .phrase, strongsCode: nil, phrase: phrase, scope: .all)
                             } label: {
-                                Image(systemName: "sparkles")
+                                Image(systemName: "highlighter")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(store.quickRule != nil ? p.accent : p.inkSoft)
                                     .frame(width: 28, height: 28)
@@ -441,7 +441,7 @@ struct PassageSheetView: View {
                 // 2. Notes Section (elevated Fold-White vellum cards)
                 if !details.notes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow(details.notes.count == 1 ? "NOTE" : "NOTES", count: details.notes.count, palette: p)
+                        sectionEyebrow(details.notes.count == 1 ? "Note" : "Notes", count: details.notes.count, palette: p)
                         ForEach(details.notes) { note in
                             noteCard(note, existingLinked: details.existingLinkedRefs, palette: p)
                         }
@@ -451,12 +451,12 @@ struct PassageSheetView: View {
                 // 3. Cross-References (grouped inset list)
                 if !details.xrefs.isEmpty || !details.incomingXrefs.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow("CROSS-REFERENCES", count: details.xrefs.count + details.incomingXrefs.count, palette: p)
+                        sectionEyebrow("Cross-references", count: details.xrefs.count + details.incomingXrefs.count, palette: p)
                         VStack(spacing: 0) {
                             ForEach(Array(details.xrefs.enumerated()), id: \.element.id) { idx, x in
                                 let target = selection.verses.contains(where: { BibleCanon.expandRefToVerses(x.from).contains($0) }) || x.from == selection.canonical ? x.to : x.from
-                                let relSuffix = x.rel != "see" ? " · \(x.rel)" : ""
-                                let targetRole = x.rel != "see" ? x.rel : "Cross-ref"
+                                let hasCustomRel = x.rel != "see"
+                                let targetRole = hasCustomRel ? x.rel : "Cross-ref"
                                 let linkedNotes = Self.collectLinkedNotesForPair(
                                     artifacts: store.mergedDoc.artifacts,
                                     anchorRef: selection.canonical,
@@ -482,7 +482,7 @@ struct PassageSheetView: View {
                                                 Text(BibleCanon.humanRefLabel(target))
                                                     .font(InterleafFonts.ui(14.5, weight: .semibold))
                                                     .foregroundStyle(p.ink)
-                                                if !relSuffix.isEmpty {
+                                                if hasCustomRel {
                                                     Text(x.rel)
                                                         .font(InterleafFonts.mono(11))
                                                         .foregroundStyle(p.inkFaint)
@@ -557,11 +557,11 @@ struct PassageSheetView: View {
                             ForEach(Array(details.incomingXrefs.enumerated()), id: \.element.id) { idx, x in
                                 let isInlineBacklink = x.id.hasPrefix("inline:")
                                 let targetRole = isInlineBacklink
-                                    ? "Incoming · note"
-                                    : (x.rel != "see" ? "Incoming · \(x.rel)" : "Incoming")
+                                    ? "Incoming (note)"
+                                    : (x.rel != "see" ? "Incoming (\(x.rel))" : "Incoming")
                                 let rowTitle = isInlineBacklink
-                                    ? "\(BibleCanon.humanRefLabel(x.from)) · note"
-                                    : (x.rel != "see" ? "\(BibleCanon.humanRefLabel(x.from)) · \(x.rel)" : BibleCanon.humanRefLabel(x.from))
+                                    ? "\(BibleCanon.humanRefLabel(x.from)) (note)"
+                                    : (x.rel != "see" ? "\(BibleCanon.humanRefLabel(x.from)) (\(x.rel))" : BibleCanon.humanRefLabel(x.from))
                                 let linkedNotes = Self.collectLinkedNotesForPair(
                                     artifacts: store.mergedDoc.artifacts,
                                     anchorRef: selection.canonical,
@@ -664,7 +664,7 @@ struct PassageSheetView: View {
                 // 4. Active Rules
                 if !details.rules.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow("RULES", count: details.rules.count, palette: p)
+                        sectionEyebrow("Rules", count: details.rules.count, palette: p)
                         VStack(spacing: 0) {
                             ForEach(Array(details.rules.enumerated()), id: \.element.id) { idx, rm in
                                 ruleRow(rm, palette: p)
@@ -697,9 +697,8 @@ struct PassageSheetView: View {
                             }
                         } label: {
                             HStack(spacing: 6) {
-                                Text("ORIGINAL LANGUAGE")
-                                    .font(InterleafFonts.ui(11, weight: .semibold))
-                                    .tracking(0.6)
+                                Text("Original language")
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
                                     .foregroundStyle(isExpanded ? p.inkSoft : p.inkFaint)
                                 Text("\(details.strongs.count)")
                                     .font(InterleafFonts.mono(10.5, weight: .medium))
@@ -786,7 +785,7 @@ struct PassageSheetView: View {
                     .filter { !details.existingLinkedRefs.contains($0.ref) }
                 if !tsk.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow("SUGGESTED LINKS", count: nil, palette: p)
+                        sectionEyebrow("Suggested links", count: nil, palette: p)
                         FlowLayout(spacing: 7) {
                             ForEach(tsk.prefix(6)) { sug in
                                 Button {
@@ -841,7 +840,7 @@ struct PassageSheetView: View {
                                 store.navigateBack(toIndex: idx)
                             } label: {
                                 Label(
-                                    idx == 0 ? "\(entry.label) · Origin" : entry.label,
+                                    idx == 0 ? "\(entry.label) (Origin)" : entry.label,
                                     systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
                                 )
                             }
@@ -1280,7 +1279,7 @@ struct PassageSheetView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 10) {
-                    comparePassageCard(ref: compare.anchorRef, role: "CURRENT", accentRole: false, palette: p)
+                    comparePassageCard(ref: compare.anchorRef, role: "Current", accentRole: false, palette: p)
 
                     // Live link direction connector
                     HStack(spacing: 5) {
@@ -1288,7 +1287,7 @@ struct PassageSheetView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(p.accent.opacity(0.85))
                         if linkState.hasOut || linkState.hasIn {
-                            Text(linkState.rel.map { "Linked · \($0)" } ?? "Linked")
+                            Text(linkState.rel.map { "Linked (\($0))" } ?? "Linked")
                                 .font(InterleafFonts.mono(11, weight: .medium))
                                 .foregroundStyle(p.inkFaint)
                         }
@@ -1297,7 +1296,7 @@ struct PassageSheetView: View {
 
                     comparePassageCard(
                         ref: compare.targetRef,
-                        role: (compare.targetRole ?? "LINKED").uppercased(),
+                        role: compare.targetRole ?? "Linked",
                         accentRole: true,
                         palette: p
                     )
@@ -1305,7 +1304,7 @@ struct PassageSheetView: View {
                     if !compareNotes.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionEyebrow(
-                                compareNotes.count == 1 ? "NOTE ON THIS LINK" : "NOTES ON THIS LINK",
+                                compareNotes.count == 1 ? "Note on this link" : "Notes on this link",
                                 count: compareNotes.count,
                                 palette: p
                             )
@@ -1613,8 +1612,7 @@ struct PassageSheetView: View {
     private func sectionEyebrow(_ title: String, count: Int?, palette p: ThemePalette) -> some View {
         HStack(spacing: 5) {
             Text(title)
-                .font(InterleafFonts.ui(11, weight: .semibold))
-                .tracking(0.6)
+                .font(InterleafFonts.ui(12, weight: .semibold))
                 .foregroundStyle(p.inkFaint)
             if let count, count > 1 {
                 Text("\(count)")
@@ -2014,7 +2012,7 @@ struct PassageSheetView: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "highlighter")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.accent)
                         Text(info.labelText)
@@ -2022,14 +2020,12 @@ struct PassageSheetView: View {
                             .foregroundStyle(p.ink)
                             .lineLimit(2)
                     }
-                    HStack(spacing: 6) {
+                    HStack(spacing: 10) {
                         if !hasLexiconBody, let gloss = info.glossText, !gloss.isEmpty {
                             Text(gloss)
                                 .font(InterleafFonts.ui(13))
                                 .foregroundStyle(p.inkSoft)
                                 .lineLimit(1)
-                            Text("·")
-                                .foregroundStyle(p.inkFaint)
                         }
                         Text("\(info.matchCount.formatted()) \(info.matchCount == 1 ? "verse" : "verses")")
                             .font(InterleafFonts.mono(11.5, weight: .medium))
@@ -2107,14 +2103,14 @@ struct PassageSheetView: View {
                                         )
                                     }
                                 } label: {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 5) {
                                         Text(root.code)
                                             .font(InterleafFonts.mono(11, weight: .semibold))
                                             .foregroundStyle(p.accentInk)
                                         Text(root.lemma)
                                             .font(.system(size: 12))
                                             .foregroundStyle(p.ink)
-                                        Text("· \(root.gloss)")
+                                        Text(root.gloss)
                                             .font(InterleafFonts.ui(11.5))
                                             .foregroundStyle(p.inkSoft)
                                             .lineLimit(1)
@@ -3025,8 +3021,8 @@ struct PassageSheetView: View {
 
 /// Strict Human–AI Blame Pill (DESIGN.md §1):
 /// - Humans render simply by name (`dylan`, `pastor-mark`)
-/// - Unverified AI renders prominent violet `ai:<model> · proposed` + 1-tap checkmark Verify icon
-/// - Verified AI renders green `ai:<model> · ✓ <human>` preserving original AI attribution forever
+/// - Unverified AI renders prominent violet `ai:<model>` + `proposed` + 1-tap checkmark Verify icon
+/// - Verified AI renders green `ai:<model>` + checkmark + `<human>` preserving original AI attribution forever
 struct BlamePillView: View {
     let blame: Blame
     let line: Int
@@ -3050,12 +3046,17 @@ struct BlamePillView: View {
                     .background(palette.subtle, in: Capsule())
             }
             if blame.isUnverifiedAi {
-                Text("\(BibleCanon.formatActorDisplay(blame.by, compactAi: true)) · proposed")
-                    .font(InterleafFonts.mono(10.5, weight: .semibold))
-                    .foregroundStyle(palette.ai)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(palette.aiSoft, in: Capsule())
+                HStack(spacing: 5) {
+                    Text(BibleCanon.formatActorDisplay(blame.by, compactAi: true))
+                        .font(InterleafFonts.mono(10.5, weight: .semibold))
+                    Text("proposed")
+                        .font(InterleafFonts.mono(10.5, weight: .medium))
+                        .opacity(0.85)
+                }
+                .foregroundStyle(palette.ai)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(palette.aiSoft, in: Capsule())
 
                 if effectiveCanMutate {
                     Button {
@@ -3069,12 +3070,17 @@ struct BlamePillView: View {
                     .accessibilityLabel("Verify AI suggestion")
                 }
             } else if blame.isVerifiedAi {
-                Text("\(BibleCanon.formatActorDisplay(blame.by, compactAi: true)) · ✓ \(BibleCanon.formatActorDisplay(blame.verifiedBy))")
-                    .font(InterleafFonts.mono(10.5, weight: .medium))
-                    .foregroundStyle(palette.ok)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(palette.okSoft, in: Capsule())
+                HStack(spacing: 4) {
+                    Text(BibleCanon.formatActorDisplay(blame.by, compactAi: true))
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                    Text(BibleCanon.formatActorDisplay(blame.verifiedBy))
+                }
+                .font(InterleafFonts.mono(10.5, weight: .medium))
+                .foregroundStyle(palette.ok)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(palette.okSoft, in: Capsule())
             } else {
                 Text(BibleCanon.formatActorDisplay(blame.by))
                     .font(InterleafFonts.mono(10.5, weight: .medium))

@@ -41,7 +41,7 @@ struct FloatingDockView: View {
                                 store.navigateBack(toIndex: idx)
                             } label: {
                                 Label(
-                                    idx == 0 ? "\(entry.label) · Origin" : entry.label,
+                                    idx == 0 ? "\(entry.label) (Origin)" : entry.label,
                                     systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
                                 )
                             }
@@ -306,9 +306,9 @@ struct FloatingDockView: View {
                                 }
                             } label: {
                                 if isDuoActive && store.duoRawSide == .trailing {
-                                    Label("Duo · Raw on Right", systemImage: "checkmark")
+                                    Label("Duo: Raw on Right", systemImage: "checkmark")
                                 } else {
-                                    Label("Duo · Raw on Right", systemImage: "sidebar.right")
+                                    Label("Duo: Raw on Right", systemImage: "sidebar.right")
                                 }
                             }
 
@@ -319,9 +319,9 @@ struct FloatingDockView: View {
                                 }
                             } label: {
                                 if isDuoActive && store.duoRawSide == .leading {
-                                    Label("Duo · Raw on Left", systemImage: "checkmark")
+                                    Label("Duo: Raw on Left", systemImage: "checkmark")
                                 } else {
-                                    Label("Duo · Raw on Left", systemImage: "sidebar.left")
+                                    Label("Duo: Raw on Left", systemImage: "sidebar.left")
                                 }
                             }
 
@@ -415,7 +415,7 @@ struct FloatingDockView: View {
                             store.setDuo(side: .trailing, supportsSplit: canShowDuo)
                         }
                     } label: {
-                        let labelText = isVertical ? "Duo · Raw on Bottom" : "Duo · Raw on Right"
+                        let labelText = isVertical ? "Duo: Raw on Bottom" : "Duo: Raw on Right"
                         let iconName = isVertical ? "rectangle.bottomhalf.inset.filled" : "sidebar.right"
                         if store.viewMode == .duo && store.duoRawSide == .trailing {
                             Label(labelText, systemImage: "checkmark")
@@ -431,7 +431,7 @@ struct FloatingDockView: View {
                             store.setDuo(side: .leading, supportsSplit: canShowDuo)
                         }
                     } label: {
-                        let labelText = isVertical ? "Duo · Raw on Top" : "Duo · Raw on Left"
+                        let labelText = isVertical ? "Duo: Raw on Top" : "Duo: Raw on Left"
                         let iconName = isVertical ? "rectangle.tophalf.inset.filled" : "sidebar.left"
                         if store.viewMode == .duo && store.duoRawSide == .leading {
                             Label(labelText, systemImage: "checkmark")
@@ -637,7 +637,7 @@ struct ChapterPickerSheetView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(bk.name)
-                                .font(InterleafFonts.ui(13.5, weight: isCurrent ? .semibold : .medium))
+                                .font(InterleafFonts.ui(13.5, weight: .medium))
                                 .foregroundStyle(isCurrent ? p.accentInk : p.ink)
                                 .lineLimit(1)
                                 .truncationMode(.tail)

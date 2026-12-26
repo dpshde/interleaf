@@ -345,7 +345,7 @@ struct SpacesSheetView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Text("My notes")
-                                    .font(InterleafFonts.ui(15, weight: store.isPrimaryEffectivelyEnabled ? .semibold : .medium))
+                                    .font(InterleafFonts.ui(15, weight: .medium))
                                     .foregroundStyle(store.isPrimaryEffectivelyEnabled ? p.accentInk : p.ink)
 
                                 Spacer(minLength: 6)
@@ -457,9 +457,8 @@ struct SpacesSheetView: View {
                     }
                 } header: {
                     HStack {
-                        Text(group.label.uppercased())
-                            .font(InterleafFonts.ui(11, weight: .semibold))
-                            .tracking(0.6)
+                        Text(group.label)
+                            .font(InterleafFonts.ui(12, weight: .semibold))
                             .foregroundStyle(p.inkFaint)
                         Spacer()
                         Text("\(group.totalWorks)")
@@ -589,7 +588,7 @@ struct SpacesSheetView: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(work.title)
-                        .font(InterleafFonts.ui(15, weight: entry.enabled ? .semibold : .medium))
+                        .font(InterleafFonts.ui(15, weight: .medium))
                         .foregroundStyle(entry.enabled ? p.accentInk : p.ink)
                         .lineLimit(1)
 
@@ -736,7 +735,7 @@ struct SpacesSheetView: View {
                                         .font(.system(size: 10.5, weight: .bold))
                                 }
                                 Text(chipLabel)
-                                    .font(InterleafFonts.ui(12.5, weight: entry.enabled ? .semibold : .medium))
+                                    .font(InterleafFonts.ui(12.5, weight: .medium))
                                     .lineLimit(1)
                             }
                             .foregroundStyle(entry.enabled ? p.bg : p.ink)
@@ -917,8 +916,9 @@ struct SpacesSheetView: View {
                     LazyVStack(spacing: 10) {
                         if let totals = catalog?.totals {
                             let savedPct = Int(((1.0 - Double(totals.brBytes) / Double(max(1, totals.rawBytes))) * 100.0).rounded())
-                            HStack {
-                                Text("\(totals.packs) packs · \(totals.files) .leaf files")
+                            HStack(spacing: 10) {
+                                Text("\(totals.packs) packs")
+                                Text("\(totals.files) .leaf files")
                                 Spacer(minLength: 0)
                                 Text("\(LeafLibraryFormat.bytes(totals.brBytes)) br (-\(savedPct)%)")
                             }

@@ -320,6 +320,7 @@ export const App = AppDef.make({
       engraveLabelSvgUrl: null,
       engraveLabelStats: "",
       engraveLabelError: null,
+      engraveLabelZoomed: false,
       triageSkippedKeys: [],
       triageUndoStack: [],
       triageVerifiedCount: 0,
@@ -1123,9 +1124,9 @@ export const App = AppDef.make({
                       const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
                       const suffix = k ? ` (${k})` : "";
                       return suggestionCount > 0
-                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} · study controls${suffix}`
+                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} — study controls${suffix}`
                         : model.accountUserId
-                          ? `${accountProviderLabel()} · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
+                          ? `${accountProviderLabel()} (${model.accountStatus === "connected" ? "Live" : model.accountStatus})${suffix}`
                           : `Study controls, files & history${suffix}`;
                     })(),
                   )
@@ -1252,7 +1253,7 @@ export const App = AppDef.make({
                                 isRead && "is-read",
                               )
                               .attr("type", "button")
-                              .attr("title", isRead ? `${humanRefLabel(ch.ref)} · read` : humanRefLabel(ch.ref))
+                              .attr("title", isRead ? `${humanRefLabel(ch.ref)} (read)` : humanRefLabel(ch.ref))
                               .on("click", Msg.SelectChapter({ chapter: ch.ref }))
                               .children(String(ch.num));
                           }),
@@ -1471,7 +1472,7 @@ export const App = AppDef.make({
                         h.h2.class("shortcuts-title").children("Keyboard shortcuts"),
                         h.span.class("shortcuts-sub").children(
                           model.recordingShortcutId
-                            ? "Press a new key combination · Backspace to unbind · Esc to cancel"
+                            ? "Press a new key combination, Backspace to unbind, or Esc to cancel"
                             : "Click any keycap to rebind",
                         ),
                       ),
@@ -1558,7 +1559,7 @@ export const App = AppDef.make({
               ),
               h.div.class("file-drop-sub").children(
                 model.viewMode === "raw"
-                  ? "Rough notes (.txt, .md, Supernote .note, reMarkable .rmdoc) preview for Convert · Study exports (.leaf, Logos, YouVersion, Olive Tree, CSV, TSK) preview for Import."
+                  ? "Rough notes (.txt, .md, Supernote .note, reMarkable .rmdoc) preview for Convert. Study exports (.leaf, Logos, YouVersion, Olive Tree, CSV, TSK) preview for Import."
                   : "Supports Logos (.html/.txt), Olive Tree (.csv), YouVersion, route.bible, Obsidian/Markdown, Supernote (.note), reMarkable (.rmdoc), CSV, TSK, and .leaf — zero accounts required.",
               ),
             ),
@@ -1613,7 +1614,7 @@ export const App = AppDef.make({
               PRESETS.some((p) => p.id === model.presetId)
                 ? h.div.class("migration-ribbon").children(
                     h.span.class("migration-ribbon-text").children(
-                      "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
+                      "Sample study — drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
                     ),
                     h.div.class("migration-ribbon-actions").children(
                       h.button
@@ -2351,7 +2352,7 @@ export const App = AppDef.make({
           ? h.div
               .class("scroll-end")
               .children(
-                `End of Scripture · ${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")} to jump anywhere`,
+                `End of Scripture — press ${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")} to jump anywhere`,
               )
           : null,
       ),
@@ -2469,7 +2470,9 @@ export const App = AppDef.make({
                             h.span.class("share-status-meta").children(
                               model.shareBuilding
                                 ? "Preparing link…"
-                                : `${model.shareSummary}${sizeKb ? ` · ${sizeKb}` : ""}`,
+                                : sizeKb
+                                  ? `${model.shareSummary} (${sizeKb})`
+                                  : model.shareSummary,
                             ),
                             model.sharePreviewLeaf
                               ? h.button

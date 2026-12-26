@@ -38,6 +38,7 @@ struct EngraverSheetView: View {
     @State private var labelRenderSeq: Int = 0
     @State private var labelRenderTask: Task<Void, Never>?
     @State private var labelExportingPng: Bool = false
+    @State private var labelZoomed: Bool = false
     @State private var copiedSvg: Bool = false
     @State private var noticeMessage: String?
 
@@ -285,6 +286,7 @@ struct EngraverSheetView: View {
         }
         .onChange(of: mode) { _, next in
             focusedField = nil
+            labelZoomed = false
             if next == .label {
                 if !labelQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.corpus.isFullCorpusLoaded {
                     store.corpus.loadFullCorpusIfNeeded()
@@ -377,14 +379,13 @@ struct EngraverSheetView: View {
             }
 
             if let current = slides[safe: activeSlideIndex] ?? slides.first {
-                HStack(spacing: 6) {
+                HStack(spacing: 10) {
                     Text("\(current.widthPx) × \(current.heightPx)")
                         .monospacedDigit()
-                    Text("·")
                     Text(slides.count == 1 ? "1 card" : "\(activeSlideIndex + 1) / \(slides.count) cards")
                         .monospacedDigit()
                     Spacer()
-                    Text("PNG · .leaf embedded")
+                    Text(".leaf embedded")
                 }
                 .font(InterleafFonts.mono(11, weight: .medium))
                 .foregroundStyle(p.inkFaint)
@@ -421,30 +422,63 @@ struct EngraverSheetView: View {
     @ViewBuilder
     private func labelPreviewStage(palette p: ThemePalette) -> some View {
         VStack(spacing: 10) {
-            ZStack {
-                if let host = labelHost {
-                    ScriptureLabelPreviewView(webView: host.webView)
-                        .aspectRatio(labelRendered?.aspectRatio ?? (500.0 / 700.0), contentMode: .fit)
-                        .opacity(labelRendered == nil ? 0.001 : (labelRendering || labelError != nil ? 0.45 : 1.0))
-                }
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    if let host = labelHost {
+                        ScriptureLabelPreviewView(webView: host.webView)
+                            .aspectRatio(labelRendered?.aspectRatio ?? (500.0 / 700.0), contentMode: .fit)
+                            .opacity(labelRendered == nil ? 0.001 : (labelRendering || labelError != nil ? 0.45 : 1.0))
+                    }
 
-                if labelRendered == nil && labelError == nil {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(p.subtle)
-                        .frame(minHeight: 320)
-                        .overlay {
-                            ProgressView()
-                                .tint(p.inkFaint)
+                    if labelRendered == nil && labelError == nil {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(p.subtle)
+                            .frame(minHeight: 320)
+                            .overlay {
+                                ProgressView()
+                                    .tint(p.inkFaint)
+                            }
+                    }
+                }
+                .frame(maxWidth: 420, maxHeight: labelZoomed ? nil : 380)
+                .shadow(color: Color.black.opacity(p.isDark ? 0.55 : 0.16), radius: 14, y: 6)
+                .overlay(
+                    Rectangle()
+                        .stroke(p.cardBorder, lineWidth: 0.5)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard labelRendered != nil else { return }
+                    InterleafHaptics.tap()
+                    withAnimation(InterleafMotion.snap) {
+                        labelZoomed.toggle()
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                if labelRendered != nil {
+                    Button {
+                        InterleafHaptics.tap()
+                        withAnimation(InterleafMotion.snap) {
+                            labelZoomed.toggle()
                         }
+                    } label: {
+                        Image(systemName: labelZoomed ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 32, height: 32)
+                            .background(p.cardBg.opacity(0.92), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
+                    .padding(.trailing, 8)
+                    .accessibilityLabel(labelZoomed ? "Zoom out to fit full label" : "Zoom in to full size")
                 }
             }
-            .frame(maxWidth: 420)
-            .shadow(color: Color.black.opacity(p.isDark ? 0.55 : 0.16), radius: 14, y: 6)
-            .overlay(
-                Rectangle()
-                    .stroke(p.cardBorder, lineWidth: 0.5)
-            )
-            .frame(maxWidth: .infinity)
             .padding(.horizontal, 20)
 
             if let err = labelError {
@@ -472,22 +506,22 @@ struct EngraverSheetView: View {
                 .padding(.horizontal, 16)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 10) {
                 if labelRendering {
                     ProgressView()
                         .scaleEffect(0.7)
                         .tint(p.inkFaint)
                     Text("Engraving…")
                 } else if let current = labelRendered {
-                    Text(current.statsLabel)
+                    Text(current.dimensionsLabel)
+                        .monospacedDigit()
+                    Text(current.sizeLabel)
                         .monospacedDigit()
                 }
                 Spacer()
                 if labelEmbedLeaf {
                     Text(".leaf embedded")
                         .foregroundStyle(p.ok)
-                } else {
-                    Text("Private")
                 }
             }
             .font(InterleafFonts.mono(11, weight: .medium))
@@ -609,7 +643,7 @@ struct EngraverSheetView: View {
                     } label: {
                         let current = data.selectedNote ?? data.allChapterNotes.first
                         let snippet = (current?.text ?? "").replacingOccurrences(of: "\n", with: " ")
-                        let label = current.map { "\($0.refLabel) · \(snippet)" } ?? "Choose note"
+                        let label = current.map { "\($0.refLabel) — \(snippet)" } ?? "Choose note"
                         pickerChip(text: label, palette: p)
                     }
                 }
@@ -628,13 +662,13 @@ struct EngraverSheetView: View {
                             chapterKey = opt.chapterKey
                         } label: {
                             let suffix = opt.noteCount == 1 ? "1 note" : "\(opt.noteCount) notes"
-                            Text("\(opt.label) · \(suffix)")
+                            Text("\(opt.label) (\(suffix))")
                         }
                     }
                 } label: {
                     let count = data.totalVisibleChapterNotes
                     let suffix = count == 1 ? "1 note" : "\(count) notes"
-                    pickerChip(text: "\(data.chapterLabel) · \(suffix)", palette: p)
+                    pickerChip(text: "\(data.chapterLabel) (\(suffix))", palette: p)
                 }
 
                 if data.totalVisibleChapterNotes == 0 {
@@ -702,7 +736,7 @@ struct EngraverSheetView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(p.inkSoft)
             Text(active.name)
-                .font(InterleafFonts.mono(12.5, weight: .medium))
+                .font(active.isExternal ? InterleafFonts.mono(12.5, weight: .medium) : InterleafFonts.ui(13, weight: .medium))
                 .foregroundStyle(p.ink)
                 .lineLimit(1)
             Spacer(minLength: 6)
@@ -728,13 +762,13 @@ struct EngraverSheetView: View {
     private func qlFilterRow(palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Text("QL")
-                    .font(InterleafFonts.mono(12.5, weight: .semibold))
+                Text("Filter")
+                    .font(InterleafFonts.ui(13, weight: .medium))
                     .foregroundStyle(p.inkSoft)
                     .frame(width: 48, alignment: .leading)
 
                 HStack(spacing: 6) {
-                    TextField("e.g. #grace, ref in OT, date >= 2025", text: $labelQuery)
+                    TextField("#grace, ref in OT, date >= 2025", text: $labelQuery)
                         .font(InterleafFonts.mono(13))
                         .foregroundStyle(p.ink)
                         .autocorrectionDisabled()
@@ -753,7 +787,7 @@ struct EngraverSheetView: View {
                                 .foregroundStyle(p.inkFaint)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Clear QL filter")
+                        .accessibilityLabel("Clear filter")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -785,7 +819,7 @@ struct EngraverSheetView: View {
                                     Image(systemName: "bookmark.fill")
                                         .font(.system(size: 9.5, weight: .semibold))
                                     Text(view.name)
-                                        .font(InterleafFonts.ui(12, weight: active ? .semibold : .medium))
+                                        .font(InterleafFonts.ui(12, weight: .medium))
                                         .lineLimit(1)
                                 }
                                 .foregroundStyle(active ? p.accentInk : p.inkSoft)
@@ -893,7 +927,7 @@ struct EngraverSheetView: View {
                                         .stroke(Color.primary.opacity(0.22), lineWidth: 0.75)
                                 )
                             Text(t.label)
-                                .font(InterleafFonts.ui(13, weight: active ? .semibold : .medium))
+                                .font(InterleafFonts.ui(13, weight: .medium))
                                 .foregroundStyle(active ? p.ink : p.inkSoft)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -939,7 +973,7 @@ struct EngraverSheetView: View {
                         }
                     } label: {
                         Text(s.label)
-                            .font(InterleafFonts.ui(12.5, weight: active ? .semibold : .medium))
+                            .font(InterleafFonts.ui(12.5, weight: .medium))
                             .foregroundStyle(active ? p.ink : p.inkSoft)
                             .lineLimit(1)
                             .frame(height: 30)
@@ -970,50 +1004,63 @@ struct EngraverSheetView: View {
                 .font(InterleafFonts.ui(12.5, weight: .medium))
                 .foregroundStyle(p.inkSoft)
 
-            FlowLayout(spacing: 7) {
-                includeChip(title: "Scripture", active: options.showScripture, palette: p) {
-                    options.showScripture.toggle()
+            VStack(spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { options.showScripture },
+                    set: { next in
+                        InterleafHaptics.select()
+                        options.showScripture = next
+                    }
+                )) {
+                    Text("Scripture")
+                        .font(InterleafFonts.ui(14, weight: .medium))
+                        .foregroundStyle(p.ink)
                 }
-                includeChip(title: "Tags", active: options.showTags, palette: p) {
-                    options.showTags.toggle()
+                .tint(p.accent)
+
+                Toggle(isOn: Binding(
+                    get: { options.showTags },
+                    set: { next in
+                        InterleafHaptics.select()
+                        options.showTags = next
+                    }
+                )) {
+                    Text("Tags")
+                        .font(InterleafFonts.ui(14, weight: .medium))
+                        .foregroundStyle(p.ink)
                 }
-                includeChip(title: "Author", active: options.showAuthor, palette: p) {
-                    options.showAuthor.toggle()
+                .tint(p.accent)
+
+                Toggle(isOn: Binding(
+                    get: { options.showAuthor },
+                    set: { next in
+                        InterleafHaptics.select()
+                        options.showAuthor = next
+                    }
+                )) {
+                    Text("Author")
+                        .font(InterleafFonts.ui(14, weight: .medium))
+                        .foregroundStyle(p.ink)
                 }
+                .tint(p.accent)
+
                 if data.hiddenAiNoteCount > 0 || options.includeAi {
                     let label = options.includeAi ? "AI notes" : "AI notes (+\(data.hiddenAiNoteCount))"
-                    includeChip(title: label, active: options.includeAi, palette: p) {
-                        options.includeAi.toggle()
+                    Toggle(isOn: Binding(
+                        get: { options.includeAi },
+                        set: { next in
+                            InterleafHaptics.select()
+                            options.includeAi = next
+                        }
+                    )) {
+                        Text(label)
+                            .font(InterleafFonts.ui(14, weight: .medium))
+                            .foregroundStyle(p.ink)
                     }
+                    .tint(p.ai)
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func includeChip(title: String, active: Bool, palette p: ThemePalette, action: @escaping () -> Void) -> some View {
-        Button {
-            InterleafHaptics.select()
-            action()
-        } label: {
-            HStack(spacing: 5) {
-                if active {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .bold))
-                }
-                Text(title)
-                    .font(InterleafFonts.ui(12.5, weight: active ? .semibold : .medium))
-            }
-            .foregroundStyle(active ? p.ink : p.inkSoft)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(active ? p.cardBg : p.sheetBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(active ? p.ink : p.cardBorder, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Sticky Bottom Action Bars
@@ -1107,7 +1154,7 @@ struct EngraverSheetView: View {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 14.5, weight: .semibold))
                     }
-                    Text("PNG")
+                    Text("Share PNG")
                         .font(InterleafFonts.ui(15, weight: .semibold))
                 }
                 .foregroundStyle(canExportLabel ? p.onAccent : p.inkFaint)

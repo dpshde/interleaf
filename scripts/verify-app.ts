@@ -1863,7 +1863,7 @@ const compareOpen = step(xrefModalClosedDrag, {
 const compareJson = JSON.stringify(App.view(compareOpen, {}));
 assert(
   compareJson.includes("xc-link-notes") &&
-    compareJson.includes("Notes on this link · 2") &&
+    compareJson.includes("Notes on this link (2)") &&
     compareJson.includes("From Isaiah 53:5") &&
     compareJson.includes("Add note") &&
     compareJson.includes("xc-dir-seg") &&
@@ -1893,7 +1893,7 @@ assert(
 );
 const upgradedCompareJson = JSON.stringify(App.view(upgradedInCompare, {}));
 assert(
-  upgradedCompareJson.includes("Linked · fulfills") &&
+  upgradedCompareJson.includes("Linked (fulfills)") &&
     upgradedCompareJson.includes("is-settled") &&
     !upgradedCompareJson.includes('"Update"'),
   "After saving bidirectional direction, commit button must settle to Linked",
@@ -1960,7 +1960,8 @@ assert(
   !editNoteViewJson.includes("⌘") &&
     !editNoteViewJson.includes("↵") &&
     !editNoteViewJson.includes("↑↓") &&
-    editNoteViewJson.includes("Enter · Esc"),
+    editNoteViewJson.includes("Enter") &&
+    editNoteViewJson.includes('"Esc"'),
   "Note editor shortcut hint must use plain readable key labels without ⌘↵ or ↑↓ glyphs",
 );
 
@@ -1974,7 +1975,7 @@ const jonah310 = step(step(booted.model, { _tag: "SelectChapter", chapter: "JON.
 const jonah310CollapsedHtml = JSON.stringify(App.view(jonah310, {}));
 assert(
   jonah310CollapsedHtml.includes(`"ds:more"`) &&
-    jonah310CollapsedHtml.includes("Original language · 9") &&
+    jonah310CollapsedHtml.includes("Original language (9)") &&
     !jonah310CollapsedHtml.includes(`"ds:H430"`),
   "Single-verse dock must collapse Strong's chips behind the quiet Original language disclosure by default",
 );
@@ -4642,7 +4643,7 @@ date 2026-12-18
   const secModalJson = JSON.stringify(App.view(openSecModal, {}));
   assert(
     secModalJson.includes("Romans 8:1–11") &&
-      secModalJson.includes("Notes · 6") &&
+      secModalJson.includes("Notes (6)") &&
       secModalJson.includes("has-verse-refs") &&
       secModalJson.includes("dock-note-ref") &&
       secModalJson.includes('"v. 1"') &&
@@ -4754,14 +4755,14 @@ date 2026-12-18
     "Chapter-level [[ROM.8]] stays in allInlineBacklinks without flooding every verse dot in the chapter",
   );
 
-  // Passage Modal on ROM.8.1 renders the incoming note backlink with `· note` + snippet and no delete button
+  // Passage Modal on ROM.8.1 renders the incoming note backlink with `(note)` + snippet and no delete button
   const readerBacklinkModel = step(
     { ...booted.model, source: backlinkLeaf, viewMode: "reader" as const, currentChapter: "ROM.8", visibleChapters: ["ROM.8"] },
     { _tag: "OpenVerseDock", ref: "ROM.8.1" },
   ).model;
   const backlinkModalJson = JSON.stringify(App.view(readerBacklinkModel, {}));
   assert(
-    backlinkModalJson.includes("Romans 8:28 · note") &&
+    backlinkModalJson.includes("Romans 8:28 (note)") &&
       backlinkModalJson.includes("All things work together"),
     "Passage Modal on target verse renders incoming [[REF]] note backlink with note snippet",
   );
@@ -5433,10 +5434,56 @@ date 2026-12-18
       engraveModalSlice.includes("Label") &&
       engraveModalSlice.includes("friend.leaf") &&
       engraveModalSlice.includes("Active study") &&
+      engraveModalSlice.includes("Open file") &&
+      engraveModalSlice.includes("Filter") &&
+      engraveModalSlice.includes("Download SVG") &&
       engraveModalSlice.includes("Embed .leaf") &&
+      engraveModalSlice.includes("engrave-switch-row") &&
+      engraveModalSlice.includes("space-switch") &&
+      engraveModalSlice.includes('"role":"switch"') &&
+      engraveModalSlice.includes('"aria-checked":"true"') &&
+      !engraveModalSlice.includes("SVG · 2× PNG") &&
       !/blood/i.test(engraveModalSlice),
-    "Unified Engrave modal renders all 4 scope tabs (Passage/Note/Chapter/Label), external source toggle, and zero legacy copy",
+    "Unified Engrave modal renders all 4 scope tabs, real switch for Embed .leaf, literal labels, and zero legacy copy",
   );
+
+  // Note/Chapter Include booleans also render as role="switch" rows without middot footer copy
+  const switchedToNote = step(nModel, { _tag: "SetEngraveMode", mode: "note" }).model;
+  const noteModalSlice = (() => {
+    const j = JSON.stringify(App.view(switchedToNote, {}));
+    const idx = j.lastIndexOf("engrave-backdrop");
+    return idx >= 0 ? j.slice(idx) : "";
+  })();
+  assert(
+    noteModalSlice.includes("engrave-switch-list") &&
+      noteModalSlice.includes('"role":"switch"') &&
+      !noteModalSlice.includes("PNG · .leaf embedded"),
+    "Engrave Note/Chapter include options render as role=switch rows without redundant PNG · .leaf footer copy",
+  );
+
+  // UI craft guards: zero sparkles icons across Web & iOS app views, zero uppercase CSS eyebrows in app stylesheets
+  const appSrcFiles = fs
+    .readdirSync(path.resolve("src/app"))
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => path.resolve("src/app", f));
+  const iosViewFiles = fs
+    .readdirSync(path.resolve("ios/Interleaf/Views"))
+    .filter((f) => f.endsWith(".swift"))
+    .map((f) => path.resolve("ios/Interleaf/Views", f));
+  for (const file of [...appSrcFiles, ...iosViewFiles]) {
+    const src = fs.readFileSync(file, "utf8");
+    assert(
+      !/\bI\.sparkles\b|icon:\s*"sparkles"|systemName:\s*"(?:sparkles|wand\.and\.stars)"|sparkles:\s*"M/.test(src),
+      `UI craft guard: banned sparkles/wand icon found in ${path.relative(process.cwd(), file)}`,
+    );
+  }
+  for (const cssRel of ["src/styles.css", "src/styles-panels.css", "src/engrave/engraver.css"]) {
+    const cssSrc = fs.readFileSync(path.resolve(cssRel), "utf8");
+    assert(
+      !/text-transform:\s*uppercase/i.test(cssSrc),
+      `UI craft guard: ALL CAPS text-transform found in ${cssRel}`,
+    );
+  }
 
   // Switching smoothly between Label <-> Passage inside the same modal keeps shared theme
   const switchedToPassage = step(nModel, { _tag: "SetEngraveMode", mode: "passage" }).model;
@@ -5460,9 +5507,20 @@ date 2026-12-18
     ok: true,
     requestSeq: nModel.engraveLabelReqSeq,
     url: "blob:nutrition-ready",
-    stats: "500 × 818 · 10.2 KB",
+    stats: "500 × 818\n10.2 KB",
     error: null,
   }).model;
+  assert(
+    readyLabelModel.engraveLabelZoomed === false &&
+      JSON.stringify(App.view(readyLabelModel, {})).includes("is-label-fit"),
+    "Engrave Label preview defaults to zoomed-out full-label fit",
+  );
+  const zoomedLabelModel = step(readyLabelModel, { _tag: "ToggleEngraveLabelZoom" }).model;
+  assert(
+    zoomedLabelModel.engraveLabelZoomed === true &&
+      JSON.stringify(App.view(zoomedLabelModel, {})).includes("is-label-zoomed"),
+    "ToggleEngraveLabelZoom switches Label preview to 1:1 zoomed inspection",
+  );
   assert(
     step(readyLabelModel, { _tag: "DownloadEngraveLabelSvg" }).commands.length === 1 &&
       step(readyLabelModel, { _tag: "DownloadEngraveLabelPng" }).commands.length === 1 &&

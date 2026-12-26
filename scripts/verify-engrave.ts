@@ -228,8 +228,8 @@ const portraitDeck = layoutEngravedDeck(
 assert(portraitDeck.slides.length >= 2, `Chapter notes in 4:5 mode should paginate into a multi-card deck, got ${portraitDeck.slides.length}`);
 assert(portraitDeck.slides[0].isCover === true, "Chapter with overview note produces an editorial Cover slide first");
 assert(
-  portraitDeck.slides.every((s, idx) => s.footer.folioText === `${String(idx + 1).padStart(2, "0")} / ${String(portraitDeck.slides.length).padStart(2, "0")}`),
-  "Every slide in a multi-card deck must have sequential tabular folios",
+  portraitDeck.slides.every((s, idx) => s.footer.folioText === `${idx + 1} / ${portraitDeck.slides.length}`),
+  "Every slide in a multi-card deck must have sequential tabular folios without zero-padding",
 );
 
 // 10. Stress pagination: 10 notes in one chapter on 1:1 square cards preserves every note cleanly

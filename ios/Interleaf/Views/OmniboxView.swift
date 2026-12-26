@@ -487,7 +487,7 @@ struct OmniboxView: View {
                     if let structured, structured.target == "verses", !structured.whereExpr.isEmpty, resultCount > 0 {
                         let whereExpr = structured.whereExpr
                         HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
+                            Image(systemName: "highlighter")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(p.inkFaint)
                             ForEach(MarkStyle.quickSwatches, id: \.self) { st in
@@ -691,9 +691,8 @@ struct OmniboxView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("FILTERS")
-                        .font(InterleafFonts.ui(11, weight: .semibold))
-                        .tracking(0.6)
+                    Text("Filters")
+                        .font(InterleafFonts.ui(12, weight: .semibold))
                         .foregroundStyle(p.inkFaint)
                         .padding(.leading, 4)
 
@@ -707,7 +706,7 @@ struct OmniboxView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Text(opt.category)
-                                        .font(InterleafFonts.mono(10, weight: .semibold))
+                                        .font(InterleafFonts.ui(11, weight: .semibold))
                                         .foregroundStyle(isActive ? p.accentInk : p.inkFaint)
                                         .frame(width: 56, alignment: .leading)
                                     Text(opt.label)
@@ -770,26 +769,26 @@ struct OmniboxView: View {
         let q = store.filterSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let me = store.activeHumanActor
         var all: [FilterChoice] = [
-            FilterChoice(id: "st:G5485", category: "STRONG'S", label: "grace · G5485", detail: "charis (χάρις)", defaultTarget: "verses", clause: "strongs = G5485"),
-            FilterChoice(id: "st:G4151", category: "STRONG'S", label: "Spirit · G4151", detail: "pneuma (πνεῦμα)", defaultTarget: "verses", clause: "strongs = G4151"),
-            FilterChoice(id: "st:H2617", category: "STRONG'S", label: "loving devotion · H2617", detail: "chesed (חֶסֶד)", defaultTarget: "verses", clause: "strongs = H2617"),
-            FilterChoice(id: "b:ai", category: "BLAME", label: "Unverified AI", detail: "ai:* · proposed", defaultTarget: "artifacts", clause: "by = ai:* and verified = none"),
-            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), defaultTarget: "artifacts", clause: "by = \(LeafMutations.formatActor(me))"),
-            FilterChoice(id: "b:tsk", category: "BLAME", label: "Treasury of Scripture Knowledge", detail: "TSK", defaultTarget: "xrefs", clause: "by = source:tsk"),
-            FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", defaultTarget: "xrefs", clause: "NT -> OT"),
-            FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", defaultTarget: "xrefs", clause: "OT -> NT"),
-            FilterChoice(id: "h:note", category: "HAS", label: "Has note", detail: "notes", defaultTarget: "verses", clause: "has note"),
-            FilterChoice(id: "h:question", category: "HAS", label: "Has study question", detail: "notes with ?", defaultTarget: "notes", clause: "has question"),
-            FilterChoice(id: "h:mark", category: "HAS", label: "Has highlight", detail: "marks", defaultTarget: "verses", clause: "has mark"),
-            FilterChoice(id: "h:unread", category: "HAS", label: "Unread chapters", detail: "has no read", defaultTarget: "chapters", clause: "has no read"),
-            FilterChoice(id: "g:book", category: "GROUP", label: "Group by Book", detail: "group by book", defaultTarget: "artifacts", groupBy: "book"),
-            FilterChoice(id: "g:by", category: "GROUP", label: "Group by Author", detail: "group by by", defaultTarget: "artifacts", groupBy: "by"),
-            FilterChoice(id: "r:all", category: "READ", label: "Reading log", detail: "reads", defaultTarget: "reads"),
+            FilterChoice(id: "st:G5485", category: "Strong's", label: "grace (G5485)", detail: "charis (χάρις)", defaultTarget: "verses", clause: "strongs = G5485"),
+            FilterChoice(id: "st:G4151", category: "Strong's", label: "Spirit (G4151)", detail: "pneuma (πνεῦμα)", defaultTarget: "verses", clause: "strongs = G4151"),
+            FilterChoice(id: "st:H2617", category: "Strong's", label: "loving devotion (H2617)", detail: "chesed (חֶסֶד)", defaultTarget: "verses", clause: "strongs = H2617"),
+            FilterChoice(id: "b:ai", category: "Author", label: "Unverified AI", detail: "ai:* (proposed)", defaultTarget: "artifacts", clause: "by = ai:* and verified = none"),
+            FilterChoice(id: "b:mine", category: "Author", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), defaultTarget: "artifacts", clause: "by = \(LeafMutations.formatActor(me))"),
+            FilterChoice(id: "b:tsk", category: "Author", label: "Treasury of Scripture Knowledge", detail: "TSK", defaultTarget: "xrefs", clause: "by = source:tsk"),
+            FilterChoice(id: "x:ntot", category: "Xref", label: "NT → OT links", detail: "NT → OT", defaultTarget: "xrefs", clause: "NT -> OT"),
+            FilterChoice(id: "x:otnt", category: "Xref", label: "OT → NT links", detail: "OT → NT", defaultTarget: "xrefs", clause: "OT -> NT"),
+            FilterChoice(id: "h:note", category: "Has", label: "Has note", detail: "notes", defaultTarget: "verses", clause: "has note"),
+            FilterChoice(id: "h:question", category: "Has", label: "Has study question", detail: "notes with ?", defaultTarget: "notes", clause: "has question"),
+            FilterChoice(id: "h:mark", category: "Has", label: "Has highlight", detail: "marks", defaultTarget: "verses", clause: "has mark"),
+            FilterChoice(id: "h:unread", category: "Has", label: "Unread chapters", detail: "has no read", defaultTarget: "chapters", clause: "has no read"),
+            FilterChoice(id: "g:book", category: "Group", label: "Group by Book", detail: "group by book", defaultTarget: "artifacts", groupBy: "book"),
+            FilterChoice(id: "g:by", category: "Group", label: "Group by Author", detail: "group by by", defaultTarget: "artifacts", groupBy: "by"),
+            FilterChoice(id: "r:all", category: "Read", label: "Reading log", detail: "reads", defaultTarget: "reads"),
         ]
         for item in store.allTags.prefix(10) {
             all.append(FilterChoice(
                 id: "tag:\(item.tag)",
-                category: "TAG",
+                category: "Tag",
                 label: item.tag,
                 detail: "\(item.count)",
                 defaultTarget: "artifacts",
@@ -821,8 +820,8 @@ struct OmniboxView: View {
                 if !out.contains(where: { $0.id == id }) {
                     out.insert(FilterChoice(
                         id: id,
-                        category: "STRONG'S",
-                        label: "\(s.gloss) · \(s.code)",
+                        category: "Strong's",
+                        label: "\(s.gloss) (\(s.code))",
                         detail: "\(s.translit) (\(s.lemma))",
                         defaultTarget: "verses",
                         clause: "strongs = \(s.code)"
@@ -863,7 +862,7 @@ struct OmniboxView: View {
             if primaryProposalCount > 0 {
                 list.append(StudyIndexRow(
                     id: "ai",
-                    icon: "sparkles",
+                    icon: "checklist",
                     title: "Triage proposed AI",
                     detail: "Review, verify, or dismiss",
                     count: primaryProposalCount,
@@ -875,7 +874,7 @@ struct OmniboxView: View {
             } else if aiUnverified > 0 {
                 list.append(StudyIndexRow(
                     id: "ai",
-                    icon: "sparkles",
+                    icon: "checklist",
                     title: "Unverified AI",
                     detail: "Needs your review",
                     count: aiUnverified,
@@ -888,7 +887,7 @@ struct OmniboxView: View {
             if draftCount > 0 {
                 let firstDraft = store.mergedDoc.drafts.first
                 let draftDetail: String? = firstDraft.map { d in
-                    let prefix = d.tags.isEmpty ? "" : "\(d.tags.joined(separator: " ")) · "
+                    let prefix = d.tags.isEmpty ? "" : "\(d.tags.joined(separator: " ")) — "
                     return "\(prefix)\(d.text)"
                 }
                 list.append(StudyIndexRow(
@@ -955,9 +954,8 @@ struct OmniboxView: View {
                 // Saved Query Views (open directly as 2-way editable Raw views or run in search)
                 if !store.savedViews.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("SAVED VIEWS")
-                            .font(InterleafFonts.ui(11, weight: .semibold))
-                            .tracking(0.6)
+                        Text("Saved views")
+                            .font(InterleafFonts.ui(12, weight: .semibold))
                             .foregroundStyle(p.inkFaint)
                             .padding(.horizontal, 4)
 
@@ -1041,9 +1039,8 @@ struct OmniboxView: View {
                 if !store.omniHistory.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("RECENT")
-                                .font(InterleafFonts.ui(11, weight: .semibold))
-                                .tracking(0.6)
+                            Text("Recent")
+                                .font(InterleafFonts.ui(12, weight: .semibold))
                                 .foregroundStyle(p.inkFaint)
                             Spacer()
                             Button {
@@ -1083,9 +1080,8 @@ struct OmniboxView: View {
 
                 // Primary Section: Single Inset-Grouped Study Index Card
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("STUDY")
-                        .font(InterleafFonts.ui(11, weight: .semibold))
-                        .tracking(0.6)
+                    Text("Study")
+                        .font(InterleafFonts.ui(12, weight: .semibold))
                         .foregroundStyle(p.inkFaint)
                         .padding(.leading, 4)
 
@@ -1270,7 +1266,7 @@ struct OmniboxView: View {
                             store.openProposalTriage()
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: "sparkles")
+                                Image(systemName: "checklist")
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(p.ai)
                                 Text("Triage \(primaryProposals.count)")
@@ -1382,9 +1378,8 @@ struct OmniboxView: View {
                     ForEach(groups) { group in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text(group.title.uppercased())
-                                    .font(InterleafFonts.ui(11, weight: .semibold))
-                                    .tracking(0.6)
+                                Text(group.title)
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
                                     .foregroundStyle(p.inkFaint)
                                 Spacer()
                                 if groups.count == 1 && results.totalMatches > 0 {
@@ -1471,13 +1466,23 @@ struct OmniboxView: View {
 
                         if let b = entry.blame {
                             if b.isUnverifiedAi {
-                                Text("\(BibleCanon.formatActorDisplay(b.by, compactAi: true)) · proposed")
-                                    .font(InterleafFonts.mono(10.5, weight: .semibold))
-                                    .foregroundStyle(p.ai)
+                                HStack(spacing: 5) {
+                                    Text(BibleCanon.formatActorDisplay(b.by, compactAi: true))
+                                        .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                    Text("proposed")
+                                        .font(InterleafFonts.mono(10.5, weight: .medium))
+                                        .opacity(0.85)
+                                }
+                                .foregroundStyle(p.ai)
                             } else if b.isVerifiedAi {
-                                Text("\(BibleCanon.formatActorDisplay(b.by, compactAi: true)) · ✓ \(BibleCanon.formatActorDisplay(b.verifiedBy))")
-                                    .font(InterleafFonts.mono(10.5, weight: .medium))
-                                    .foregroundStyle(p.ok)
+                                HStack(spacing: 4) {
+                                    Text(BibleCanon.formatActorDisplay(b.by, compactAi: true))
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text(BibleCanon.formatActorDisplay(b.verifiedBy))
+                                }
+                                .font(InterleafFonts.mono(10.5, weight: .medium))
+                                .foregroundStyle(p.ok)
                             } else {
                                 Text(BibleCanon.formatActorDisplay(b.by))
                                     .font(InterleafFonts.mono(10.5, weight: .medium))
@@ -1711,7 +1716,7 @@ struct OmniboxView: View {
             entry: OmniEntry(
                 id: "act:triage",
                 section: "Study",
-                icon: "sparkles",
+                icon: "checklist",
                 title: proposalCount > 0 ? "Triage proposed AI (\(proposalCount))" : "Triage AI proposals",
                 subtitle: proposalCount > 0
                     ? "Swipe or tap to verify, dismiss, or skip proposals"
@@ -1791,7 +1796,7 @@ struct OmniboxView: View {
                     id: "act:engrave",
                     section: "Engrave & Share",
                     icon: "chart.bar.doc.horizontal",
-                    title: "Engrave · \(ScriptureLabelConstants.title)",
+                    title: "Engrave \(ScriptureLabelConstants.title)",
                     subtitle: "Canonical diet, coverage & provenance SVG or 2× PNG",
                     isSerifSubtitle: false,
                     blame: nil,
@@ -1974,7 +1979,7 @@ struct OmniboxView: View {
                     id: "label:cmd:\(arg)",
                     section: "Engrave",
                     icon: "chart.bar.doc.horizontal",
-                    title: "Engrave · \(ScriptureLabelConstants.title) · \(arg)",
+                    title: "\(ScriptureLabelConstants.title) for \(arg)",
                     subtitle: "Canonical diet, coverage & provenance for \(arg)",
                     isSerifSubtitle: false,
                     blame: nil,
@@ -1989,7 +1994,7 @@ struct OmniboxView: View {
                 id: "label:cmd:\(scopedLabelQ)",
                 section: "Engrave",
                 icon: "chart.bar.doc.horizontal",
-                title: "Engrave · \(ScriptureLabelConstants.title) · \(scopedLabelQ)",
+                title: "\(ScriptureLabelConstants.title) for \(scopedLabelQ)",
                 subtitle: "Canonical diet, coverage & provenance for \(scopedLabelQ)",
                 isSerifSubtitle: false,
                 blame: nil,
@@ -2034,9 +2039,9 @@ struct OmniboxView: View {
                         prefixEntries.append(OmniEntry(
                             id: "fix:\(norm.query)",
                             section: "Queries",
-                            icon: "sparkles",
+                            icon: "checkmark",
                             title: Self.formatReadableText(norm.query),
-                            subtitle: "\(norm.summary) · \(fixedRes.total) match\(fixedRes.total == 1 ? "" : "es")",
+                            subtitle: "\(norm.summary) (\(fixedRes.total) match\(fixedRes.total == 1 ? "" : "es"))",
                             isSerifSubtitle: false,
                             blame: nil,
                             line: nil,
@@ -2201,7 +2206,7 @@ struct OmniboxView: View {
                 let relLabel = x.rel != "see" ? x.rel : ""
                 let targetRole: String
                 if isIncoming && !x.bidirectional {
-                    targetRole = relLabel.isEmpty ? "Incoming" : "Incoming · \(relLabel)"
+                    targetRole = relLabel.isEmpty ? "Incoming" : "Incoming (\(relLabel))"
                 } else {
                     targetRole = relLabel.isEmpty ? "Cross-ref" : relLabel
                 }
@@ -2213,10 +2218,13 @@ struct OmniboxView: View {
                     p.chapter.map { "\(p.book).\($0).\(p.verseStart ?? 1)" }
                 }
                 let otherText = otherFirstVerse.flatMap { store.corpus.verse($0)?.text(for: store.translation) }
-                var subParts: [String] = []
-                if isIncoming && !x.bidirectional { subParts.append("Incoming") }
-                if !relLabel.isEmpty { subParts.append(relLabel) }
-                if let otherText { subParts.append(otherText) }
+                let subtitleText: String = {
+                    if let otherText { return otherText }
+                    if isIncoming && !x.bidirectional {
+                        return relLabel.isEmpty ? "Incoming from \(BibleCanon.humanRefLabel(otherRef))" : "Incoming (\(relLabel))"
+                    }
+                    return relLabel.isEmpty ? "Compare with \(BibleCanon.humanRefLabel(otherRef))" : relLabel
+                }()
                 let chapKey = parsed.chapter != nil ? "\(parsed.book).\(parsed.chapter!)" : "\(parsed.book).1"
                 let comparePair = ChapterComparePair(
                     chapterKey: chapKey,
@@ -2233,7 +2241,7 @@ struct OmniboxView: View {
                     section: "Cross-references",
                     icon: x.bidirectional ? "arrow.left.arrow.right" : (isIncoming ? "arrow.left" : "arrow.right"),
                     title: title,
-                    subtitle: subParts.isEmpty ? "Compare with \(BibleCanon.humanRefLabel(otherRef))" : subParts.joined(separator: " · "),
+                    subtitle: subtitleText,
                     isSerifSubtitle: false,
                     blame: x.blame,
                     line: x.line,
@@ -2342,7 +2350,7 @@ struct OmniboxView: View {
                     id: "str:\(s.code)",
                     section: "Strong's",
                     icon: "character.book.closed",
-                    title: "\(s.lemma) · \(s.translit) (\(s.code))",
+                    title: "\(s.lemma) — \(s.translit) (\(s.code))",
                     subtitle: subtitle,
                     isSerifSubtitle: false,
                     blame: nil,

@@ -591,7 +591,7 @@ struct StudyControlsSheet: View {
                                 .font(InterleafFonts.mono(10.5, weight: .semibold))
                                 .foregroundStyle(p.inkFaint)
                                 .frame(width: 30, alignment: .leading)
-                            Text("Text · Photos · Voice · Text PDF · .leaf · .rmdoc · .note")
+                            Text("Text, Photos, Voice, Text PDF, .leaf, .rmdoc, .note")
                                 .font(InterleafFonts.ui(11.5))
                                 .foregroundStyle(p.inkSoft)
                         }
@@ -600,7 +600,7 @@ struct StudyControlsSheet: View {
                                 .font(InterleafFonts.mono(10.5, weight: .semibold))
                                 .foregroundStyle(p.inkFaint)
                                 .frame(width: 30, alignment: .leading)
-                            Text("+tag before @ or #tag in Subject · arrives proposed")
+                            Text("+tag before @ or #tag in Subject (arrives proposed)")
                                 .font(InterleafFonts.ui(11.5))
                                 .foregroundStyle(p.inkSoft)
                         }
@@ -1599,7 +1599,7 @@ struct StudyControlsSheet: View {
                 Text(pending.filename)
                     .font(InterleafFonts.ui(13, weight: .semibold))
                     .foregroundStyle(p.ink)
-                Text(pending.format.uppercased())
+                Text(pending.format)
                     .font(InterleafFonts.mono(10.5, weight: .semibold))
                     .foregroundStyle(p.accent)
                     .padding(.horizontal, 6)
@@ -1758,7 +1758,7 @@ struct StudyControlsSheet: View {
                                         Text(item.refLabel)
                                             .font(InterleafFonts.mono(12, weight: .semibold))
                                             .foregroundStyle(p.ink)
-                                        Text(item.kind.uppercased())
+                                        Text(item.kind)
                                             .font(InterleafFonts.mono(10, weight: .semibold))
                                             .foregroundStyle(p.inkFaint)
                                         if let date = item.date, item.kind != "read" {
@@ -1913,7 +1913,7 @@ struct StudyControlsSheet: View {
 
                 if let preview {
                     Section("Preview") {
-                        Text("\(preview.outputName) · \(preview.added) merged · \(preview.skippedDuplicates) duplicates skipped · \(preview.appliedTags.isEmpty ? "no added tags" : preview.appliedTags.joined(separator: " "))")
+                        Text("\(preview.outputName): \(preview.added) merged, \(preview.skippedDuplicates) duplicates skipped, \(preview.appliedTags.isEmpty ? "no added tags" : preview.appliedTags.joined(separator: " "))")
                             .font(InterleafFonts.mono(11.5))
                             .foregroundStyle(p.inkSoft)
                         Text(preview.combinedSource.split(separator: "\n", omittingEmptySubsequences: false).prefix(18).joined(separator: "\n"))

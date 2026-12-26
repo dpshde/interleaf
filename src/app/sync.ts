@@ -1141,7 +1141,7 @@ export function renderSyncHistoryTab(
     if (model.accountMarksCount > 0) parts.push(`${model.accountMarksCount} marks`);
     if (model.accountNotesCount > 0) parts.push(`${model.accountNotesCount} notes`);
     if (model.accountReadsCount > 0) parts.push(`${model.accountReadsCount} read`);
-    return parts.length > 0 ? parts.join(" · ") : "Live sync";
+    return parts.length > 0 ? parts.join(", ") : "Live sync";
   })();
 
   return h.div.class("drawer-panel-col history-col").children(
@@ -1152,10 +1152,9 @@ export function renderSyncHistoryTab(
           ? h.div.class("room-active-col").children(
               h.div.class("sync-bar-head").children(
                 h.span.class("sync-local-label").children(
-                  h.span.class(
-                    "local-status-dot",
-                    model.accountStatus !== "connected" && "is-warn",
-                  ),
+                  model.accountStatus !== "connected"
+                    ? h.span.class("local-status-dot")
+                    : null,
                   h.span.children(model.accountUserName || accountProviderLabel()),
                 ),
                 h.span
@@ -1178,7 +1177,6 @@ export function renderSyncHistoryTab(
                         .attr("target", "_blank")
                         .attr("rel", "noreferrer")
                         .children("Schedule", icon(h, I.arrowUpRight, 11)),
-                      h.span.class("sync-sep").children("·"),
                     ]
                   : []),
                 h.a
@@ -1192,7 +1190,6 @@ export function renderSyncHistoryTab(
                   .attr("target", "_blank")
                   .attr("rel", "noreferrer")
                   .children("Account", icon(h, I.arrowUpRight, 11)),
-                h.span.class("sync-sep").children("·"),
                 h.button
                   .class("sync-link-btn")
                   .attr("type", "button")
@@ -1233,7 +1230,6 @@ export function renderSyncHistoryTab(
                               .on("click", Msg.GitHubStartOAuth({ intent: "signin" }))
                               .children("Reconnect")
                           : h.span.class("sync-micro-hint").children("Automatic backup"),
-                        h.span.class("sync-sep").children("·"),
                         h.button
                           .class("sync-link-btn")
                           .attr("type", "button")
@@ -1291,7 +1287,6 @@ export function renderSyncHistoryTab(
                                   .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
                                   .children("Other repo")
                               : null,
-                            model.ghRepos.length > 0 ? h.span.class("sync-sep").children("·") : null,
                             model.ghRepos.length > 0
                               ? h.a
                                   .class("sync-link-btn")
@@ -1300,7 +1295,6 @@ export function renderSyncHistoryTab(
                                   .attr("rel", "noreferrer")
                                   .children("New repo", icon(h, I.arrowUpRight, 11))
                               : null,
-                            model.ghRepos.length > 0 ? h.span.class("sync-sep").children("·") : null,
                             h.button
                               .class("sync-link-btn")
                               .attr("type", "button")
@@ -1405,7 +1399,6 @@ export function renderSyncHistoryTab(
                           )
                         : h.div.class("sync-micro-row").children(
                             h.span.class("sync-micro-hint").children("Inbound Email Routing not configured"),
-                            h.span.class("sync-sep").children("·"),
                             h.button
                               .class("sync-link-btn")
                               .attr("type", "button")
@@ -1418,13 +1411,13 @@ export function renderSyncHistoryTab(
                               h.span.class("email-ingest-guide-k").children("Send"),
                               h.span
                                 .class("email-ingest-guide-v")
-                                .children("Text · Photos · Voice · Text PDF · .leaf · .rmdoc · .note"),
+                                .children("Text, Photos, Voice, Text PDF, .leaf, .rmdoc, .note"),
                             ),
                             h.div.class("email-ingest-guide-row").children(
                               h.span.class("email-ingest-guide-k").children("Tag"),
                               h.span
                                 .class("email-ingest-guide-v")
-                                .children("+tag before @ or #tag in Subject · arrives proposed"),
+                                .children("+tag before @ or #tag in Subject (arrives proposed)"),
                             ),
                           )
                         : null,
@@ -1589,7 +1582,6 @@ export function renderSyncHistoryTab(
             )
           : h.div.class("sync-bar-head").children(
               h.span.class("sync-local-label").children(
-                h.span.class("local-status-dot"),
                 h.span.children("Local"),
               ),
               h.button
@@ -1622,7 +1614,7 @@ export function renderSyncHistoryTab(
                       h.span.class("obs-folder-label").children(
                         `${model.obsFolderName}/`,
                         model.obsLastSyncedAt
-                          ? h.span.class("obs-meta").children(` · ${formatSyncTimeAgo(model.obsLastSyncedAt)}`)
+                          ? h.span.class("obs-meta").children(` (${formatSyncTimeAgo(model.obsLastSyncedAt)})`)
                           : null,
                       ),
                       h.div.class("obs-actions").children(
@@ -1681,9 +1673,9 @@ export function renderSyncHistoryTab(
                     .children(
                       h.div.class("history-msg").children(rc.message),
                       h.div.class("history-meta").children(
-                        `${formatCommitTime(rc.timestampSec)} · ${rc.shortSha}${
-                          diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
-                        }`,
+                        h.span.children(formatCommitTime(rc.timestampSec)),
+                        h.span.children(rc.shortSha),
+                        diffData ? h.span.children(`+${diffData.added} / −${diffData.removed}`) : null,
                       ),
                     ),
                   h.div.class("history-item-actions").children(
@@ -1745,9 +1737,10 @@ export function renderSyncHistoryTab(
                   .children(
                     h.div.class("history-msg").children(c.message),
                     h.div.class("history-meta").children(
-                      `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${
-                        diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
-                      }${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                      h.span.children(formatCommitTime(c.timestampSec)),
+                      h.span.children(`${lineCount} lines`),
+                      diffData ? h.span.children(`+${diffData.added} / −${diffData.removed}`) : null,
+                      c.layers.length > 0 ? h.span.children(`${c.layers.length} layers`) : null,
                     ),
                   ),
                 h.div.class("history-item-actions").children(

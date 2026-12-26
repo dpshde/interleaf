@@ -100,13 +100,13 @@ struct DocsSheetView: View {
     @ViewBuilder
     private func syntaxSection(palette p: ThemePalette) -> some View {
         introCard(
-            eyebrow: ".LEAF FORMAT",
+            eyebrow: ".leaf format",
             title: "One plain-text file for a lifetime of study",
             body: "Every highlight, margin note, cross-reference, reading log, chain, and Strong's rule lives in readable UTF-8 text. No proprietary database—open it in any editor decades from now.",
             palette: p
         )
 
-        sectionHeader("COMPLETE EXAMPLE", palette: p)
+        sectionHeader("Complete example", palette: p)
         codeBlock(
             id: "syntax-example",
             title: "romans-8.leaf",
@@ -137,7 +137,7 @@ struct DocsSheetView: View {
             highlightLeaf: true
         )
 
-        sectionHeader("ARTIFACTS AT A GLANCE", palette: p)
+        sectionHeader("Artifacts at a glance", palette: p)
         referenceCard(
             rows: [
                 ("@BOOK.CH.V", "Passage anchor. Supports ranges (@ROM.8.1-4) and cross-chapter spans (@ISA.52.13-53.12)."),
@@ -152,7 +152,7 @@ struct DocsSheetView: View {
             palette: p
         )
 
-        sectionHeader("HEADERS & PROVENANCE", palette: p)
+        sectionHeader("Headers & provenance", palette: p)
         referenceCard(
             rows: [
                 ("by human:<id>", "Required top-level actor header. Single words stay bare (human:dylan); full names with spaces quote after the colon (human:\"Dylan Shade\"). Humans render cleanly by name in the UI."),
@@ -171,13 +171,13 @@ struct DocsSheetView: View {
     @ViewBuilder
     private func queriesSection(palette p: ThemePalette) -> some View {
         introCard(
-            eyebrow: "SEARCH & QUERY LANGUAGE",
+            eyebrow: "Search & query language",
             title: "Instant local search across every verse & note",
             body: "Type a passage reference (Rom 8:1), a Strong's number (G4151), plain words, a #tag, or a structured Interleaf query in the Search sheet. Everything evaluates offline in milliseconds.",
             palette: p
         )
 
-        sectionHeader("TAP TO TRY IN SEARCH", palette: p)
+        sectionHeader("Tap to try in Search", palette: p)
         VStack(spacing: 8) {
             tryQueryRow(
                 query: "artifacts where trusted = false",
@@ -211,7 +211,7 @@ struct DocsSheetView: View {
             )
         }
 
-        sectionHeader("QUERY GRAMMAR", palette: p)
+        sectionHeader("Query grammar", palette: p)
         referenceCard(
             rows: [
                 ("Targets", "verses, chapters, marks, xrefs, notes, reads, artifacts, chains, drafts"),
@@ -230,7 +230,7 @@ struct DocsSheetView: View {
     @ViewBuilder
     private func aiSection(palette p: ThemePalette) -> some View {
         introCard(
-            eyebrow: "STRICT HUMAN–AI BOUNDARY",
+            eyebrow: "Human–AI boundary",
             title: "Collaborate with AI without blurring authorship",
             body: "Every AI- or tool-authored artifact (by ai:<model>, by tool:<id>)—or human note transcribed via tool:capture / via ai:<model>—stays proposed until you explicitly verify it. Verifying stamps your name and date without ever erasing original authorship or mediation.",
             palette: p
@@ -239,14 +239,18 @@ struct DocsSheetView: View {
         // Visual provenance badge legend
         HStack(spacing: 10) {
             provenancePill(
-                label: "ai:claude · proposed",
+                actor: "ai:claude",
+                status: "proposed",
+                verified: false,
                 fg: p.ai,
                 bg: p.aiSoft,
                 detail: "Unreviewed AI suggestion",
                 palette: p
             )
             provenancePill(
-                label: "verified · dylan",
+                actor: "ai:claude",
+                status: "dylan",
+                verified: true,
                 fg: p.ok,
                 bg: p.okSoft,
                 detail: "Human-checked & kept",
@@ -254,7 +258,7 @@ struct DocsSheetView: View {
             )
         }
 
-        sectionHeader("HOSTED MCP SERVER (CLAUDE, CHATGPT, CURSOR)", palette: p)
+        sectionHeader("Hosted MCP server (Claude, ChatGPT, Cursor)", palette: p)
         VStack(alignment: .leading, spacing: 10) {
             Text("Connect any Streamable HTTP MCP client using automatic OAuth 2.1 + PKCE discovery (RFC 9728) or a Bearer Personal Access Token from your route.bible account:")
                 .font(InterleafFonts.ui(13.5))
@@ -291,7 +295,7 @@ struct DocsSheetView: View {
                 .stroke(p.cardBorder, lineWidth: 1)
         )
 
-        sectionHeader("LOCAL OFFLINE MCP & AGENT SKILL", palette: p)
+        sectionHeader("Local offline MCP & agent skill", palette: p)
         codeBlock(
             id: "local-mcp",
             title: "Local Stdio MCP (Zero Account)",
@@ -306,7 +310,7 @@ struct DocsSheetView: View {
             palette: p
         )
 
-        sectionHeader("EXPOSED MCP TOOLS", palette: p)
+        sectionHeader("Exposed MCP tools", palette: p)
         referenceCard(
             rows: [
                 ("leaf_summary", "High-level file stats, books studied, tags, and unverified AI counts."),
@@ -324,13 +328,13 @@ struct DocsSheetView: View {
     @ViewBuilder
     private func guideSection(palette p: ThemePalette) -> some View {
         introCard(
-            eyebrow: "IOS WORKFLOW",
+            eyebrow: "iOS workflow",
             title: "Calm reading on top, plain text underneath",
             body: "Interleaf on iOS runs the exact same zero-dependency Rust engine as the Web reader and CLI. Every tap writes clean .leaf syntax directly to your file.",
             palette: p
         )
 
-        sectionHeader("READER GESTURES & CONTROLS", palette: p)
+        sectionHeader("Reader gestures & controls", palette: p)
         referenceCard(
             rows: [
                 ("Tap a verse", "Open the Passage sheet to highlight, write a margin note, link cross-references, or inspect Strong's lexicon."),
@@ -345,7 +349,7 @@ struct DocsSheetView: View {
             palette: p
         )
 
-        sectionHeader("KEYBOARD & MOUSE (MAC / IPAD)", palette: p)
+        sectionHeader("Keyboard & mouse (Mac / iPad)", palette: p)
         referenceCard(
             rows: [
                 ("⌘K or /", "Open Search & Query Omnibox (↑ / ↓ to step results, Return to open, Esc to close)."),
@@ -359,7 +363,7 @@ struct DocsSheetView: View {
             palette: p
         )
 
-        sectionHeader("SYNC, IMPORT & EXPORT", palette: p)
+        sectionHeader("Sync, import & export", palette: p)
         referenceCard(
             rows: [
                 ("route.bible sync", "Sign in from the brand menu or Study sheet for live multi-device sync and cold GitHub backup."),
@@ -369,7 +373,7 @@ struct DocsSheetView: View {
             palette: p
         )
 
-        sectionHeader("TERMINAL CLI & TUI", palette: p)
+        sectionHeader("Terminal CLI & TUI", palette: p)
         codeBlock(
             id: "cli-commands",
             title: "interleaf CLI (macOS / Linux)",
@@ -390,8 +394,7 @@ struct DocsSheetView: View {
     private func introCard(eyebrow: String, title: String, body: String, palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(eyebrow)
-                .font(InterleafFonts.mono(10.5, weight: .semibold))
-                .tracking(0.8)
+                .font(InterleafFonts.ui(12, weight: .semibold))
                 .foregroundStyle(p.accentInk)
             Text(title)
                 .font(InterleafFonts.serif(19, weight: .semibold))
@@ -552,14 +555,23 @@ struct DocsSheetView: View {
     }
 
     @ViewBuilder
-    private func provenancePill(label: String, fg: Color, bg: Color, detail: String, palette p: ThemePalette) -> some View {
+    private func provenancePill(actor: String, status: String, verified: Bool, fg: Color, bg: Color, detail: String, palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(InterleafFonts.mono(11, weight: .semibold))
-                .foregroundStyle(fg)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(bg, in: Capsule())
+            HStack(spacing: 5) {
+                Text(actor)
+                    .font(InterleafFonts.mono(11, weight: .semibold))
+                if verified {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                Text(status)
+                    .font(InterleafFonts.mono(11, weight: .medium))
+                    .opacity(0.85)
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(bg, in: Capsule())
             Text(detail)
                 .font(InterleafFonts.ui(12))
                 .foregroundStyle(p.inkSoft)
@@ -586,7 +598,7 @@ struct DocsSheetView: View {
                         Text("Full Reference & Specification")
                             .font(InterleafFonts.ui(13.5, weight: .semibold))
                             .foregroundStyle(p.ink)
-                        Text("interleaf.bible/docs · SPEC.md · OpenAPI 3.1")
+                        Text("interleaf.bible/docs, SPEC.md, OpenAPI 3.1")
                             .font(InterleafFonts.mono(11))
                             .foregroundStyle(p.inkFaint)
                     }
@@ -609,8 +621,7 @@ struct DocsSheetView: View {
     @ViewBuilder
     private func sectionHeader(_ text: String, palette p: ThemePalette) -> some View {
         Text(text)
-            .font(InterleafFonts.ui(10.5, weight: .semibold))
-            .tracking(0.6)
+            .font(InterleafFonts.ui(12, weight: .semibold))
             .foregroundStyle(p.inkFaint)
             .padding(.top, 2)
     }

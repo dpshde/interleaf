@@ -62,9 +62,13 @@ struct ScriptureLabelRenderResult: Equatable, Sendable {
     let embed: Bool
     let fileBase: String
 
-    var statsLabel: String {
+    var dimensionsLabel: String {
+        "\(width) × \(height)"
+    }
+
+    var sizeLabel: String {
         let kb = String(format: "%.1f", Double(svgBytes) / 1024.0)
-        return "\(width) × \(height) · \(kb) KB"
+        return "\(kb) KB"
     }
 
     var aspectRatio: CGFloat {

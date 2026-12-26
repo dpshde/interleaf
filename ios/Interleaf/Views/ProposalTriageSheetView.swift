@@ -136,25 +136,25 @@ struct ProposalTriageSheetView: View {
     ) -> some View {
         HStack(spacing: 8) {
             if let item {
-                let actorLabel: String = {
-                    let base = BibleCanon.formatActorDisplay(item.blame.by, compactAi: true)
-                    if let via = item.blame.via, !via.isEmpty {
-                        return "\(base) · via \(BibleCanon.formatActorDisplay(via, compactAi: true))"
-                    }
-                    return base
-                }()
+                let base = BibleCanon.formatActorDisplay(item.blame.by, compactAi: true)
+                let viaLabel = item.blame.via.flatMap { $0.isEmpty ? nil : BibleCanon.formatActorDisplay($0, compactAi: true) }
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: "checklist")
                         .font(.system(size: 10, weight: .semibold))
-                    Text(actorLabel)
+                    Text(base)
                         .font(InterleafFonts.mono(11, weight: .semibold))
+                    if let viaLabel {
+                        Text("via \(viaLabel)")
+                            .font(InterleafFonts.mono(11, weight: .medium))
+                            .opacity(0.85)
+                    }
                 }
                 .foregroundStyle(p.ai)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(p.aiSoft, in: Capsule())
             } else {
-                Image(systemName: "sparkles")
+                Image(systemName: "checklist")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.ai)
             }

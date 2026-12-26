@@ -440,6 +440,7 @@ export const Model = Schema.Struct({
   engraveLabelSvgUrl: Schema.NullOr(Schema.String),
   engraveLabelStats: Schema.String,
   engraveLabelError: Schema.NullOr(Schema.String),
+  engraveLabelZoomed: Schema.Boolean,
   // Proposal Triage session state (queue is derived purely from primaryDoc)
   triageSkippedKeys: Schema.Array(Schema.String),
   triageUndoStack: Schema.Array(TriageUndoEntry),
@@ -953,6 +954,7 @@ export const Msg = UiSchema.TaggedEnum({
   ClearEngraveNotice: {},
   // Label scope inside unified Engraver Studio
   ToggleEngraveLabelEmbed: {},
+  ToggleEngraveLabelZoom: {},
   SetEngraveLabelTitle: { value: Schema.String },
   SetEngraveLabelQuery: { value: Schema.String },
   PickEngraveLabelFile: {},
@@ -1434,6 +1436,10 @@ export const I = {
     "M141.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L124.69,128,50.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,141.66,133.66Zm80-11.32-80-80a8,8,0,0,0-11.32,11.32L204.69,128l-74.35,74.34a8,8,0,0,0,11.32,11.32l80-80A8,8,0,0,0,221.66,122.34Z",
   search:
     "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
+  zoomIn:
+    "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Zm112,0a8,8,0,0,1-8,8H120v24a8,8,0,0,1-16,0V120H80a8,8,0,0,1,0-16h24V80a8,8,0,0,1,16,0v24h24A8,8,0,0,1,152,112Z",
+  zoomOut:
+    "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Zm112,0a8,8,0,0,1-8,8H80a8,8,0,0,1,0-16h64A8,8,0,0,1,152,112Z",
   code:
     "M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z",
   close:
@@ -1478,8 +1484,8 @@ export const I = {
     "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z",
   upload:
     "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0ZM88.34,85.66,120,54V152a8,8,0,0,0,16,0V54l31.66,31.66a8,8,0,0,0,11.32-11.32l-45-45a8,8,0,0,0-11.32,0l-45,45A8,8,0,0,0,88.34,85.66Z",
-  sparkles:
-    "M197.58,129.06l-51.61-19-19-51.65a15.92,15.92,0,0,0-29.88,0L78.07,110l-51.65,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0l19-51.61,51.65-19a15.92,15.92,0,0,0,0-29.88ZM140.39,163a15.87,15.87,0,0,0-9.43,9.43l-19,51.46L93,172.39A15.87,15.87,0,0,0,83.61,163h0L32.15,144l51.46-19A15.87,15.87,0,0,0,93,115.61l19-51.46,19,51.46a15.87,15.87,0,0,0,9.43,9.43l51.46,19ZM144,40a8,8,0,0,1,8-8h16V16a8,8,0,0,1,16,0V32h16a8,8,0,0,1,0,16H184V64a8,8,0,0,1-16,0V48H152A8,8,0,0,1,144,40ZM248,88a8,8,0,0,1-8,8h-8v8a8,8,0,0,1-16,0V96h-8a8,8,0,0,1,0-16h8V72a8,8,0,0,1,16,0v8h8A8,8,0,0,1,248,88Z",
+  listChecks:
+    "M128,64a8,8,0,0,1,8-8h80a8,8,0,0,1,0,16H136A8,8,0,0,1,128,64Zm88,56H136a8,8,0,0,0,0,16h80a8,8,0,0,0,0-16Zm0,64H136a8,8,0,0,0,0,16h80a8,8,0,0,0,0-16ZM93.66,53.66l-32,32a8,8,0,0,1-11.32,0l-16-16a8,8,0,0,1,11.32-11.32L56,68.69,82.34,42.34a8,8,0,0,1,11.32,11.32Zm0,64-32,32a8,8,0,0,1-11.32,0l-16-16a8,8,0,0,1,11.32-11.32L56,132.69l26.34-26.35a8,8,0,0,1,11.32,11.32Zm0,64-32,32a8,8,0,0,1-11.32,0l-16-16a8,8,0,0,1,11.32-11.32L56,196.69l26.34-26.35a8,8,0,0,1,11.32,11.32Z",
   format:
     "M40,64a8,8,0,0,1,8-8H176a8,8,0,0,1,0,16H48A8,8,0,0,1,40,64Zm48,52H208a8,8,0,0,0,0-16H88a8,8,0,0,0,0,16Zm0,44h88a8,8,0,0,0,0-16H88a8,8,0,0,0,0,16ZM144,188H48a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Z",
   bookmark:
@@ -2684,7 +2690,11 @@ export function renderIntelliSensePopover(
     ),
     h.div.class("intellisense-foot").children(
       h.span.class("is-ctx").children(ctxLabel),
-      h.span.class("is-keys").attr("aria-hidden", "true").children("Up/Down · Tab/Enter · Esc"),
+      h.span.class("is-keys").attr("aria-hidden", "true").children(
+        h.span.children("Up/Down"),
+        h.span.children("Tab/Enter"),
+        h.span.children("Esc"),
+      ),
     ),
   );
 }
@@ -2705,10 +2715,9 @@ export function blamePill(
   const label = formatActorDisplay(blame.by, { compactAi: true }) || blame.actorId;
   const viaCompact = blame.via ? formatActorDisplay(blame.via, { compactAi: true }) : "";
   const viaFull = blame.via ? formatActorDisplay(blame.via) : "";
-  const pillText = pending && viaCompact ? `${label} · via ${viaCompact}` : label;
-  const tipBase = viaFull ? `${formatActorDisplay(blame.by)} · via ${viaFull}` : formatActorDisplay(blame.by);
+  const tipBase = viaFull ? `${formatActorDisplay(blame.by)} via ${viaFull}` : formatActorDisplay(blame.by);
   const tip = blame.verifiedBy
-    ? `${tipBase} · Verified by ${formatActorDisplay(blame.verifiedBy)}`
+    ? `${tipBase} — Verified by ${formatActorDisplay(blame.verifiedBy)}`
     : pending
       ? `${tipBase} (${blame.status})`
       : tipBase;
@@ -2720,7 +2729,15 @@ export function blamePill(
     h.span
       .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
       .attr("title", tip)
-      .children(pillText, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
+      .children(
+        h.span.children(label),
+        pending && viaCompact ? h.span.class("blame-pill-sub").children(`via ${viaCompact}`) : null,
+        blame.verifiedBy
+          ? icon(h, I.check, 10)
+          : pending
+            ? h.span.class("blame-pill-sub").children("proposed")
+            : null,
+      ),
     pending && effectiveLine !== undefined
       ? h.button
           .class("verify-btn")

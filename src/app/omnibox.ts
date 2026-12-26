@@ -158,7 +158,7 @@ function buildFilterOptions(
       return {
         id: `st:${s.code}`,
         category: "Strong's",
-        label: `${english} · ${s.code}`,
+        label: `${english} (${s.code})`,
         detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
         action: Msg.OmniToggleClause({ clause: `strongs = ${s.code}`, defaultTarget: "verses" }),
       };
@@ -458,7 +458,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         id: "q:ai",
         kind: "action",
         badge: "",
-        icon: "sparkles",
+        icon: "listChecks",
         ctaLabel: "Triage",
         tone: "ai",
         section: "Inbox",
@@ -473,7 +473,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         id: "q:ai",
         kind: "query",
         badge: "",
-        icon: "sparkles",
+        icon: "listChecks",
         ctaLabel: "Review",
         tone: "ai",
         section: "Inbox",
@@ -497,7 +497,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         title: "Open drafts",
         subtitle:
           openDraftCount === 1
-            ? `${doc.drafts[0].tags.length > 0 ? `${doc.drafts[0].tags.join(" ")} · ` : ""}${doc.drafts[0].text}`
+            ? `${doc.drafts[0].tags.length > 0 ? `${doc.drafts[0].tags.join(" ")} — ` : ""}${doc.drafts[0].text}`
             : "Unanchored ::: thoughts waiting for Scripture evidence",
         sourceLine: doc.drafts[0]?.line,
         sourceFile: doc.drafts[0]?.sourceFile,
@@ -565,7 +565,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           id: "q:grace",
           kind: "query",
           badge: "",
-          icon: "sparkles",
+          icon: "search",
           ctaLabel: "Search",
           section: "Study",
           title: 'Trace "grace" (G5485) across Scripture',
@@ -671,7 +671,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           id: "a:triage",
           kind: "action",
           badge: "",
-          icon: "sparkles",
+          icon: "listChecks",
           ctaLabel: "Triage",
           tone: "ai",
           section: "Study",
@@ -791,7 +791,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
               icon: "label",
               ctaLabel: "Engrave",
               section: "Engrave & Share",
-              title: `Engrave · ${SCRIPTURE_LABEL_TITLE}`,
+              title: `Engrave ${SCRIPTURE_LABEL_TITLE}`,
               subtitle: "Canonical diet, coverage & provenance SVG or 2× PNG",
               action: Msg.OpenEngraver({ mode: "label" }),
             }
@@ -1138,11 +1138,11 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           ? {
               id: "a:account-sync",
               kind: "action",
-              badge: "Live",
+              badge: "",
               icon: "refresh",
               ctaLabel: "Sync",
               section: "Spaces & Sync",
-              title: `${accountProviderLabel()} · ${model.accountUserName || "Personal"} (Live)`,
+              title: `${accountProviderLabel()} (${model.accountUserName || "Personal"})`,
               subtitle: isRouteBibleHosted()
                 ? "Your personal .leaf file is always live across route.bible and Interleaf"
                 : "Your personal .leaf file stays live across synced devices",
@@ -1151,7 +1151,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           : {
               id: "a:account-signin",
               kind: "action",
-              badge: "Live",
+              badge: "",
               icon: "refresh",
               ctaLabel: "Sign in",
               section: "Spaces & Sync",
@@ -1320,7 +1320,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entries.push({
         id: `atch:${ch}`,
         kind: "jump",
-        badge: "Go to",
+        badge: "",
         icon: "book",
         ctaLabel: "Go",
         title: humanRefLabel(ch),
@@ -1344,7 +1344,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entries.push({
         id: `engrave:cmd:${argRef.canonical}`,
         kind: "action",
-        badge: isVerseRange ? "Passage" : "Chapter",
+        badge: "",
         icon: "export",
         ctaLabel: "Engrave",
         section: "Engrave",
@@ -1361,11 +1361,11 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     entries.push({
       id: `label:cmd:${arg}`,
       kind: "action",
-      badge: "Label",
+      badge: "",
       icon: "label",
       ctaLabel: "Engrave",
       section: "Engrave",
-      title: `Engrave · ${SCRIPTURE_LABEL_TITLE} · ${arg}`,
+      title: `${SCRIPTURE_LABEL_TITLE} for ${arg}`,
       subtitle: `Canonical diet, coverage & provenance for ${arg}`,
       action: Msg.OpenEngraver({ mode: "label", query: arg }),
     });
@@ -1380,11 +1380,11 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     entries.push({
       id: `label:cmd:${scopeQ}`,
       kind: "action",
-      badge: "Label",
+      badge: "",
       icon: "label",
       ctaLabel: "Engrave",
       section: "Engrave",
-      title: `Engrave · ${SCRIPTURE_LABEL_TITLE} · ${scopeQ}`,
+      title: `${SCRIPTURE_LABEL_TITLE} for ${scopeQ}`,
       subtitle: `Canonical diet, coverage & provenance for ${scopeQ}`,
       action: Msg.OpenEngraver({ mode: "label", query: scopeQ }),
     });
@@ -1401,7 +1401,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entries.push({
         id: `rb:cmd:${routeCmdRef.canonical}`,
         kind: "action",
-        badge: "route.bible",
+        badge: "",
         icon: "routeBible",
         ctaLabel: "Open",
         section: "Passages",
@@ -1548,16 +1548,19 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         const targetRole =
           isIncoming && !x.bidirectional
             ? relLabel
-              ? `Incoming · ${relLabel}`
+              ? `Incoming (${relLabel})`
               : "Incoming"
             : relLabel || "Cross-ref";
         const title = x.bidirectional
           ? `${humanRefLabel(anchorRef)} ↔ ${humanRefLabel(otherRef)}`
           : `${humanRefLabel(x.from)} → ${humanRefLabel(x.to)}`;
-        const subtitleParts: string[] = [];
-        if (isIncoming && !x.bidirectional) subtitleParts.push("Incoming");
-        if (relLabel) subtitleParts.push(relLabel);
-        if (otherVerseText) subtitleParts.push(otherVerseText);
+        const subtitle =
+          otherVerseText ||
+          (isIncoming && !x.bidirectional
+            ? relLabel
+              ? `Incoming (${relLabel})`
+              : `Incoming from ${humanRefLabel(otherRef)}`
+            : relLabel || `Compare with ${humanRefLabel(otherRef)}`);
         entries.push({
           id: `xref:${x.id}`,
           kind: "result",
@@ -1567,7 +1570,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           section: "Cross-references",
           compact: true,
           title,
-          subtitle: subtitleParts.length > 0 ? subtitleParts.join(" · ") : `Compare with ${humanRefLabel(otherRef)}`,
+          subtitle,
           blame: x.blame,
           sourceLine: x.line,
           sourceFile: x.sourceFile,
@@ -1752,7 +1755,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         compact: true,
         meta: countLabel,
         title: `${primaryGloss}${scopeLabel ? ` in ${scopeLabel}` : ""}`,
-        titleMeta: `${s.translit} · ${s.code}`,
+        titleMeta: `${s.translit} (${s.code})`,
         titleLemma: s.lemma,
         subtitle: defPreview,
         action: Msg.OmniSetQuery({ query: qStr }),
@@ -1767,7 +1770,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     entries.push({
       id: `lift:${lifted.query}`,
       kind: "query",
-      badge: "Query",
+      badge: "",
       icon: "play",
       ctaLabel: "Run",
       section: "Queries",
@@ -1957,11 +1960,11 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             id: `fixclause:${fixedClause.query}`,
             kind: "query",
             badge: "Fix",
-            icon: "sparkles",
+            icon: "check",
             ctaLabel: "Use",
             section: "Queries",
             title: fixedClause.query,
-            subtitle: `${fixedClause.summary} · ${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"}`,
+            subtitle: `${fixedClause.summary} (${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"})`,
             action: Msg.OmniSetQuery({ query: fixedClause.query }),
           });
           res = fixedRes;
@@ -2235,19 +2238,20 @@ function renderOmniPreviewPane(
         : "Enter to open";
   const foot = h.div.class("omni-preview-foot").children(
     h.span.children(enterHint),
-    h.span.class("omni-preview-sep").children("·"),
     h.span.children("Up/Down Navigate"),
     ...(hasCompletions
-      ? [h.span.class("omni-preview-sep").children("·"), h.span.children("Tab Complete")]
+      ? [h.span.children("Tab Complete")]
       : !omniData.isCommandMode
-        ? [h.span.class("omni-preview-sep").children("·"), h.span.children("> Commands")]
+        ? [h.span.children("> Commands")]
         : []),
   );
 
   if (!active) {
     return h.aside.class("omni-preview-col").attr("aria-label", "Selection preview").children(
       h.div.class("omni-preview-body").children(
-        h.div.class("omni-preview-kicker").children("STUDY INDEX"),
+        h.div.class("omni-preview-head").children(
+          h.span.class("omni-preview-kicker").children("Study index"),
+        ),
         h.p.class("omni-preview-muted").children(
           "Type a verse reference, Strong's word, #tag, or structured query to inspect passages and .leaf notes.",
         ),
@@ -2256,7 +2260,8 @@ function renderOmniPreviewPane(
     );
   }
 
-  let kicker = "PREVIEW";
+  let previewTitle = "Preview";
+  let previewMeta: string | null = null;
   let lexiconHead: { readonly lemma: string; readonly translit: string } | null = null;
   let codeLines: ReadonlyArray<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }> = [];
   let verseRef: string | null = null;
@@ -2303,7 +2308,8 @@ function renderOmniPreviewPane(
 
   if (active.id === "q:ai") {
     const aiArts = doc.artifacts.filter((a) => isUnverifiedAi(a.blame));
-    kicker = `PREVIEW · ${aiArts.length} UNVERIFIED AI ARTIFACT${aiArts.length === 1 ? "" : "S"}`;
+    previewTitle = "Unverified AI";
+    previewMeta = `${aiArts.length} ${aiArts.length === 1 ? "artifact" : "artifacts"}`;
     const sample = aiArts[0];
     if (sample) {
       codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
@@ -2314,7 +2320,8 @@ function renderOmniPreviewPane(
     }
   } else if (active.id === "q:human") {
     const humanArts = doc.artifacts.filter((a) => a.blame.by.startsWith("human:"));
-    kicker = `PREVIEW · ${humanArts.length} PERSONAL ARTIFACT${humanArts.length === 1 ? "" : "S"}`;
+    previewTitle = "Personal";
+    previewMeta = `${humanArts.length} ${humanArts.length === 1 ? "artifact" : "artifacts"}`;
     const sample = humanArts[0];
     if (sample) {
       codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
@@ -2327,7 +2334,8 @@ function renderOmniPreviewPane(
     const code = active.id === "q:grace" ? "G5485" : "H2617";
     const sampleRef = active.id === "q:grace" ? "LUK.1.30" : "PSA.51.1";
     const count = tools ? tools.countStrongsVerses(code, null, demoStudyProvider) : 0;
-    kicker = count > 0 ? `PREVIEW · ${code} · ${count} VERSES` : `PREVIEW · ${code}`;
+    previewTitle = code;
+    previewMeta = count > 0 ? `${count} verses` : null;
     verseRef = sampleRef;
     verseText = VERSE_BY_REF.get(sampleRef)?.text[model.translation] ?? null;
     secondaryText =
@@ -2336,9 +2344,10 @@ function renderOmniPreviewPane(
         : "Search every occurrence of Hebrew chesed (H2617) across the Old Testament.";
   } else if (active.id === "q:notes" || active.id === "q:marks" || active.id === "q:reads") {
     const targetKind = active.id === "q:notes" ? "note" : active.id === "q:marks" ? "mark" : "read";
-    const kindLabel = active.id === "q:notes" ? "NOTE" : active.id === "q:marks" ? "HIGHLIGHT" : "READ";
+    const kindSingular = active.id === "q:notes" ? "note" : active.id === "q:marks" ? "highlight" : "read";
     const matching = doc.artifacts.filter((a) => a.kind === targetKind);
-    kicker = `PREVIEW · ${matching.length} ${kindLabel}${matching.length === 1 ? "" : "S"}`;
+    previewTitle = active.title;
+    previewMeta = `${matching.length} ${kindSingular}${matching.length === 1 ? "" : "s"}`;
     const sample = matching[0];
     if (sample) {
       codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
@@ -2349,7 +2358,8 @@ function renderOmniPreviewPane(
     }
   } else if (active.id === "q:nt-ot") {
     const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
-    kicker = `PREVIEW · ${xrefs.length} CROSS-REFERENCE${xrefs.length === 1 ? "" : "S"}`;
+    previewTitle = "Cross-references";
+    previewMeta = `${xrefs.length} ${xrefs.length === 1 ? "link" : "links"}`;
     const sample = xrefs.find((a) => a.kind === "xref") ?? xrefs[0];
     if (sample) {
       codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
@@ -2361,7 +2371,7 @@ function renderOmniPreviewPane(
   } else if (active.id === "a:theme") {
     const nextTheme: "paper" | "ink" = model.theme === "paper" ? "ink" : "paper";
     const curVerseRef = `${model.currentChapter}.1`;
-    kicker = `PREVIEW · ${nextTheme === "ink" ? "MATTE SUMI INK" : "FOLD WHITE PAPER"}`;
+    previewTitle = nextTheme === "ink" ? "Matte Sumi Ink" : "Fold White Paper";
     themeSpecimen = nextTheme;
     verseRef = curVerseRef;
     verseText = VERSE_BY_REF.get(curVerseRef)?.text[model.translation] ?? null;
@@ -2372,7 +2382,8 @@ function renderOmniPreviewPane(
   } else if (active.id === "a:kjv" || active.id === "a:bsb") {
     const nextTr: Translation = active.id === "a:kjv" ? "KJV" : "BSB";
     const curVerseRef = `${model.currentChapter}.1`;
-    kicker = `PREVIEW · ${nextTr} · ${humanRefLabel(curVerseRef).toUpperCase()}`;
+    previewTitle = humanRefLabel(curVerseRef);
+    previewMeta = nextTr;
     verseRef = curVerseRef;
     verseText = VERSE_BY_REF.get(curVerseRef)?.text[nextTr] ?? null;
     secondaryText = `Currently reading ${model.translation}. Highlights and notes remain anchored to canonical verse coordinates across translations.`;
@@ -2387,11 +2398,8 @@ function renderOmniPreviewPane(
     const directCount = doc.artifacts.filter(
       (a) => !(a.kind === "xref" && a.id.startsWith("chain:")),
     ).length;
-    kicker = isLabel
-      ? scopedQ
-        ? `PREVIEW · ENGRAVE · ${SCRIPTURE_LABEL_TITLE.toUpperCase()} · QL`
-        : `PREVIEW · ENGRAVE · ${SCRIPTURE_LABEL_TITLE.toUpperCase()}`
-      : "PREVIEW · ENGRAVE";
+    previewTitle = isLabel ? SCRIPTURE_LABEL_TITLE : "Engrave";
+    previewMeta = scopedQ ? "Filtered" : null;
     if (scopedQ) {
       codeLines = [
         {
@@ -2414,7 +2422,8 @@ function renderOmniPreviewPane(
   } else if (active.id === "a:script") {
     const activeSrc = sourceForFile(null);
     const lineCount = activeSrc.split(/\r?\n/).length;
-    kicker = `PREVIEW · ${lineCount} LINES · .LEAF`;
+    previewTitle = ".leaf source";
+    previewMeta = `${lineCount} lines`;
     const chapArt = doc.artifacts.find((a) => refInScope(artifactRef(a), model.currentChapter));
     codeLines = extractOmniLeafBlock(sourceForFile(chapArt?.sourceFile), chapArt?.line, tools, 5);
     secondaryText = "View or edit plain-text highlights, notes, chains, and Strong's rules side by side with Scripture.";
@@ -2424,7 +2433,8 @@ function renderOmniPreviewPane(
     const chapArt =
       doc.artifacts.find((a) => artifactIsVerseLevel(a) && artifactTouchesRef(a, rawRef)) ??
       doc.artifacts.find((a) => artifactTouchesRef(a, rawRef));
-    kicker = `PREVIEW · ${humanRefLabel(rawRef).toUpperCase()} · ${model.translation}`;
+    previewTitle = humanRefLabel(rawRef);
+    previewMeta = model.translation;
     if (chapArt) {
       codeLines = extractOmniLeafBlock(sourceForFile(chapArt.sourceFile), chapArt.line, tools, 3);
     }
@@ -2435,7 +2445,8 @@ function renderOmniPreviewPane(
   } else if (active.isVerse) {
     const parsed = parseRef(active.title);
     const vRef = parsed ? firstVerseOfRef(parsed.canonical) : null;
-    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${model.translation}`;
+    previewTitle = active.title;
+    previewMeta = model.translation;
     if (vRef) {
       const art = doc.artifacts.find((a) => artifactIsVerseLevel(a) && artifactTouchesRef(a, vRef));
       if (art) codeLines = extractOmniLeafBlock(sourceForFile(art.sourceFile), art.line, tools, 3);
@@ -2460,7 +2471,8 @@ function renderOmniPreviewPane(
       active.section === "Drafts" ||
       active.id === "q:drafts" ||
       active.action._tag === "OpenDraftConvert";
-    kicker = `PREVIEW · LINE ${active.sourceLine}${active.section ? ` · ${active.section.toUpperCase()}` : ""}`;
+    previewTitle = active.section || "Source";
+    previewMeta = `Line ${active.sourceLine}`;
     codeLines = extractOmniLeafBlock(
       sourceForFile(active.sourceFile),
       active.sourceLine,
@@ -2481,7 +2493,8 @@ function renderOmniPreviewPane(
     );
     const taggedDrafts = doc.drafts.filter((d) => d.tags.some((t) => t.toLowerCase() === tagLower));
     const totalTagged = taggedArts.length + taggedDrafts.length;
-    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${totalTagged} ITEM${totalTagged === 1 ? "" : "S"}`;
+    previewTitle = active.title;
+    previewMeta = `${totalTagged} ${totalTagged === 1 ? "item" : "items"}`;
     const sample = taggedArts[0];
     const sampleDraft = taggedDrafts[0];
     if (sample) {
@@ -2499,7 +2512,8 @@ function renderOmniPreviewPane(
     const code = (parts[1] ?? "").toUpperCase();
     const scopePart = parts[2] ?? "";
     const entry = STRONGS_BY_CODE.get(code);
-    kicker = `${code}${scopePart ? ` · ${scopePart.toUpperCase()}` : ""}${active.meta ? ` · ${active.meta.toUpperCase()}` : ""}`;
+    previewTitle = scopePart ? `${code} in ${scopePart}` : code;
+    previewMeta = active.meta ?? null;
     if (entry) {
       lexiconHead = { lemma: entry.lemma, translit: entry.translit };
       noteText = entry.definition || cleanStrongsGloss(entry.gloss, entry.translit);
@@ -2507,12 +2521,12 @@ function renderOmniPreviewPane(
       const cg = cleanStrongsGloss(entry.gloss);
       if (cg) metaParts.push(`Rendered: ${cg}`);
       if (entry.derivation) metaParts.push(`Origin: ${entry.derivation}`);
-      secondaryText = metaParts.join(" · ") || null;
+      secondaryText = metaParts.join(" — ") || null;
     } else {
       secondaryText = active.meta ? `${active.title} — ${active.meta}` : active.title;
     }
   } else if (active.kind === "query") {
-    kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · QUERY";
+    previewTitle = active.section || "Query";
     if (active.subtitle) {
       codeLines = [
         {
@@ -2523,7 +2537,7 @@ function renderOmniPreviewPane(
     }
     secondaryText = active.meta ? `${active.title} — ${active.meta}` : active.title;
   } else {
-    kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · ACTION";
+    previewTitle = active.section || "Action";
     secondaryText = active.subtitle || active.title;
   }
 
@@ -2536,7 +2550,10 @@ function renderOmniPreviewPane(
 
   return h.aside.class("omni-preview-col").attr("aria-label", "Selection preview").children(
     h.div.class("omni-preview-body").children(
-      h.div.class("omni-preview-kicker").children(kicker),
+      h.div.class("omni-preview-head").children(
+        h.span.class("omni-preview-kicker").children(previewTitle),
+        previewMeta ? h.span.class("omni-preview-meta").children(previewMeta) : null,
+      ),
       lexiconHead
         ? h.div.class("omni-preview-lexicon").children(
             h.span.class("omni-preview-lemma").children(lexiconHead.lemma),
@@ -2566,7 +2583,7 @@ function renderOmniPreviewPane(
                 const targetRole =
                   isIncoming && !x.bidirectional
                     ? relLabel
-                      ? `Incoming · ${relLabel}`
+                      ? `Incoming (${relLabel})`
                       : "Incoming"
                     : relLabel || "Cross-ref";
                 return h.button
@@ -3175,7 +3192,7 @@ export function renderOmniboxModal(
                             .attr("aria-label", `Triage ${primaryProposals.length} AI proposals`)
                             .attr("title", `Triage ${primaryProposals.length} AI proposals (P)`)
                             .on("click", Msg.OpenTriage())
-                            .children(icon(h, I.sparkles, 13), String(primaryProposals.length))
+                            .children(icon(h, I.listChecks, 13), String(primaryProposals.length))
                         : null,
                       h.button
                         .class("omni-head-btn omni-mode-btn", omniData.isCommandMode && !model.filterPickerOpen && "is-active")
@@ -3797,8 +3814,7 @@ export function renderOmniboxModal(
                                                             `osub:${hero.id}`,
                                                           )
                                                         : []),
-                                                      hero.subtitle && hero.meta ? h.text(" · ") : null,
-                                                      hero.meta ? h.text(hero.meta) : null,
+                                                      hero.meta ? h.span.class("omni-hero-meta").children(hero.meta) : null,
                                                     )
                                                 : null,
                                             ),

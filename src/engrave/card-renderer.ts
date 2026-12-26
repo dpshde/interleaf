@@ -897,9 +897,9 @@ export async function renderEngravedDeck(
     slides.length > 1
       ? `${slides.length} cards`
       : deck.noteCount > 1
-        ? `1 sheet · ${deck.noteCount} notes`
+        ? `1 sheet (${deck.noteCount} notes)`
         : "1 card";
-  const statsText = dimText ? `${dimText} · ${countText}` : countText;
+  const statsText = dimText ? `${dimText}\n${countText}` : countText;
 
   return {
     slides,

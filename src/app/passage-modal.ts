@@ -1761,7 +1761,7 @@ export function renderPassageModal(
                                 h.span.children(
                                   compareNotes.length === 1
                                     ? "Note on this link"
-                                    : `Notes on this link · ${compareNotes.length}`,
+                                    : `Notes on this link (${compareNotes.length})`,
                                 ),
                               ),
                               h.div.class("xc-link-notes-list").children(
@@ -1860,7 +1860,7 @@ export function renderPassageModal(
                           const selectedDir: XrefDirection =
                             activeXrefPreview.dir ?? (currentDir === "none" ? "out" : currentDir);
                           const isSaved = currentDir !== "none" && selectedDir === currentDir;
-                          const relSuffix = compareLinkState?.rel ? ` · ${compareLinkState.rel}` : "";
+                          const relSuffix = compareLinkState?.rel ? ` (${compareLinkState.rel})` : "";
                           const saveAnchor =
                             compareLinkState?.existingAnchor ?? activeXrefPreview.anchorRef;
                           const saveTarget =
@@ -2010,7 +2010,7 @@ export function renderPassageModal(
                                     .on("click", Msg.SelectScopeRef({ ref: scopeBook }))
                                     .children(
                                       scopeBookNoteCount > 0
-                                        ? `Book · ${scopeBookNoteCount}`
+                                        ? `Book (${scopeBookNoteCount})`
                                         : "Book notes",
                                     ),
                                   h.button
@@ -2078,7 +2078,7 @@ export function renderPassageModal(
                                     }),
                                   )
                                   .children(
-                                    icon(h, I.sparkles, 12),
+                                    icon(h, I.pencil, 12),
                                     matchedPhraseStrongs
                                       ? matchedPhraseStrongs.entry.code
                                       : "Rule",
@@ -2267,7 +2267,7 @@ export function renderPassageModal(
                                               : passageRawCheck.refNotice
                                                 ? passageRawCheck.refNotice
                                                 : isPassageRawDirty
-                                                  ? `Unsaved · ${formatShortcutCombo("mod+Enter")}`
+                                                  ? `Unsaved (${formatShortcutCombo("mod+Enter")})`
                                                   : [icon(h, I.check, 12), "Saved"],
                                           ),
                                         isPassageRawDirty
@@ -2308,7 +2308,7 @@ export function renderPassageModal(
                                           .key(`ptg:${pt.tag.toLowerCase()}`)
                                           .class("dock-note-tag", pt.isAuto && "is-auto")
                                           .attr("type", "button")
-                                          .attr("title", `${sourceLabel} · click to query ${pt.tag}`)
+                                          .attr("title", `${sourceLabel} — click to query ${pt.tag}`)
                                           .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${pt.tag}` }))
                                           .children(pt.tag);
                                       }),
@@ -2336,7 +2336,7 @@ export function renderPassageModal(
                                         selNotes.length > 1
                                           ? h.div.class("dock-section-head").children(
                                               icon(h, I.note, 12),
-                                              `Notes · ${selNotes.length}`,
+                                              `Notes (${selNotes.length})`,
                                             )
                                           : null,
                                         h.div
@@ -2394,7 +2394,10 @@ export function renderPassageModal(
                                                         .children(icon(h, I.close, 13)),
                                                       h.span
                                                         .class("note-edit-hint")
-                                                        .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
+                                                        .children(
+                                                          h.span.children(formatShortcutCombo("mod+Enter")),
+                                                          h.span.children("Esc"),
+                                                        ),
                                                     ),
                                                   );
                                               }
@@ -2450,7 +2453,7 @@ export function renderPassageModal(
                                                             .attr("type", "button")
                                                             .attr(
                                                               "title",
-                                                              isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
+                                                              isAuto ? `Auto-tagged by rule — click to query ${t}` : `Click to query ${t}`,
                                                             )
                                                             .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
                                                             .children(t);
@@ -2656,7 +2659,7 @@ export function renderPassageModal(
                 ? h.div.class("dock-details study-secondary-band").children(
                     ...selChains.map((ch) =>
                       h.div.key(`ch:${ch.name}`).class("d-item chain-hop-row").children(
-                        h.span.class("chain-hop-lbl").children(`Chain · ${ch.name}`),
+                        h.span.class("chain-hop-lbl").children(`Chain: ${ch.name}`),
                         h.span.class("chain-hop-links").children(
                           ch.prev
                             ? h.button
@@ -2695,7 +2698,7 @@ export function renderPassageModal(
                                 x.from === sel.canonical
                                   ? x.to
                                   : x.from;
-                              const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
+                              const relSuffix = x.rel && x.rel !== "see" ? ` (${x.rel})` : "";
                               const targetRole = x.rel && x.rel !== "see" ? x.rel : "Cross-ref";
                               const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, target);
                               const firstSnippet = linkedNotes[0]
@@ -2716,14 +2719,14 @@ export function renderPassageModal(
                             ...selIncomingXrefs.map((x) => {
                               const isInlineBacklink = x.id.startsWith("inline:");
                               const relSuffix = isInlineBacklink
-                                ? " · note"
+                                ? " (note)"
                                 : x.rel && x.rel !== "see"
-                                  ? ` · ${x.rel}`
+                                  ? ` (${x.rel})`
                                   : "";
                               const targetRole = isInlineBacklink
-                                ? "Incoming · note"
+                                ? "Incoming (note)"
                                 : x.rel && x.rel !== "see"
-                                  ? `Incoming · ${x.rel}`
+                                  ? `Incoming (${x.rel})`
                                   : "Incoming";
                               const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, x.from);
                               const firstSnippet = linkedNotes[0]
@@ -2774,7 +2777,7 @@ export function renderPassageModal(
                                 h.button
                                   .class("qm-xref", isIncoming && "is-incoming")
                                   .attr("type", "button")
-                                  .attr("title", tipParts.join(" · "))
+                                  .attr("title", tipParts.join(" — "))
                                   .on(
                                     "click",
                                     Msg.OpenXrefPreview({
@@ -3039,7 +3042,7 @@ export function renderPassageModal(
                               .on("click", Msg.ToggleStrongsExpand({ ref: sel.canonical }))
                               .children(
                                 h.span.class("strongs-disclosure-label").children(
-                                  isExpanded ? "Show fewer" : `Original language · ${orderedSelStrongs.length}`,
+                                  isExpanded ? "Show fewer" : `Original language (${orderedSelStrongs.length})`,
                                 ),
                                 h.span.class("strongs-disclosure-meta").children(
                                   isExpanded ? `${orderedSelStrongs.length}` : null,
@@ -3154,7 +3157,7 @@ export function renderPassageModal(
                                         phrase: null,
                                       }),
                                     )
-                                    .children(`${root.code} ${root.lemma} · ${root.gloss}`),
+                                    .children(`${root.code} ${root.lemma} — ${root.gloss}`),
                                 ),
                               )
                             : null,
