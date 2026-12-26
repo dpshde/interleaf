@@ -21,8 +21,9 @@ import {
   fetchColdBackupCommitDiff,
 } from "../worker/cold-backup";
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
+import { PRESETS } from "../src/core/presets";
 import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
-import { describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
+import { canonicalizeDocumentWasm, describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -4121,6 +4122,113 @@ async function run() {
     assert(
       legacySharesJson.shares.some((s) => s.id === "ls_legacy_1"),
       "post-upgrade DO must preserve legacy live_shares rows",
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Regression guard: unanchored 2-way union (`baseSource: null`) must NEVER
+  // merge built-in demo presets (`romans8-mixed`) or overwrite an established
+  // personal study's `title`, `by`, or `date` headers.
+  // ---------------------------------------------------------------------------
+  {
+    await handleAuthAndOAuth(
+      new Request("https://account.route.bible/auth/email/send", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://route.bible" },
+        body: JSON.stringify({ email: "guard@example.com" }),
+      }),
+      authEnv,
+    );
+    const guardVerifyRes = await handleAuthAndOAuth(
+      new Request("https://account.route.bible/auth/email/verify", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://route.bible" },
+        body: JSON.stringify({ email: "guard@example.com", code: lastCode, name: "Personal" }),
+      }),
+      authEnv,
+    );
+    const guardAuth = (await guardVerifyRes!.json()) as { token: string; user: { id: string } };
+    const guardUserId = guardAuth.user.id;
+    const guardToken = guardAuth.token;
+    const syncReq = async (opId: string, source: string, baseSource: string | null) => {
+      const res = await workerDefault.fetch(
+        new Request("https://account.route.bible/api/me/sync", {
+          method: "POST",
+          headers: { authorization: `Bearer ${guardToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ opId, source, baseSource }),
+        }),
+        workerEnv,
+      );
+      return (await res.json()) as { ok: boolean; strategy: string; rev: number };
+    };
+    const guardEngine = engines.get(guardUserId)!;
+
+    const personalSeed = [
+      'title "Personal"',
+      "v11n eng",
+      'by human:"dylan shade"',
+      "date 2026-12-20",
+      "",
+      "@HAG.1.6",
+      "  note: [date 2026-12-18]",
+      "    It doesn't matter how hard you work, when you're working against the LORD",
+      "",
+    ].join("\n");
+    const initRes = await syncReq("seed-personal", personalSeed, null);
+    assert(initRes.ok, "initial personal study seed must succeed");
+    const baseRev = guardEngine.currentLeafRev();
+
+    // 1. Raw & reordered built-in demo presets with baseSource: null must be rejected as unchanged
+    for (const demoVariant of [PRESETS[0]!.source, canonicalizeDocumentWasm(PRESETS[0]!.source)]) {
+      const demoAttempt = await syncReq(`demo-push-${Math.random()}`, demoVariant, null);
+      assert(
+        demoAttempt.ok && demoAttempt.strategy === "unchanged" && guardEngine.currentLeafRev() === baseRev,
+        "unanchored built-in showcase preset push must never mutate an account study",
+      );
+    }
+    const afterDemo = guardEngine.getLeafSource(guardUserId);
+    assert(
+      afterDemo.includes('title "Personal"') &&
+        afterDemo.includes('by human:"dylan shade"') &&
+        !afterDemo.includes("Romans 8 — Life in the Spirit") &&
+        !afterDemo.includes("Seed of the Woman"),
+      "personal study header and entries must remain 100% untouched after blocked demo sync",
+    );
+
+    // 2. Unanchored offline union from another scratch/foreign header must union new entries
+    //    WITHOUT clobbering `title "Personal"` or `by human:"dylan shade"` or hoisting `[by ...]`.
+    const offlineScratch = [
+      'title "Temporary Tab"',
+      "v11n eng",
+      "by human:reader",
+      "date 2026-12-26",
+      "",
+      "@JHN.3.16",
+      "  mark gold",
+      "",
+    ].join("\n");
+    const unionRes = await syncReq("offline-union-1", offlineScratch, null);
+    assert(unionRes.ok && guardEngine.currentLeafRev() === baseRev + 1, "legitimate offline union must advance rev");
+    const afterUnion = guardEngine.getLeafSource(guardUserId);
+    assert(
+      afterUnion.includes('title "Personal"') &&
+        afterUnion.includes('by human:"dylan shade"') &&
+        afterUnion.includes("date 2026-12-20") &&
+        afterUnion.includes("@JHN.3.16\n  mark gold") &&
+        !afterUnion.includes('[by human:"dylan shade"') &&
+        !afterUnion.includes("human:reader") &&
+        guardEngine.libraryMeta(guardUserId).name === "Personal",
+      `unanchored union must preserve owner header & adopt owner actor cleanly, got:\n${afterUnion}`,
+    );
+
+    // 3. Anchored 3-way edit (`baseSource: afterUnion`) intentionally renaming title still succeeds
+    const renamed = afterUnion.replace('title "Personal"', 'title "Lifelong Study"');
+    const renameRes = await syncReq("anchored-rename-1", renamed, afterUnion);
+    assert(
+      renameRes.ok &&
+        guardEngine.getLeafSource(guardUserId).includes('title "Lifelong Study"') &&
+        guardEngine.libraryMeta(guardUserId).name === "Lifelong Study",
+      "anchored 3-way header rename must still apply normally",
     );
   }
 

@@ -14,8 +14,10 @@
 import { exportToObsidianVault } from "./exporters";
 import { formatDocument } from "./format";
 import { importToLeaf } from "./importers";
+import { parseDocument } from "./parser";
+import { matchBuiltInPreset } from "./presets";
 import { mergeLeafForSync } from "./sync-merge";
-import { combineDocumentsToSource, type LeafSourceFile } from "./workspace";
+import { combineDocumentsToSource, hasSemanticLeafChanges, type LeafSourceFile } from "./workspace";
 
 export interface ObsidianFolderHandleLike {
   readonly name: string;
@@ -181,12 +183,27 @@ export async function syncLocalObsidianFolder(
       };
     }
 
-    // 1. Merge existing study.leaf on disk if present
-    let nextSource = localSource;
+    // 1. Merge existing study.leaf on disk if present (never contaminate disk with a showcase preset,
+    //    and preserve diskLeaf's authoritative header on initial link when `baseSource === null`).
+    const localIsPreset = matchBuiltInPreset(localSource, hasSemanticLeafChanges) !== null;
+    let nextSource = localIsPreset ? "" : localSource;
     const diskLeaf = await readTextFileIfExists(handle, "study.leaf");
     if (diskLeaf && diskLeaf.trim()) {
-      const merged = mergeLeafForSync(localSource, diskLeaf, baseSource, formatDocument);
-      nextSource = merged.merged;
+      if (!nextSource.trim()) {
+        nextSource = formatDocument(diskLeaf);
+      } else {
+        const parsedDisk = parseDocument(diskLeaf);
+        const diskEstablished =
+          parsedDisk.artifacts.length + parsedDisk.chains.length + parsedDisk.rules.length > 0 ||
+          Boolean(parsedDisk.header.title?.trim());
+        const merged =
+          baseSource === null && diskEstablished
+            ? mergeLeafForSync(diskLeaf, nextSource, null, formatDocument)
+            : mergeLeafForSync(nextSource, diskLeaf, baseSource, formatDocument);
+        nextSource = merged.merged;
+      }
+    } else if (!nextSource.trim()) {
+      nextSource = localSource;
     }
 
     // 2. Import user-authored Markdown notes in the folder

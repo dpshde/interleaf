@@ -20,7 +20,6 @@ import {
 import { formatActorDisplay } from "./core/actor-display";
 import { accountProviderLabel, isRouteBibleHosted, loadSavedAccountGrant } from "./core/account-sync";
 import { sanitizeStudyCommits } from "./core/workspace";
-import { PRESETS } from "./core/presets";
 import type { ShareScopeKind } from "./core/share";
 import {
   BOOK_BY_CODE,
@@ -66,12 +65,14 @@ import {
   initialStreamFor,
   interleafBrandIcon,
   isReaderViewActive,
+  isSamplePresetState,
   layersSignature,
   loadBooksForChapters,
   markProgrammaticScroll,
   type Model,
   Msg,
   ReaderTopRef,
+  resolveHydratedPresetId,
   resolveLoadedChapterForRef,
   scrollToChapterCmd,
   VerseRef,
@@ -238,7 +239,7 @@ export const App = AppDef.make({
           ];
 
     const initialModel: Model = {
-      presetId: saved ? "saved" : initialPreset.id,
+      presetId: saved ? resolveHydratedPresetId(startSource, initialPreset.id) : initialPreset.id,
       source: startSource,
       primaryEnabled: startPrimaryEnabled,
       pendingOpenLayer: startPendingOpenLayer,
@@ -1611,7 +1612,7 @@ export const App = AppDef.make({
               model.layers.length === 0 &&
               !model.welcomeDismissed &&
               !model.accountUserId &&
-              PRESETS.some((p) => p.id === model.presetId)
+              isSamplePresetState(model)
                 ? h.div.class("migration-ribbon").children(
                     h.span.class("migration-ribbon-text").children(
                       "Sample study — drop a Logos, YouVersion, or Obsidian export anywhere to start locally",

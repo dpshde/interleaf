@@ -17,6 +17,13 @@ pub enum ActorKind {
     Tool,
 }
 
+pub(crate) fn is_placeholder_actor(actor: &str) -> bool {
+    matches!(
+        actor.trim().to_ascii_lowercase().as_str(),
+        "" | "human:reader" | "human:unknown" | "human:you"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blame {
     pub by: String,

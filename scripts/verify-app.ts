@@ -25,6 +25,7 @@ import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { CodeRowCache, refAtTextOffset, renderCodeHighlightLayer, urlAtTextOffset } from "../src/app/script-overlay";
 import {
+  activeHumanActor,
   CHAPTER_SLIDE_DURATION_MS,
   chaptersForPendingConvert,
   getDerivedWorkspace,
@@ -32,6 +33,7 @@ import {
   isReaderViewActive,
   splitTextWithUrls,
 } from "../src/app/def";
+import { PRESETS } from "../src/core/presets";
 import { checkScrollPosition } from "../src/app/gestures";
 import {
   formatLibraryQualityLabel,
@@ -5723,6 +5725,126 @@ date 2026-12-18
   assert(
     !closedN.engraveOpen && !closedN.engraveLabelDropActive && closedN.engraveLabelSvgUrl === null,
     "CloseEngraver closes unified studio and clears label preview cleanly",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sample preset & human-actor isolation across hydration, OAuth sign-in, and merge
+// ---------------------------------------------------------------------------
+{
+  const personalCloud = [
+    'title "Personal"',
+    "v11n eng",
+    'by human:"dylan shade"',
+    "date 2026-12-20",
+    "",
+    "@HAG.1.6",
+    "  note: [date 2026-12-18]",
+    "    It doesn't matter how hard you work, when you're working against the LORD",
+    "",
+  ].join("\n");
+
+  // 1. Hydrating persisted `romans8-mixed` after OAuth redirect (`accountJustSignedIn: true`)
+  //    must recognize the built-in sample preset and NEVER union-push it into the user's cloud study.
+  const hydratedAfterOAuth = step(booted.model, {
+    _tag: "VaultHydrated",
+    source: PRESETS[0]!.source,
+    layers: [],
+    commits: [],
+    oauthEnabled: false,
+    obsidianFolder: null,
+    account: { userId: "u_dylan", userName: "Dylan Shade", origin: "https://account.route.bible" },
+    accountJustSignedIn: true,
+    accountError: null,
+    oauthCode: null,
+    oauthInstallationId: null,
+    oauthError: null,
+    yvOAuthEnabled: false,
+    yvCallback: null,
+    yvError: null,
+  }).model;
+  assert(
+    hydratedAfterOAuth.presetId === "romans8-mixed",
+    `VaultHydrated must keep built-in presetId instead of "saved", got ${hydratedAfterOAuth.presetId}`,
+  );
+
+  const afterCloudSnapshot = step(hydratedAfterOAuth, {
+    _tag: "AccountEventReceived",
+    type: "snapshot",
+    rev: 12,
+    source: personalCloud,
+    userId: "u_dylan",
+    userName: "Dylan Shade",
+    self: false,
+  });
+  assert(
+    !afterCloudSnapshot.commands.some((c) => JSON.stringify(c).includes("SendAccountEdit")),
+    "Signing in from an untouched sample preset must emit zero SendAccountEdit commands",
+  );
+  assert(
+    afterCloudSnapshot.model.source.includes('title "Personal"') &&
+      afterCloudSnapshot.model.source.includes('by human:"dylan shade"') &&
+      !afterCloudSnapshot.model.source.includes("Romans 8 — Life in the Spirit"),
+    "Cloud personal study must cleanly replace the sample preset without merging demo content",
+  );
+
+  // 2. If a signed-out visitor added a real highlight on top of the sample preset and then signed in,
+  //    3-way stripping against the sample base must keep ONLY their new highlight + cloud study.
+  const markedOnSample = step(
+    step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.31" }).model,
+    { _tag: "QuickMark", style: "gold" },
+  ).model;
+  const signedInWithSampleEdit = step(
+    { ...markedOnSample, accountJustSignedIn: true },
+    {
+      _tag: "AccountEventReceived",
+      type: "snapshot",
+      rev: 12,
+      source: personalCloud,
+      userId: "u_dylan",
+      userName: "Dylan Shade",
+      self: false,
+    },
+  );
+  assert(
+    signedInWithSampleEdit.model.source.includes('title "Personal"') &&
+      signedInWithSampleEdit.model.source.includes('by human:"dylan shade"') &&
+      signedInWithSampleEdit.model.source.includes("@ROM.8.31") &&
+      !signedInWithSampleEdit.model.source.includes("Romans 8 — Life in the Spirit") &&
+      !signedInWithSampleEdit.model.source.includes("Seed of the Woman") &&
+      !signedInWithSampleEdit.model.source.includes('[by human:"dylan shade"'),
+    `Signing in after editing on top of sample must strip all untouched sample entries & keep Personal header:\n${signedInWithSampleEdit.model.source}`,
+  );
+
+  // 3. `activeHumanActor` must respect the document's existing non-placeholder `by` header
+  //    over OAuth display-name casing (`"Dylan Shade"` vs `'human:"dylan shade"'`).
+  assert(
+    activeHumanActor({ ...afterCloudSnapshot.model, authorId: "", accountUserName: "Dylan Shade" }) ===
+      'human:"dylan shade"',
+    "activeHumanActor must preserve existing file header.by over Title-Case OAuth userName",
+  );
+  const blankModel = step(booted.model, { _tag: "StartBlankStudy" }).model;
+  assert(
+    activeHumanActor({ ...blankModel, authorId: "", accountUserName: "Dylan Shade" }) ===
+      'human:"Dylan Shade"',
+    "activeHumanActor on placeholder blank study falls back to quoted OAuth userName",
+  );
+
+  // 4. Merging an imported layer into `study.leaf` while viewing the sample preset starts from a clean blank study
+  const importedLayerSrc = 'title "Imported"\nv11n eng\nby human:"dylan shade"\n\n@ROM.8.38\n  mark blue\n';
+  const withLayerOnSample = step(
+    {
+      ...booted.model,
+      layers: [{ id: "layer:yv.leaf", name: "yv.leaf", source: importedLayerSrc, enabled: true, editable: false }],
+    },
+    { _tag: "OpenMergeLeafPanel", sourceId: "layer:yv.leaf", targetId: "__primary__" },
+  ).model;
+  const mergedFromSample = step(withLayerOnSample, { _tag: "ExecuteLeafMerge" }).model;
+  assert(
+    mergedFromSample.source.includes("@ROM.8.38") &&
+      !mergedFromSample.source.includes("Romans 8 — Life in the Spirit") &&
+      !mergedFromSample.source.includes("Seed of the Woman"),
+    `Merging imported file into study.leaf from sample view must replace sample instead of merging into it:\n${mergedFromSample.source}`,
   );
 }
 

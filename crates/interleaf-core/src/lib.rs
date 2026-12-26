@@ -3211,4 +3211,54 @@ chain "Creation to New Creation" [rel parallel]
             check.error, mediated.source
         );
     }
+
+    #[test]
+    fn two_way_union_preserves_established_header_and_adopts_placeholder_actor() {
+        let personal = concat!(
+            "title \"Personal\"\n",
+            "v11n eng\n",
+            "by human:\"dylan shade\"\n",
+            "date 2026-12-20\n\n",
+            "@HAG.1.6\n",
+            "  note: [date 2026-12-18]\n",
+            "    It doesn't matter how hard you work, when you're working against the LORD\n",
+        );
+        let offline_scratch = concat!(
+            "v11n eng\n",
+            "by human:reader\n",
+            "date 2026-12-26\n\n",
+            "@JHN.3.16\n",
+            "  mark gold\n",
+        );
+
+        for (lhs, rhs) in [(offline_scratch, personal), (personal, offline_scratch)] {
+            let res = crate::workspace::merge_leaf_for_sync(lhs, rhs, None);
+            assert!(
+                res.merged.contains("title \"Personal\""),
+                "2-way union must preserve title \"Personal\":\n{}",
+                res.merged
+            );
+            assert!(
+                res.merged.contains("by human:\"dylan shade\""),
+                "2-way union must preserve real human actor over placeholder:\n{}",
+                res.merged
+            );
+            assert!(
+                res.merged.contains("date 2026-12-20"),
+                "2-way union must preserve established header date:\n{}",
+                res.merged
+            );
+            assert!(
+                !res.merged.contains("by human:reader"),
+                "placeholder offline entries must adopt real owner actor without [by human:reader]:\n{}",
+                res.merged
+            );
+            assert!(
+                !res.merged.contains("[by human:\"dylan shade\""),
+                "existing personal entries must never be polluted with hoisted [by ...] attrs:\n{}",
+                res.merged
+            );
+            assert!(res.merged.contains("@JHN.3.16\n  mark gold"));
+        }
+    }
 }

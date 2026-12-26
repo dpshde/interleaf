@@ -4881,4 +4881,31 @@ by human:dylan
         XCTAssertEqual(ConvertPreviewSheet.attachmentVerseRef(for: multi.artifacts[0]), "ROM.8.1")
         XCTAssertEqual(ConvertPreviewSheet.attachmentVerseRef(for: multi.artifacts[1]), "GAL.2.16")
     }
+
+    @MainActor
+    func testActiveHumanActorPreservesDocumentByHeaderAndQuotesSpacedNames() {
+        let store = ReaderStore()
+        store.authorId = ""
+        store.accountGrant = RouteBibleGrant(
+            origin: "https://account.route.bible",
+            accessToken: "tok_test",
+            refreshToken: nil,
+            expiresAt: Date().addingTimeInterval(3600).timeIntervalSince1970,
+            userId: "u_dylan",
+            userName: "Dylan Shade",
+            scopes: ["read", "leaf:write"]
+        )
+
+        // Blank placeholder header (`by human:reader`) falls back to quoted OAuth userName
+        store.source = "v11n eng\nby human:reader\n"
+        XCTAssertEqual(store.activeHumanActor, "human:\"Dylan Shade\"")
+
+        // Established personal study header (`by human:"dylan shade"`) wins over OAuth display-name casing
+        store.source = "title \"Personal\"\nv11n eng\nby human:\"dylan shade\"\ndate 2026-12-20\n\n@HAG.1.6\n  mark gold\n"
+        XCTAssertEqual(store.activeHumanActor, "human:\"dylan shade\"")
+
+        // Explicit custom author override in Study Controls wins and quotes spaced names
+        store.authorId = "Grandpa Joe"
+        XCTAssertEqual(store.activeHumanActor, "human:\"Grandpa Joe\"")
+    }
 }

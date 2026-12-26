@@ -75,6 +75,7 @@ import {
   type AppCmd,
   type AppHandlerMap,
   chaptersForPendingConvert,
+  effectivePersonalPrimarySource,
   findFirstChapterInSource,
   I,
   icon,
@@ -705,7 +706,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     if (targetId === PRIMARY_LEAF_ID) {
       const combined = combineDocumentsToSource(
         [
-          { name: PRIMARY_FILE_NAME, source: $.model.source },
+          { name: PRIMARY_FILE_NAME, source: effectivePersonalPrimarySource($.model) },
           { name: p.filename, source: sliced },
         ],
         { dedupe: true },
@@ -1080,7 +1081,11 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       tagFromFilename,
       sliceSelectedArtifacts,
     };
-    const outcome = executeLeafMerge(PRIMARY_FILE_NAME, $.model.source, $.model.layers, cfg, engine);
+    const primaryBase =
+      !cfg.writeAsNewFile && cfg.targetId === PRIMARY_LEAF_ID && cfg.sourceId !== PRIMARY_LEAF_ID
+        ? effectivePersonalPrimarySource($.model)
+        : $.model.source;
+    const outcome = executeLeafMerge(PRIMARY_FILE_NAME, primaryBase, $.model.layers, cfg, engine);
     if (!outcome.ok) return $.model;
     return commitSourceChange(
       $,
@@ -2283,8 +2288,12 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
     );
   }
 
-  const allFiles = listAllLeafFiles(PRIMARY_FILE_NAME, model.source, model.layers);
   const cfg = model.mergeConfig ?? defaultLeafMergeConfig(model.layers);
+  const primaryForMerge =
+    !cfg.writeAsNewFile && cfg.targetId === PRIMARY_LEAF_ID && cfg.sourceId !== PRIMARY_LEAF_ID
+      ? effectivePersonalPrimarySource(model)
+      : model.source;
+  const allFiles = listAllLeafFiles(PRIMARY_FILE_NAME, primaryForMerge, model.layers);
   const srcFile = allFiles.find((f) => f.id === cfg.sourceId) ?? allFiles[1] ?? allFiles[0];
   const dstFile = allFiles.find((f) => f.id === cfg.targetId) ?? allFiles[0];
   const srcTag = (tools?.tagFromFilename ?? tagFromFilename)(srcFile.name) ?? "#import";
@@ -2301,7 +2310,7 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
     tagFromFilename,
     sliceSelectedArtifacts,
   };
-  const preview = computeLeafMergePreview(PRIMARY_FILE_NAME, model.source, model.layers, cfg, engine);
+  const preview = computeLeafMergePreview(PRIMARY_FILE_NAME, primaryForMerge, model.layers, cfg, engine);
   const previewLines = preview.ok ? preview.combinedSource.split("\n") : [];
   const maxPreviewLines = 28;
   const previewSnippet =

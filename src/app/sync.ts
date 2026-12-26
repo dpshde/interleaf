@@ -28,19 +28,23 @@ import { parseRef } from "../core/bible";
 import { accountProviderLabel, isRouteBibleHosted, resolveAccountOrigin } from "../core/account-sync";
 import type { CompactDiffSummary, DiffLine, StyledDiffSegment } from "../core/diff";
 import { sanitizeLayerFilename } from "../core/github-sync";
+import { formatDocument } from "../core/format";
+import { mergeLeafForSync } from "../core/sync-merge";
 import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
 import { parseDocument } from "../core/parser";
-import { PRESETS } from "../core/presets";
+import { matchBuiltInPreset } from "../core/presets";
 import type { StudyTools } from "../study-tools-types";
 import { getStudyTools } from "../study-tools-loader";
 import {
   type AppCmd,
   type AppHandlerMap,
   appendCommitIfChanged,
+  effectivePersonalPrimarySource,
   findFirstChapterInSource,
   I,
   icon,
   initialStreamFor,
+  isSamplePresetState,
   loadBooksForChapters,
   mapObsidianOutcome,
   markProgrammaticScroll,
@@ -49,6 +53,7 @@ import {
   persistCmd,
   persistSourceCmds,
   renderRefLink,
+  resolveHydratedPresetId,
   scrollToChapterCmd,
 } from "./def";
 
@@ -316,13 +321,13 @@ export type SyncMsgTag =
 export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ObsidianLinkFolder: ($) =>
     $.evolve({ openPanel: "script", scriptTab: "history", obsSyncing: true, obsError: null }).run(
-      LinkObsidianFolder.make({ localSource: $.model.source }).pipe(
+      LinkObsidianFolder.make({ localSource: effectivePersonalPrimarySource($.model) }).pipe(
         Command.map(mapObsidianOutcome),
       ),
     ),
   ObsidianSyncNow: ($) =>
     $.evolve({ openPanel: "script", scriptTab: "history", obsSyncing: true, obsError: null }).run(
-      SyncObsidianFolder.make({ localSource: $.model.source }).pipe(
+      SyncObsidianFolder.make({ localSource: effectivePersonalPrimarySource($.model) }).pipe(
         Command.map(mapObsidianOutcome),
       ),
     ),
@@ -587,20 +592,34 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         const parsed = parseDocument(src);
         return parsed.artifacts.length > 0 || parsed.chains.length > 0 || parsed.rules.length > 0;
       };
-      const isUserStudy = !PRESETS.some((p) => p.id === $.model.presetId);
+      const isUserStudy = !isSamplePresetState($.model);
       const localHasContent = isUserStudy && hasLeafContent($.model.source);
       const serverHasContent = hasLeafContent(source);
+      // If the user started from a built-in sample preset and added notes while signed out,
+      // 3-way merge against that sample preset as `base` so 100% of untouched demo entries and
+      // demo headers (`title`, `by`, `date`) are stripped before unioning into their account.
+      const originSample = localHasContent
+        ? matchBuiltInPreset($.model.commits[0]?.source, hasSemanticLeafChanges)
+        : null;
+      const localToSync = originSample
+        ? mergeLeafForSync($.model.source, source, originSample.source, formatDocument).merged
+        : $.model.source;
+      const shouldPushLocalUnion =
+        type === "snapshot" &&
+        localHasContent &&
+        (originSample
+          ? hasSemanticLeafChanges(source, localToSync) &&
+            (!serverHasContent || $.model.accountJustSignedIn)
+          : !serverHasContent ||
+            ($.model.accountJustSignedIn && hasSemanticLeafChanges(source, localToSync)));
 
       // 1. Never overwrite a non-empty local study with an empty cloud `.leaf` header.
       // 2. On fresh OAuth sign-in, if BOTH local and cloud have content and differ, union-merge instead of wiping local.
-      if (
-        type === "snapshot" &&
-        localHasContent &&
-        (!serverHasContent || ($.model.accountJustSignedIn && hasSemanticLeafChanges(source, $.model.source)))
-      ) {
+      if (shouldPushLocalUnion) {
         const nextModel = {
           ...$.model,
           ...cbPatch,
+          source: localToSync,
           presetId: "saved",
           accountUserId: userId ?? $.model.accountUserId,
           accountUserName: userName ?? $.model.accountUserName,
@@ -615,7 +634,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         };
         return $.set(nextModel).run(
           persistCmd(nextModel),
-          SendAccountEdit.make({ source: $.model.source, forceUnion: true }),
+          SendAccountEdit.make({ source: localToSync, forceUnion: true }),
           ...extraCmds,
         );
       }
@@ -930,7 +949,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         source: nextSource,
         layers: nextLayers,
         commits: nextCommits,
-        presetId: source && source.trim() ? "saved" : $.model.presetId,
+        presetId: resolveHydratedPresetId(source, $.model.presetId),
         obsFolderName: obsName,
         obsLastSyncedAt: obsSyncedAt,
         accountUserId: account?.userId ?? $.model.accountUserId,
@@ -972,7 +991,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         source: nextSource,
         layers: nextLayers,
         commits: nextCommits,
-        presetId: source && source.trim() ? "saved" : $.model.presetId,
+        presetId: resolveHydratedPresetId(source, $.model.presetId),
         obsFolderName: obsName,
         obsLastSyncedAt: obsSyncedAt,
         accountUserId: account?.userId ?? $.model.accountUserId,
@@ -1019,7 +1038,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
           }
         : {}),
       commits: nextCommits,
-      presetId: source && source.trim() ? "saved" : $.model.presetId,
+      presetId: resolveHydratedPresetId(source, $.model.presetId),
       obsFolderName: obsName,
       obsLastSyncedAt: obsSyncedAt,
       accountUserId: account?.userId ?? $.model.accountUserId,

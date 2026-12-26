@@ -1,6 +1,7 @@
 use crate::parser::{
-    draft_fence_open, format_actor, format_document, is_draft_fence_close_with, parse_actor,
-    parse_document, ActorKind, Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
+    draft_fence_open, format_actor, format_document, is_draft_fence_close_with,
+    is_placeholder_actor, parse_actor, parse_document, ActorKind, Artifact, Blame, ChainDef,
+    DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1831,6 +1832,35 @@ fn pick_opt_header(base: Option<&str>, local: Option<&str>, remote: Option<&str>
     }
 }
 
+fn is_scratch_header(header: &DocHeader) -> bool {
+    header
+        .title
+        .as_deref()
+        .map_or(true, |t| t.trim().is_empty())
+        && is_placeholder_actor(header.by.as_deref().unwrap_or(""))
+}
+
+fn pick_header_by(
+    base: Option<&str>,
+    local: Option<&str>,
+    remote: Option<&str>,
+    prefer_remote_on_union: bool,
+) -> String {
+    match base {
+        None => {
+            let l_real = local.filter(|s| !is_placeholder_actor(s));
+            let r_real = remote.filter(|s| !is_placeholder_actor(s));
+            let chosen = if prefer_remote_on_union {
+                r_real.or(l_real).or(remote).or(local)
+            } else {
+                l_real.or(r_real).or(local).or(remote)
+            };
+            chosen.unwrap_or("human:reader").to_string()
+        }
+        Some(_) => pick_opt_header(base, local, remote).unwrap_or_else(|| "human:reader".to_string()),
+    }
+}
+
 /// Semantic 3-way (or 2-way union) `.leaf` merge shared by the browser, Durable Object
 /// study rooms, local folder sync, optional GitHub sync, and the CLI.
 pub fn merge_leaf_for_sync(
@@ -1905,6 +1935,53 @@ pub fn merge_leaf_for_sync(
     type NoteVal = (String, String, Vec<String>, Blame);
     type ReadVal = (String, String, Option<String>, Option<String>, Blame);
 
+    // During a 2-way union (`base_source == None`), an untitled anonymous scratch buffer
+    // (`by human:reader`) must never clobber an established study's `title`, `by`, or `date`,
+    // and its placeholder-authored entries adopt the resolved real owner's `by` header cleanly.
+    let prefer_remote_header = base_doc.is_none()
+        && is_scratch_header(&local_doc.header)
+        && !is_scratch_header(&remote_doc.header);
+    let pick_union_aware = |b: Option<&str>, l: Option<&str>, r: Option<&str>| -> Option<String> {
+        if prefer_remote_header {
+            r.or(l).map(str::to_string)
+        } else {
+            pick_opt_header(b, l, r)
+        }
+    };
+    let header_title = pick_union_aware(
+        base_doc.as_ref().and_then(|d| d.header.title.as_deref()),
+        local_doc.header.title.as_deref(),
+        remote_doc.header.title.as_deref(),
+    );
+    let header_v11n = pick_union_aware(
+        base_doc.as_ref().map(|d| d.header.v11n.as_str()),
+        Some(local_doc.header.v11n.as_str()),
+        Some(remote_doc.header.v11n.as_str()),
+    )
+    .unwrap_or_else(|| "eng".to_string());
+    let header_by = pick_header_by(
+        base_doc.as_ref().and_then(|d| d.header.by.as_deref()),
+        local_doc.header.by.as_deref(),
+        remote_doc.header.by.as_deref(),
+        prefer_remote_header,
+    );
+    let header_date = pick_union_aware(
+        base_doc.as_ref().and_then(|d| d.header.date.as_deref()),
+        local_doc.header.date.as_deref(),
+        remote_doc.header.date.as_deref(),
+    );
+
+    let adopt_placeholder_by = base_doc.is_none() && !is_placeholder_actor(&header_by);
+    let normalize_blame = |b: &Blame| -> Blame {
+        if adopt_placeholder_by && b.actor_kind == ActorKind::Human && is_placeholder_actor(&b.by) {
+            let mut next = b.clone();
+            next.by = header_by.clone();
+            next
+        } else {
+            b.clone()
+        }
+    };
+
     struct IndexedDoc {
         marks: BTreeMap<String, MarkVal>,
         xrefs: BTreeMap<String, XrefVal>,
@@ -1926,19 +2003,20 @@ pub fn merge_leaf_for_sync(
         for a in &doc.artifacts {
             match a {
                 Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
+                    let norm_blame = normalize_blame(blame);
                     let k = mark_identity_key(
                         ref_str,
                         style,
                         quote.as_deref(),
                         tr.as_deref(),
-                        &blame.by,
+                        &norm_blame.by,
                     );
                     let norm_tags = merge_tags(tags, &[]);
                     idx.marks
                         .entry(k)
                         .and_modify(|existing| {
                             existing.4 = merge_tags(&existing.4, &norm_tags);
-                            existing.5 = merge_blame(&existing.5, blame);
+                            existing.5 = merge_blame(&existing.5, &norm_blame);
                         })
                         .or_insert_with(|| {
                             (
@@ -1947,7 +2025,7 @@ pub fn merge_leaf_for_sync(
                                 quote.clone(),
                                 tr.clone(),
                                 norm_tags,
-                                blame.clone(),
+                                norm_blame,
                             )
                         });
                 }
@@ -1955,63 +2033,69 @@ pub fn merge_leaf_for_sync(
                     if *from_chain {
                         continue;
                     }
-                    let k = xref_identity_key(from, to, *bidirectional, rel, &blame.by);
+                    let norm_blame = normalize_blame(blame);
+                    let k = xref_identity_key(from, to, *bidirectional, rel, &norm_blame.by);
                     idx.xrefs
                         .entry(k)
                         .and_modify(|existing| {
-                            existing.4 = merge_blame(&existing.4, blame);
+                            existing.4 = merge_blame(&existing.4, &norm_blame);
                         })
                         .or_insert_with(|| {
-                            (from.clone(), to.clone(), *bidirectional, rel.clone(), blame.clone())
+                            (from.clone(), to.clone(), *bidirectional, rel.clone(), norm_blame)
                         });
                 }
                 Artifact::Note { ref_str, text, tags, blame, .. } => {
-                    let k = note_identity_key(ref_str, text, &blame.by);
+                    let norm_blame = normalize_blame(blame);
+                    let k = note_identity_key(ref_str, text, &norm_blame.by);
                     let norm_tags = merge_tags(tags, &[]);
                     idx.notes
                         .entry(k)
                         .and_modify(|existing| {
                             existing.2 = merge_tags(&existing.2, &norm_tags);
-                            existing.3 = merge_blame(&existing.3, blame);
+                            existing.3 = merge_blame(&existing.3, &norm_blame);
                         })
                         .or_insert_with(|| {
-                            (ref_str.clone(), text.clone(), norm_tags, blame.clone())
+                            (ref_str.clone(), text.clone(), norm_tags, norm_blame)
                         });
                 }
                 Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                    let norm_blame = normalize_blame(blame);
                     let k = read_identity_key(
                         ref_str,
                         date,
                         plan.as_deref(),
                         tr.as_deref(),
-                        &blame.by,
+                        &norm_blame.by,
                     );
                     idx.reads
                         .entry(k)
                         .and_modify(|existing| {
-                            existing.4 = merge_blame(&existing.4, blame);
+                            existing.4 = merge_blame(&existing.4, &norm_blame);
                         })
                         .or_insert_with(|| {
-                            (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), blame.clone())
+                            (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), norm_blame)
                         });
                 }
             }
         }
         for c in &doc.chains {
-            let k = format!("{}|{}", c.name, c.blame.by);
+            let mut norm_chain = c.clone();
+            norm_chain.blame = normalize_blame(&c.blame);
+            let k = format!("{}|{}", norm_chain.name, norm_chain.blame.by);
             idx.chains
                 .entry(k)
                 .and_modify(|existing| {
-                    existing.refs = merge_chain_refs(&existing.refs, &c.refs);
-                    if existing.rel == "see" && c.rel != "see" {
-                        existing.rel = c.rel.clone();
+                    existing.refs = merge_chain_refs(&existing.refs, &norm_chain.refs);
+                    if existing.rel == "see" && norm_chain.rel != "see" {
+                        existing.rel = norm_chain.rel.clone();
                     }
-                    existing.blame = merge_blame(&existing.blame, &c.blame);
+                    existing.blame = merge_blame(&existing.blame, &norm_chain.blame);
                 })
-                .or_insert_with(|| c.clone());
+                .or_insert(norm_chain);
         }
         for r in &doc.rules {
             let mut norm_rule = r.clone();
+            norm_rule.blame = normalize_blame(&r.blame);
             norm_rule.tags = merge_tags(&r.tags, &[]);
             norm_rule.apply_tags = merge_tags(&r.apply_tags, &[]);
             let k = format!("{}|{}", norm_rule.name, norm_rule.blame.by);
@@ -2106,29 +2190,6 @@ pub fn merge_leaf_for_sync(
             out
         },
         &mut stats,
-    );
-
-    let header_title = pick_opt_header(
-        base_doc.as_ref().and_then(|d| d.header.title.as_deref()),
-        local_doc.header.title.as_deref(),
-        remote_doc.header.title.as_deref(),
-    );
-    let header_v11n = pick_opt_header(
-        base_doc.as_ref().map(|d| d.header.v11n.as_str()),
-        Some(local_doc.header.v11n.as_str()),
-        Some(remote_doc.header.v11n.as_str()),
-    )
-    .unwrap_or_else(|| "eng".to_string());
-    let header_by = pick_opt_header(
-        base_doc.as_ref().and_then(|d| d.header.by.as_deref()),
-        local_doc.header.by.as_deref(),
-        remote_doc.header.by.as_deref(),
-    )
-    .unwrap_or_else(|| "human:reader".to_string());
-    let header_date = pick_opt_header(
-        base_doc.as_ref().and_then(|d| d.header.date.as_deref()),
-        local_doc.header.date.as_deref(),
-        remote_doc.header.date.as_deref(),
     );
 
     let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();

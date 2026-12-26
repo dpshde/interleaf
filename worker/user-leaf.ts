@@ -40,6 +40,7 @@ import {
   type SidecarEvent,
   type UserLeafSnapshot,
 } from "./user-leaf-codec";
+import { matchBuiltInPreset } from "../src/core/presets";
 import {
   canonicalizeDocumentWasm,
   evaluateQueryWasm,
@@ -1188,10 +1189,38 @@ export class UserLeafEngine {
       };
     }
 
+    const prevDoc = this.getParsedDoc(currentSource);
+    const prevEntryCount = countParsedEntries(prevDoc);
+
+    // Server-side demo firewall: never allow an unanchored 2-way union (`baseSource === null`,
+    // e.g. `forceUnion` on OAuth sign-in or a stale cached tab) to inject a built-in showcase
+    // preset into a user's personal `study.leaf`.
+    if (
+      input.baseSource === null &&
+      matchBuiltInPreset(input.source, hasSemanticLeafChangesWasm) !== null
+    ) {
+      const snap = this.buildSnapshot(input.userId, prevDoc);
+      return {
+        ok: true,
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "unchanged",
+        entryCount: prevEntryCount,
+        snapshot: snap,
+      };
+    }
+
     const normSrc = (s: string) => s.replace(/\r\n/g, "\n").trim();
     const incomingNorm = normSrc(input.source);
     const currentNorm = normSrc(currentSource);
     const baseNorm = input.baseSource !== null ? normSrc(input.baseSource) : null;
+    // On an unanchored 2-way union (`baseSource === null`), an established study (`prevEntryCount > 0`
+    // or explicit non-default title) passes `currentSource` first (matching `importToUserLeaf` and
+    // `appendFragment`) so the owner's `title`, `v11n`, `by`, and `date` headers are never overwritten.
+    const preserveOwnerHeader =
+      baseNorm === null &&
+      (prevEntryCount > 0 ||
+        (Boolean(prevDoc.header.title?.trim()) && prevDoc.header.title?.trim() !== "Personal"));
     const merged =
       incomingNorm === currentNorm
         ? {
@@ -1214,9 +1243,10 @@ export class UserLeafEngine {
                 strategy: "fast-forward-remote",
                 stats: { keptLocal: 0, keptRemote: 1, respectedDeletions: 0 },
               }
-            : mergeLeafForSyncWasm(input.source, currentSource, input.baseSource);
+            : preserveOwnerHeader
+              ? mergeLeafForSyncWasm(currentSource, input.source, null)
+              : mergeLeafForSyncWasm(input.source, currentSource, input.baseSource);
 
-    const prevDoc = this.getParsedDoc(currentSource);
     if (merged.strategy === "identical" || merged.strategy === "fast-forward-remote") {
       const snap = this.buildSnapshot(input.userId, prevDoc);
       return {
@@ -1252,7 +1282,6 @@ export class UserLeafEngine {
     }
 
     const prevLeafRev = this.currentLeafRev();
-    const prevEntryCount = countParsedEntries(prevDoc);
     const entryCount = countParsedEntries(parsedNext);
     if (isCatastrophicShrink(prevEntryCount, entryCount) && !input.allowShrink) {
       const droppedCount = prevEntryCount - entryCount;

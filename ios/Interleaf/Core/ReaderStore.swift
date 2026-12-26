@@ -1176,11 +1176,22 @@ final class ReaderStore {
 
     var palette: ThemePalette { theme.palette }
 
+    private static func isPlaceholderHumanActor(_ actor: String) -> Bool {
+        let low = actor.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return low.isEmpty || low == "human:reader" || low == "human:unknown" || low == "human:you"
+    }
+
     var activeHumanActor: String {
         let slug = LeafMutations.sanitizeAuthorSlug(authorId)
-        if !slug.isEmpty { return "human:\(slug)" }
-        if let headerBy = primaryDoc.header.by, headerBy.hasPrefix("human:") {
-            return headerBy
+        if !slug.isEmpty { return LeafMutations.formatActor("human:\(slug)") }
+        if let headerBy = primaryDoc.header.by,
+           headerBy.lowercased().hasPrefix("human:"),
+           !Self.isPlaceholderHumanActor(headerBy) {
+            return LeafMutations.formatActor(headerBy)
+        }
+        if let acctName = accountGrant?.userName {
+            let acctSlug = LeafMutations.sanitizeAuthorSlug(acctName)
+            if !acctSlug.isEmpty { return LeafMutations.formatActor("human:\(acctSlug)") }
         }
         return "human:reader"
     }
@@ -3419,10 +3430,6 @@ final class ReaderStore {
                 self.accountError = nil
                 self.isAccountWorkspace = true
                 self.presetId = "account"
-                if self.authorId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let slug = LeafMutations.sanitizeAuthorSlug(grant.userName)
-                    if !slug.isEmpty { self.authorId = slug }
-                }
                 self.accountSync.connect(grant: grant, initialBaseSource: nil)
                 InterleafHaptics.success()
                 self.showToast("Signed in as \(grant.userName)")

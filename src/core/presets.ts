@@ -159,3 +159,43 @@ status verified
 `,
   },
 ];
+
+function normalizePresetSource(source: string): string {
+  return source.replace(/\r\n/g, "\n").trim();
+}
+
+const PRESET_BY_NORM_SOURCE: ReadonlyMap<string, StudyPreset> = new Map(
+  PRESETS.map((p) => [normalizePresetSource(p.source), p]),
+);
+
+/**
+ * Matches any untouched built-in showcase preset by normalized `.leaf` text
+ * (and optionally via semantic equivalence when WASM is loaded), so reloads,
+ * OAuth redirects, and formatting/order toggles never misclassify a demo preset
+ * as user-authored personal `study.leaf` data.
+ */
+export function matchBuiltInPreset(
+  source: string | null | undefined,
+  hasSemanticChanges?: (a: string, b: string) => boolean,
+): StudyPreset | null {
+  if (!source) return null;
+  const trimmed = normalizePresetSource(source);
+  if (!trimmed) return null;
+  const exact = PRESET_BY_NORM_SOURCE.get(trimmed);
+  if (exact) return exact;
+  if (hasSemanticChanges) {
+    for (const p of PRESETS) {
+      if (p.id !== "blame-violation" && !hasSemanticChanges(p.source, trimmed)) {
+        return p;
+      }
+    }
+  }
+  return null;
+}
+
+export function matchBuiltInPresetId(
+  source: string | null | undefined,
+  hasSemanticChanges?: (a: string, b: string) => boolean,
+): string | null {
+  return matchBuiltInPreset(source, hasSemanticChanges)?.id ?? null;
+}

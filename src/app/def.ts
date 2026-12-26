@@ -51,9 +51,11 @@ import {
   updateHumanHeaderActor,
   type XrefArtifact,
 } from "../core/parser";
+import { makeBlankLeafSource } from "../core/github-sync";
 import { applyTagRules, evaluateRules } from "../core/query";
 import { isUnverifiedAi } from "../core/omnibox-clauses";
-import { PRESETS } from "../core/presets";
+import { matchBuiltInPreset, matchBuiltInPresetId, PRESETS } from "../core/presets";
+import { isWasmReady } from "../core/wasm-bridge";
 import type {
   CompletionItem,
   CompletionResult,
@@ -2844,7 +2846,23 @@ export function persistSourceCmds(
 
 export { formatActor, sanitizeAuthorSlug, updateHumanHeaderActor };
 
-export const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+function semanticDiffFnIfReady(): ((a: string, b: string) => boolean) | undefined {
+  return isWasmReady() ? hasSemanticLeafChanges : undefined;
+}
+
+export function resolveHydratedPresetId(
+  source: string | null | undefined,
+  fallbackPresetId: string,
+): string {
+  if (!source || !source.trim()) return fallbackPresetId;
+  return matchBuiltInPresetId(source, semanticDiffFnIfReady()) ?? "saved";
+}
+
+export function isSamplePresetState(m: {
+  readonly source: string;
+}): boolean {
+  return matchBuiltInPreset(m.source, semanticDiffFnIfReady()) !== null;
+}
 
 export function blankStudyAuthorSlug(m: {
   readonly authorId: string;
@@ -2858,6 +2876,16 @@ export function blankStudyAuthorSlug(m: {
   );
 }
 
+export function effectivePersonalPrimarySource(m: {
+  readonly presetId?: string;
+  readonly source: string;
+  readonly authorId: string;
+  readonly ghLogin?: string | null;
+  readonly accountUserName?: string | null;
+}): string {
+  return isSamplePresetState(m) ? makeBlankLeafSource(blankStudyAuthorSlug(m)) : m.source;
+}
+
 let cachedPrimaryHeaderSource = "";
 let cachedPrimaryHeaderBy: string | null = null;
 
@@ -2867,6 +2895,12 @@ function getPrimaryHeaderBy(source: string): string | null {
     cachedPrimaryHeaderBy = parseDocument(source).header.by;
   }
   return cachedPrimaryHeaderBy;
+}
+
+function isPlaceholderHumanActor(actor: string | null | undefined): boolean {
+  if (!actor) return true;
+  const low = actor.trim().toLowerCase();
+  return low === "" || low === "human:reader" || low === "human:unknown" || low === "human:you";
 }
 
 export function activeHumanActor(m: {
@@ -2880,16 +2914,20 @@ export function activeHumanActor(m: {
   readonly accountUserName?: string | null;
 }): string {
   const customSlug = sanitizeAuthorSlug(m.authorId);
-  if (customSlug) return `human:${customSlug}`;
-  const acctSlug = sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "");
-  if (acctSlug) return `human:${acctSlug}`;
-  const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
-  if (!isSamplePreset) {
+  if (customSlug) return formatActor(`human:${customSlug}`);
+  if (!isSamplePresetState(m)) {
     const headerBy = getPrimaryHeaderBy(m.source);
-    if (headerBy && /^human:/i.test(headerBy) && sanitizeAuthorSlug(headerBy).length > 0) {
-      return headerBy;
+    if (
+      headerBy &&
+      /^human:/i.test(headerBy) &&
+      !isPlaceholderHumanActor(headerBy) &&
+      sanitizeAuthorSlug(headerBy).length > 0
+    ) {
+      return formatActor(headerBy);
     }
   }
+  const acctSlug = sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "");
+  if (acctSlug) return formatActor(`human:${acctSlug}`);
   return "human:reader";
 }
 

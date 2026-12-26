@@ -6,8 +6,9 @@
 
 use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
 use crate::parser::{
-    decode_actor_wire_full, format_actor, format_document, parse_actor_wire_prefix, parse_document,
-    parsed_document_from_json, ActorKind, Artifact, Blame, DocHeader, ParsedDocument,
+    decode_actor_wire_full, format_actor, format_document, is_placeholder_actor,
+    parse_actor_wire_prefix, parse_document, parsed_document_from_json, ActorKind, Artifact,
+    Blame, DocHeader, ParsedDocument,
 };
 use crate::query::{
     evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CompareOp,
@@ -176,13 +177,6 @@ pub fn sanitize_author_slug(raw: &str) -> String {
         return String::new();
     }
     final_str.to_string()
-}
-
-fn is_placeholder_actor(actor: &str) -> bool {
-    matches!(
-        actor.trim().to_ascii_lowercase().as_str(),
-        "human:reader" | "human:unknown" | "human:you"
-    )
 }
 
 fn split_inline_comment(line: &str) -> (&str, &str) {
