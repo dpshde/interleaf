@@ -2902,10 +2902,7 @@ final class ReaderStore {
             evidenceCandidates: res.evidenceCandidates,
             focusedDraft: res.focusedDraft,
             artifacts: res.artifacts,
-            artifactIndex: 0,
-            acceptedArtifactIndices: [],
-            skippedArtifactIndices: [],
-            fileBaseSource: nil,
+            excludedArtifactIndices: [],
             targetLine: activeLine,
             draftLines: draftLines,
             draftIndex: initialIndex,
@@ -2915,23 +2912,6 @@ final class ReaderStore {
             evidenceRefs: [],
             scopedTarget: scopedTarget
         )
-    }
-
-    private func findNextUndecidedArtifactIndex(
-        total: Int,
-        currentIdx: Int,
-        accepted: [Int],
-        skipped: [Int]
-    ) -> Int? {
-        guard total > 0 else { return nil }
-        let decided = Set(accepted).union(skipped)
-        for offset in 1...total {
-            let candidate = (currentIdx + offset) % total
-            if !decided.contains(candidate) {
-                return candidate
-            }
-        }
-        return nil
     }
 
     private func buildNextDraftPending(
@@ -2974,10 +2954,7 @@ final class ReaderStore {
             evidenceCandidates: nextRes.evidenceCandidates,
             focusedDraft: nextRes.focusedDraft,
             artifacts: nextRes.artifacts,
-            artifactIndex: 0,
-            acceptedArtifactIndices: [],
-            skippedArtifactIndices: [],
-            fileBaseSource: nil,
+            excludedArtifactIndices: [],
             targetLine: nextLine,
             draftLines: nextLines,
             draftIndex: preferredIdx,
@@ -2997,9 +2974,7 @@ final class ReaderStore {
         let nextLine = pending.draftLines[nextIdx]
         pending.draftIndex = nextIdx
         pending.targetLine = nextLine
-        pending.artifactIndex = 0
-        pending.acceptedArtifactIndices = []
-        pending.skippedArtifactIndices = []
+        pending.excludedArtifactIndices = []
         pendingConvert = pending
         recomputePendingConvert(
             hint: "",
@@ -3011,46 +2986,54 @@ final class ReaderStore {
         )
     }
 
-    func stepPendingConvertArtifact(delta: Int) {
-        guard var pending = pendingConvert, pending.artifacts.count > 1 else { return }
+    func togglePendingConvertArtifact(_ index: Int) {
+        guard var pending = pendingConvert, pending.anchorRef == nil, pending.artifacts.count > 1 else { return }
         InterleafHaptics.select()
-        let total = pending.artifacts.count
-        pending.artifactIndex = ((pending.artifactIndex + delta) % total + total) % total
+        var nextExcluded = pending.excludedArtifactIndices
+        if let pos = nextExcluded.firstIndex(of: index) {
+            nextExcluded.remove(at: pos)
+        } else {
+            nextExcluded.append(index)
+            nextExcluded.sort()
+        }
+        let selectedIndices = pending.artifacts.map(\.index).filter { !nextExcluded.contains($0) }
+        if selectedIndices.isEmpty {
+            pending.excludedArtifactIndices = nextExcluded
+            pending.preview = ""
+            pending.changed = false
+            pending.convertedArtifacts = 0
+            pendingConvert = pending
+            return
+        }
+        corpus.loadFullCorpusIfNeeded()
+        corpus.ensureLocalSearchPackLoaded()
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        let inputSource = pending.mode == .inline ? pending.rawSource : wrapRawDraftDoc(pending.rawSource)
+        let selRes = InterleafFFI.convertDraftBlocks(
+            source: inputSource,
+            activeTranslation: translation.rawValue,
+            today: pending.noteDateISO ?? LeafMutations.todayISO(),
+            hint: pending.hint,
+            keepProse: pending.keepProse,
+            headerSource: pending.mode == .inline ? pending.scopedTarget?.headerSource : nil,
+            targetLine: pending.targetLine,
+            selectedArtifacts: selectedIndices
+        )
+        pending.excludedArtifactIndices = nextExcluded
+        pending.preview = selRes.preview
+        pending.nextSource = selRes.source
+        pending.convertedBlocks = selRes.convertedBlocks
+        pending.convertedArtifacts = selRes.convertedArtifacts
+        pending.remainingBlocks = selRes.remainingBlocks
+        pending.changed = selRes.changed
+        pending.hasElidedProse = selRes.hasElidedProse
+        pending.paraphraseLinks = selRes.paraphraseLinks
         pendingConvert = pending
     }
 
-    func skipPendingConvertArtifact() {
-        guard var pending = pendingConvert else { return }
+    func skipPendingConvertDraft() {
+        guard let pending = pendingConvert else { return }
         InterleafHaptics.select()
-        if pending.anchorRef == nil && pending.artifacts.count > 1 {
-            let curIdx = min(max(pending.artifactIndex, 0), pending.artifacts.count - 1)
-            if !pending.acceptedArtifactIndices.contains(curIdx) && !pending.skippedArtifactIndices.contains(curIdx) {
-                pending.skippedArtifactIndices.append(curIdx)
-            }
-            if let nextUndecided = findNextUndecidedArtifactIndex(
-                total: pending.artifacts.count,
-                currentIdx: curIdx,
-                accepted: pending.acceptedArtifactIndices,
-                skipped: pending.skippedArtifactIndices
-            ) {
-                pending.artifactIndex = nextUndecided
-                pendingConvert = pending
-                return
-            }
-            if pending.mode == .inline, pending.scopedTarget == nil {
-                let target = rawEditTarget ?? guiWriteTarget.target
-                pendingConvert = buildNextDraftPending(
-                    preservingID: pending.id,
-                    targetSource: target.source,
-                    preferredIdx: pending.draftIndex + 1,
-                    allowSameIfUnmatched: false,
-                    stepAfterApply: pending.stepAfterApply
-                )
-                return
-            }
-            pendingConvert = nil
-            return
-        }
         if pending.draftLines.count > 1 {
             stepPendingConvertDraft(delta: 1)
             return
@@ -3173,34 +3156,6 @@ final class ReaderStore {
         corpus.ensureLocalSearchPackLoaded()
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
 
-        if !syncDraftTextFromFocused && pending.mode == .inline && !pending.acceptedArtifactIndices.isEmpty {
-            let writeTarget = rawEditTarget ?? guiWriteTarget.target
-            if let scoped = pending.scopedTarget {
-                let liveSlice = LeafMutations.extractScopedScriptSlice(
-                    source: writeTarget.source,
-                    scopeKind: scoped.scopeKind,
-                    scopeRef: scoped.scopeRef,
-                    translation: scoped.translation
-                ).text
-                pending.rawSource = liveSlice
-                pending.scopedTarget = PendingConvertScope(
-                    scopeKind: scoped.scopeKind,
-                    scopeRef: scoped.scopeRef,
-                    translation: scoped.translation,
-                    headerSource: writeTarget.source,
-                    spliceBase: writeTarget.source
-                )
-            } else {
-                pending.rawSource = writeTarget.source
-            }
-            pending.draftLines = InterleafFFI.parseDocument(pending.rawSource).drafts.map(\.line)
-            pending.draftIndex = min(pending.draftIndex, max(pending.draftLines.count - 1, 0))
-            pending.targetLine = pending.draftLines.isEmpty ? nil : pending.draftLines[pending.draftIndex]
-            pending.acceptedArtifactIndices = []
-            pending.skippedArtifactIndices = []
-            pending.artifactIndex = 0
-        }
-
         let inputSource = pending.mode == .inline ? pending.rawSource : wrapRawDraftDoc(pending.rawSource)
         let humanAnchored = anchorRef != nil
         let res = InterleafFFI.convertDraftBlocks(
@@ -3231,7 +3186,7 @@ final class ReaderStore {
         pending.paraphraseLinks = res.paraphraseLinks
         pending.evidenceCandidates = res.evidenceCandidates
         pending.artifacts = res.artifacts
-        pending.artifactIndex = res.artifacts.isEmpty ? 0 : min(pending.artifactIndex, res.artifacts.count - 1)
+        pending.excludedArtifactIndices = []
         if let fd = res.focusedDraft {
             pending.focusedDraft = fd
         } else if syncDraftTextFromFocused {
@@ -3242,140 +3197,8 @@ final class ReaderStore {
 
     @discardableResult
     func applyPendingConvert() -> Bool {
-        guard var pending = pendingConvert else { return false }
+        guard let pending = pendingConvert else { return false }
         let writeTarget = rawEditTarget ?? guiWriteTarget.target
-
-        if pending.anchorRef == nil && pending.artifacts.count > 1 {
-            corpus.loadFullCorpusIfNeeded()
-            corpus.ensureLocalSearchPackLoaded()
-            InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
-
-            let curIdx = min(max(pending.artifactIndex, 0), pending.artifacts.count - 1)
-            let isUndo = pending.acceptedArtifactIndices.contains(curIdx)
-            let nextAccepted: [Int]
-            if isUndo {
-                nextAccepted = pending.acceptedArtifactIndices.filter { $0 != curIdx }
-            } else {
-                nextAccepted = (pending.acceptedArtifactIndices + [curIdx]).sorted()
-            }
-            let nextSkipped = pending.skippedArtifactIndices.filter { $0 != curIdx }
-
-            let inputSource = pending.mode == .inline ? pending.rawSource : wrapRawDraftDoc(pending.rawSource)
-            let selRes = InterleafFFI.convertDraftBlocks(
-                source: inputSource,
-                activeTranslation: translation.rawValue,
-                today: pending.noteDateISO ?? LeafMutations.todayISO(),
-                hint: pending.hint,
-                keepProse: pending.keepProse,
-                headerSource: pending.mode == .inline ? pending.scopedTarget?.headerSource : nil,
-                targetLine: pending.targetLine,
-                selectedArtifacts: nextAccepted
-            )
-
-            let fileBase = pending.fileBaseSource ?? writeTarget.source
-            let targetSource: String
-            if pending.mode == .inline {
-                if let scoped = pending.scopedTarget {
-                    if scoped.scopeKind == "query" {
-                        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
-                    }
-                    targetSource = LeafMutations.spliceScopedScript(
-                        fullSource: scoped.spliceBase,
-                        scopeKind: scoped.scopeKind,
-                        scopeRef: scoped.scopeRef,
-                        editedText: selRes.source,
-                        translation: scoped.translation
-                    )
-                } else {
-                    targetSource = selRes.source
-                }
-            } else {
-                let snippet = selRes.preview.trimmingCharacters(in: .whitespacesAndNewlines)
-                if snippet.isEmpty {
-                    targetSource = fileBase
-                } else {
-                    let base = fileBase.trimmingCharacters(in: .newlines)
-                    let hasHeader = base.range(of: #"(?im)^\s*by\s+"#, options: .regularExpression) != nil
-                    let mergedRaw: String
-                    if base.isEmpty {
-                        mergedRaw = "by \(activeHumanActor)\n\n\(snippet)\n"
-                    } else if hasHeader {
-                        mergedRaw = "\(base)\n\n\(snippet)\n"
-                    } else {
-                        mergedRaw = "by \(activeHumanActor)\n\n\(base)\n\n\(snippet)\n"
-                    }
-                    targetSource = InterleafFFI.formatDocument(mergedRaw)
-                }
-            }
-
-            if targetSource != writeTarget.source {
-                applyWrite(to: writeTarget, nextSource: targetSource)
-            }
-
-            let nextUndecided = isUndo
-                ? curIdx
-                : findNextUndecidedArtifactIndex(
-                    total: pending.artifacts.count,
-                    currentIdx: curIdx,
-                    accepted: nextAccepted,
-                    skipped: nextSkipped
-                )
-
-            if let nextUndecided {
-                if pending.mode == .file && pending.fileBaseSource == nil {
-                    pending.fileBaseSource = fileBase
-                }
-                pending.artifactIndex = nextUndecided
-                pending.acceptedArtifactIndices = nextAccepted
-                pending.skippedArtifactIndices = nextSkipped
-                if !selRes.artifacts.isEmpty {
-                    pending.artifacts = selRes.artifacts
-                }
-                if !selRes.preview.isEmpty {
-                    pending.preview = selRes.preview
-                }
-                pending.nextSource = selRes.source
-                pending.convertedBlocks = selRes.convertedBlocks
-                pending.convertedArtifacts = selRes.convertedArtifacts
-                pending.remainingBlocks = selRes.remainingBlocks
-                pending.changed = selRes.changed
-                pending.hasElidedProse = selRes.hasElidedProse
-                pending.paraphraseLinks = selRes.paraphraseLinks
-                pendingConvert = pending
-            } else if pending.mode == .inline, pending.scopedTarget == nil {
-                if !nextSkipped.isEmpty {
-                    pendingConvert = buildNextDraftPending(
-                        preservingID: pending.id,
-                        targetSource: targetSource,
-                        preferredIdx: pending.draftIndex + 1,
-                        allowSameIfUnmatched: false,
-                        stepAfterApply: pending.stepAfterApply
-                    )
-                } else {
-                    let nextLines = InterleafFFI.parseDocument(targetSource).drafts.map(\.line)
-                    let prefIdx = min(pending.draftIndex, max(nextLines.count - 1, 0))
-                    pendingConvert = buildNextDraftPending(
-                        preservingID: pending.id,
-                        targetSource: targetSource,
-                        preferredIdx: prefIdx,
-                        allowSameIfUnmatched: selRes.remainingBlocks > 0,
-                        stepAfterApply: pending.stepAfterApply
-                    )
-                }
-            } else {
-                pendingConvert = nil
-            }
-
-            if isUndo {
-                InterleafHaptics.soft()
-                showToast("Reverted proposed entry")
-            } else {
-                InterleafHaptics.success()
-                let art = pending.artifacts[curIdx]
-                showToast("Proposed \(art.kind) on \(BibleCanon.humanRefLabel(art.ref))")
-            }
-            return true
-        }
 
         let targetSource: String
         if pending.mode == .inline {
@@ -3422,15 +3245,25 @@ final class ReaderStore {
 
         applyWrite(to: writeTarget, nextSource: targetSource)
         if pending.mode == .inline, pending.scopedTarget == nil {
-            let nextLines = InterleafFFI.parseDocument(targetSource).drafts.map(\.line)
-            let prefIdx = min(pending.draftIndex, max(nextLines.count - 1, 0))
-            pendingConvert = buildNextDraftPending(
-                preservingID: pending.id,
-                targetSource: targetSource,
-                preferredIdx: prefIdx,
-                allowSameIfUnmatched: pending.remainingBlocks > 0 && pending.convertedArtifacts > 0 && pending.anchorRef == nil,
-                stepAfterApply: pending.stepAfterApply
-            )
+            if !pending.excludedArtifactIndices.isEmpty {
+                pendingConvert = buildNextDraftPending(
+                    preservingID: pending.id,
+                    targetSource: targetSource,
+                    preferredIdx: pending.draftIndex + 1,
+                    allowSameIfUnmatched: false,
+                    stepAfterApply: pending.stepAfterApply
+                )
+            } else {
+                let nextLines = InterleafFFI.parseDocument(targetSource).drafts.map(\.line)
+                let prefIdx = min(pending.draftIndex, max(nextLines.count - 1, 0))
+                pendingConvert = buildNextDraftPending(
+                    preservingID: pending.id,
+                    targetSource: targetSource,
+                    preferredIdx: prefIdx,
+                    allowSameIfUnmatched: pending.remainingBlocks > 0 && pending.convertedArtifacts > 0 && pending.anchorRef == nil,
+                    stepAfterApply: pending.stepAfterApply
+                )
+            }
         } else {
             pendingConvert = nil
         }
@@ -3973,10 +3806,7 @@ final class ReaderStore {
                         hasElidedProse: conv.hasElidedProse,
                         paraphraseLinks: conv.paraphraseLinks,
                         artifacts: conv.artifacts,
-                        artifactIndex: 0,
-                        acceptedArtifactIndices: [],
-                        skippedArtifactIndices: [],
-                        fileBaseSource: (rawEditTarget ?? guiWriteTarget.target).source,
+                        excludedArtifactIndices: [],
                         noteDateISO: noteDateISO
                     )
                     InterleafHaptics.tap()

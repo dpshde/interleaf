@@ -690,10 +690,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var evidenceCandidates: [CoreConvertEvidenceCandidate]
     var focusedDraft: CoreConvertFocusedDraft?
     var artifacts: [CoreConvertArtifactPreview]
-    var artifactIndex: Int
-    var acceptedArtifactIndices: [Int]
-    var skippedArtifactIndices: [Int]
-    var fileBaseSource: String?
+    var excludedArtifactIndices: [Int]
     var targetLine: Int?
     var draftLines: [Int]
     var draftIndex: Int
@@ -722,10 +719,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
         evidenceCandidates: [CoreConvertEvidenceCandidate] = [],
         focusedDraft: CoreConvertFocusedDraft? = nil,
         artifacts: [CoreConvertArtifactPreview] = [],
-        artifactIndex: Int = 0,
-        acceptedArtifactIndices: [Int] = [],
-        skippedArtifactIndices: [Int] = [],
-        fileBaseSource: String? = nil,
+        excludedArtifactIndices: [Int] = [],
         targetLine: Int? = nil,
         draftLines: [Int] = [],
         draftIndex: Int = 0,
@@ -753,10 +747,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
         self.evidenceCandidates = evidenceCandidates
         self.focusedDraft = focusedDraft
         self.artifacts = artifacts
-        self.artifactIndex = artifactIndex
-        self.acceptedArtifactIndices = acceptedArtifactIndices
-        self.skippedArtifactIndices = skippedArtifactIndices
-        self.fileBaseSource = fileBaseSource
+        self.excludedArtifactIndices = excludedArtifactIndices
         self.targetLine = targetLine
         self.draftLines = draftLines
         self.draftIndex = draftIndex

@@ -4296,7 +4296,8 @@ date 2026-12-18
     `Multi-witness Evidence Workbench Apply must convert only the active draft into Part I .leaf:\n${dm.source}`,
   );
 
-  // Per-artifact stepping INSIDE a single ::: block (Apply #1, Skip #2 preserving context, Apply #3)
+  // Multi-artifact ::: draft renders atomic checklist (all 3 checked, no nested pager, hint collapsed)
+  // Unchecking #2 excludes it live and Apply commits #1 & #3 atomically while keeping #2 in :::
   let am: AppModel = {
     ...baseScoped,
     source:
@@ -4322,43 +4323,48 @@ date 2026-12-18
     draftLines: [sermonLine],
     draftIndex: 0,
     stepAfterApply: false,
-    artifactIndex: 0,
-    acceptedArtifactIndices: [],
-    skippedArtifactIndices: [],
-    fileBaseSource: null,
+    excludedArtifactIndices: [],
+    hintOpen: false,
     draftText: sermonRes.focusedDraft?.text ?? "",
     anchorRef: null,
     evidenceRefs: [],
     scopedTarget: null,
     ...sermonRes,
   }).model;
+  const convModalJson = JSON.stringify(App.view(am, {}));
   assert(
-    am.pendingConvert?.artifacts?.length === 3 && am.pendingConvert?.artifactIndex === 0,
-    "Multi-artifact ::: draft must expose all 3 parsed artifacts and start on artifact 1 / 3",
+    am.pendingConvert?.artifacts?.length === 3 &&
+      (am.pendingConvert?.excludedArtifactIndices?.length ?? 0) === 0 &&
+      convModalJson.includes("convert-checklist") &&
+      convModalJson.includes("convert-preview-pane") &&
+      convModalJson.includes("Apply 3") &&
+      !convModalJson.includes("convert-hint-bar") &&
+      !convModalJson.includes('"Cancel"'),
+    "Multi-artifact ::: draft must render atomic checklist with Apply 3, hidden Hint bar, and zero redundant Cancel button",
   );
-  // Apply artifact 1/3 (ROM.8.1 note) -> immediately saves ROM.8.1 and advances to 2/3 (GAL.2.16 xref)
-  am = step(am, { _tag: "ApplyPendingConvert" }).model;
+  // Toggling Hint reveals the optional hint bar on demand
+  am = step(am, { _tag: "ToggleConvertHint" }).model;
   assert(
-    am.pendingConvert?.artifactIndex === 1 &&
-      am.pendingConvert?.acceptedArtifactIndices?.length === 1 &&
-      am.source.includes("@ROM.8.1") &&
-      am.source.includes("Proverbs 16:9 - God establishes our steps"),
-    `Applying 1/3 parsed artifact must save only #1 and advance to 2/3:\n${am.source}`,
+    am.pendingConvert?.hintOpen === true &&
+      JSON.stringify(App.view(am, {})).includes("convert-hint-bar"),
+    "ToggleConvertHint reveals the optional passage/tag hint bar on demand",
   );
-  // Skip artifact 2/3 (cf. Gal 2:16) -> leaves it in ::: and advances to 3/3 (PRO.16.9 note)
-  am = step(am, { _tag: "SkipConvertArtifact" }).model;
+  // Unchecking artifact #2 (cf. Gal 2:16) updates preview live without mutating source until Apply
+  am = step(am, { _tag: "ToggleConvertArtifact", index: 1 }).model;
   assert(
-    am.pendingConvert?.artifactIndex === 2 && am.pendingConvert?.skippedArtifactIndices?.includes(1),
-    "SkipConvertArtifact must mark #2 skipped and advance to 3/3",
+    am.pendingConvert?.excludedArtifactIndices?.includes(1) &&
+      !am.source.includes("@ROM.8.1") &&
+      JSON.stringify(App.view(am, {})).includes("Apply 2"),
+    "Unchecking #2 updates button to Apply 2 without mutating study.leaf prematurely",
   );
-  // Selective per-artifact Apply/Skip must emit #1 and #3 while preserving skipped #2 with context
+  // Single atomic Apply commits #1 and #3 while preserving excluded #2 with context in :::
   am = step(am, { _tag: "ApplyPendingConvert" }).model;
   assert(
     am.pendingConvert === null &&
       am.source.includes("@ROM.8.1") &&
       am.source.includes("@PRO.16.9") &&
       am.source.includes("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"),
-    `Selective per-artifact Apply/Skip must emit #1 and #3 while preserving skipped #2 with context:\n${am.source}`,
+    `Atomic checklist Apply must emit #1 and #3 while preserving unchecked #2 with context:\n${am.source}`,
   );
 
   // Omnibox UI regression checks for `drafts` query: target select has `drafts`, full ::: preview block renders, Share hidden

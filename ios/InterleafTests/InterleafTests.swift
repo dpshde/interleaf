@@ -4119,7 +4119,7 @@ by human:dylan
         XCTAssertTrue(multiStore.source.contains("@ROM.8.1") && multiStore.source.contains("Second open thought"))
         XCTAssertEqual(multiStore.pendingConvert?.draftLines.count, 1, "Stepper advances cleanly to remaining draft")
 
-        // Per-artifact 1-at-a-time stepping INSIDE a single ::: block (Apply, Undo, Skip, Apply)
+        // Atomic multi-artifact checklist selection INSIDE a single ::: block (toggle #2 off, Apply #1 & #3)
         let artStore = ReaderStore()
         artStore.source = """
         by human:dylan
@@ -4132,32 +4132,25 @@ by human:dylan
         """
         artStore.prepareConvertDraftBlocks()
         XCTAssertEqual(artStore.pendingConvert?.artifacts.count, 3)
-        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 0)
+        XCTAssertEqual(artStore.pendingConvert?.excludedArtifactIndices, [])
 
-        // Apply artifact 1/3 -> writes ROM.8.1 and advances to 2/3
-        XCTAssertTrue(artStore.applyPendingConvert())
-        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 1)
-        XCTAssertEqual(artStore.pendingConvert?.acceptedArtifactIndices, [0])
-        XCTAssertTrue(artStore.source.contains("@ROM.8.1"))
-        XCTAssertTrue(artStore.source.contains("Proverbs 16:9 - God establishes our steps"))
-
-        // Step back to 1/3 and Undo -> restores original untouched source
-        artStore.stepPendingConvertArtifact(delta: -1)
-        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 0)
-        XCTAssertTrue(artStore.applyPendingConvert())
-        XCTAssertEqual(artStore.pendingConvert?.acceptedArtifactIndices, [])
+        // Exclude #2 (cf. Gal 2:16) -> updates live preview without mutating source yet
+        artStore.togglePendingConvertArtifact(1)
+        XCTAssertEqual(artStore.pendingConvert?.excludedArtifactIndices, [1])
         XCTAssertFalse(artStore.source.contains("@ROM.8.1"))
 
-        // Re-apply 1/3, Skip 2/3, Apply 3/3 -> emits #1 & #3 while keeping skipped #2 with ROM.8.1 context
-        XCTAssertTrue(artStore.applyPendingConvert())
-        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 1)
-        artStore.skipPendingConvertArtifact()
-        XCTAssertEqual(artStore.pendingConvert?.artifactIndex, 2)
+        // Toggle #2 back on and off to verify idempotency
+        artStore.togglePendingConvertArtifact(1)
+        XCTAssertEqual(artStore.pendingConvert?.excludedArtifactIndices, [])
+        artStore.togglePendingConvertArtifact(1)
+        XCTAssertEqual(artStore.pendingConvert?.excludedArtifactIndices, [1])
+
+        // Atomic Apply emits #1 & #3 while keeping excluded #2 with ROM.8.1 context
         XCTAssertTrue(artStore.applyPendingConvert())
         XCTAssertNil(artStore.pendingConvert)
         XCTAssertTrue(artStore.source.contains("@ROM.8.1"))
         XCTAssertTrue(artStore.source.contains("@PRO.16.9"))
-        XCTAssertTrue(artStore.source.contains("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"), "Skipped #2 must keep ROM.8.1 context:\n\(artStore.source)")
+        XCTAssertTrue(artStore.source.contains("::: #sermon\nROM.8.1\ncf. Gal 2:16\n:::"), "Excluded #2 must keep ROM.8.1 context:\n\(artStore.source)")
         XCTAssertEqual(ReaderStore.resolveSaveableQuery("drafts"), "drafts")
         XCTAssertEqual(ReaderStore.suggestSavedViewName(for: "drafts where tag = #prayer"), "#prayer")
     }
