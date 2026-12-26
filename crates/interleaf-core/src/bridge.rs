@@ -29,8 +29,8 @@ use crate::refs::{
     parsed_ref_to_json, ref_in_scope,
 };
 use crate::search::{
-    parse_search_pack_json, search_error_json, ScriptureSearchEngine, ScriptureSearchResponse,
-    SearchPack, SearchScratch,
+    parse_flat_search_pack_json, search_error_json, FlatSearchPack, ScriptureSearchEngine,
+    ScriptureSearchResponse, SearchScratch,
 };
 use crate::workspace::{
     combine_documents_to_source, has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync,
@@ -48,7 +48,7 @@ struct CachedSearchState {
 /// scratch buffers. Wrapped in `RefCell` by WASM and `Mutex` by C-FFI.
 #[derive(Default)]
 pub struct SearchEngineCache {
-    pack: Option<SearchPack>,
+    pack: Option<FlatSearchPack>,
     state: Option<CachedSearchState>,
     extract: Option<ExtractModel>,
 }
@@ -115,22 +115,23 @@ impl SearchEngineCache {
         model.extract(text).to_json(text)
     }
 
-    /// Loads (or clears, when empty) a serialized `SearchPackV3` JSON payload.
+    /// Loads (or clears, when empty) a serialized `SearchPackV3` JSON payload into a compact
+    /// flat-arena `FlatSearchPack` parsed once and borrowed across lazy index builds.
     pub fn load_pack_json(&mut self, raw: &str) -> String {
         if raw.trim().is_empty() {
             self.pack = None;
             self.state = None;
             return r#"{"ok":true,"v":0,"n":0}"#.to_string();
         }
-        match parse_search_pack_json(raw) {
+        match parse_flat_search_pack_json(raw) {
             Ok(pack) => {
-                let v = pack.v as usize;
+                let v = pack.v;
                 let n = pack.n;
                 self.pack = Some(pack);
                 self.state = None;
                 let mut out = String::with_capacity(48);
                 out.push_str("{\"ok\":true,\"v\":");
-                push_json_usize(&mut out, v);
+                push_json_usize(&mut out, v as usize);
                 out.push_str(",\"n\":");
                 push_json_usize(&mut out, n);
                 out.push('}');
@@ -156,7 +157,7 @@ impl SearchEngineCache {
         ignore_book_hint: bool,
     ) -> ScriptureSearchResponse {
         if self.state.is_none() {
-            let engine = ScriptureSearchEngine::build(&corpus.verses, self.pack.as_ref());
+            let engine = ScriptureSearchEngine::build_from_flat(&corpus.verses, self.pack.as_ref());
             let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
             self.state = Some(CachedSearchState { engine, scratch });
         }

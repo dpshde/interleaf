@@ -134,7 +134,7 @@ depends = ["wasm"]
 run = "bun run scripts/verify-youversion-oauth.ts"
 
 [tasks."sync:search"]
-description = "Pull latest route.bible v6-Det SearchPackV3 + golden vectors and verify 100% parity against interleaf-core Rust WASM"
+description = "Pull latest urim-search (v10-Det) SearchPackV3 + golden vectors and verify 100% parity against interleaf-core Rust WASM"
 depends = ["wasm"]
 run = '''
 bun run scripts/sync-search-pack.mjs "$@"
@@ -142,7 +142,7 @@ bun run scripts/verify-search.ts
 '''
 
 [tasks."check:search"]
-description = "Verify zero-ML v6-Det search golden parity against vectors/search-v6-det.json via interleaf-core Rust WASM"
+description = "Verify zero-ML urim-search (v10-Det) golden parity against vectors/search-v6-det.json via interleaf-core Rust WASM"
 depends = ["wasm"]
 run = "bun run scripts/verify-search.ts"
 

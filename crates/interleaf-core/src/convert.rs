@@ -1835,7 +1835,8 @@ fn search_ground_global_info(
             let strong_entity = top1.score >= 100.0 && ratio >= 2.0 && overlap >= 1;
             let strong_text = overlap >= 2
                 && ((top1.score >= 52.0 && (ratio >= 1.5 || near_same || top1.score >= 120.0))
-                    || (top1.score >= 32.0 && ratio >= 1.4));
+                    || (top1.score >= 32.0 && ratio >= 1.4)
+                    || (top1.score >= 38.0 && ratio >= 1.36 && res.confidence >= 8.0));
             strong_entity || strong_text || strong_verbatim
         }
     } else {
@@ -1946,23 +1947,48 @@ fn search_refine_in_scope(
     }
 
     // Multi-chapter / whole-book scope is an anchor, not a destination: snap ambiguous clauses to
-    // the local pericope around the top verse (`1SA.18.5-11`), else to its chapter (`1SA.18`),
-    // instead of parking them on the literal fence range (`1SA.18-21`).
-    let (local, far): (Vec<&ScriptureSearchHit>, Vec<&ScriptureSearchHit>) =
-        comps.into_iter().partition(|h| {
-            h.book == s1.book && h.chapter == s1.chapter && h.verse.abs_diff(s1.verse) <= 6
-        });
-    if !local.is_empty() && (far.is_empty() || s1.score >= strong) {
-        let lo = local.iter().map(|h| h.verse).fold(s1.verse, u16::min);
-        let hi = local.iter().map(|h| h.verse).fold(s1.verse, u16::max);
-        return parse_ref(&format!("{}.{}.{lo}-{hi}", s1.book, s1.chapter)).map(|p| p.canonical);
+    // the winning local pericope cluster among competitive hits (`<= 6` verses apart), else to
+    // the top verse / chapter, instead of parking them on the literal fence range (`1SA.18-21`).
+    let mut contenders: Vec<&ScriptureSearchHit> = Vec::with_capacity(1 + comps.len());
+    contenders.push(s1);
+    contenders.extend(comps.iter().copied());
+    let mut best_cluster: Option<(f64, &str, u16, u16, u16, usize)> = None;
+    for &seed in &contenders {
+        let mut sum = 0.0f64;
+        let mut lo = seed.verse;
+        let mut hi = seed.verse;
+        let mut count = 0usize;
+        for &h in &contenders {
+            if h.book == seed.book && h.chapter == seed.chapter && h.verse.abs_diff(seed.verse) <= 6
+            {
+                sum += h.score;
+                lo = lo.min(h.verse);
+                hi = hi.max(h.verse);
+                count += 1;
+            }
+        }
+        let replace = match best_cluster {
+            None => true,
+            Some((best_sum, _, _, _, _, _)) => sum > best_sum + 1e-4,
+        };
+        if replace {
+            best_cluster = Some((sum, seed.book.as_str(), seed.chapter, lo, hi, count));
+        }
+    }
+    if let Some((_, book, chapter, lo, hi, count)) = best_cluster {
+        let has_outside = contenders
+            .iter()
+            .any(|h| h.book != book || h.chapter != chapter || h.verse < lo || h.verse > hi);
+        if count >= 2 && (!has_outside || s1.score >= strong) {
+            return parse_ref(&format!("{book}.{chapter}.{lo}-{hi}")).map(|p| p.canonical);
+        }
     }
     if s1.score >= strong {
         return Some(s1.canonical_ref.clone());
     }
     // Only snap to a chapter when every competitor agrees on it; a split vote across chapters
     // stays on the broader scope rather than guessing the wrong chapter.
-    if far.iter().all(|h| h.book == s1.book && h.chapter == s1.chapter) {
+    if comps.iter().all(|h| h.book == s1.book && h.chapter == s1.chapter) {
         return parse_ref(&format!("{}.{}", s1.book, s1.chapter)).map(|p| p.canonical);
     }
     None
@@ -2471,9 +2497,17 @@ fn resolve_clause(
             }
             if let Some(g) = search_ground_global_info(main_query, c, s, tr, false) {
                 if !ref_in_scope(&g.canonical_ref, &sc.canonical) {
-                    ClauseAnchor::CrossPassageXref {
-                        target: g.canonical_ref,
-                        pure_paraphrase: g.pure_paraphrase,
+                    let same_chapter_bleed = is_verse_level(sc)
+                        && parse_ref(&g.canonical_ref).is_some_and(|p| {
+                            p.book == sc.book && sc.chapter.is_some() && p.chapter == sc.chapter
+                        });
+                    if same_chapter_bleed {
+                        ClauseAnchor::None
+                    } else {
+                        ClauseAnchor::CrossPassageXref {
+                            target: g.canonical_ref,
+                            pure_paraphrase: g.pure_paraphrase,
+                        }
                     }
                 } else if !is_verse_level(sc) {
                     ClauseAnchor::SameScope(g.canonical_ref)

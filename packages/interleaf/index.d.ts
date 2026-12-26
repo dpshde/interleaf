@@ -290,6 +290,8 @@ export interface ScriptureSearchResponse {
   readonly bookHint: readonly string[] | null;
   readonly chapterHint: number | null;
   readonly snapped: readonly string[];
+  /** Zero-ML QPP-NQC cross-query confidence score for abstention gating. */
+  readonly confidence?: number;
   readonly results: readonly ScriptureSearchHit[];
 }
 

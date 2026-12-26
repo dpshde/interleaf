@@ -511,6 +511,7 @@ export interface WasmSearchResponse {
   readonly bookHint: readonly string[] | null;
   readonly chapterHint: number | null;
   readonly snapped: readonly string[];
+  readonly confidence?: number;
   readonly results: readonly WasmSearchHit[];
 }
 
@@ -579,6 +580,7 @@ export function searchScriptureWasm(
       bookHint: null,
       chapterHint: null,
       snapped: [],
+      confidence: 0,
       results: [],
     };
   }

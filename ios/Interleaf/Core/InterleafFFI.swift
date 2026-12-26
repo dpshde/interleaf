@@ -1005,6 +1005,7 @@ struct CoreScriptureSearchResponse: Codable, Sendable, Hashable {
     let bookHint: [String]?
     let chapterHint: Int?
     let snapped: [String]
+    let confidence: Double?
     let results: [CoreScriptureSearchHit]
 
     static let empty = CoreScriptureSearchResponse(
@@ -1014,6 +1015,7 @@ struct CoreScriptureSearchResponse: Codable, Sendable, Hashable {
         bookHint: nil,
         chapterHint: nil,
         snapped: [],
+        confidence: nil,
         results: []
     )
 }
