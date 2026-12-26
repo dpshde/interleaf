@@ -1089,6 +1089,14 @@ const SWIFT_KOTLIN_KEYWORDS = new Set([
 ]);
 const SWIFT_KOTLIN_CONSTANTS = new Set(["true", "false", "nil", "null"]);
 
+const BLOOD_KEYWORDS = new Set([
+  "namespace", "pub", "fn", "let", "var", "mut", "const", "struct", "enum", "type",
+  "impl", "trait", "where", "if", "else", "match", "for", "in", "while", "loop",
+  "return", "break", "continue", "use", "mod", "as", "is", "assert", "test", "try",
+  "catch", "throw", "effect", "handle", "with", "perform", "resume", "region",
+]);
+const BLOOD_CONSTANTS = new Set(["true", "false", "Some", "None", "Ok", "Err", "self"]);
+
 export function highlightCLike(code, { keywords, constants, hashComments = false }) {
   let out = "";
   let i = 0;
@@ -1211,6 +1219,8 @@ export function highlightCode(lang, code) {
     case "kotlin":
     case "kt":
       return highlightCLike(code, { keywords: SWIFT_KOTLIN_KEYWORDS, constants: SWIFT_KOTLIN_CONSTANTS, hashComments: false });
+    case "blood":
+      return highlightCLike(code, { keywords: BLOOD_KEYWORDS, constants: BLOOD_CONSTANTS, hashComments: false });
     case "html":
     case "htm":
     case "xml":

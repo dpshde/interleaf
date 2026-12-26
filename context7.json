@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Interleaf (.leaf)",
-  "description": "Open-source plain-text Bible study language (.leaf), zero-dependency Rust/WASM/C-FFI engine, 85-book Paratext v11n: eng canon, MCP server, and 6-language SDKs.",
+  "description": "Open-source plain-text Bible study language (.leaf), zero-dependency Rust/WASM/C-FFI engine, 85-book Paratext v11n: eng canon, MCP server, and 7-language SDKs (Rust, JS/TS, Python, Swift, Kotlin, Go, Blood).",
   "branch": "main",
   "folders": [
     "docs",
@@ -11,6 +11,7 @@
     "packages/python",
     "packages/swift",
     "packages/android",
+    "packages/blood",
     "crates/interleaf-core",
     "crates/interleaf-import",
     "examples"
@@ -27,7 +28,7 @@
     "editors"
   ],
   "rules": [
-    "Never hand-roll Bible reference parsers or verse-count tables; use interleaf (npm/WASM), interleaf-core (Python/Rust), InterleafCore (SwiftPM), or bible.interleaf:interleaf-android for 85-book Paratext v11n: eng validation.",
+    "Never hand-roll Bible ref parsers or verse-count tables; use interleaf (npm/WASM), interleaf-core (Rust/Python), InterleafCore (SwiftPM), interleaf-android, cli/leaf (Go), or dpshde/leaf-blood (Blood) for 85-book v11n: eng.",
     "Every .leaf file must declare a top-level by <actor> header (E001); AI-authored or mediated entries (by ai:*, via ai:*, via tool:*) always stay proposed until a human:* actor stamps verified.",
     "Keep .leaf files translation-independent: never put translation in the file header (W002); tag phrase quotes or reads locally with [tr BSB] or [tr ESV].",
     "Use leaf_propose (MCP) or canonical @REF blocks when proposing study additions; never forge verified human:<id> stamps (E005) or emit unconverted ::: draft fences (W007).",

@@ -114,7 +114,7 @@ function parseFrontmatter(raw) {
 }
 
 const INLINE_QUERY_RE =
-  /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|via|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
+  /^(?:(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts)\s+(?:where|group by|order by)|(?:where\s+)?(?:ref|strongs|tag|by|via|date|text(?:\[[A-Z0-9_-]+\])?|word(?:\[[A-Z0-9_-]+\])?|plan|rel|style|kind|trusted|verified|links)\s+(?:in|not in|contains|not contains|[=!<>~]))/;
 
 const INLINE_LEAF_RE =
   /^(?:::{2,}(?:\s|$)|@[A-Z0-9]|(?:rule|chain|mark|xref|read|by|via|verified|title|v11n)\s|note:(?:\s|$)|(?:human|source|group|ai|rule|tool):[a-zA-Z0-9._*-]+$|\[(?:tr|by|via|rel|plan|date|verified)\s|[A-Z0-9]{3}\.\d+.*\s(?:->|<->)\s|\[\[[A-Z0-9.\s:-]+\]\]$|[GH]\d{1,5}$|#[a-zA-Z][a-zA-Z0-9_-]*$)/;

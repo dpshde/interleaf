@@ -473,6 +473,7 @@ function buildReleaseNotes(explicitBaseTag, versionOrTag) {
       `| **Android / Kotlin** | \`implementation("bible.interleaf:interleaf-android:${ver}")\` | [Maven Central](https://central.sonatype.com/artifact/bible.interleaf/interleaf-android/${ver}) · 16 KB-aligned AAR attached below |`,
       `| **CLI / TUI (\`interleaf\`)** | \`mise use -g github:dpshde/interleaf@${ver}\` | Static \`darwin\`/\`linux\` tarballs + \`checksums.txt\` below, or \`curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install.sh \\| sh\` |`,
       `| **Go Library** | \`go get github.com/dpshde/interleaf/cli/leaf@${tag}\` | Pure Go (\`CGO_ENABLED=0\`) via \`wazero\` |`,
+      `| **Blood** | \`blood pkg add github:dpshde/leaf-blood@${tag} --name interleaf\` | [dpshde/leaf-blood](https://github.com/dpshde/leaf-blood/releases/tag/${tag}) · pure-Blood \`caps: []\`, \`0 std.Unsafe\` Part I library (or \`github:dpshde/interleaf@${tag} --path packages/blood --name interleaf\`) |`,
     ].join("\n"),
   );
   sections.push(
@@ -584,8 +585,8 @@ if (dryRun) {
       console.log(`    - ${rel}`);
     }
   }
-  console.log("  Will verify: mise run sync:packages ::: check:v11n ::: check:pkg ::: check:embed ::: check:python ::: check:android-jni (+ check:swift on macOS)");
-  console.log(`  Will push:   origin/main, then annotated tags ${tag} & ${cliTag} (triggers .github/workflows/release.yml -> CLI + npm + Python wheels + SwiftPM XCFramework + Android AAR)`);
+  console.log("  Will verify: mise run sync:packages ::: check:v11n ::: check:pkg ::: check:embed ::: check:python ::: check:android-jni ::: check:blood ::: check:editors (+ check:swift on macOS)");
+  console.log(`  Will push:   origin/main, annotated tags ${tag} & ${cliTag} (triggers .github/workflows/release.yml -> CLI + npm + Python wheels + SwiftPM XCFramework + Android AAR), and synced Blood mirror dpshde/leaf-blood@${tag}`);
   console.log("");
   process.exit(0);
 }
@@ -625,7 +626,7 @@ if (hasXcodebuild) {
 }
 console.log(`[release] Native & WASM builds finished in ${fmtElapsed(Date.now() - buildStart)}.`);
 
-console.log("[release] 4/6 Verifying lockstep, npm, Python, SwiftPM & Android JNI in parallel...");
+console.log("[release] 4/6 Verifying lockstep, npm, Python, SwiftPM, Android JNI, Blood & editors in parallel...");
 const verifyStart = Date.now();
 const verifyTasks = [
   "run",

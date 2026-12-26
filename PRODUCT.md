@@ -24,11 +24,11 @@ A digital Bible you can actually pass on:
 - **One readable file:** 50 years of notes, highlights, reading logs, and cross-reference chains live in a single UTF-8 `.leaf` file that any text editor can open decades from now.
 - **Simple, human-readable syntax:** Designed to be immediately legible even to everyday readers, not just developers—the `.leaf` file itself is the hero artifact, more distinctive than any reader UI alone.
 - **Powerful query language:** Sort through decades of notes, highlights, Strong's numbers, tags, reading dates, and authors instantly without a database (`where ref in ...`, `strongs = G4151`, `by = human:...`, `group by ...`).
-- **Strict human–AI provenance (supporting trust pillar):** Every file declares `by <actor>`. AI-authored artifacts (`ai:*`) remain `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`, never erasing original attribution—so children and future readers always know what was written by a parent versus drafted by AI.
+- **Strict human–AI provenance (supporting trust pillar):** Every file declares `by <actor>` (with optional `via <actor>` mediation). AI- or tool-authored and mediated artifacts (`by ai:*`, `by tool:*`, `via ai:*`, `via tool:*`) remain `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`, never erasing original attribution—so children and future readers always know what was written by a parent versus drafted or transcribed by software.
 
 ## Operating Context
 
-- Daily and lifelong Scripture study across translations (anchored to canonical Book–Chapter–Verse coordinates under `v11n eng`, 1,189 chapters—never locked to one Bible translation).
+- Daily and lifelong Scripture study across translations (anchored to canonical Book–Chapter–Verse coordinates under `v11n eng`, all 85 books: 66 Protestant / 1,189 chapters + 19 Deuterocanonical / 217 chapters—never locked to one Bible translation).
 - Passing down a personal study archive to children, family members, small groups, or migrating into future apps.
 - Local-first by default in the web reader (`IndexedDB`, zero account required), with optional `route.bible` live sync (`UserLeafDO` as primary sync), local folder/Obsidian sync, and optional one-way automatic GitHub backup.
 - Standalone `interleaf` Go CLI, Bubbletea TUI, and stdio MCP server for checking, formatting, querying, merging, importing, syncing, and exporting `.leaf` files.
@@ -36,9 +36,9 @@ A digital Bible you can actually pass on:
 ## Capabilities and Constraints
 
 - **Confirmed capabilities:**
-  - Formal two-part spec (`SPEC.md`): Part I Core Data Format (`mark`, `xref`, `note`, `note:`, `read`, `chain`, `#tags`, `[metadata]`) and Part II Optional Rules & Query Layer (`rule`, `where` queries).
-  - Zero-dependency Rust core (`interleaf-core`) compiled to WASM (`interleaf-wasm`) for browser & Cloudflare Worker execution; parses 20,000 annotations (~1.2 MB, a 50-year study archive) in ~100 ms in WASM; 1,189 Protestant `v11n: eng` chapter verse bounds validated offline.
-  - Self-contained conformance test suite (`vectors/v0.1.json`) verified in Rust, TypeScript, npm, and Go.
+  - Formal two-part spec (`SPEC.md`): Part I Core Data Format (`v1.0-rc1`: `mark`, `xref`, `note:`, `read`, `chain`, `#tags`, `[metadata]`, `by`/`via`/`verified`) and Part II Optional Rules, Query & Authoring Extensions (`rule`, `where` queries, `::: ... :::` draft containers & offline `convert`).
+  - Zero-dependency Rust core (`interleaf-core`) compiled to WASM (`interleaf-wasm`) and C-FFI (`interleaf-ffi`) across Web, Cloudflare Worker, npm, Go, Python, SwiftPM, and Android—plus a clean-room pure-Blood Part I library (`packages/blood` / `dpshde/leaf-blood`); parses 20,000 annotations (~1.2 MB, a 50-year study archive) in ~100 ms in WASM; 85-book Paratext `v11n: eng` verse bounds (66 Protestant / 1,189 chapters + 19 Deuterocanonical / 217 chapters) validated offline.
+  - Self-contained conformance test suite (`vectors/v0.1.json`) verified across Rust, TypeScript, npm, Go, Python, SwiftPM, Android, and Blood.
   - Multi-format importers (`route.bible`, YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, JSON) and exporters (`.leaf`, Markdown, Obsidian vault, Git `.bundle`).
   - Live web reader at `/` paired with the Uncut Washi Sheet landing page at `/landing` and native SwiftUI iOS app (`ios/`).
 - **Licensing & pricing:** 100% free and open-source (MIT license). No paid tier or commercial plans.
@@ -55,7 +55,7 @@ A digital Bible you can actually pass on:
 
 - Working `.leaf` sample files: `examples/romans-8-study.leaf`
 - Specification & conformance suite: `SPEC.md`, `vectors/v0.1.json`
-- Measured metrics from `README.md` / `docs/what-is-interleaf.md`: `1,189` validated chapters (`v11n eng`), `~1–2 MB` for a 50-year study file, `20,000` annotations parsed in `~100 ms` in WASM
+- Measured metrics from `README.md` / `docs/what-is-interleaf.md`: `85` validated books (`1,189` Protestant + `217` Deuterocanonical chapters under `v11n eng`), `~1–2 MB` for a 50-year study file, `20,000` annotations parsed in `~100 ms` in WASM
 - Working web reader & WASM engine in `src/` and `crates/`
 - Documentation in `docs/` (`quickstart.md`, `what-is-interleaf.md`, language, query, workflows, automate)
 - **Absences (do not fabricate):** No customer testimonials, user counts, press quotes, reviews, or commercial pricing tiers. Any multi-decade family `.leaf` study excerpts shown for demonstration must be clearly framed/labeled as illustrative examples.

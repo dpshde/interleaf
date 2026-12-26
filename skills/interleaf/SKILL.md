@@ -34,7 +34,7 @@ date 2026-12-15
 
 ## 2. Canonical Passage Blocks (`@REF`)
 
-Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-letter codes (`GEN`, `PSA`, `ISA`, `JHN`, `ROM`, `1CO`, `GAL`, `REV`, etc.). All 1,189 `v11n: eng` chapter verse bounds are validated strictly (`E004`).
+Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-letter codes (`GEN`, `PSA`, `ISA`, `JHN`, `ROM`, `1CO`, `GAL`, `REV`, etc.). All 85 books (66 Protestant / 1,189 chapters + 19 Deuterocanonical / 217 chapters) of Paratext `v11n: eng` verse bounds are validated strictly (`E004`).
 
 - Single verse: `@ROM.8.15`
 - Same-chapter range: `@ROM.8.1-4`
@@ -82,12 +82,12 @@ rule "Auto-tag covenant notes" [by human:dylan]
 ## 4. Query Grammar (`where` Expressions)
 
 ```text
-<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
+<verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
 - Precedence: `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
 - Operators & predicates: `=` / `!=` (exact ref, `*` suffix wildcard, or `none` for missing optional fields), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref — including unquoted human refs like `ref in Rom 8` — or list `(a, b)`), `contains` / `not contains` and `~` / `!~` (Unicode case-insensitive substring `"..."` or regex `/.../i`; prefix `[not] contains` defaults to `text`, e.g. `ref in ROM.8 contains "condemnation"`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)`, and xref arrows `A -> B`, `A <-> B`, `A -- B`.
-- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
+- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind` (`mark | note | xref | read | chain | draft`), `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | draft | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
 - `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
 - `order by`: `ref | date | by | via | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).

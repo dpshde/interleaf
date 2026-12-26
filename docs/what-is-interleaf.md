@@ -64,7 +64,8 @@ Interleaf does not try to replace general note-taking workspaces or commercial c
 | --- | --- |
 | `interleaf-core` | Zero-dependency (`std`-only) Rust engine: 85-book `v11n: eng` bounds, parser, provenance, formatter, 3-way sync merge, mutators, and query engine. |
 | `interleaf-import` | Importers (YouVersion, Logos, Obsidian, `route.bible`, Olive Tree, Readwise, TSK, HTML/CSV/JSON) and exporters. |
-| `interleaf` (WASM / C-FFI) | Identical engine compiled to WASM (`packages/interleaf`) and C ABI (`InterleafCore.xcframework`). |
+| `interleaf` (WASM / C-FFI) | Identical engine compiled to WASM (`packages/interleaf` on npm) and C ABI (`interleaf-core` on PyPI, `InterleafCore` on SwiftPM, `bible.interleaf:interleaf-android` on Maven Central). |
+| `packages/blood` (`dpshde/leaf-blood`) | Pure-Blood (`caps: []`, `0 std.Unsafe`) Part I (`v1.0-rc1`) library (native + `wasm32`), differential-verified byte-for-byte against Rust `interleaf-core`. |
 | `interleaf` CLI / TUI / MCP | Single zero-CGo Go binary embedding `interleaf_wasm.wasm` via `wazero` (`interleaf mcp`, `interleaf check`, `interleaf query`). |
 | **Open `.leaf` Library** | 24 validated commentaries, Church Fathers, creeds, and 341k TSK cross-references ([GitHub](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](/library/catalog.json)). |
 | `/v1/leaf` & `/mcp` Worker | Optional per-user SQLite Durable Object (`UserLeafDO`), OpenAPI 3.1 ([`/openapi.json`](/openapi.json)), and OAuth 2.1 + PKCE. |

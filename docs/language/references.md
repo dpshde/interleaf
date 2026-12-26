@@ -27,7 +27,7 @@ Cross-chapter spans match overlap queries on any touched chapter (`where ref in 
 `interleaf-core` embeds the Paratext `eng.vrs` table for all **85 USFM books** (66 Protestant / 1,189 chapters + 19 Deuterocanonical / 217 chapters)—zero database or network needed:
 
 - Out-of-bounds chapters/verses (`ROM.13.15`, `JUD.2.1`, `WIS.1.17`) and reversed ranges (`ROM.8.10-2`) fail with `E004`.
-- `v11n` accepts `eng` (default), `cath` (73 books), `org`, and `lxx` (85 books); scope Deuterocanonical books anytime via `ref in DC`.
+- `v11n` accepts only `eng` (default; `E007` otherwise) so files across Protestant, Catholic, and Orthodox traditions share one canonical 85-book wire coordinate space (alternate verse numbering maps at the display edge); scope Deuterocanonical books anytime via `ref in DC`.
 
 ## Translation Tags (`[tr <CODE>]`)
 

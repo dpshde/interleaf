@@ -147,6 +147,7 @@ struct DocsSheetView: View {
                 ("read YYYY-MM-DD", "Log completed reading dates on a chapter or range, with optional [plan \"...\"]"),
                 ("chain \"Name\"", "Ordered multi-verse study trail connected by -> arrows."),
                 ("rule \"Name\"", "Declarative Strong's, text, or tag rule that marks matching verses across your Bible."),
+                ("::: ... :::", "Stage rough notes or paraphrases, then tap Convert to ground offline into proposed @REF entries ([via tool:convert])."),
             ],
             palette: p
         )
@@ -213,9 +214,9 @@ struct DocsSheetView: View {
         sectionHeader("QUERY GRAMMAR", palette: p)
         referenceCard(
             rows: [
-                ("Targets", "verses, chapters, marks, xrefs, notes, reads, artifacts, chains"),
-                ("Predicates", "ref in <scope>, tag = #name, strongs = G4151, color = blue, by = ai:*, via = tool:*, verified = none, trusted = false, text ~ \"grace\""),
-                ("Presence", "has mark, has note, has question, has xref, has read, or negated with has no <kind>"),
+                ("Targets", "verses, chapters, marks, xrefs, notes, reads, artifacts, chains, drafts"),
+                ("Predicates", "ref in <scope>, tag = #name, strongs = G4151, style = blue, by = ai:*, via = tool:*, verified = none, trusted = false, text ~ \"grace\""),
+                ("Presence", "has mark, has note, has draft, has question, has xref, has read, or negated with has no <kind>"),
                 ("Boolean", "Combine clauses with and, or, not, and parentheses ( ... )"),
                 ("Ordering", "order by ref asc | date desc and limit 25"),
                 ("Saved views", "Tap Save view on any query to pin it as a 2-way editable Raw scope (stored in app prefs, never mutating .leaf)."),
@@ -312,7 +313,7 @@ struct DocsSheetView: View {
                 ("leaf_read", "Read a chapter or passage slice of your .leaf study."),
                 ("leaf_query", "Run any Interleaf Query Language filter against your study."),
                 ("leaf_validate", "Check syntax, canonical verse bounds, and blame rules (E001–E019)."),
-                ("leaf_propose", "Append strictly attributed by ai:<model> proposals without touching human lines."),
+                ("leaf_propose", "Append strictly attributed by ai:<model>, tool:<id>, source:<id>, or via tool:/ai: proposals without touching human lines."),
             ],
             palette: p
         )

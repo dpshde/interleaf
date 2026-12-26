@@ -364,7 +364,7 @@ if (rawNextVersion !== null) {
   });
 
   console.log(
-    `Updated Interleaf version to ${nextVersion} across Cargo crates, npm, Python, Android POM, Package.swift, root package.json, Go CLI, editors (VS Code + Obsidian), and ios/Interleaf.xcodeproj.`,
+    `Updated Interleaf version to ${nextVersion} across Cargo crates, npm, Python, Android POM, Blood, Package.swift, root package.json, Go CLI, editors (VS Code + Obsidian), and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
@@ -454,5 +454,5 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, npm, Python, Android POM, Package.swift, root workspace, Go CLI, editors, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, npm, Python, Android POM, Blood, Package.swift, root workspace, Go CLI, editors, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}${searchPackUpdated ? ", CLI search-pack.json.gz refreshed" : ""}).`,
 );

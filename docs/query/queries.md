@@ -20,7 +20,7 @@ Target and `where` are optional in interactive search (`ref in Rom 8 contains "c
 | Target | Returns | Needs Bible Corpus? |
 | --- | --- | --- |
 | `artifacts` | All `mark`, `xref`, `note`, `read` | No |
-| `marks` / `notes` / `xrefs` / `reads` / `chains` | Matching artifact kind | No |
+| `marks` / `notes` / `xrefs` / `reads` / `chains` / `drafts` | Matching artifact kind (or open `:::` draft block) | No |
 | `chapters` | Any of the 1,189 `v11n: eng` chapters (including unread) | No |
 | `verses` | Loaded provider verses (or CLI embedded BSB) | Yes |
 
@@ -41,8 +41,8 @@ Target and `where` are optional in interactive search (`ref in Rom 8 contains "c
 | --- | --- |
 | **Location & Graph** | `ref`, `from`, `to`, `links` (`xref` + `chain` + `[[REF]]`), `scope` (`book\|chapter\|verse\|range`), `book`, `testament` (`OT\|NT\|DC`), `section` (`Torah`/`Pentateuch`, `History`, `Wisdom`/`Poetry`, `Prophets`, `Major Prophets`, `Minor Prophets`, `Gospels`, `Acts`, `Epistles`, `Pauline Epistles`, `General Epistles`, `Apocalyptic`, `Deuterocanon`/`Apocrypha`) |
 | **Provenance** | `by`, `actor` (`human\|source\|ai\|group\|tool\|rule`), `via`, `verified`, `trusted` (`true\|false`) |
-| **Artifact** | `kind` (`mark\|note\|xref\|read\|chain`), `style`, `tag`, `rel`, `plan`, `tr`, `date`, `file`, `bidirectional` |
-| **Content & Joins** | `text`, `text[<TR>]` (`text[KJV]`), `word` / `word[<TR>]` (whole-word, `sin*`), `strongs` (`G4151`), `entity`, `has` (`any\|mark\|note\|question\|xref\|read\|ai\|unverified\|backlink\|chain\|tag\|quote\|plan\|date\|tr`) |
+| **Artifact** | `kind` (`mark\|note\|xref\|read\|chain\|draft`), `style`, `tag`, `rel`, `plan`, `tr`, `date`, `file`, `bidirectional` |
+| **Content & Joins** | `text`, `text[<TR>]` (`text[KJV]`), `word` / `word[<TR>]` (whole-word, `sin*`), `strongs` (`G4151`), `entity`, `has` (`any\|mark\|note\|draft\|question\|xref\|read\|ai\|unverified\|backlink\|chain\|tag\|quote\|plan\|date\|tr`) |
 | **Aggregates** | `group by` (`book\|chapter\|testament\|section\|by\|actor\|via\|verified\|trusted\|style\|rel\|plan\|tr\|date\|tag\|kind\|file`) · `order by` (`ref\|date\|by\|via\|book\|kind\|line\|title\|file`) · `limit <n>` |
 
 ## Saved Query Views

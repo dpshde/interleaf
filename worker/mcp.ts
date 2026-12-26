@@ -134,18 +134,18 @@ const MCP_TOOLS = [
   {
     name: "leaf_propose",
     description:
-      "Safely append AI- or source-attributed study proposals to the user's .leaf file via additive PATCH /v1/leaf. Works with `leaf:propose` or `leaf:write` tokens. Cannot edit, delete, or verify human artifacts. Provide either a raw `.leaf` `fragment` (must declare `by ai:<id>` or `by source:<id>`) OR structured fields (`ref`, `kind`, `text`/`style`/`to`).",
+      "Safely append AI-, tool-, or source-attributed study proposals to the user's .leaf file via additive PATCH /v1/leaf. Works with `leaf:propose` or `leaf:write` tokens. Cannot edit, delete, or verify human artifacts. Provide either a raw `.leaf` `fragment` (attributed to `by ai:<id>`, `by tool:<id>`, `by source:<id>`, or mediated `[via tool:<id>]` / `[via ai:<id>]`) OR structured fields (`ref`, `kind`, `text`/`style`/`to`).",
     inputSchema: {
       type: "object",
       properties: {
         fragment: {
           type: "string",
-          description: "Raw .leaf fragment declaring `by ai:<id>` or `by source:<id>`.",
+          description: "Raw .leaf fragment attributed to `by ai:<id>`, `by tool:<id>`, `by source:<id>`, or mediated `[via tool:<id>]` / `[via ai:<id>]`.",
         },
         actor: {
           type: "string",
           default: "ai:mcp",
-          description: "Actor attribution (`ai:<id>` or `source:<id>`) used when building from structured fields.",
+          description: "Actor attribution (`ai:<id>`, `tool:<id>`, or `source:<id>`) used when building from structured fields.",
         },
         ref: { type: "string", description: "OSIS passage reference (e.g. ROM.8.28)." },
         kind: { type: "string", enum: ["note", "mark", "xref"], description: "Artifact kind for structured shorthand." },

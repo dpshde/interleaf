@@ -120,7 +120,7 @@ Interleaf exposes its study surface over both **OpenAPI 3.1** and the **Model Co
 - **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` (OAuth 2.1 + PKCE discovery via `/.well-known/oauth-protected-resource` or Bearer PAT)
 - **Offline / Local Stdio MCP:** `interleaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy synced `/v1/leaf`)
 
-Both MCP transports expose 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by source:<id>` attribution and blocks human verification stamps.
+Both MCP transports expose 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by tool:<id>` / `by source:<id>` or mediated `[via tool:<id>]` / `[via ai:<id>]` attribution and blocks human verification stamps.
 
 ```json
 {
@@ -149,7 +149,7 @@ mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.
 Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
 
 * **`SPEC.md` & `STABILITY.md`** — Formal two-part specification (**Part I `v1.0-rc1`** durable format + **Part II** optional rules, query & authoring extensions), all 25 diagnostic codes (`E001`–`E019`, `W001`–`W007`), and `v1.0.0` 30-year archival freeze criteria.
-* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite verified across Rust, TypeScript, npm, Go, Python, and SwiftPM.
+* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite verified across Rust, TypeScript, npm, Go, Python, SwiftPM, Android, and Blood.
 * **`crates/`** — Zero-external-crate (`std`-only) Rust workspace: `interleaf-core` (format, canon, parser, formatter, 3-way merge, queries, mutators), `interleaf-import` (importers & exporters), `interleaf-wasm` (WASM bridge), and `interleaf-ffi` (C ABI).
 * **`packages/`** — Published SDK wrappers (`interleaf`, `interleaf-embed`, `python/`, `swift/`, `android/`, `blood/`).
 * **`cli/`** — Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`interleaf`), and importable Go package (`cli/leaf`).
@@ -182,7 +182,7 @@ bun run build:cli
 ./cli/bin/interleaf check examples/romans-8-study.leaf
 ./cli/bin/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
-# Run the full verification suite across Web, Rust, WASM, API, Go, Python, Android JNI & editors
+# Run the full verification suite across Web, Rust, WASM, API, Go, Python, Android JNI, Blood & editors
 mise run check:all
 
 # Preview deterministic SemVer release classification (read-only)

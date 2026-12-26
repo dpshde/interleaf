@@ -17,6 +17,8 @@ order: 18
 | `crates/interleaf-wasm/` · `crates/interleaf-ffi/` | Thin WASM and C ABI (`include/interleaf_ffi.h`) bridges | `interleaf-core`, `interleaf-import` |
 | `packages/interleaf/` | Zero-dep npm/WASM package (mirrored at [`/interleaf-core.mjs`](/interleaf-core.mjs) + [`/interleaf-core.d.ts`](/interleaf-core.d.ts)) | None |
 | `packages/interleaf-embed/` | `<interleaf-passage>` custom element over `interleaf` + `@faith-tools/bible-sdk` | Peers only |
+| `packages/{python,swift,android}/` | Native C-FFI bindings: PyPI `interleaf-core`, SwiftPM `InterleafCore` XCFramework, Maven `bible.interleaf:interleaf-android` AAR | `interleaf-ffi` |
+| `packages/blood/` | Pure-Blood (`caps: []`, `0 std.Unsafe`) Part I (`v1.0-rc1`) library, mirrored at `dpshde/leaf-blood` and differential-verified byte-for-byte against Rust `interleaf-core` | None |
 | `cli/` | Zero-CGo Go CLI, TUI, MCP (`interleaf`), and library (`github.com/dpshde/interleaf/cli/leaf`) via `wazero` | Pure Go |
 | `worker/` · `capture/` | Cloudflare Workers (`UserLeafDO` `/v1/leaf` + `/mcp`, and stateless Capture Worker) | `interleaf-wasm` |
 | `src/` · `ios/` | Replaceable Web and native SwiftUI iOS readers | TypeScript / SwiftUI |
@@ -29,5 +31,7 @@ Every client embeds `interleaf-core` (see [Build a Client](/docs/automate/build-
 
 ```bash
 mise run check:core   # Rust core + conformance vectors only
+mise run check:blood  # Blood package checks, 600 fuzz cases & byte-for-byte Rust parity
+mise run check:drift  # Zero-drift check across all 15 manifests, binaries & mirrors
 bun run check         # TypeScript, vectors, single-source guards, Rust, Go, Vite, agentic checks
 ```

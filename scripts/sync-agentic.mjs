@@ -160,7 +160,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Documentation & Spec
 
 - [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
-- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` npm/WASM, SwiftPM \`InterleafCore\`, Python \`interleaf-core\`, Android \`interleaf-android.aar\`, Go \`cli/leaf\`, Rust \`interleaf-core\`), \`.leaf\` Git repos, and the optional reference Remote Sync API (\`/v1/leaf\`)
+- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` npm/WASM, SwiftPM \`InterleafCore\`, Python \`interleaf-core\`, Android \`interleaf-android.aar\`, Go \`cli/leaf\`, Rust \`interleaf-core\`, pure-Blood \`dpshde/leaf-blood\`), \`.leaf\` Git repos, and the optional reference Remote Sync API (\`/v1/leaf\`)
 - [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
@@ -194,6 +194,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Conformance Test Vectors (v0.1)](/vectors/v0.1.json): Multi-client test suite covering refs, cross-chapter spans, strict blame, multi-line notes, read logs, and queries
 - [Standalone WASM Engine (interleaf_wasm.wasm)](/interleaf_wasm.wasm): Zero-dependency Rust core compiled to WASM for offline clients
 - [Zero-Dependency JS/TS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (mirrors \`packages/interleaf\`, with TypeScript definitions at [\`/interleaf-core.d.ts\`](/interleaf-core.d.ts)) over \`interleaf_wasm.wasm\`
+- [Pure-Blood Part I Library (dpshde/leaf-blood)](https://github.com/dpshde/leaf-blood): Zero-capability (\`caps: []\`), \`0 std.Unsafe\` Blood library (\`packages/blood\`, native + \`wasm32\`), differential-verified byte-for-byte against Rust \`interleaf-core\`
 - [Embeddable Reading Widget (/docs/automate/embed)](/docs/automate/embed): Thin consumer Web Component (\`packages/interleaf-embed\`, \`<interleaf-passage>\`) pairing \`interleaf\` WASM with \`@faith-tools/bible-sdk\`
 - [Capture & Convert (/docs/workflows/capture)](/docs/workflows/capture): Draft containers (\`::: ... :::\`), offline \`v6-Det\` Convert (\`interleaf convert\`), and Interleaf Capture (\`capture.interleaf.bible\`) for voice, handwritten margins, Supernote, and reMarkable with cryptographic 0-byte-mutation proofs
 - [Migration & Exit Guides](/docs/workflows/importing): Step-by-step plain-text export guides for [YouVersion](/docs/workflows/export-youversion), [Logos](/docs/workflows/export-logos), and [Obsidian](/docs/workflows/obsidian), plus the [Study Garden GitHub Template](https://github.com/dpshde/interleaf-study-garden)
@@ -260,9 +261,9 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 
 ## Strict Human–AI Blame
 
-* Every file MUST declare \`by <actor>\` (\`human:<id>\`, \`source:<id>\`, \`ai:<model>\`, \`group:<id>\`).
-* \`ai:*\` artifacts are **always** \`proposed\` until a human stamps \`verified human:<id> YYYY-MM-DD\`—preserving original AI attribution forever.
-* Attempting \`status verified\` on an \`ai:*\` actor fails validation (\`E003\`).
+* Every file MUST declare \`by <actor>\` (\`human:<id>\`, \`source:<id>\`, \`group:<id>\`, \`ai:<model>\`, \`tool:<id>\`), with optional \`via <actor>\` mediation.
+* \`by ai:*\`, \`by tool:*\`, \`via ai:*\`, and \`via tool:*\` artifacts are **always** \`proposed\` until a human stamps \`verified human:<id> YYYY-MM-DD\`—preserving original authorship and mediation attribution forever.
+* Attempting \`status verified\` on an unverified \`ai:*\`/\`tool:*\` actor or mediator fails validation (\`E003\`).
 
 ## CLI, TUI & MCP Access
 

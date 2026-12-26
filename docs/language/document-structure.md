@@ -24,7 +24,7 @@ date 2026-12-16
 | --- | --- | --- |
 | `by` | Yes (`E001`) | `human:<id>`, `source:<id>`, `group:<id>` (quote names with spaces), `ai:<slug>`, `tool:<slug>` |
 | `title` | No | Double-quoted string |
-| `v11n` | No | `eng` (default, 85 books), `cath`, `org`, `lxx` (`E007` otherwise) |
+| `v11n` | No | `eng` (default, canonical 85-book wire space; `E007` otherwise) |
 | `date` | No | `YYYY-MM-DD` |
 
 > Omit file-level `translation` (`W002`; use local `[tr BSB]` per statement) and `status` (`W005` / `E003`; trust is derived from `by` + `via` + `verified`).
