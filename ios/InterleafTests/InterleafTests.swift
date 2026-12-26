@@ -4731,6 +4731,16 @@ by human:dylan
         XCTAssertTrue(store.omniHistory.isEmpty)
         store.pushOmniHistory("grace")
         XCTAssertEqual(store.omniHistory, ["grace"])
+
+        // 6. Omnibox Export command defers cleanly into Study Controls Files tab
+        store.engraveRequest = nil
+        store.openPanel = .omnibox
+        store.controlsTab = .history
+        store.openControls(tab: .files)
+        XCTAssertEqual(store.openPanel, .none)
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.openPanel, .controls)
+        XCTAssertEqual(store.controlsTab, .files)
     }
 
     @MainActor

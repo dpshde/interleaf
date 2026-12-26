@@ -270,7 +270,7 @@ struct StudyControlsSheet: View {
     @ViewBuilder
     private func routeBibleAccountSection(palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("ROUTE.BIBLE", palette: p)
+            sectionHeader("route.bible", palette: p)
 
             VStack(alignment: .leading, spacing: 10) {
                 if let grant = store.accountGrant {
@@ -774,7 +774,7 @@ struct StudyControlsSheet: View {
 
                 // Import
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("IMPORT", palette: p)
+                    sectionHeader("Import", palette: p)
                     HStack(spacing: 8) {
                         Button {
                             InterleafHaptics.tap()
@@ -927,9 +927,9 @@ struct StudyControlsSheet: View {
                         .foregroundStyle(p.inkFaint)
                 }
 
-                // Share & Export (thin select menu + Engrave PNG)
+                // Share & Export (export menu + unified Engrave studio)
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("SHARE & EXPORT", palette: p)
+                    sectionHeader("Share & Export", palette: p)
                     HStack(spacing: 8) {
                         Menu {
                             ForEach(StudyExportFormat.allCases) { format in
@@ -944,7 +944,7 @@ struct StudyControlsSheet: View {
                             HStack(spacing: 7) {
                                 Image(systemName: "square.and.arrow.up")
                                     .font(.system(size: 13.5, weight: .semibold))
-                                Text("Share…")
+                                Text("Export…")
                                     .font(InterleafFonts.ui(13.5, weight: .semibold))
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -962,7 +962,7 @@ struct StudyControlsSheet: View {
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
-                        .accessibilityLabel("Share study export")
+                        .accessibilityLabel("Export study file")
 
                         Button {
                             InterleafHaptics.tap()
@@ -971,7 +971,7 @@ struct StudyControlsSheet: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "photo.artframe")
                                     .font(.system(size: 13))
-                                Text("Engrave PNG")
+                                Text("Engrave")
                                     .font(InterleafFonts.ui(13.5, weight: .semibold))
                             }
                             .foregroundStyle(p.ink)
@@ -985,7 +985,7 @@ struct StudyControlsSheet: View {
                             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Engrave Washi PNG card")
+                        .accessibilityLabel("Engrave passage, notes, or Scripture Label")
                     }
                 }
             }
@@ -1037,7 +1037,7 @@ struct StudyControlsSheet: View {
 
                 // Strictly read-only History Log
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("HISTORY", palette: p)
+                    sectionHeader("History", palette: p)
                     if store.coldBackupStatus?.connected == true {
                         if store.coldBackupCommits.isEmpty {
                             Text(

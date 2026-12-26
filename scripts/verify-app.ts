@@ -5245,15 +5245,52 @@ date 2026-12-18
   // 2. `>` Command Mode separates all commands into 4 crisp groups with ONE unified Engrave entry
   const cmdPalette = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: ">" });
   const cmdSections = [...new Set(cmdPalette.entries.map((e) => e.section))];
+  const engraveShareEntries = cmdPalette.entries.filter((e) => e.section === "Engrave & Share");
   assert(
     cmdPalette.isCommandMode &&
       cmdSections.includes("Study") &&
       cmdSections.includes("Engrave & Share") &&
       cmdSections.includes("View") &&
       cmdSections.includes("Spaces & Sync") &&
-      cmdPalette.entries.filter((e) => e.id === "a:engrave").length === 1 &&
-      cmdPalette.entries.some((e) => e.id === "a:engrave" && e.section === "Engrave & Share"),
-    "Omnibox `>` Command Mode groups commands into Study, Engrave & Share, View, and Spaces & Sync with one Engrave entry",
+      engraveShareEntries.length === 2 &&
+      engraveShareEntries[0].id === "a:engrave" &&
+      engraveShareEntries[1].id === "a:share-link" &&
+      cmdPalette.entries.some((e) => e.id === "a:export-menu" && e.section === "Spaces & Sync") &&
+      !cmdPalette.entries.some((e) => e.id === "a:export"),
+    "Omnibox `>` Command Mode groups Engrave & Share to exactly 2 items (Engrave + Share link) and places Export study… in Spaces & Sync",
+  );
+
+  // `>share` returns only the 2 share actions; `>export` returns only the 1 Export study… action
+  const shareCmd = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: ">share" });
+  assert(
+    shareCmd.isCommandMode &&
+      shareCmd.entries.length === 2 &&
+      shareCmd.entries[0].id === "a:engrave" &&
+      shareCmd.entries[1].id === "a:share-link",
+    "Omnibox `>share` returns only Engrave and Share link (no duplicate or unrelated exports)",
+  );
+  const exportCmd = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: ">export" });
+  assert(
+    exportCmd.isCommandMode &&
+      exportCmd.entries.length === 1 &&
+      exportCmd.entries[0].id === "a:export-menu" &&
+      exportCmd.entries[0].section === "Spaces & Sync",
+    "Omnibox `>export` returns only Export study… under Spaces & Sync",
+  );
+  const exportLeafCmd = buildOmniEntries({ ...booted.model, openPanel: "omni", omniInput: ">export leaf" });
+  assert(
+    exportLeafCmd.isCommandMode &&
+      exportLeafCmd.entries.length === 1 &&
+      exportLeafCmd.entries[0].id === "a:export-menu",
+    "Omnibox `>export leaf` routes cleanly to Export study…",
+  );
+  const explicitShareBlank = step(
+    { ...blanked.model, openPanel: "omni", omniInput: ">share link" },
+    { _tag: "OmniConfirm" },
+  ).model;
+  assert(
+    explicitShareBlank.shareModalOpen && !explicitShareBlank.engraveOpen,
+    "Confirming `>share link` opens the Share link modal even when a study has zero notes",
   );
 
   // OmniToggleCommandMode toggles `> ` / `` cleanly and never pollutes omniHistory

@@ -1203,6 +1203,7 @@ struct OmniboxView: View {
         case routeBibleAuth
         case openLibrary
         case openNewSpace
+        case openExportControls
         case openURL(URL)
         case openTriage
         case openEngraver(chapter: String?, passageRef: String?, mode: EngraveMode?, labelQuery: String?)
@@ -1905,6 +1906,24 @@ struct OmniboxView: View {
             )
         ))
         list.append(CommandCatalogEntry(
+            match: [
+                "export", "export leaf", "download", "download leaf", "save leaf", "backup",
+                "html", "print", "pdf", "markdown", "md", "obsidian", "csv", "excel", "anki", "json", "leaf",
+            ],
+            directMatch: ["export", "export leaf", "download", "backup"],
+            entry: OmniEntry(
+                id: "act:export",
+                section: "Spaces & Sync",
+                icon: "square.and.arrow.up",
+                title: "Export study…",
+                subtitle: ".leaf, HTML, Markdown, Obsidian, CSV, or JSON",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openExportControls
+            )
+        ))
+        list.append(CommandCatalogEntry(
             match: ["format", "clean", "tidy", "leaf"],
             directMatch: ["format"],
             entry: OmniEntry(id: "act:fmt", section: "Spaces & Sync", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format)
@@ -1938,13 +1957,21 @@ struct OmniboxView: View {
         // 0. Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note collisions
         if raw.hasPrefix(">") {
             let cmdQuery = String(raw.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cmdTokens = cmdQuery.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             let catalog = buildCommandCatalog(query: cmdQuery)
+            func tokenMatches(_ item: CommandCatalogEntry, _ tok: String) -> Bool {
+                item.entry.title.lowercased().contains(tok)
+                    || (item.entry.subtitle?.lowercased().contains(tok) ?? false)
+                    || item.entry.section.lowercased().contains(tok)
+                    || item.match.contains(where: { $0.contains(tok) })
+                    || item.directMatch.contains(where: { $0.contains(tok) })
+            }
             let matched: [OmniEntry] = catalog.compactMap { item in
                 if cmdQuery.isEmpty { return item.entry }
-                let hit = item.entry.title.lowercased().contains(cmdQuery)
-                    || (item.entry.subtitle?.lowercased().contains(cmdQuery) ?? false)
-                    || item.entry.section.lowercased().contains(cmdQuery)
-                    || item.match.contains(where: { $0.contains(cmdQuery) || cmdQuery.contains($0) })
+                let hit = tokenMatches(item, cmdQuery)
+                    || (cmdTokens.count <= 1
+                        ? item.match.contains(where: { cmdQuery.contains($0) })
+                        : cmdTokens.allSatisfy { tokenMatches(item, $0) })
                 return hit ? item.entry : nil
             }
             return OmniResults(entries: matched, totalMatches: matched.count, error: nil, guide: nil)
@@ -2638,6 +2665,9 @@ struct OmniboxView: View {
             closeOmnibox()
         case .openNewSpace:
             store.pendingSheetAction = .openNewSpace
+            closeOmnibox()
+        case .openExportControls:
+            store.pendingSheetAction = .openControls(tab: .files)
             closeOmnibox()
         case .openURL(let url):
             closeOmnibox()

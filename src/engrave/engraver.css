@@ -970,32 +970,37 @@
     gap: 8px;
   }
   .engrave-body {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
   .engrave-stage-wrap {
     order: -1;
+    flex: 0 0 auto;
   }
   .engrave-stage {
     order: -1;
+    flex: 0 0 auto;
     overflow-y: visible;
     padding: 16px 14px;
     border-bottom: 1px solid var(--border);
   }
   .engrave-stage.is-label-fit {
-    overflow: visible;
+    overflow: hidden;
   }
   .engrave-stage.is-label-fit .engrave-card-frame {
     height: auto;
+    max-height: none;
   }
   .engrave-stage.is-label-fit .nutrition-svg-img {
-    max-height: 54dvh;
+    max-height: 48dvh;
   }
   .engrave-card-img {
     max-height: 52dvh;
   }
   .engrave-controls {
+    flex: 0 0 auto;
     border-right: none;
     overflow-y: visible;
     padding: 14px 14px calc(22px + env(safe-area-inset-bottom, 0px));

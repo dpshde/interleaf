@@ -440,7 +440,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     section: "Spaces & Sync",
     shortcut: scriptKey || undefined,
     title: "Study controls",
-    subtitle: "Files, import/export, sync, history, JSON & skill",
+    subtitle: "Files, sync, history, JSON & agent skill",
     action: Msg.TogglePanel({ panel: "script" }),
   };
 
@@ -817,41 +817,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           icon: "arrowUpRight",
           ctaLabel: "Share",
           section: "Engrave & Share",
-          title: "Share read-only link",
-          subtitle: "Preview full study or any query subsection with pretty/raw toggle — zero accounts",
-          action: Msg.OpenShareModal({}),
-        },
-      },
-      {
-        match: [
-          "export",
-          "download",
-          "backup",
-          "html",
-          "print",
-          "pdf",
-          "markdown",
-          "md",
-          "obsidian",
-          "csv",
-          "excel",
-          "anki",
-          "json",
-          "git",
-          "bundle",
-          "leaf",
-        ],
-        directMatch: ["export", "download", "backup"],
-        entry: {
-          id: "a:export-menu",
-          kind: "action",
-          badge: "",
-          icon: "download",
-          ctaLabel: "Choose",
-          section: "Engrave & Share",
-          title: "Export study…",
-          subtitle: "Choose .leaf, printable HTML, Markdown, Obsidian, CSV, JSON, or Git bundle",
-          action: Msg.OpenExportMenu(),
+          title: "Share link",
+          subtitle: "Read-only /s# link for full study or any query",
+          action: Msg.OpenShareModal({ forceLink: true }),
         },
       },
 
@@ -1097,6 +1065,41 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             },
           ]
         : []),
+      {
+        match: [
+          "export",
+          "export leaf",
+          "download",
+          "download leaf",
+          "save leaf",
+          "backup",
+          "html",
+          "print",
+          "pdf",
+          "markdown",
+          "md",
+          "obsidian",
+          "csv",
+          "excel",
+          "anki",
+          "json",
+          "git",
+          "bundle",
+          "leaf",
+        ],
+        directMatch: ["export", "export leaf", "download", "backup"],
+        entry: {
+          id: "a:export-menu",
+          kind: "action",
+          badge: "",
+          icon: "download",
+          ctaLabel: "Choose",
+          section: "Spaces & Sync",
+          title: "Export study…",
+          subtitle: ".leaf, HTML, Markdown, Obsidian, CSV, JSON, or Git bundle",
+          action: Msg.OpenExportMenu(),
+        },
+      },
       ...(model.layers.length > 0
         ? [
             {
@@ -1218,7 +1221,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
               },
       },
       {
-        match: ["controls", "files", "export", "import", "sync", "history", "script", "agent", "spec", "json"],
+        match: ["controls", "files", "import", "sync", "history", "script", "agent", "spec", "json"],
         directMatch: ["study controls"],
         entry: openScriptEntry,
       },
@@ -1235,21 +1238,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           title: "New blank study",
           subtitle: "Start a fresh empty .leaf file",
           action: Msg.StartBlankStudy(),
-        },
-      },
-      {
-        match: ["export leaf", "download leaf", "save leaf", ".leaf"],
-        directMatch: ["export leaf"],
-        entry: {
-          id: "a:export",
-          kind: "action",
-          badge: "",
-          icon: "download",
-          ctaLabel: "Export",
-          section: "Engrave & Share",
-          title: "Export study file (.leaf)",
-          subtitle: "Download your canonical plain-text .leaf archive directly",
-          action: Msg.ExportLeaf(),
         },
       },
       {
@@ -1288,16 +1276,29 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   // Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note noise
   if (isCommandMode) {
     const catalog = buildCommandCatalog();
+    const cmdTokens = cmdQuery.split(/\s+/).filter(Boolean);
+    const tokenMatches = (
+      cmd: {
+        readonly match: readonly string[];
+        readonly directMatch: readonly string[];
+        readonly entry: OmniEntry;
+      },
+      tok: string,
+    ): boolean =>
+      cmd.entry.title.toLowerCase().includes(tok) ||
+      (cmd.entry.subtitle?.toLowerCase().includes(tok) ?? false) ||
+      (cmd.entry.section?.toLowerCase().includes(tok) ?? false) ||
+      cmd.match.some((k) => k.includes(tok)) ||
+      cmd.directMatch.some((k) => k.includes(tok));
+
     for (const cmd of catalog) {
       if (!cmdQuery) {
-        // Keep the browse list clean: hide redundant direct `.leaf` export when `Export study…` is already listed
-        if (cmd.entry.id === "a:export") continue;
         entries.push(cmd.entry);
       } else if (
-        cmd.entry.title.toLowerCase().includes(cmdQuery) ||
-        (cmd.entry.subtitle?.toLowerCase().includes(cmdQuery) ?? false) ||
-        (cmd.entry.section?.toLowerCase().includes(cmdQuery) ?? false) ||
-        cmd.match.some((k) => k.includes(cmdQuery) || cmdQuery.includes(k))
+        tokenMatches(cmd, cmdQuery) ||
+        (cmdTokens.length <= 1
+          ? cmd.match.some((k) => cmdQuery.includes(k))
+          : cmdTokens.every((tok) => tokenMatches(cmd, tok)))
       ) {
         entries.push(cmd.entry);
       }
