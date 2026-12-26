@@ -5,7 +5,9 @@ import SwiftUI
 struct FloatingDockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
+    var canShowPillDuoButton: Bool = false
     var canShowDuo: Bool = false
+    var duoAxis: DuoSplitAxis = .horizontal
     var isDuoActive: Bool = false
     @Namespace private var glassNamespace
 
@@ -279,13 +281,13 @@ struct FloatingDockView: View {
                     .help("Search & query (⌘K)")
                     .accessibilityLabel("Search passages, notes, and Strong's")
 
-                    // Duo split-view toggle (shown only when usable width >= 640pt: iPad, Mac, iPhone landscape)
-                    if canShowDuo {
+                    // Duo split-view toggle (shown directly in pill when usable width >= 640pt: iPad, Mac, iPhone landscape)
+                    if canShowPillDuoButton {
                         Button {
                             InterleafHaptics.medium()
                             store.openPanel = .none
                             withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                store.toggleDuo(supportsSplit: true)
+                                store.toggleDuo(supportsSplit: canShowDuo)
                             }
                         } label: {
                             Image(systemName: "rectangle.split.2x1")
@@ -405,6 +407,7 @@ struct FloatingDockView: View {
 
                     Divider()
 
+                    let isVertical = duoAxis == .vertical
                     Button {
                         InterleafHaptics.select()
                         store.openPanel = .none
@@ -412,10 +415,12 @@ struct FloatingDockView: View {
                             store.setDuo(side: .trailing, supportsSplit: canShowDuo)
                         }
                     } label: {
+                        let labelText = isVertical ? "Duo · Raw on Bottom" : "Duo · Raw on Right"
+                        let iconName = isVertical ? "rectangle.bottomhalf.inset.filled" : "sidebar.right"
                         if store.viewMode == .duo && store.duoRawSide == .trailing {
-                            Label("Duo · Raw on Right", systemImage: "checkmark")
+                            Label(labelText, systemImage: "checkmark")
                         } else {
-                            Label("Duo · Raw on Right", systemImage: "sidebar.right")
+                            Label(labelText, systemImage: iconName)
                         }
                     }
 
@@ -426,10 +431,27 @@ struct FloatingDockView: View {
                             store.setDuo(side: .leading, supportsSplit: canShowDuo)
                         }
                     } label: {
+                        let labelText = isVertical ? "Duo · Raw on Top" : "Duo · Raw on Left"
+                        let iconName = isVertical ? "rectangle.tophalf.inset.filled" : "sidebar.left"
                         if store.viewMode == .duo && store.duoRawSide == .leading {
-                            Label("Duo · Raw on Left", systemImage: "checkmark")
+                            Label(labelText, systemImage: "checkmark")
                         } else {
-                            Label("Duo · Raw on Left", systemImage: "sidebar.left")
+                            Label(labelText, systemImage: iconName)
+                        }
+                    }
+
+                    if isDuoActive && abs(store.duoSplitRatio - DuoLayoutSpec.defaultSplitRatio) > DuoLayoutSpec.centerSnapTolerance {
+                        Divider()
+                        Button {
+                            InterleafHaptics.soft()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.resetDuoSplitRatio()
+                            }
+                        } label: {
+                            Label(
+                                "Reset 50/50 Split",
+                                systemImage: isVertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
+                            )
                         }
                     }
                 }
@@ -652,6 +674,7 @@ struct DisplaySettingsSheetView: View {
     @Bindable var store: ReaderStore
     @Binding var detent: PresentationDetent
     var canShowDuo: Bool = true
+    var duoAxis: DuoSplitAxis = .horizontal
     @State private var authorDraft: String = ""
     @FocusState private var authorFocused: Bool
 
@@ -752,9 +775,9 @@ struct DisplaySettingsSheetView: View {
                                 palette: p,
                                 height: 34,
                                 options: [
-                                    (.off, { DuoOptionGlyph(option: .off) }),
-                                    (.rawLeft, { DuoOptionGlyph(option: .rawLeft) }),
-                                    (.rawRight, { DuoOptionGlyph(option: .rawRight) }),
+                                    (.off, { DuoOptionGlyph(option: .off, axis: duoAxis) }),
+                                    (.rawLeft, { DuoOptionGlyph(option: .rawLeft, axis: duoAxis) }),
+                                    (.rawRight, { DuoOptionGlyph(option: .rawRight, axis: duoAxis) }),
                                 ]
                             )
                             .frame(width: 176)
@@ -905,6 +928,7 @@ struct DisplaySettingsSheetView: View {
 
 private struct DuoOptionGlyph: View {
     let option: DuoDisplayOption
+    let axis: DuoSplitAxis
 
     var body: some View {
         switch option {
@@ -912,25 +936,49 @@ private struct DuoOptionGlyph: View {
             Text("Off")
                 .accessibilityLabel("Duo off")
         case .rawLeft:
-            HStack(spacing: 3) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                Image(systemName: "book")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .opacity(0.55)
+            if axis == .vertical {
+                VStack(spacing: 1) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Image(systemName: "book")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .opacity(0.55)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Duo, Raw .leaf on top")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Image(systemName: "book")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .opacity(0.55)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Duo, Raw .leaf on left")
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Duo, Raw .leaf on left")
         case .rawRight:
-            HStack(spacing: 3) {
-                Image(systemName: "book")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .opacity(0.55)
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
+            if axis == .vertical {
+                VStack(spacing: 1) {
+                    Image(systemName: "book")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .opacity(0.55)
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Duo, Raw .leaf on bottom")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "book")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .opacity(0.55)
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Duo, Raw .leaf on right")
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Duo, Raw .leaf on right")
         }
     }
 }

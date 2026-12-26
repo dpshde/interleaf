@@ -63,11 +63,14 @@ extension EnvironmentValues {
     }
 }
 
-/// Lightweight main-actor command bridge wiring macOS Menu Bar `.commands` and iPadOS Hold-⌘ HUD
-/// to the live `RootReaderView` / `ReaderStore` even while a UIKit modal sheet is presented.
+/// Lightweight main-actor command bridge wiring macOS Menu Bar `.commands`, multi-window
+/// `@FocusedValue` routing, and iPadOS Hold-⌘ HUD to the active `RootReaderView` / `ReaderStore`
+/// even while a UIKit modal sheet is presented.
 @MainActor
 final class InterleafCommandHub {
-    static let shared = InterleafCommandHub()
+    static var shared = InterleafCommandHub()
+
+    init() {}
 
     weak var store: ReaderStore?
     var onToggleOmnibox: (() -> Void)?
@@ -75,6 +78,8 @@ final class InterleafCommandHub {
     var onToggleRaw: ((Bool) -> Void)?
     var onToggleDuo: (() -> Void)?
     var onFlipDuoSide: (() -> Void)?
+    var onFocusReader: (() -> Void)?
+    var onFocusRaw: (() -> Void)?
     var onTriggerFind: (() -> Void)?
     var onStepChapter: ((Int) -> Void)?
     var onNavigateHistory: ((Int) -> Void)?
@@ -85,6 +90,18 @@ final class InterleafCommandHub {
     var onRawOpenFind: ((Bool) -> Void)?
     var onRawCloseFind: (() -> Bool)?
     var onRawFormat: (() -> Void)?
+    var onRawFocus: (() -> Void)?
+}
+
+private struct InterleafCommandHubFocusedKey: FocusedValueKey {
+    typealias Value = InterleafCommandHub
+}
+
+extension FocusedValues {
+    var interleafCommandHub: InterleafCommandHub? {
+        get { self[InterleafCommandHubFocusedKey.self] }
+        set { self[InterleafCommandHubFocusedKey.self] = newValue }
+    }
 }
 
 enum ReaderTheme: String, CaseIterable, Codable, Sendable {

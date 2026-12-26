@@ -22,103 +22,121 @@ struct InterleafApp: App {
     }
 }
 
-/// Native macOS Menu Bar & iPadOS Hold-⌘ Keyboard Discoverability commands.
-/// Uses `InterleafCommandHub.shared` so shortcuts remain responsive across Reader, Raw `.leaf`,
-/// and presented UIKit sheets without ever altering iPhone touch UX.
+/// Native macOS Menu Bar, iPadOS Multi-Window `@FocusedValue`, & Hold-⌘ Keyboard Discoverability commands.
+/// Routes every shortcut natively to the focused window while falling back to `InterleafCommandHub.shared`
+/// across Reader, Raw `.leaf`, Duo split view, and presented UIKit sheets.
 private struct InterleafAppCommands: Commands {
+    @FocusedValue(\.interleafCommandHub) private var focusedHub
+
+    private var activeHub: InterleafCommandHub {
+        focusedHub ?? InterleafCommandHub.shared
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Display Settings…") {
-                InterleafCommandHub.shared.onOpenPanel?(.display)
+                activeHub.onOpenPanel?(.display)
             }
             .keyboardShortcut(",", modifiers: .command)
         }
 
         CommandMenu("Navigate") {
             Button("Search & Query…") {
-                InterleafCommandHub.shared.onToggleOmnibox?()
+                activeHub.onToggleOmnibox?()
             }
             .keyboardShortcut("k", modifiers: .command)
 
             Button("Go to Passage…") {
-                InterleafCommandHub.shared.onOpenPanel?(.chapter)
+                activeHub.onOpenPanel?(.chapter)
             }
             .keyboardShortcut("g", modifiers: .command)
 
             Button("Spaces & Library…") {
-                InterleafCommandHub.shared.onOpenPanel?(.spaces)
+                activeHub.onOpenPanel?(.spaces)
             }
             .keyboardShortcut("l", modifiers: .command)
 
             Divider()
 
             Button("Back") {
-                InterleafCommandHub.shared.onNavigateHistory?(-1)
+                activeHub.onNavigateHistory?(-1)
             }
             .keyboardShortcut("[", modifiers: .command)
 
             Button("Forward") {
-                InterleafCommandHub.shared.onNavigateHistory?(1)
+                activeHub.onNavigateHistory?(1)
             }
             .keyboardShortcut("]", modifiers: .command)
 
             Divider()
 
             Button("Previous Chapter") {
-                InterleafCommandHub.shared.onStepChapter?(-1)
+                activeHub.onStepChapter?(-1)
             }
             .keyboardShortcut(.leftArrow, modifiers: .option)
 
             Button("Next Chapter") {
-                InterleafCommandHub.shared.onStepChapter?(1)
+                activeHub.onStepChapter?(1)
             }
             .keyboardShortcut(.rightArrow, modifiers: .option)
         }
 
         CommandMenu("View") {
             Button("Toggle Reader / Raw .leaf") {
-                InterleafCommandHub.shared.onToggleRaw?(false)
+                activeHub.onToggleRaw?(false)
             }
             .keyboardShortcut("e", modifiers: .command)
 
             Button("Raw .leaf (Full File)") {
-                InterleafCommandHub.shared.onToggleRaw?(true)
+                activeHub.onToggleRaw?(true)
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
 
             Button("Toggle Duo View") {
-                InterleafCommandHub.shared.onToggleDuo?()
+                activeHub.onToggleDuo?()
             }
             .keyboardShortcut("\\", modifiers: .command)
 
             Button("Flip Duo Side (Left / Right)") {
-                InterleafCommandHub.shared.onFlipDuoSide?()
+                activeHub.onFlipDuoSide?()
             }
             .keyboardShortcut("\\", modifiers: [.command, .option])
 
+            Divider()
+
+            Button("Focus Reader") {
+                activeHub.onFocusReader?()
+            }
+            .keyboardShortcut("1", modifiers: .command)
+
+            Button("Focus Raw .leaf") {
+                activeHub.onFocusRaw?()
+            }
+            .keyboardShortcut("2", modifiers: .command)
+
             Button("Find…") {
-                InterleafCommandHub.shared.onTriggerFind?()
+                activeHub.onTriggerFind?()
             }
             .keyboardShortcut("f", modifiers: .command)
 
             Divider()
 
             Button("Toggle Paper / Ink Theme") {
-                guard let store = InterleafCommandHub.shared.store else { return }
+                guard let store = activeHub.store else { return }
                 InterleafHaptics.select()
                 store.theme = store.theme == .paper ? .ink : .paper
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
 
             Button("Switch Translation (BSB / KJV)") {
-                guard let store = InterleafCommandHub.shared.store else { return }
+                guard let store = activeHub.store else { return }
                 InterleafHaptics.select()
                 store.translation = store.translation == .bsb ? .kjv : .bsb
             }
             .keyboardShortcut("t", modifiers: [.command, .option])
 
             Button("Toggle Prose / Verse-by-Verse") {
-                guard let store = InterleafCommandHub.shared.store else { return }
+                guard let store = activeHub.store else { return }
                 InterleafHaptics.select()
                 store.layout = store.layout == .paragraph ? .vbv : .paragraph
             }
@@ -127,25 +145,25 @@ private struct InterleafAppCommands: Commands {
 
         CommandMenu("Study") {
             Button("Study Controls…") {
-                InterleafCommandHub.shared.onOpenPanel?(.controls)
+                activeHub.onOpenPanel?(.controls)
             }
             .keyboardShortcut("j", modifiers: .command)
 
             Button("Mark Chapter Read Today") {
-                guard let store = InterleafCommandHub.shared.store else { return }
+                guard let store = activeHub.store else { return }
                 store.markReadToday(ref: store.currentChapter)
             }
             .keyboardShortcut("m", modifiers: [.command, .shift])
 
             Button("Format .leaf Document") {
-                InterleafCommandHub.shared.onFormatDocument?()
+                activeHub.onFormatDocument?()
             }
             .keyboardShortcut("f", modifiers: [.option, .shift])
 
             Divider()
 
             Button("Docs & Keyboard Shortcuts") {
-                InterleafCommandHub.shared.onOpenPanel?(.docs)
+                activeHub.onOpenPanel?(.docs)
             }
             .keyboardShortcut("/", modifiers: .command)
         }

@@ -9,14 +9,14 @@ struct RootReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var store = ReaderStore()
+    @State private var sceneHub = InterleafCommandHub()
     @State private var fileImporterPresented = false
     @State private var pendingFileImporter = false
     @State private var keyboardVisible = false
     @State private var dockHiddenByScroll = false
     @State private var rawEditorFocused = false
-    @State private var containerWidth: CGFloat = 0
-    @State private var isDividerHovered = false
-    @State private var isDraggingDivider = false
+    @State private var containerSize: CGSize = .zero
+    @State private var keyFocusReclaimToken = 0
     @State private var passageDetent: PresentationDetent = .medium
     @State private var displayDetent: PresentationDetent = .height(523)
     @State private var spacesDetent: PresentationDetent = .medium
@@ -28,7 +28,8 @@ struct RootReaderView: View {
         let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil
 
         GeometryReader { geo in
-            let canSplitDuo = DuoLayoutSpec.supportsSplit(containerWidth: geo.size.width)
+            let canSideBySide = DuoLayoutSpec.supportsSideBySide(containerWidth: geo.size.width)
+            let canSplitDuo = DuoLayoutSpec.supportsSplit(containerSize: geo.size)
             let layout = DuoLayoutSpec.resolve(
                 viewMode: store.viewMode,
                 rawSide: store.duoRawSide,
@@ -36,6 +37,9 @@ struct RootReaderView: View {
                 compactFallbackPane: store.duoCompactPane,
                 containerSize: geo.size
             )
+            let isVerticalDuo = layout.isDuoActive && layout.axis == .vertical
+            let readerOnTopInVerticalDuo = isVerticalDuo && store.duoRawSide == .trailing
+            let rawOnTopInVerticalDuo = isVerticalDuo && store.duoRawSide == .leading
 
             let readerDockHidden = Binding<Bool>(
                 get: { dockHiddenByScroll },
@@ -48,7 +52,7 @@ struct RootReaderView: View {
 
             ZStack(alignment: .bottom) {
                 // Layer 0 / 0B — Book Reader (always kept mounted at stable identity to preserve scroll position & 0ms swaps)
-                // + Raw `.leaf` (full-screen or side-by-side Duo across a 1px architectural crease).
+                // + Raw `.leaf` (full-screen, side-by-side horizontal Duo, or stacked vertical Duo across a 1px architectural crease).
                 ZStack(alignment: .topLeading) {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -56,12 +60,16 @@ struct RootReaderView: View {
 
                     ReaderStreamView(
                         store: store,
-                        dockHidden: readerDockHidden
+                        dockHidden: readerDockHidden,
+                        suppressBottomVeil: readerOnTopInVerticalDuo
                     )
-                    .frame(width: layout.readerFrame.width)
-                    .frame(maxHeight: .infinity)
+                    .frame(
+                        width: layout.readerFrame.width,
+                        height: isVerticalDuo ? layout.readerFrame.height : nil
+                    )
+                    .frame(maxHeight: isVerticalDuo ? nil : .infinity)
                     .clipped()
-                    .offset(x: layout.readerFrame.minX)
+                    .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
                     .opacity(layout.showsReader ? 1 : 0)
                     .allowsHitTesting(layout.showsReader)
                     .accessibilityHidden(!layout.showsReader)
@@ -73,7 +81,10 @@ struct RootReaderView: View {
                             dockHidden: rawDockHidden,
                             keyboardVisible: keyboardVisible,
                             isDuoMode: layout.isDuoActive,
+                            duoAxis: layout.axis,
                             canSplitDuo: canSplitDuo,
+                            suppressBottomVeil: rawOnTopInVerticalDuo,
+                            commandHub: sceneHub,
                             onRequestImportFile: { fileImporterPresented = true },
                             onEditorFocusChanged: { focused in
                                 if rawEditorFocused != focused {
@@ -81,70 +92,73 @@ struct RootReaderView: View {
                                 }
                             }
                         )
-                        .frame(width: layout.rawFrame.width)
-                        .frame(maxHeight: .infinity)
+                        .frame(
+                            width: layout.rawFrame.width,
+                            height: isVerticalDuo ? layout.rawFrame.height : nil
+                        )
+                        .frame(maxHeight: isVerticalDuo ? nil : .infinity)
                         .clipped()
-                        .offset(x: layout.rawFrame.minX)
+                        .offset(x: layout.rawFrame.minX, y: layout.rawFrame.minY)
                         .transition(.identity)
                         .zIndex(1)
                     }
 
-                    if layout.isDuoActive, let dividerX = layout.dividerX {
-                        let dividerActive = isDraggingDivider || isDividerHovered
-                        ZStack {
-                            Rectangle()
-                                .fill(dividerActive ? p.accent.opacity(0.65) : p.border)
-                                .frame(width: dividerActive ? 2 : DuoLayoutSpec.dividerWidth)
-                                .frame(maxHeight: .infinity)
-                                .ignoresSafeArea(.container, edges: .bottom)
-                        }
-                        .frame(width: 16)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .offset(x: dividerX - 7.5)
-                        .onHover { hovering in
-                            isDividerHovered = hovering
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 2, coordinateSpace: .named("duoStage"))
-                                .onChanged { value in
-                                    if !isDraggingDivider {
-                                        isDraggingDivider = true
-                                    }
-                                    let prevRatio = store.duoSplitRatio
-                                    let nextRatio = DuoLayoutSpec.readerRatio(
-                                        forDividerX: value.location.x,
-                                        rawSide: store.duoRawSide,
-                                        containerWidth: geo.size.width,
-                                        snapToCenter: true
-                                    )
-                                    if prevRatio != DuoLayoutSpec.defaultSplitRatio && nextRatio == DuoLayoutSpec.defaultSplitRatio {
-                                        InterleafHaptics.detent()
-                                    }
-                                    store.duoSplitRatio = nextRatio
+                    if layout.isDuoActive, let dividerPos = layout.dividerPosition {
+                        DuoDividerHandleView(
+                            axis: layout.axis,
+                            dividerPosition: dividerPos,
+                            readerRatio: layout.clampedReaderRatio,
+                            restingColor: UIColor(p.border),
+                            activeColor: p.uiAccent.withAlphaComponent(0.70),
+                            onDragPosition: { nextPos in
+                                let prevRatio = store.duoSplitRatio
+                                let nextRatio = DuoLayoutSpec.readerRatio(
+                                    forDividerPosition: nextPos,
+                                    axis: layout.axis,
+                                    rawSide: store.duoRawSide,
+                                    containerSize: geo.size,
+                                    snapToCenter: true
+                                )
+                                if prevRatio != DuoLayoutSpec.defaultSplitRatio && nextRatio == DuoLayoutSpec.defaultSplitRatio {
+                                    InterleafHaptics.detent()
                                 }
-                                .onEnded { _ in
-                                    isDraggingDivider = false
+                                store.duoSplitRatio = nextRatio
+                            },
+                            onDoubleTapReset: {
+                                InterleafHaptics.soft()
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.resetDuoSplitRatio()
                                 }
-                        )
-                        .onTapGesture(count: 2) {
-                            InterleafHaptics.soft()
-                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                store.resetDuoSplitRatio()
+                            },
+                            onStepRatio: { delta in
+                                let clamped = DuoLayoutSpec.clampReaderRatio(
+                                    store.duoSplitRatio + delta,
+                                    axis: layout.axis,
+                                    containerSize: geo.size
+                                )
+                                store.duoSplitRatio = clamped
                             }
-                        }
-                        .accessibilityLabel("Resize Reader and Raw panes")
-                        .accessibilityHint("Drag to resize or double tap to reset 50/50 split")
+                        )
+                        .frame(
+                            width: layout.axis == .horizontal ? 16 : geo.size.width,
+                            height: layout.axis == .vertical ? 16 : nil
+                        )
+                        .frame(maxHeight: layout.axis == .horizontal ? .infinity : nil)
+                        .ignoresSafeArea(.container, edges: layout.axis == .horizontal ? .bottom : [])
+                        .offset(
+                            x: layout.axis == .horizontal ? (dividerPos - 7.5) : 0,
+                            y: layout.axis == .vertical ? (dividerPos - 7.5) : 0
+                        )
                         .zIndex(5)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .coordinateSpace(name: "duoStage")
                 .background(p.bg.ignoresSafeArea())
                 .zIndex(0)
 
                 // Liquid Glass Confirmation Toast
                 if let toast = store.toastMessage {
+                    let topIsRaw = layout.showsRaw && !readerOnTopInVerticalDuo
                     VStack {
                         Text(toast)
                             .font(InterleafFonts.ui(13, weight: .semibold))
@@ -152,7 +166,7 @@ struct RootReaderView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .glassEffect(.regular, in: .capsule)
-                            .padding(.top, layout.showsRaw ? 56 : 10)
+                            .padding(.top, topIsRaw ? 56 : 10)
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -164,7 +178,9 @@ struct RootReaderView: View {
                 // Kept mounted at zIndex(20) so the Liquid Glass surface stays rock-solid across Reader <-> Raw <-> Duo toggles.
                 FloatingDockView(
                     store: store,
+                    canShowPillDuoButton: canSideBySide,
                     canShowDuo: canSplitDuo,
+                    duoAxis: layout.axis,
                     isDuoActive: layout.isDuoActive
                 )
                 .offset(y: isDockHidden ? 96 : 0)
@@ -176,17 +192,18 @@ struct RootReaderView: View {
                 .zIndex(20)
             }
             .onAppear {
-                if containerWidth != geo.size.width {
-                    containerWidth = geo.size.width
+                if containerSize != geo.size {
+                    containerSize = geo.size
                 }
             }
-            .onChange(of: geo.size.width) { _, newWidth in
-                if containerWidth != newWidth {
-                    containerWidth = newWidth
+            .onChange(of: geo.size) { _, newSize in
+                if containerSize != newSize {
+                    containerSize = newSize
                 }
             }
         }
         .background(p.bg.ignoresSafeArea())
+        .focusedSceneValue(\.interleafCommandHub, sceneHub)
         .onChange(of: store.streamEpoch) { _, _ in
             dockHiddenByScroll = false
         }
@@ -216,18 +233,21 @@ struct RootReaderView: View {
             #endif
         }
         .onDisappear {
-            if InterleafCommandHub.shared.store === store {
-                InterleafCommandHub.shared.store = nil
-                InterleafCommandHub.shared.onToggleOmnibox = nil
-                InterleafCommandHub.shared.onOpenPanel = nil
-                InterleafCommandHub.shared.onToggleRaw = nil
-                InterleafCommandHub.shared.onToggleDuo = nil
-                InterleafCommandHub.shared.onFlipDuoSide = nil
-                InterleafCommandHub.shared.onTriggerFind = nil
-                InterleafCommandHub.shared.onStepChapter = nil
-                InterleafCommandHub.shared.onNavigateHistory = nil
-                InterleafCommandHub.shared.onHandleEscape = nil
-                InterleafCommandHub.shared.onFormatDocument = nil
+            sceneHub.store = nil
+            sceneHub.onToggleOmnibox = nil
+            sceneHub.onOpenPanel = nil
+            sceneHub.onToggleRaw = nil
+            sceneHub.onToggleDuo = nil
+            sceneHub.onFlipDuoSide = nil
+            sceneHub.onFocusReader = nil
+            sceneHub.onFocusRaw = nil
+            sceneHub.onTriggerFind = nil
+            sceneHub.onStepChapter = nil
+            sceneHub.onNavigateHistory = nil
+            sceneHub.onHandleEscape = nil
+            sceneHub.onFormatDocument = nil
+            if InterleafCommandHub.shared === sceneHub {
+                InterleafCommandHub.shared = InterleafCommandHub()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -236,6 +256,7 @@ struct RootReaderView: View {
                 store.flushPendingPersistence()
                 store.flushAccountSync()
             case .active:
+                bindCommandHub()
                 store.refreshAccountConnectionIfNeeded()
                 if !store.corpus.isFullCorpusLoaded {
                     store.corpus.loadFullCorpusIfNeeded()
@@ -276,6 +297,7 @@ struct RootReaderView: View {
                 compareOpen: store.xrefCompare != nil,
                 isDark: store.theme == .ink,
                 hasImmediatePendingAction: pendingFileImporter || store.pendingSheetAction != nil,
+                keyFocusReclaimToken: keyFocusReclaimToken,
                 canHandleBareReadingKeys: { isReaderVisibleNow && !rawEditorFocused && activeSheet == nil },
                 makeContent: { sheet in AnyView(sheetContent(for: sheet)) },
                 onDetentChanged: { handleDetentChanged($0) },
@@ -563,7 +585,8 @@ struct RootReaderView: View {
             DisplaySettingsSheetView(
                 store: store,
                 detent: $displayDetent,
-                canShowDuo: DuoLayoutSpec.supportsSplit(containerWidth: containerWidth)
+                canShowDuo: DuoLayoutSpec.supportsSplit(containerSize: containerSize),
+                duoAxis: DuoLayoutSpec.preferredAxis(for: containerSize) ?? .horizontal
             )
         case .passage(let sel):
             PassageSheetView(store: store, selection: sel, detent: $passageDetent)
@@ -660,7 +683,7 @@ struct RootReaderView: View {
     // MARK: - Hardware Keyboard & macOS Menu Bar Commands
 
     private var canShowDuoNow: Bool {
-        DuoLayoutSpec.supportsSplit(containerWidth: containerWidth)
+        DuoLayoutSpec.supportsSplit(containerSize: containerSize)
     }
 
     private var isReaderVisibleNow: Bool {
@@ -678,18 +701,21 @@ struct RootReaderView: View {
     }
 
     private func bindCommandHub() {
-        let hub = InterleafCommandHub.shared
+        let hub = sceneHub
         hub.store = store
         hub.onToggleOmnibox = { handleToggleOmniboxCommand() }
         hub.onOpenPanel = { panel in handleOpenPanelCommand(panel) }
         hub.onToggleRaw = { openAll in handleToggleRawCommand(openAll: openAll) }
         hub.onToggleDuo = { handleToggleDuoCommand() }
         hub.onFlipDuoSide = { handleFlipDuoSideCommand() }
+        hub.onFocusReader = { handleFocusReaderCommand() }
+        hub.onFocusRaw = { handleFocusRawCommand() }
         hub.onTriggerFind = { handleTriggerFindCommand() }
         hub.onStepChapter = { delta in handleStepChapterCommand(delta: delta) }
         hub.onNavigateHistory = { delta in handleNavigateHistoryCommand(delta: delta) }
         hub.onHandleEscape = { handleEscapeCommand() }
         hub.onFormatDocument = { handleFormatCommand() }
+        InterleafCommandHub.shared = hub
     }
 
     private func handleToggleOmniboxCommand() {
@@ -760,9 +786,50 @@ struct RootReaderView: View {
         }
     }
 
+    private func handleFocusReaderCommand() {
+        InterleafHaptics.soft()
+        store.clearSelection()
+        store.engraveRequest = nil
+        store.openPanel = .none
+        _ = sceneHub.onRawCloseFind?()
+        if store.viewMode == .raw {
+            store.viewMode = .reader
+        } else if store.viewMode == .duo && !canShowDuoNow {
+            store.duoCompactPane = .reader
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        rawEditorFocused = false
+        keyFocusReclaimToken &+= 1
+    }
+
+    private func handleFocusRawCommand() {
+        InterleafHaptics.soft()
+        store.clearSelection()
+        store.engraveRequest = nil
+        store.openPanel = .none
+        if store.viewMode == .reader {
+            if canShowDuoNow {
+                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                    store.viewMode = .duo
+                }
+            } else {
+                store.viewMode = .raw
+            }
+        } else if store.viewMode == .duo && !canShowDuoNow {
+            store.duoCompactPane = .raw
+        }
+        if let focus = sceneHub.onRawFocus {
+            focus()
+        } else {
+            DispatchQueue.main.async {
+                sceneHub.onRawFocus?()
+            }
+        }
+    }
+
     private func handleTriggerFindCommand() {
         if isRawVisibleNow && activeSheet == nil {
-            InterleafCommandHub.shared.onRawOpenFind?(false)
+            sceneHub.onRawOpenFind?(false)
         } else {
             handleToggleOmniboxCommand()
         }
@@ -789,7 +856,7 @@ struct RootReaderView: View {
     }
 
     private func handleFormatCommand() {
-        if isRawVisibleNow, let rawFormat = InterleafCommandHub.shared.onRawFormat {
+        if isRawVisibleNow, let rawFormat = sceneHub.onRawFormat {
             rawFormat()
         } else {
             _ = store.formatSource()
@@ -839,11 +906,13 @@ struct RootReaderView: View {
             break
         }
         if isRawVisibleNow {
-            if InterleafCommandHub.shared.onRawCloseFind?() == true {
+            if sceneHub.onRawCloseFind?() == true {
                 return true
             }
             if store.viewMode == .raw || rawEditorFocused || keyboardVisible {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                rawEditorFocused = false
+                keyFocusReclaimToken &+= 1
                 return true
             }
         }
@@ -1270,6 +1339,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
     let compareOpen: Bool
     let isDark: Bool
     let hasImmediatePendingAction: Bool
+    let keyFocusReclaimToken: Int
     let canHandleBareReadingKeys: () -> Bool
     let makeContent: (RootSheetKind) -> AnyView
     let onDetentChanged: (FastDetent) -> Void
@@ -1296,16 +1366,24 @@ private struct FastSheetHost: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: FastSheetAnchorController, context: Context) {
+        let shouldReclaim = context.coordinator.lastReclaimToken != keyFocusReclaimToken
+        context.coordinator.lastReclaimToken = keyFocusReclaimToken
         context.coordinator.parent = self
         uiViewController.canHandleBareReadingKeys = canHandleBareReadingKeys
         uiViewController.onEscapeKey = onEscapeKey
         uiViewController.onBareKeyAction = onBareKeyAction
         context.coordinator.sync(host: uiViewController)
+        if shouldReclaim {
+            DispatchQueue.main.async {
+                uiViewController.reclaimKeyFocusIfIdle()
+            }
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, UISheetPresentationControllerDelegate {
         var parent: FastSheetHost
+        var lastReclaimToken: Int = 0
         weak var hostVC: FastSheetAnchorController?
         weak var presentedHC: FastSheetHostingController?
         var presentedSheet: RootSheetKind?
@@ -1638,6 +1716,189 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             else { return }
             appliedDetentSpec = FastSheetDetentSpec(detents: parent.detentSpec.detents, selected: matched)
             parent.onDetentChanged(matched)
+        }
+    }
+}
+
+// MARK: - Native UIKit Duo Split Divider (UIPointerInteraction + 120fps Pan + VoiceOver Adjustable)
+
+private struct DuoDividerHandleView: UIViewRepresentable {
+    let axis: DuoSplitAxis
+    let dividerPosition: CGFloat
+    let readerRatio: Double
+    let restingColor: UIColor
+    let activeColor: UIColor
+    let onDragPosition: (CGFloat) -> Void
+    let onDoubleTapReset: () -> Void
+    let onStepRatio: (Double) -> Void
+
+    func makeUIView(context: Context) -> DividerControlView {
+        let v = DividerControlView()
+        apply(to: v)
+        return v
+    }
+
+    func updateUIView(_ uiView: DividerControlView, context: Context) {
+        apply(to: uiView)
+    }
+
+    private func apply(to v: DividerControlView) {
+        v.axis = axis
+        v.currentDividerPosition = dividerPosition
+        v.readerRatio = readerRatio
+        v.restingColor = restingColor
+        v.activeColor = activeColor
+        v.onDragPosition = onDragPosition
+        v.onDoubleTapReset = onDoubleTapReset
+        v.onStepRatio = onStepRatio
+    }
+
+    final class DividerControlView: UIView, UIPointerInteractionDelegate {
+        var axis: DuoSplitAxis = .horizontal {
+            didSet {
+                if axis != oldValue {
+                    setNeedsLayout()
+                }
+            }
+        }
+        var currentDividerPosition: CGFloat = 0
+        var readerRatio: Double = DuoLayoutSpec.defaultSplitRatio {
+            didSet { updateAccessibilityValue() }
+        }
+        var restingColor: UIColor = .separator {
+            didSet { updateLineStyle() }
+        }
+        var activeColor: UIColor = .tintColor {
+            didSet { updateLineStyle() }
+        }
+        var onDragPosition: ((CGFloat) -> Void)?
+        var onDoubleTapReset: (() -> Void)?
+        var onStepRatio: ((Double) -> Void)?
+
+        private let lineLayer = CALayer()
+        private var isHovered = false {
+            didSet {
+                if isHovered != oldValue {
+                    updateLineStyle()
+                }
+            }
+        }
+        private var isDragging = false {
+            didSet {
+                if isDragging != oldValue {
+                    updateLineStyle()
+                }
+            }
+        }
+        private var dragStartPosition: CGFloat = 0
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isUserInteractionEnabled = true
+            isAccessibilityElement = true
+            accessibilityTraits = [.adjustable]
+            accessibilityLabel = "Resize Reader and Raw panes"
+            accessibilityHint = "Drag to resize, swipe up or down to adjust, or double tap to reset 50/50 split"
+            layer.addSublayer(lineLayer)
+
+            addInteraction(UIPointerInteraction(delegate: self))
+
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+            addGestureRecognizer(hover)
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            addGestureRecognizer(pan)
+
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+            doubleTap.numberOfTapsRequired = 2
+            addGestureRecognizer(doubleTap)
+
+            updateLineStyle()
+            updateAccessibilityValue()
+        }
+
+        required init?(coder: NSCoder) {
+            nil
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let thickness: CGFloat = (isDragging || isHovered) ? 2 : DuoLayoutSpec.dividerWidth
+            switch axis {
+            case .horizontal:
+                let x = ((bounds.width - thickness) / 2).rounded(.toNearestOrAwayFromZero)
+                lineLayer.frame = CGRect(x: x, y: 0, width: thickness, height: bounds.height)
+            case .vertical:
+                let y = ((bounds.height - thickness) / 2).rounded(.toNearestOrAwayFromZero)
+                lineLayer.frame = CGRect(x: 0, y: y, width: bounds.width, height: thickness)
+            }
+            CATransaction.commit()
+        }
+
+        private func updateLineStyle() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            lineLayer.backgroundColor = (isDragging || isHovered ? activeColor : restingColor).cgColor
+            CATransaction.commit()
+            setNeedsLayout()
+        }
+
+        private func updateAccessibilityValue() {
+            let readerPct = Int((readerRatio * 100).rounded())
+            let rawPct = max(0, 100 - readerPct)
+            accessibilityValue = "Reader \(readerPct) percent, Raw \(rawPct) percent"
+        }
+
+        override func accessibilityIncrement() {
+            onStepRatio?(0.05)
+        }
+
+        override func accessibilityDecrement() {
+            onStepRatio?(-0.05)
+        }
+
+        @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+            switch gr.state {
+            case .began, .changed:
+                isHovered = true
+            default:
+                isHovered = false
+            }
+        }
+
+        @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
+            switch gr.state {
+            case .began:
+                isDragging = true
+                dragStartPosition = currentDividerPosition
+            case .changed:
+                let tr = gr.translation(in: window ?? self)
+                let delta = axis == .horizontal ? tr.x : tr.y
+                onDragPosition?(dragStartPosition + delta)
+            default:
+                isDragging = false
+            }
+        }
+
+        @objc private func handleDoubleTap() {
+            onDoubleTapReset?()
+        }
+
+        func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+            let style: UIPointerStyle
+            switch axis {
+            case .horizontal:
+                style = UIPointerStyle(shape: .verticalBeam(length: 26), constrainedAxes: [])
+                style.accessories = [.arrow(.left), .arrow(.right)]
+            case .vertical:
+                style = UIPointerStyle(shape: .horizontalBeam(length: 26), constrainedAxes: [])
+                style.accessories = [.arrow(.top), .arrow(.bottom)]
+            }
+            return style
         }
     }
 }

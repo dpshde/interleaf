@@ -91,13 +91,24 @@ enum DuoDisplayOption: Hashable, Sendable {
     case rawRight
 }
 
+enum DuoSplitAxis: String, Equatable, Sendable {
+    /// Side-by-side split (Reader left/right, Raw right/left) for wide widths (`>= 640pt`).
+    case horizontal
+    /// Stacked top/bottom split (Reader top/bottom, Raw bottom/top) for narrow portrait widths (`height >= 320pt`).
+    case vertical
+}
+
 /// Pure, testable split-pane geometry resolver for Duo view (Reader + Raw `.leaf`).
-/// Side-by-side splits activate whenever usable width >= `minSplitWidth` (iPad all orientations,
-/// Apple Silicon Mac, and iPhone landscape), and gracefully fall back to single-pane on narrow
-/// portrait widths while preserving Duo state so rotating restores the split immediately.
+/// Adapts natively across all Apple form factors:
+/// - Side-by-side (`.horizontal`) when usable width >= `minSplitWidth` (`640pt`: iPad, Mac, iPhone landscape).
+/// - Stacked top/bottom (`.vertical`) when narrow width has height >= `minStackedHeight` (`320pt`: iPhone portrait,
+///   even with the software keyboard open).
+/// - Graceful single-pane fallback only when both width < `640pt` and height < `320pt`.
 enum DuoLayoutSpec {
     static let minSplitWidth: CGFloat = 640
+    static let minStackedHeight: CGFloat = 320
     static let minPaneWidth: CGFloat = 280
+    static let minPaneHeight: CGFloat = 140
     static let dividerWidth: CGFloat = 1
     static let defaultSplitRatio: Double = 0.5
     static let minSplitRatio: Double = 0.28
@@ -106,44 +117,90 @@ enum DuoLayoutSpec {
 
     struct Geometry: Equatable, Sendable {
         let isDuoActive: Bool
+        let axis: DuoSplitAxis
         let effectiveSingleMode: ViewMode
         let showsReader: Bool
         let showsRaw: Bool
         let readerFrame: CGRect
         let rawFrame: CGRect
-        let dividerX: CGFloat?
+        let dividerPosition: CGFloat?
         let clampedReaderRatio: Double
+
+        var dividerX: CGFloat? { axis == .horizontal ? dividerPosition : nil }
+        var dividerY: CGFloat? { axis == .vertical ? dividerPosition : nil }
     }
 
-    static func supportsSplit(containerWidth: CGFloat) -> Bool {
+    static func supportsSideBySide(containerWidth: CGFloat) -> Bool {
         containerWidth >= minSplitWidth
     }
 
-    /// Clamps Reader's width fraction so both panes stay >= `minPaneWidth` and within `[minSplitRatio, maxSplitRatio]`.
-    static func clampReaderRatio(_ ratio: Double, containerWidth: CGFloat) -> Double {
-        guard containerWidth > dividerWidth else { return defaultSplitRatio }
-        let usable = Double(containerWidth - dividerWidth)
-        let minFromWidth = Double(minPaneWidth) / usable
-        let lower = min(0.5, max(minSplitRatio, minFromWidth))
-        let upper = max(0.5, min(maxSplitRatio, 1.0 - minFromWidth))
+    static func supportsSplit(containerWidth: CGFloat) -> Bool {
+        supportsSideBySide(containerWidth: containerWidth)
+    }
+
+    static func preferredAxis(for containerSize: CGSize) -> DuoSplitAxis? {
+        if containerSize.width >= minSplitWidth {
+            return .horizontal
+        }
+        if containerSize.height >= minStackedHeight {
+            return .vertical
+        }
+        return nil
+    }
+
+    static func supportsSplit(containerSize: CGSize) -> Bool {
+        preferredAxis(for: containerSize) != nil
+    }
+
+    /// Clamps Reader's span fraction so both panes stay >= minimum pane size and within `[minSplitRatio, maxSplitRatio]`.
+    static func clampReaderRatio(_ ratio: Double, axis: DuoSplitAxis, containerSize: CGSize) -> Double {
+        let span = axis == .horizontal ? containerSize.width : containerSize.height
+        let minPane = axis == .horizontal ? minPaneWidth : minPaneHeight
+        guard span > dividerWidth else { return defaultSplitRatio }
+        let usable = Double(span - dividerWidth)
+        let minFromSpan = Double(minPane) / usable
+        let lower = min(0.5, max(minSplitRatio, minFromSpan))
+        let upper = max(0.5, min(maxSplitRatio, 1.0 - minFromSpan))
         return min(upper, max(lower, ratio))
     }
 
-    /// Converts a drag X coordinate into a clamped Reader width fraction (with optional 50/50 magnetic snap).
+    static func clampReaderRatio(_ ratio: Double, containerWidth: CGFloat) -> Double {
+        clampReaderRatio(ratio, axis: .horizontal, containerSize: CGSize(width: containerWidth, height: minStackedHeight))
+    }
+
+    /// Converts a drag X (horizontal) or Y (vertical) coordinate into a clamped Reader fraction
+    /// (with optional 50/50 magnetic snap).
+    static func readerRatio(
+        forDividerPosition pos: CGFloat,
+        axis: DuoSplitAxis,
+        rawSide: DuoRawSide,
+        containerSize: CGSize,
+        snapToCenter: Bool = true
+    ) -> Double {
+        let span = axis == .horizontal ? containerSize.width : containerSize.height
+        let usable = max(1, span - dividerWidth)
+        let firstFraction = Double(pos) / Double(usable)
+        let rawReaderFraction = rawSide == .trailing ? firstFraction : (1.0 - firstFraction)
+        let clamped = clampReaderRatio(rawReaderFraction, axis: axis, containerSize: containerSize)
+        if snapToCenter && abs(clamped - defaultSplitRatio) <= centerSnapTolerance {
+            return defaultSplitRatio
+        }
+        return clamped
+    }
+
     static func readerRatio(
         forDividerX x: CGFloat,
         rawSide: DuoRawSide,
         containerWidth: CGFloat,
         snapToCenter: Bool = true
     ) -> Double {
-        let usable = max(1, containerWidth - dividerWidth)
-        let leftFraction = Double(x) / Double(usable)
-        let rawReaderFraction = rawSide == .trailing ? leftFraction : (1.0 - leftFraction)
-        let clamped = clampReaderRatio(rawReaderFraction, containerWidth: containerWidth)
-        if snapToCenter && abs(clamped - defaultSplitRatio) <= centerSnapTolerance {
-            return defaultSplitRatio
-        }
-        return clamped
+        readerRatio(
+            forDividerPosition: x,
+            axis: .horizontal,
+            rawSide: rawSide,
+            containerSize: CGSize(width: containerWidth, height: minStackedHeight),
+            snapToCenter: snapToCenter
+        )
     }
 
     static func resolve(
@@ -157,39 +214,67 @@ enum DuoLayoutSpec {
         let h = max(0, containerSize.height)
         let full = CGRect(x: 0, y: 0, width: w, height: h)
         let normalizedFallback: ViewMode = compactFallbackPane == .raw ? .raw : .reader
-        let clamped = clampReaderRatio(readerRatio, containerWidth: max(w, minSplitWidth))
 
-        guard viewMode == .duo && supportsSplit(containerWidth: w) else {
+        guard viewMode == .duo, let axis = preferredAxis(for: containerSize) else {
             let effective: ViewMode = viewMode == .duo ? normalizedFallback : viewMode
+            let fallbackAxis: DuoSplitAxis = w >= minSplitWidth ? .horizontal : .vertical
+            let clamped = clampReaderRatio(
+                readerRatio,
+                axis: fallbackAxis,
+                containerSize: CGSize(width: max(w, minSplitWidth), height: max(h, minStackedHeight))
+            )
             return Geometry(
                 isDuoActive: false,
+                axis: fallbackAxis,
                 effectiveSingleMode: effective,
                 showsReader: effective == .reader,
                 showsRaw: effective == .raw,
                 readerFrame: full,
                 rawFrame: full,
-                dividerX: nil,
+                dividerPosition: nil,
                 clampedReaderRatio: clamped
             )
         }
 
-        let usable = max(0, w - dividerWidth)
-        let leftRatio = rawSide == .trailing ? clamped : (1.0 - clamped)
-        let leftW = (usable * leftRatio).rounded()
-        let rightW = max(0, usable - leftW)
-        let leftFrame = CGRect(x: 0, y: 0, width: leftW, height: h)
-        let rightFrame = CGRect(x: leftW + dividerWidth, y: 0, width: rightW, height: h)
+        let clamped = clampReaderRatio(readerRatio, axis: axis, containerSize: containerSize)
+        let firstRatio = rawSide == .trailing ? clamped : (1.0 - clamped)
 
-        return Geometry(
-            isDuoActive: true,
-            effectiveSingleMode: normalizedFallback,
-            showsReader: true,
-            showsRaw: true,
-            readerFrame: rawSide == .trailing ? leftFrame : rightFrame,
-            rawFrame: rawSide == .trailing ? rightFrame : leftFrame,
-            dividerX: leftW,
-            clampedReaderRatio: clamped
-        )
+        switch axis {
+        case .horizontal:
+            let usable = max(0, w - dividerWidth)
+            let leftW = (usable * firstRatio).rounded()
+            let rightW = max(0, usable - leftW)
+            let leftFrame = CGRect(x: 0, y: 0, width: leftW, height: h)
+            let rightFrame = CGRect(x: leftW + dividerWidth, y: 0, width: rightW, height: h)
+            return Geometry(
+                isDuoActive: true,
+                axis: .horizontal,
+                effectiveSingleMode: normalizedFallback,
+                showsReader: true,
+                showsRaw: true,
+                readerFrame: rawSide == .trailing ? leftFrame : rightFrame,
+                rawFrame: rawSide == .trailing ? rightFrame : leftFrame,
+                dividerPosition: leftW,
+                clampedReaderRatio: clamped
+            )
+        case .vertical:
+            let usable = max(0, h - dividerWidth)
+            let topH = (usable * firstRatio).rounded()
+            let bottomH = max(0, usable - topH)
+            let topFrame = CGRect(x: 0, y: 0, width: w, height: topH)
+            let bottomFrame = CGRect(x: 0, y: topH + dividerWidth, width: w, height: bottomH)
+            return Geometry(
+                isDuoActive: true,
+                axis: .vertical,
+                effectiveSingleMode: normalizedFallback,
+                showsReader: true,
+                showsRaw: true,
+                readerFrame: rawSide == .trailing ? topFrame : bottomFrame,
+                rawFrame: rawSide == .trailing ? bottomFrame : topFrame,
+                dividerPosition: topH,
+                clampedReaderRatio: clamped
+            )
+        }
     }
 }
 
@@ -265,10 +350,13 @@ final class ReaderStore {
                     duoLiveRecomputeTask = nil
                     recomputeWorkspace()
                 }
-                persistState()
-                let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
-                if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil {
-                    accountSync.sendEdit(source, forceUnion: false)
+                if !isApplyingSiblingWindowSync {
+                    persistState()
+                    broadcastSiblingWindowSync()
+                    let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+                    if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil {
+                        accountSync.sendEdit(source, forceUnion: false)
+                    }
                 }
             }
         }
@@ -279,7 +367,9 @@ final class ReaderStore {
         didSet {
             if primaryEnabled != oldValue && !isBatchingLayerUpdate && !isHydratingPersistedState {
                 recomputeWorkspace()
-                persistPrefsNow()
+                if !isApplyingSiblingWindowSync {
+                    persistPrefsNow()
+                }
             }
         }
     }
@@ -287,7 +377,10 @@ final class ReaderStore {
         didSet {
             if !isBatchingLayerUpdate && !isHydratingPersistedState {
                 recomputeWorkspace()
-                persistState()
+                if !isApplyingSiblingWindowSync {
+                    persistState()
+                    broadcastSiblingWindowSync()
+                }
             }
         }
     }
@@ -569,6 +662,7 @@ final class ReaderStore {
         if viewMode != .duo {
             viewMode = .raw
         }
+        requestRawJump(to: chapterRef)
     }
 
     /// Dismisses the passage sheet and opens Raw `.leaf` workspace framed on the passage's chapter/book.
@@ -589,6 +683,9 @@ final class ReaderStore {
         openPanel = .none
         if viewMode != .duo {
             viewMode = .raw
+        }
+        if !canonicalRef.isEmpty {
+            requestRawJump(to: canonicalRef)
         }
     }
     var commits: [StudyCommit] = []
@@ -693,13 +790,50 @@ final class ReaderStore {
         }
     }
 
+    /// Pending `@REF` scroll target for Raw `.leaf` (used by `openPassageInRaw` / `openChapterInRaw` and Duo sync).
+    var pendingRawJumpRef: String? = nil
+    var pendingRawJumpFocus: Bool = false
+    var rawJumpEpoch: Int = 0
+
+    func requestRawJump(to canonicalRef: String, focusEditor: Bool = false) {
+        pendingRawJumpRef = canonicalRef
+        pendingRawJumpFocus = focusEditor
+        rawJumpEpoch &+= 1
+    }
+
+    /// Gently syncs the Reader pane to the `@REF` block currently under the Raw `.leaf` caret in Duo view.
+    /// Does not push noisy navigation history entries and never swaps chapters when `allowChapterSwitch == false`.
+    func syncReaderToRawCursorRef(_ rawRef: String, allowChapterSwitch: Bool) {
+        guard viewMode == .duo, let parsed = BibleCanon.parseRef(rawRef) else { return }
+        let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+        if chap != currentChapter {
+            guard allowChapterSwitch else { return }
+            chapterTurnDirection = 0
+            currentChapter = chap
+            if !visibleChapters.contains(chap) {
+                visibleChapters = Self.initialStream(around: chap)
+                streamEpoch += 1
+            }
+            if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
+                corpus.loadFullCorpusIfNeeded()
+            }
+        }
+        if let vs = parsed.verseStart {
+            scrollToRef = "\(parsed.book).\(parsed.chapter ?? 1).\(vs)"
+            activateArrivalSpotlight(for: parsed.canonical)
+        } else {
+            scrollToRef = chap
+            clearArrivalSpotlight()
+        }
+    }
+
     func toggleDuo(supportsSplit: Bool = true) {
         if viewMode == .duo {
             viewMode = lastSingleViewMode == .raw ? .raw : .reader
         } else {
             viewMode = .duo
             if !supportsSplit {
-                showToast("Rotate to landscape for Duo")
+                showToast("Window too small for Duo")
             }
         }
     }
@@ -708,7 +842,7 @@ final class ReaderStore {
         duoRawSide = side
         viewMode = .duo
         if !supportsSplit {
-            showToast("Rotate to landscape for Duo")
+            showToast("Window too small for Duo")
         }
     }
 
@@ -718,7 +852,7 @@ final class ReaderStore {
             viewMode = .duo
         }
         if !supportsSplit {
-            showToast("Rotate to landscape for Duo")
+            showToast("Window too small for Duo")
         }
     }
 
@@ -935,9 +1069,30 @@ final class ReaderStore {
     private static let commitsFileName = "commits.json"
     private static let layersFileName = "layers.json"
     static let primaryFileName = "study.leaf"
+    static let didSyncSiblingWindowNotification = Notification.Name("bible.interleaf.sibling-window-sync")
 
-    init(corpus: BibleCorpus = .shared) {
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
+    }
+
+    private final class SiblingObserverBox: @unchecked Sendable {
+        var token: NSObjectProtocol?
+        deinit {
+            if let token {
+                NotificationCenter.default.removeObserver(token)
+            }
+        }
+    }
+
+    let windowInstanceId = UUID()
+    private let enableCrossWindowSync: Bool
+    @ObservationIgnored private var isApplyingSiblingWindowSync = false
+    @ObservationIgnored private let siblingObserverBox = SiblingObserverBox()
+
+    init(corpus: BibleCorpus = .shared, enableCrossWindowSync: Bool? = nil) {
         self.corpus = corpus
+        self.enableCrossWindowSync = enableCrossWindowSync ?? !Self.isRunningUnitTests
         self.presetId = "personal"
         self.source = StudyPresets.makeBlankSource(authorSlug: "reader")
         self.currentChapter = "GEN.1"
@@ -958,6 +1113,23 @@ final class ReaderStore {
         recomputeWorkspace()
         corpus.loadFullCorpusIfNeeded()
 
+        if self.enableCrossWindowSync {
+            siblingObserverBox.token = NotificationCenter.default.addObserver(
+                forName: Self.didSyncSiblingWindowNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let senderId = note.userInfo?["senderId"] as? UUID,
+                      let nextSource = note.userInfo?["source"] as? String,
+                      let nextLayers = note.userInfo?["layers"] as? [OverlayLayer] else {
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    self?.applySiblingWindowSync(senderId: senderId, source: nextSource, layers: nextLayers)
+                }
+            }
+        }
+
         accountSync.onEvent = { [weak self] event in
             self?.handleAccountEvent(event)
         }
@@ -968,6 +1140,38 @@ final class ReaderStore {
             self.presetId = "account"
             accountSync.connect(grant: savedGrant, initialBaseSource: source)
         }
+    }
+
+    private func broadcastSiblingWindowSync() {
+        guard enableCrossWindowSync && !isApplyingSiblingWindowSync else { return }
+        NotificationCenter.default.post(
+            name: Self.didSyncSiblingWindowNotification,
+            object: nil,
+            userInfo: [
+                "senderId": windowInstanceId,
+                "source": source,
+                "layers": layers,
+            ]
+        )
+    }
+
+    private func applySiblingWindowSync(senderId: UUID, source nextSource: String, layers nextLayers: [OverlayLayer]) {
+        guard senderId != windowInstanceId && !isHydratingPersistedState else { return }
+        let sourceChanged = source != nextSource
+        let layersChanged = layers != nextLayers
+        guard sourceChanged || layersChanged else { return }
+        isApplyingSiblingWindowSync = true
+        defer { isApplyingSiblingWindowSync = false }
+        isBatchingLayerUpdate = true
+        if sourceChanged {
+            source = nextSource
+        }
+        if layersChanged {
+            layers = nextLayers
+            lastPersistedLayers = nextLayers
+        }
+        isBatchingLayerUpdate = false
+        recomputeWorkspace()
     }
 
     var palette: ThemePalette { theme.palette }

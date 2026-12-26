@@ -4282,39 +4282,80 @@ by human:dylan
 
     @MainActor
     func testDuoSplitLayoutSideFlipLiveSyncAndNavigation() async throws {
-        // 1. DuoLayoutSpec responsive width thresholds & side-by-side frame math
-        XCTAssertFalse(DuoLayoutSpec.supportsSplit(containerWidth: 393))
-        XCTAssertFalse(DuoLayoutSpec.supportsSplit(containerWidth: 440))
-        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 640))
-        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 756))
-        XCTAssertTrue(DuoLayoutSpec.supportsSplit(containerWidth: 1024))
+        // 1. DuoLayoutSpec responsive horizontal (side-by-side) & vertical (stacked portrait) frame math
+        XCTAssertFalse(DuoLayoutSpec.supportsSideBySide(containerWidth: 393))
+        XCTAssertFalse(DuoLayoutSpec.supportsSideBySide(containerWidth: 440))
+        XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 640))
+        XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 756))
+        XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 1024))
+        XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 393, height: 852)), .vertical)
+        XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 756, height: 393)), .horizontal)
+        XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 1024, height: 768)), .horizontal)
+        XCTAssertNil(DuoLayoutSpec.preferredAxis(for: CGSize(width: 320, height: 260)))
 
-        // iPhone portrait falls back cleanly to compactFallbackPane while keeping Duo armed
-        let portraitReader = DuoLayoutSpec.resolve(
+        // iPhone portrait resolves cleanly to native stacked top/bottom Duo split
+        let portraitBottomRaw = DuoLayoutSpec.resolve(
             viewMode: .duo,
             rawSide: .trailing,
-            readerRatio: 0.5,
+            readerRatio: 0.58,
             compactFallbackPane: .reader,
             containerSize: CGSize(width: 393, height: 852)
         )
-        XCTAssertFalse(portraitReader.isDuoActive)
-        XCTAssertEqual(portraitReader.effectiveSingleMode, .reader)
-        XCTAssertTrue(portraitReader.showsReader)
-        XCTAssertFalse(portraitReader.showsRaw)
-        XCTAssertNil(portraitReader.dividerX)
-        XCTAssertEqual(portraitReader.readerFrame.width, 393)
+        XCTAssertTrue(portraitBottomRaw.isDuoActive)
+        XCTAssertEqual(portraitBottomRaw.axis, .vertical)
+        XCTAssertTrue(portraitBottomRaw.showsReader)
+        XCTAssertTrue(portraitBottomRaw.showsRaw)
+        XCTAssertEqual(portraitBottomRaw.readerFrame.minY, 0)
+        XCTAssertEqual(portraitBottomRaw.dividerY, portraitBottomRaw.readerFrame.maxY)
+        XCTAssertEqual(portraitBottomRaw.rawFrame.minY, portraitBottomRaw.readerFrame.maxY + DuoLayoutSpec.dividerWidth)
+        XCTAssertEqual(portraitBottomRaw.readerFrame.height + DuoLayoutSpec.dividerWidth + portraitBottomRaw.rawFrame.height, 852)
+        XCTAssertEqual(portraitBottomRaw.readerFrame.width, 393)
+        XCTAssertEqual(portraitBottomRaw.rawFrame.width, 393)
 
-        let portraitRaw = DuoLayoutSpec.resolve(
+        // Flipping portrait stacked Duo to Raw on Top (.leading) preserves Reader's 58% height symmetrically
+        let portraitTopRaw = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .leading,
+            readerRatio: 0.58,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertTrue(portraitTopRaw.isDuoActive)
+        XCTAssertEqual(portraitTopRaw.axis, .vertical)
+        XCTAssertEqual(portraitTopRaw.rawFrame.minY, 0)
+        XCTAssertEqual(portraitTopRaw.readerFrame.height, portraitBottomRaw.readerFrame.height, accuracy: 1.0)
+        XCTAssertEqual(portraitTopRaw.rawFrame.height, portraitBottomRaw.rawFrame.height, accuracy: 1.0)
+
+        // Portrait vertical drag clamps >= minPaneHeight (140pt) even when keyboard reduces height to 430pt
+        let kbMinRatio = DuoLayoutSpec.readerRatio(
+            forDividerPosition: 20,
+            axis: .vertical,
+            rawSide: .trailing,
+            containerSize: CGSize(width: 393, height: 430),
+            snapToCenter: true
+        )
+        let kbGeo = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .trailing,
+            readerRatio: kbMinRatio,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 393, height: 430)
+        )
+        XCTAssertGreaterThanOrEqual(kbGeo.readerFrame.height, DuoLayoutSpec.minPaneHeight - 1)
+        XCTAssertGreaterThanOrEqual(kbGeo.rawFrame.height, DuoLayoutSpec.minPaneHeight - 1)
+
+        // Extreme tiny container (<640pt wide && <320pt tall) falls back cleanly to compactFallbackPane
+        let tinyFallback = DuoLayoutSpec.resolve(
             viewMode: .duo,
             rawSide: .leading,
             readerRatio: 0.5,
             compactFallbackPane: .raw,
-            containerSize: CGSize(width: 393, height: 852)
+            containerSize: CGSize(width: 320, height: 260)
         )
-        XCTAssertFalse(portraitRaw.isDuoActive)
-        XCTAssertEqual(portraitRaw.effectiveSingleMode, .raw)
-        XCTAssertFalse(portraitRaw.showsReader)
-        XCTAssertTrue(portraitRaw.showsRaw)
+        XCTAssertFalse(tinyFallback.isDuoActive)
+        XCTAssertEqual(tinyFallback.effectiveSingleMode, .raw)
+        XCTAssertFalse(tinyFallback.showsReader)
+        XCTAssertTrue(tinyFallback.showsRaw)
 
         // iPad / landscape iPhone with Raw on Right (.trailing)
         let ipadRight = DuoLayoutSpec.resolve(
@@ -4325,6 +4366,7 @@ by human:dylan
             containerSize: CGSize(width: 1024, height: 768)
         )
         XCTAssertTrue(ipadRight.isDuoActive)
+        XCTAssertEqual(ipadRight.axis, .horizontal)
         XCTAssertTrue(ipadRight.showsReader)
         XCTAssertTrue(ipadRight.showsRaw)
         XCTAssertEqual(ipadRight.readerFrame.minX, 0)
@@ -4363,7 +4405,49 @@ by human:dylan
         let snapped = DuoLayoutSpec.readerRatio(forDividerX: 518, rawSide: .trailing, containerWidth: 1024, snapToCenter: true)
         XCTAssertEqual(snapped, 0.5, accuracy: 0.0001)
 
-        // 2. ReaderStore state, navigation preservation, live Raw -> Reader sync, and Display binding
+        // 2. Single-source @REF anchor jump & enclosing block ref resolution for Raw <-> Reader sync
+        let sampleLeaf = """
+        title "Romans 8"
+        v11n eng
+        by human:dylan
+
+        @ROM.8
+          note "Overview of chapter 8."
+
+        @ROM.8.1-2
+          mark blue "no condemnation"
+          note "Forensic acquittal."
+
+        @ROM.8.15-17
+          mark underline "Abba, Father!"
+
+        chain "Spirit" -> ROM.8.1, ROM.8.15
+        """
+        let nsSample = sampleLeaf as NSString
+        let exact15 = RawWorkspaceView.anchorRange(for: "ROM.8.15-17", in: sampleLeaf)
+        XCTAssertNotNil(exact15)
+        XCTAssertTrue(nsSample.substring(with: exact15!).hasPrefix("@ROM.8.15-17"))
+
+        // Verse inside a range falls onto the enclosing @ROM.8.1-2 block
+        let containedV2 = RawWorkspaceView.anchorRange(for: "ROM.8.2", in: sampleLeaf)
+        XCTAssertNotNil(containedV2)
+        XCTAssertTrue(nsSample.substring(with: containedV2!).hasPrefix("@ROM.8.1-2"))
+
+        // Verse without a dedicated block falls back to @ROM.8 chapter header
+        let fallbackV20 = RawWorkspaceView.anchorRange(for: "ROM.8.20", in: sampleLeaf)
+        XCTAssertNotNil(fallbackV20)
+        XCTAssertEqual(nsSample.substring(with: fallbackV20!), "@ROM.8")
+
+        // Enclosing block ref resolution at various cursor positions
+        XCTAssertNil(RawWorkspaceView.enclosingBlockRef(atUTF16Offset: 5, in: sampleLeaf))
+        let notePos = nsSample.range(of: "Forensic acquittal").location
+        XCTAssertEqual(RawWorkspaceView.enclosingBlockRef(atUTF16Offset: notePos, in: sampleLeaf), "ROM.8.1-2")
+        let abbaPos = nsSample.range(of: "Abba").location
+        XCTAssertEqual(RawWorkspaceView.enclosingBlockRef(atUTF16Offset: abbaPos, in: sampleLeaf), "ROM.8.15-17")
+        let chainPos = nsSample.range(of: "chain").location
+        XCTAssertNil(RawWorkspaceView.enclosingBlockRef(atUTF16Offset: chainPos, in: sampleLeaf))
+
+        // 3. ReaderStore state, navigation preservation, live Raw <-> Reader sync, and Display binding
         let store = ReaderStore(corpus: BibleCorpus.shared)
         let originalViewMode = store.viewMode
         let originalSide = store.duoRawSide
@@ -4390,12 +4474,9 @@ by human:dylan
         """
         store.selectChapter("ROM.8")
 
-        // Compact toggle arms Duo and informs user to rotate
-        store.toggleDuo(supportsSplit: false)
-        XCTAssertEqual(store.viewMode, .duo)
-        XCTAssertEqual(store.toastMessage, "Rotate to landscape for Duo")
-
         // Display binding round-trip
+        store.duoDisplayOption = .rawRight
+        XCTAssertEqual(store.viewMode, .duo)
         XCTAssertEqual(store.duoDisplayOption, .rawRight)
         store.duoDisplayOption = .rawLeft
         XCTAssertEqual(store.viewMode, .duo)
@@ -4423,12 +4504,29 @@ by human:dylan
         XCTAssertEqual(store.viewMode, .duo)
         XCTAssertEqual(store.currentChapter, "JHN.3")
 
-        store.openChapterInRaw("ROM.8")
+        // openPassageInRaw queues exact @REF jump while staying in Duo
+        let prevEpoch = store.rawJumpEpoch
+        store.openPassageInRaw(ref: "ROM.8.15")
         XCTAssertEqual(store.viewMode, .duo)
         XCTAssertEqual(store.currentChapter, "ROM.8")
-        XCTAssertEqual(store.rawScope, .chapter)
+        XCTAssertEqual(store.pendingRawJumpRef, "ROM.8.15")
+        XCTAssertGreaterThan(store.rawJumpEpoch, prevEpoch)
+
+        // Live Raw caret -> Reader follow: Chapter scope never switches chapters; All scope switches & spotlights cleanly
+        let historyCountBefore = store.navBackStack.count
+        store.syncReaderToRawCursorRef("JHN.3.16", allowChapterSwitch: false)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+        store.syncReaderToRawCursorRef("ROM.8.2", allowChapterSwitch: false)
+        XCTAssertEqual(store.scrollToRef, "ROM.8.2")
+        XCTAssertTrue(store.arrivalSpotlightVerses.contains("ROM.8.2"))
+        store.syncReaderToRawCursorRef("JHN.3.16", allowChapterSwitch: true)
+        XCTAssertEqual(store.currentChapter, "JHN.3")
+        XCTAssertEqual(store.scrollToRef, "JHN.3.16")
+        XCTAssertTrue(store.arrivalSpotlightVerses.contains("JHN.3.16"))
+        XCTAssertEqual(store.navBackStack.count, historyCountBefore, "Caret follow must not pollute nav history")
 
         // Live Raw -> Reader debounced recompute in Duo
+        store.selectChapter("ROM.8")
         store.clearSelection()
         store.openPanel = .none
         store.source = """
@@ -4447,7 +4545,7 @@ by human:dylan
         XCTAssertEqual(store.marksByVerse["ROM.8.2"]?.first?.style, .blue)
         XCTAssertEqual(store.notesByVerse["ROM.8.2"]?.first?.text, "Live edited in Duo.")
 
-        // 3. Command Hub ⌘\ and ⌥⌘\ wiring inside mounted iPad-width RootReaderView
+        // 4. Command Hub ⌘\, ⌥⌘\, ⌘1, ⌘2 wiring inside mounted iPad-width RootReaderView
         let rootView = RootReaderView(store: store)
         let host = UIHostingController(rootView: rootView)
         let window: UIWindow
@@ -4472,9 +4570,31 @@ by human:dylan
         hub.onFlipDuoSide?()
         XCTAssertEqual(store.viewMode, .duo)
         XCTAssertEqual(store.duoRawSide, .leading)
+        hub.onFocusReader?()
+        XCTAssertEqual(store.viewMode, .duo, "⌘1 Focus Reader keeps Duo open while returning focus to Scripture")
         hub.onToggleDuo?()
         XCTAssertEqual(store.viewMode, .reader)
-        hub.onToggleDuo?()
-        XCTAssertEqual(store.viewMode, .duo)
+        hub.onFocusRaw?()
+        XCTAssertEqual(store.viewMode, .duo, "⌘2 Focus Raw enters Duo cleanly from Reader on split-capable windows")
+
+        // 5. Native iPadOS Multi-Window cross-window live `.leaf` broadcast sync
+        let winA = ReaderStore(corpus: BibleCorpus.shared, enableCrossWindowSync: true)
+        let winB = ReaderStore(corpus: BibleCorpus.shared, enableCrossWindowSync: true)
+        let updatedMultiSrc = """
+        title "Multi-Window Sync"
+        v11n eng
+        by human:dylan
+
+        @PSA.23.1
+          mark green "The LORD is my shepherd"
+        """
+        winA.source = updatedMultiSrc
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(winB.source, updatedMultiSrc, "Edits in Window A must live-sync to sibling Window B")
+        XCTAssertEqual(winB.marksByVerse["PSA.23.1"]?.first?.style, .green)
+
+        // Confirm Info.plist enables native iPadOS multiple scenes
+        let sceneManifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
+        XCTAssertEqual(sceneManifest?["UIApplicationSupportsMultipleScenes"] as? Bool, true)
     }
 }

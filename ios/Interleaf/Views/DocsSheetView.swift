@@ -337,7 +337,7 @@ struct DocsSheetView: View {
                 ("Select a range", "Tap another verse while selecting to expand a multi-verse study range."),
                 ("Chapter navigation", "Use ‹ / › beside the passage name, tap the top/bottom chapter buttons, swipe left or right, or keep scrolling smoothly in either direction."),
                 ("Reader / Raw FAB", "Tap the floating circle button beside the bottom pill to flip between calm Scripture and live raw .leaf; hold it for Duo split options."),
-                ("Duo split view", "On iPad, Mac, and iPhone landscape, tap the split icon or Display (Aa) to read Scripture alongside live raw .leaf on either the right or left, and drag the center crease to resize."),
+                ("Duo split view", "Read Scripture alongside live raw .leaf side by side on iPad, Mac, and iPhone landscape, or stacked top/bottom on iPhone portrait. Drag the crease to resize, double-tap for 50/50, and flip sides anytime."),
                 ("Raw scope & views", "Flip between Chapter and All in 1 tap on the Raw toolbar, or open any saved Omnibox query in Raw with live 2-way editing."),
                 ("Raw Format & fixes", "Tap Format to normalize indentation and block order, or use inline syntax suggestions for 1-tap repairs."),
                 ("Engraver PNGs", "Share a passage or note as a Washi PNG that embeds the raw .leaf source inside its metadata."),
@@ -350,7 +350,7 @@ struct DocsSheetView: View {
             rows: [
                 ("⌘K or /", "Open Search & Query Omnibox (↑ / ↓ to step results, Return to open, Esc to close)."),
                 ("⌘E or r", "Toggle between calm Reader and full-page Raw .leaf (⇧⌘E opens full file)."),
-                ("⌘\\ / ⌥⌘\\", "Toggle side-by-side Duo view, or flip Raw .leaf between the left and right sides."),
+                ("⌘\\ / ⌥⌘\\", "Toggle Duo split view, or flip Raw .leaf between sides (⌘1 focuses Reader, ⌘2 focuses Raw; ⌘N opens a second iPadOS/Mac window)."),
                 ("⌘G or c", "Open the 66-book chapter picker; ⌥← / ⌥→ or [ / ] step chapters; ⌘[ / ⌘] step history."),
                 ("⌘, / ⌘L / ⌘J", "Open Display settings, Spaces & Library, or Study controls (⇧⌘D toggles Paper/Ink)."),
                 ("⌘F / ⌥⇧F", "Find & replace in Raw .leaf (Esc closes), or format the document cleanly."),

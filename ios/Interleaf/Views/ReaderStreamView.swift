@@ -304,6 +304,7 @@ struct ReaderStreamView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
+    var suppressBottomVeil: Bool = false
 
     @State private var scrollMetrics = ChapterScrollMetricsBox()
     @State private var scrollPosition = ScrollPosition()
@@ -454,12 +455,14 @@ struct ReaderStreamView: View {
             }
         }
         .overlay {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+            if !suppressBottomVeil {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
-            .allowsHitTesting(false)
         }
         .animation(InterleafMotion.snap, value: dragRangeLabel)
         .gesture(
