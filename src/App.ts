@@ -1165,6 +1165,18 @@ export const App = AppDef.make({
                 })(),
                 h.span.class("pill-sep").attr("aria-hidden", "true"),
                 (() => {
+                  const capKey = formatShortcutCombo(resolveShortcutCombo("quick_capture", model.keybindings));
+                  const capSuffix = capKey ? ` (${capKey})` : "";
+                  const selRef = activeSelection(model)?.canonical;
+                  return h.button
+                    .class("pill-ico-btn pill-capture-btn", model.pendingConvert?.mode === "brainstorm" && "is-open")
+                    .attr("type", "button")
+                    .attr("aria-label", `Quick note${capSuffix}`)
+                    .attr("title", `Quick note${capSuffix}`)
+                    .on("click", Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {}))
+                    .children(icon(h, I.pencil, 15));
+                })(),
+                (() => {
                   const omniKey =
                     formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) ||
                     formatShortcutCombo("mod+k");
@@ -1181,34 +1193,34 @@ export const App = AppDef.make({
                     model.openPanel === "display" ||
                     (model.openPanel === "script" && !isFullScreenScriptPanel(model));
                   const syncWarn = Boolean(model.accountUserId && model.accountStatus === "reconnecting");
-                  const hasStudyNotice = suggestionCount > 0 || syncWarn;
+                  const hasFileNotice = suggestionCount > 0 || syncWarn;
                   const dispKey = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
-                  const studyKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+                  const fileKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
                   const keyHint =
-                    dispKey && studyKey
-                      ? ` (${dispKey} / ${studyKey})`
+                    dispKey && fileKey
+                      ? ` (${dispKey} / ${fileKey})`
                       : dispKey
                         ? ` (${dispKey})`
-                        : studyKey
-                          ? ` (${studyKey})`
+                        : fileKey
+                          ? ` (${fileKey})`
                           : "";
                   const title =
                     suggestionCount > 0
-                      ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} — Display & Study${keyHint}`
+                      ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} — Display & File${keyHint}`
                       : model.accountUserId
                         ? `Display (${model.translation}) & ${accountProviderLabel()} (${model.accountStatus === "connected" ? "Live" : model.accountStatus})${keyHint}`
-                        : `Display (${model.translation}) & Study controls${keyHint}`;
+                        : `Display (${model.translation}) & File${keyHint}`;
                   return h.button
                     .class("pill-ico-btn pill-controls-btn", controlsOpen && "is-open")
                     .attr("type", "button")
                     .attr("aria-expanded", controlsOpen ? "true" : "false")
-                    .attr("aria-label", `Display (${model.translation}) and Study controls`)
+                    .attr("aria-label", `Display (${model.translation}) and File settings`)
                     .attr("title", title)
                     .on(
                       "click",
                       controlsOpen
                         ? Msg.ClosePanels()
-                        : Msg.TogglePanel({ panel: hasStudyNotice ? "script" : "display" }),
+                        : Msg.TogglePanel({ panel: hasFileNotice ? "script" : "display" }),
                     )
                     .children(
                       icon(h, I.sliders, 15),
@@ -1345,12 +1357,12 @@ export const App = AppDef.make({
           ? renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools))
           : null,
 
-        // Compact floating Display Popover (unified Display | Study switcher, live preview!)
+        // Compact floating Display Popover (unified Display | File switcher, live preview!)
         model.openPanel === "display"
           ? h.div
               .class("popover-card display-popover")
               .attr("role", "dialog")
-              .attr("aria-label", "Display and Study controls")
+              .attr("aria-label", "Display and File settings")
               .children(
                 h.div
                   .class("seg-ctrl ctrl-pop-tabs")
@@ -1370,7 +1382,7 @@ export const App = AppDef.make({
                       .attr("aria-selected", "false")
                       .on("click", Msg.TogglePanel({ panel: "script" }))
                       .children(
-                        "Study",
+                        "File",
                         suggestionCount > 0 || (model.accountUserId && model.accountStatus === "reconnecting")
                           ? h.span.class("ctrl-tab-dot").attr("aria-hidden", "true")
                           : null,

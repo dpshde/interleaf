@@ -250,7 +250,8 @@ export async function syncQlShards(rootDir, publicDir) {
 
   const existingIdxBin = path.join(outRoot, "chapters/index.json.gzbin");
   const origin = (process.env.INTERLEAF_LIBRARY_CACHE_ORIGIN || "https://interleaf.bible").replace(/\/+$/, "");
-  const agent = new https.Agent({ keepAlive: true, maxSockets: 48 });
+  const concurrency = 96;
+  const agent = new https.Agent({ keepAlive: true, maxSockets: concurrency });
   const t0 = Date.now();
 
   try {
@@ -289,13 +290,13 @@ export async function syncQlShards(rootDir, publicDir) {
     let cursor = 0;
     let downloaded = 0;
 
-    const workers = Array.from({ length: 48 }, async () => {
+    const workers = Array.from({ length: concurrency }, async () => {
       while (cursor < chapterKeys.length) {
         const ch = chapterKeys[cursor++];
         if (!ch) break;
         const dest = path.join(outRoot, `chapters/${ch}.leaf.gzbin`);
         const gz = await fetchRawGzipBytes(`${origin}/library/chapters/${ch}.leaf`, agent);
-        fs.writeFileSync(dest, gz);
+        await fs.promises.writeFile(dest, gz);
         downloaded++;
       }
     });

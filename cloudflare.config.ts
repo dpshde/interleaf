@@ -25,13 +25,16 @@ const ROUTE_BIBLE_WORKER = envStr("INTERLEAF_ROUTE_BIBLE_WORKER");
 const EMAIL_INGEST_DOMAIN = envStr("INTERLEAF_CAPTURE_EMAIL_DOMAIN");
 const SSH_HOST = envStr("INTERLEAF_SSH_HOST");
 const DISABLE_BLOOD_CONTAINER = envStr("INTERLEAF_DISABLE_CONTAINER") === "1";
+const CONTAINER_IMAGE_REF = envStr("INTERLEAF_CONTAINER_IMAGE");
 
 const bloodQlContainer = defineContainer({
   name: "interleaf-blood-ql",
-  image: {
-    dockerfile: "./containers/library-ql/Dockerfile",
-    buildContext: ".",
-  },
+  image: CONTAINER_IMAGE_REF
+    ? { reference: CONTAINER_IMAGE_REF }
+    : {
+        dockerfile: "./containers/library-ql/Dockerfile",
+        buildContext: ".",
+      },
   instanceType: "basic",
   maxInstances: 1,
   constraints: { regions: ["ENAM"] },

@@ -55,10 +55,10 @@ description = "Deterministic lockstep release: classify SemVer bump (`plan` / `a
 run = "node scripts/release.mjs"
 
 [tasks.build]
-description = "Build production Cloudflare Worker and client assets (skips Docker container rebuild for fast local/CI checks; production deploys use `bun run build` / `cf deploy`)"
+description = "Build production Cloudflare Worker and client assets (skips Docker container rebuild for fast local/CI checks; production deploys use `node scripts/cf-deploy.mjs` / `cf deploy`)"
 depends = ["sync:agentic"]
 env = { INTERLEAF_DISABLE_CONTAINER = "1" }
-run = "bunx vite build"
+run = "rm -rf .cloudflare/output/v1/containers && bunx vite build"
 
 [tasks.dev]
 description = "Run the local Effect UI reader dev server (port 4179)"

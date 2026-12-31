@@ -175,7 +175,7 @@ struct StudyControlsSheet: View {
                 )
             }
             .background(p.sheetBg.ignoresSafeArea())
-            .navigationTitle(store.controlsTab == .display ? "Display" : "Study")
+            .navigationTitle(store.controlsTab.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {

@@ -20,7 +20,7 @@ import {
 import { expandRefToVerses, humanRefLabel, parseRef, routeBibleChainUrl, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
 import { buildLineCursorMap, cursorsToDistinctLines } from "../core/multi-cursor";
-import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
+import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { mergeLeafForSync } from "../core/sync-merge";
 import { tokenizeScript } from "../core/highlight";
@@ -61,7 +61,6 @@ import type {
 import { getStudyTools } from "../study-tools-loader";
 import {
   activeHumanActor,
-  activeSelection,
   type AppCmd,
   type AppHandlerMap,
   type AppStep,
@@ -5706,12 +5705,10 @@ export function renderScriptDrawer(
   }
 
   const isExportSub = model.scriptTab === "export";
-  const capKey = formatShortcutCombo(resolveShortcutCombo("quick_capture", model.keybindings));
-  const selRef = activeSelection(model)?.canonical;
   return h.div
     .class("popover-card slip-popover")
     .attr("role", "dialog")
-    .attr("aria-label", isExportSub ? drillTitle : "Display and Study controls")
+    .attr("aria-label", isExportSub ? drillTitle : "Display and File settings")
     .children(
       isExportSub
         ? h.div.class("slip-head").children(
@@ -5726,7 +5723,7 @@ export function renderScriptDrawer(
             h.button
               .class("nav-ico-btn controls-close-btn")
               .attr("type", "button")
-              .attr("aria-label", "Close study controls")
+              .attr("aria-label", "Close file settings")
               .attr("title", "Close (Esc)")
               .on("click", Msg.ClosePanels())
               .children(icon(h, I.close, 15)),
@@ -5749,22 +5746,12 @@ export function renderScriptDrawer(
                   .attr("type", "button")
                   .attr("role", "tab")
                   .attr("aria-selected", "true")
-                  .children("Study"),
+                  .children("File"),
               ),
           ),
       isExportSub
         ? renderExportTab(h)
         : h.div.class("slip-list").children(
-              h.button
-                .class("slip-row slip-row-btn")
-                .attr("type", "button")
-                .on("click", Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {}))
-                .children(
-                  h.span.class("slip-left").children(icon(h, I.note, 14), "Quick capture"),
-                  h.span.class("slip-right").children(
-                    capKey ? h.span.class("disp-kbd").children(capKey) : null,
-                  ),
-                ),
               h.button
                 .class("slip-row slip-row-btn")
                 .attr("type", "button")

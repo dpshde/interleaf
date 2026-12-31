@@ -982,13 +982,13 @@ assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr
 assert(ssr.html.includes('class="page') && ssr.html.includes("Romans 8"), "SSR HTML renders Reader page and Romans 8");
 assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTML includes floating actions pill and quiet Reader/Raw FAB");
 assert(
-  ssr.html.includes("pill-search-btn") &&
+  ssr.html.includes("pill-capture-btn") &&
+    ssr.html.includes("pill-search-btn") &&
     ssr.html.includes("pill-controls-btn") &&
     !ssr.html.includes("pill-aa-btn") &&
-    !ssr.html.includes("pill-capture-btn") &&
     !ssr.html.includes("pill-split-btn") &&
     !ssr.html.includes("pill-drag-grip"),
-  "Consolidated floating pill keeps Search + Controls + Raw FAB and omits redundant Aa/Capture/Split/Drag-grip chrome",
+  "Consolidated floating pill keeps Quick note + Search + Controls + Raw FAB and omits redundant Aa/Split/Drag-grip chrome",
 );
 
 // Exercise every slice view function headless without throwing
@@ -2271,18 +2271,20 @@ assert(
   assert(
     rootControlsHtml.includes("slip-popover") &&
       rootControlsHtml.includes("ctrl-pop-tabs") &&
-      rootControlsHtml.includes("Quick capture") &&
+      rootControlsHtml.includes('"File"') &&
+      !rootControlsHtml.includes("Quick capture") &&
       !rootControlsHtml.includes("is-wide") &&
       !rootControlsHtml.includes("washi-sheet"),
-    "Root Study Controls menu renders as compact slip-popover with unified Display|Study tabs and Quick capture row",
+    "Root File menu renders as compact slip-popover with unified Display|File tabs and without Quick capture",
   );
   const displayControls = step(booted.model, { _tag: "TogglePanel", panel: "display" }).model;
   const displayControlsHtml = JSON.stringify(App.view(displayControls, {}));
   assert(
     displayControlsHtml.includes("display-popover") &&
       displayControlsHtml.includes("ctrl-pop-tabs") &&
+      displayControlsHtml.includes('"File"') &&
       !displayControlsHtml.includes("disp-sync-row"),
-    "Display popover renders unified Display|Study tabs without duplicate Sync shortcut row",
+    "Display popover renders unified Display|File tabs without duplicate Sync shortcut row",
   );
   const historyWashi = step(rootControls, { _tag: "SetScriptTab", tab: "history" }).model;
   const historyWashiHtml = JSON.stringify(App.view(historyWashi, {}));

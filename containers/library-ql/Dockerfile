@@ -11,13 +11,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 COPY crates/ /src/crates/
-COPY src/data/corpus.json /src/corpus.json
 
 # Compile single-source Rust server linking crates/interleaf-core directly
-RUN cargo test --locked --manifest-path /src/crates/Cargo.toml -p interleaf-library-server \
-    && cargo build --release --locked --manifest-path /src/crates/Cargo.toml -p interleaf-library-server \
+# (thin LTO + 16 CGUs cuts Docker compile time ~3x; unit tests run in CI & `bun run check`).
+RUN CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+    cargo build --release --locked --manifest-path /src/crates/Cargo.toml -p interleaf-library-server \
     && mkdir -p /out \
     && cp /src/crates/target/release/interleaf-library-server /out/interleaf-library-server
+
+COPY src/data/corpus.json /src/corpus.json
 
 # Fetch pinned dpshde/interleaf-library commit SHA (no floating branch) and pre-shard onto local disk
 ARG INTERLEAF_LIBRARY_SHA=405dacf52501b1de8b2418f45b9fc450bfdd556b
