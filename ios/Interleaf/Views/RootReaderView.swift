@@ -567,7 +567,7 @@ struct RootReaderView: View {
         case .passage(let sel):
             PassageSheetView(store: store, selection: sel, detent: $passageDetent)
         case .controls:
-            StudyControlsSheet(store: store) {
+            StudyControlsSheet(store: store, canSplit: canSplitNow) {
                 pendingFileImporter = true
                 store.openPanel = .none
             }

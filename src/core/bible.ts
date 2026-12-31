@@ -128,30 +128,73 @@ export function humanRefLabel(ref: string): string {
 
 export const ROUTE_BIBLE_BASE = "https://route.bible";
 
+const ROUTE_BIBLE_CHAIN_RELS = new Set([
+  "quotes",
+  "alludes",
+  "fulfills",
+  "parallel",
+  "contrasts",
+]);
+const ROUTE_BIBLE_MAX_CHAIN_TITLE_LEN = 140;
+
+function routeBiblePathSegment(canonRef: string): string | null {
+  const p = parseRef(canonRef);
+  if (!p) return null;
+  const book = p.book.toLowerCase();
+  if (p.chapter === null) {
+    return `${book}.1`;
+  }
+  const ech = p.endChapter ?? p.chapter;
+  if (p.verseStart === null) {
+    return `${book}.${p.chapter}${ech !== p.chapter ? `-${ech}` : ""}`;
+  }
+  const ve = p.verseEnd ?? p.verseStart;
+  if (ech !== p.chapter) {
+    return `${book}.${p.chapter}.${p.verseStart}-${book}.${ech}.${ve}`;
+  }
+  if (ve !== p.verseStart) {
+    return `${book}.${p.chapter}.${p.verseStart}-${ve}`;
+  }
+  return `${book}.${p.chapter}.${p.verseStart}`;
+}
+
 /**
  * Builds the canonical `route.bible` URL for any Bible reference
  * (book, chapter, chapter range, single verse, verse range, or cross-chapter range).
  * Book-only references (e.g. `ROM`) open chapter 1 (`https://route.bible/rom.1`).
  */
 export function routeBibleUrl(canonRef: string): string | null {
-  const p = parseRef(canonRef);
-  if (!p) return null;
-  const book = p.book.toLowerCase();
-  if (p.chapter === null) {
-    return `${ROUTE_BIBLE_BASE}/${book}.1`;
+  const seg = routeBiblePathSegment(canonRef);
+  return seg ? `${ROUTE_BIBLE_BASE}/${seg}` : null;
+}
+
+/**
+ * Builds the canonical `route.bible` multi-passage chain reader URL matching
+ * `route.bible`'s `formatMultiPassageReaderHref`:
+ * `https://route.bible/gen.3.15,isa.53.5,...?read&chain=Seed+of+the+Woman&rel=fulfills`
+ */
+export function routeBibleChainUrl(chain: {
+  readonly refs: readonly string[];
+  readonly name?: string | null;
+  readonly rel?: string | null;
+}): string | null {
+  const segs: string[] = [];
+  for (const r of chain.refs) {
+    const seg = routeBiblePathSegment(r);
+    if (seg) segs.push(seg);
   }
-  const ech = p.endChapter ?? p.chapter;
-  if (p.verseStart === null) {
-    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}${ech !== p.chapter ? `-${ech}` : ""}`;
+  if (segs.length === 0) return null;
+  if (segs.length === 1) return `${ROUTE_BIBLE_BASE}/${segs[0]}`;
+  const params = new URLSearchParams();
+  params.set("read", "");
+  const title = (chain.name ?? "").trim().slice(0, ROUTE_BIBLE_MAX_CHAIN_TITLE_LEN);
+  params.set("chain", title || "1");
+  const rel = (chain.rel ?? "").trim().toLowerCase();
+  if (rel && ROUTE_BIBLE_CHAIN_RELS.has(rel)) {
+    params.set("rel", rel);
   }
-  const ve = p.verseEnd ?? p.verseStart;
-  if (ech !== p.chapter) {
-    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}-${book}.${ech}.${ve}`;
-  }
-  if (ve !== p.verseStart) {
-    return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}-${ve}`;
-  }
-  return `${ROUTE_BIBLE_BASE}/${book}.${p.chapter}.${p.verseStart}`;
+  const qs = params.toString().replace(/(^|&)read=(&|$)/, "$1read$2");
+  return `${ROUTE_BIBLE_BASE}/${segs.join(",")}?${qs}`;
 }
 
 export function buildVerseRange(

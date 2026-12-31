@@ -192,6 +192,7 @@ enum SplitLayoutSpec {
 }
 
 enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
+    case display = "Display"
     case files = "Files"
     case history = "History"
     case skill = "Skill"

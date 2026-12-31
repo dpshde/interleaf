@@ -864,8 +864,10 @@ enum LeafHighlighter {
         textStorage.beginEditing()
         textStorage.setAttributes(baseAttrs, range: clamped)
 
+        let chainURLsByLine = chainURLsByLine(in: textStorage.string)
         var (inNote, noteIndent) = noteBodyState(before: clamped.location, in: ns)
         var (draftFenceMaxIndent, draftFenceLen) = draftFenceStateBefore(offset: clamped.location, in: ns)
+        var lineNum = oneBasedLineNumber(atUTF16Offset: clamped.location, in: ns)
         var lineStart = clamped.location
         let rangeEnd = clamped.location + clamped.length
         while lineStart < rangeEnd {
@@ -888,6 +890,7 @@ enum LeafHighlighter {
                             lineStr,
                             lineOffset: lineStart,
                             isNoteBody: true,
+                            chainURL: nil,
                             to: textStorage,
                             palette: palette,
                             baseFont: baseFont,
@@ -897,6 +900,7 @@ enum LeafHighlighter {
                     }
                     if lineEnd <= lineStart { break }
                     lineStart = lineEnd
+                    lineNum += 1
                     continue
                 }
                 let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
@@ -939,6 +943,7 @@ enum LeafHighlighter {
                     draftFenceMaxIndent = openInfo.indent
                     if lineEnd <= lineStart { break }
                     lineStart = lineEnd
+                    lineNum += 1
                     continue
                 }
                 if !treatAsNoteBody && (trimmed.hasPrefix("- ") || trimmed.hasPrefix("-\t")) && trimmed.dropFirst(1).trimmingCharacters(in: .whitespaces).isEmpty == false {
@@ -948,6 +953,7 @@ enum LeafHighlighter {
                     lineStr,
                     lineOffset: lineStart,
                     isNoteBody: treatAsNoteBody,
+                    chainURL: treatAsNoteBody ? nil : chainURLsByLine[lineNum],
                     to: textStorage,
                     palette: palette,
                     baseFont: baseFont,
@@ -965,6 +971,7 @@ enum LeafHighlighter {
             }
             if lineEnd <= lineStart { break }
             lineStart = lineEnd
+            lineNum += 1
         }
         textStorage.endEditing()
     }
@@ -1029,6 +1036,7 @@ enum LeafHighlighter {
         _ line: String,
         lineOffset: Int,
         isNoteBody: Bool = false,
+        chainURL: URL? = nil,
         to textStorage: NSTextStorage,
         palette: ThemePalette,
         baseFont: UIFont,
@@ -1037,6 +1045,7 @@ enum LeafHighlighter {
     ) {
         let tokens = isNoteBody ? tokenizeNoteBodyLine(line) : tokenizeLine(line)
         var cursor = lineOffset
+        var linkedChainTitle = false
         for (tokIdx, tok) in tokens.enumerated() {
             let tokLen = (tok.text as NSString).length
             guard tokLen > 0 else { continue }
@@ -1076,7 +1085,12 @@ enum LeafHighlighter {
                 attrs[.obliqueness] = NSNumber(value: 0.18)
             }
 
-            if tok.kind == .anchor {
+            if let chainURL, !linkedChainTitle, tok.kind == .string {
+                linkedChainTitle = true
+                attrs[urlLinkKey] = chainURL
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.underlineColor] = color.withAlphaComponent(0.38)
+            } else if tok.kind == .anchor {
                 let rawRef = tok.text.hasPrefix("@") ? String(tok.text.dropFirst()) : tok.text
                 if let parsed = BibleCanon.parseRef(rawRef) {
                     attrs[refLinkKey] = parsed.canonical
@@ -1150,9 +1164,54 @@ enum LeafHighlighter {
         }
     }
 
-    /// Resolves a safe `http://` or `https://` URL touching `utf16Offset` on the active line.
+    private static let chainCacheLock = NSLock()
+    private static nonisolated(unsafe) var cachedChainSource: String = ""
+    private static nonisolated(unsafe) var cachedChainURLs: [Int: URL] = [:]
+
+    /// Maps 1-based `chain "..."` header line numbers to their canonical `route.bible` chain URLs
+    /// by delegating `.leaf` chain parsing to the single-source Rust FFI core.
+    static func chainURLsByLine(in source: String) -> [Int: URL] {
+        guard source.contains("chain") else { return [:] }
+        chainCacheLock.lock()
+        if source == cachedChainSource {
+            let hit = cachedChainURLs
+            chainCacheLock.unlock()
+            return hit
+        }
+        chainCacheLock.unlock()
+
+        let doc = InterleafFFI.parseDocument(source)
+        var map: [Int: URL] = [:]
+        for chain in doc.chains {
+            if let url = BibleCanon.routeBibleChainURL(refs: chain.refs, name: chain.name, rel: chain.rel) {
+                map[chain.line] = url
+            }
+        }
+        chainCacheLock.lock()
+        cachedChainSource = source
+        cachedChainURLs = map
+        chainCacheLock.unlock()
+        return map
+    }
+
+    private static func oneBasedLineNumber(atUTF16Offset offset: Int, in ns: NSString) -> Int {
+        let clamped = max(0, min(offset, ns.length))
+        guard clamped > 0 else { return 1 }
+        var line = 1
+        var idx = 0
+        while idx < clamped {
+            if ns.character(at: idx) == 10 { line += 1 }
+            idx += 1
+        }
+        return line
+    }
+
+    /// Resolves a safe `http://` or `https://` URL touching `utf16Offset` on the active line,
+    /// or the canonical `route.bible` chain URL when `utf16Offset` sits on a `chain "..."` header line.
     static func urlAtUTF16Offset(_ utf16Offset: Int, in source: String) -> URL? {
-        guard source.contains("http://") || source.contains("https://") else { return nil }
+        let hasHttp = source.contains("http://") || source.contains("https://")
+        let hasChain = source.contains("chain")
+        guard hasHttp || hasChain else { return nil }
         let ns = source as NSString
         guard ns.length > 0 else { return nil }
         let clamped = max(0, min(utf16Offset, ns.length))
@@ -1166,13 +1225,21 @@ enum LeafHighlighter {
         guard lineLen > 0 else { return nil }
         let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
         let localOffset = clamped - lineStart
-        for m in httpUrlRegex.matches(in: lineStr, range: NSRange(location: 0, length: lineLen)) {
-            let raw = (lineStr as NSString).substring(with: m.range)
-            let cleaned = trimUrlTrailingPunct(raw)
-            let cleanedLen = (cleaned as NSString).length
-            guard cleanedLen > 8, let url = URL(string: cleaned) else { continue }
-            if localOffset >= m.range.location && localOffset <= m.range.location + cleanedLen {
-                return url
+        if hasHttp {
+            for m in httpUrlRegex.matches(in: lineStr, range: NSRange(location: 0, length: lineLen)) {
+                let raw = (lineStr as NSString).substring(with: m.range)
+                let cleaned = trimUrlTrailingPunct(raw)
+                let cleanedLen = (cleaned as NSString).length
+                guard cleanedLen > 8, let url = URL(string: cleaned) else { continue }
+                if localOffset >= m.range.location && localOffset <= m.range.location + cleanedLen {
+                    return url
+                }
+            }
+        }
+        if hasChain {
+            let lineNum = oneBasedLineNumber(atUTF16Offset: lineStart, in: ns)
+            if let chainURL = chainURLsByLine(in: source)[lineNum] {
+                return chainURL
             }
         }
         return nil

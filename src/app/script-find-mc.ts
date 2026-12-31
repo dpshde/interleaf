@@ -59,7 +59,7 @@ import {
   SWATCHES,
 } from "./def";
 import { resetPillScrollState } from "./gestures";
-import { refAtTextOffset, urlAtTextOffset } from "./script-overlay";
+import { chainUrlAtTextOffset, refAtTextOffset, urlAtTextOffset } from "./script-overlay";
 import {
   activeSavedView,
   commitSourceChange,
@@ -946,7 +946,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       resetPillScrollState(true);
       return $.evolve({ ...res.patch, rawRefHover: null, rawUrlHover: null }).run(...res.cmds);
     }
-    const url = urlAtTextOffset(activeText, offset);
+    const url = urlAtTextOffset(activeText, offset) ?? chainUrlAtTextOffset(activeText, offset);
     if (url) {
       return $.run(OpenUrlInNewTab.make({ url }));
     }

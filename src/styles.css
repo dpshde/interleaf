@@ -471,37 +471,6 @@ body.is-dock-dragging * {
   transform: rotate(90deg);
 }
 
-.float-dock[data-dock-edge="left"] .pill-drag-grip,
-.float-dock[data-dock-edge="right"] .pill-drag-grip {
-  width: 26px;
-  height: 16px;
-  margin: 1px 0 0;
-}
-
-.float-dock[data-dock-edge="left"] .pill-drag-grip svg,
-.float-dock[data-dock-edge="right"] .pill-drag-grip svg {
-  transform: rotate(90deg);
-}
-
-.pill-drag-grip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 26px;
-  margin-left: 1px;
-  color: var(--ink-faint);
-  opacity: 0.48;
-  cursor: grab;
-  flex-shrink: 0;
-  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.float-pill:hover .pill-drag-grip {
-  opacity: 0.85;
-  color: var(--ink-soft);
-}
-
 /* Quiet edge-snap target indicator gliding smoothly along any X or Y coordinate */
 .dock-snap-indicator {
   position: fixed;
@@ -683,13 +652,6 @@ body.is-dock-dragging * {
   opacity: 0.28;
   cursor: default;
   pointer-events: none;
-}
-
-.pill-aa-btn {
-  font-family: var(--font-serif);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
 }
 
 /* Whisper-quiet Reader / Raw sibling FAB */
@@ -1880,7 +1842,7 @@ body.is-dock-dragging * {
 
   .pill-passage-btn {
     height: 32px;
-    max-width: 108px;
+    max-width: 148px;
     padding: 0 5px;
     font-size: 13px;
   }
@@ -1888,10 +1850,6 @@ body.is-dock-dragging * {
   .pill-ico-btn {
     width: 32px;
     height: 32px;
-  }
-
-  .pill-drag-grip {
-    width: 12px;
   }
 
   .raw-fab {

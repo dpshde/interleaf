@@ -3398,11 +3398,29 @@
 }
 
 .display-popover {
-  width: min(292px, calc(100vw - 24px));
+  width: min(312px, calc(100vw - 24px));
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.ctrl-pop-head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.ctrl-pop-tabs {
+  width: 100%;
+}
+
+.ctrl-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--guide);
+  flex-shrink: 0;
 }
 
 .disp-row {
@@ -5533,7 +5551,7 @@
 
 /* Floating Study Controls — compact pill-width ledger (heavy views use full-screen .washi-sheet) */
 .slip-popover {
-  width: min(324px, calc(100vw - 24px));
+  width: min(312px, calc(100vw - 24px));
   max-height: min(72dvh, 580px);
   overflow: hidden;
   display: flex;
@@ -5889,7 +5907,7 @@
   min-width: 0;
   max-width: 100%;
   margin: 0;
-  padding: 16px 16px 48px;
+  padding: 16px 36px 48px 16px;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.68;
@@ -5924,7 +5942,8 @@
 
 .code-hl-layer .tok-anchor-link,
 .code-hl-layer .tok-ref-link,
-.code-hl-layer .tok-url-link {
+.code-hl-layer .tok-url-link,
+.code-hl-layer .tok-chain-link {
   pointer-events: none;
   cursor: text;
 }
@@ -5938,6 +5957,53 @@
 
 .tok-url-link.is-mod-active {
   text-decoration-color: var(--syn-ref);
+}
+
+.tok-chain-link {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 28%, transparent);
+  text-underline-offset: 2px;
+}
+
+.tok-chain-link.is-mod-active {
+  text-decoration-color: var(--accent);
+}
+
+.raw-chain-launch-wrap {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  vertical-align: baseline;
+}
+
+.raw-chain-launch {
+  position: absolute;
+  left: 6px;
+  top: -0.95em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--ink-faint);
+  text-decoration: none;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.raw-chain-launch:hover,
+.raw-chain-launch:focus-visible {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.raw-chain-launch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .note-url-link {
@@ -6599,7 +6665,7 @@
 
   .pill-passage-btn {
     height: 32px;
-    max-width: 108px;
+    max-width: 148px;
     padding: 0 5px;
     font-size: 13px;
   }
@@ -6607,10 +6673,6 @@
   .pill-ico-btn {
     width: 32px;
     height: 32px;
-  }
-
-  .pill-drag-grip {
-    width: 12px;
   }
 
   .raw-fab {
@@ -6823,11 +6885,11 @@
   }
 
   .display-popover {
-    width: min(296px, calc(100vw - 24px));
+    width: min(312px, calc(100vw - 24px));
   }
 
   .slip-popover {
-    width: min(324px, calc(100vw - 24px));
+    width: min(312px, calc(100vw - 24px));
     max-height: min(74dvh, calc(100dvh - 104px));
   }
 
@@ -8273,13 +8335,7 @@
   color: var(--ink-soft);
 }
 
-/* Single-Repo GitHub Sync (Paper & Ink tokens, zero drop shadows) */
-.disp-sync-row {
-  padding-top: 8px;
-  margin-top: 4px;
-  border-top: 1px solid var(--border);
-}
-
+/* Action button inside Display popover (Shortcuts, Reset 50/50) */
 .disp-sync-btn {
   display: inline-flex;
   align-items: center;
@@ -8306,13 +8362,6 @@
 
 .disp-sync-btn > .ico {
   flex-shrink: 0;
-}
-
-.disp-sync-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .disp-sync-btn:hover {

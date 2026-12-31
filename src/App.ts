@@ -1164,60 +1164,6 @@ export const App = AppDef.make({
                     .children(icon(h, I.chevRight, 13));
                 })(),
                 h.span.class("pill-sep").attr("aria-hidden", "true"),
-                h.button
-                  .class("pill-ico-btn pill-aa-btn", model.openPanel === "display" && "is-open")
-                  .attr("type", "button")
-                  .attr("aria-label", `Reading display settings (${model.translation})`)
-                  .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
-                  .attr(
-                    "title",
-                    (() => {
-                      const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
-                      return k
-                        ? `Display & translation (${model.translation}) (${k})`
-                        : `Display & translation (${model.translation})`;
-                    })(),
-                  )
-                  .on("click", Msg.TogglePanel({ panel: "display" }))
-                  .children("Aa"),
-                h.button
-                  .class("pill-ico-btn pill-controls-btn", model.openPanel === "script" && "is-open")
-                  .attr("type", "button")
-                  .attr("aria-expanded", model.openPanel === "script" ? "true" : "false")
-                  .attr("aria-label", "Study controls: files, sync, history, JSON and skill")
-                  .attr(
-                    "title",
-                    (() => {
-                      const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
-                      const suffix = k ? ` (${k})` : "";
-                      return suggestionCount > 0
-                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} — study controls${suffix}`
-                        : model.accountUserId
-                          ? `${accountProviderLabel()} (${model.accountStatus === "connected" ? "Live" : model.accountStatus})${suffix}`
-                          : `Study controls, files & history${suffix}`;
-                    })(),
-                  )
-                  .on("click", Msg.TogglePanel({ panel: "script" }))
-                  .children(
-                    icon(h, I.sliders, 15),
-                    model.openPanel !== "script" && suggestionCount > 0
-                      ? h.span.class("guide-dot")
-                      : model.openPanel !== "script" && model.accountUserId && model.accountStatus === "reconnecting"
-                        ? h.span.class("sync-dot is-warn")
-                        : null,
-                  ),
-                (() => {
-                  const capKey = formatShortcutCombo(resolveShortcutCombo("quick_capture", model.keybindings));
-                  const capSuffix = capKey ? ` (${capKey})` : "";
-                  const selRef = activeSelection(model)?.canonical;
-                  return h.button
-                    .class("pill-ico-btn pill-capture-btn", model.pendingConvert?.mode === "brainstorm" && "is-open")
-                    .attr("type", "button")
-                    .attr("aria-label", `Quick capture & study spread${capSuffix}`)
-                    .attr("title", `Quick capture & spread${capSuffix}`)
-                    .on("click", Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {}))
-                    .children(icon(h, I.note, 15));
-                })(),
                 (() => {
                   const omniKey =
                     formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) ||
@@ -1230,64 +1176,75 @@ export const App = AppDef.make({
                     .on("click", Msg.TogglePanel({ panel: "omni" }))
                     .children(icon(h, I.search, 15));
                 })(),
-                layout.canSplit
-                  ? (() => {
-                      const splitKey = formatShortcutCombo(resolveShortcutCombo("split", model.keybindings));
-                      const splitSuffix = splitKey ? ` (${splitKey})` : "";
-                      return h.button
-                        .class("pill-ico-btn pill-split-btn", layout.isSplitActive && "is-open")
-                        .attr("type", "button")
-                        .attr("aria-pressed", layout.isSplitActive ? "true" : "false")
-                        .attr(
-                          "aria-label",
-                          layout.isSplitActive
-                            ? "Close side-by-side split view"
-                            : "Open side-by-side Reader and Raw .leaf split view",
-                        )
-                        .attr(
-                          "title",
-                          layout.isSplitActive
-                            ? `Close split view${splitSuffix}`
-                            : `Split view — Reader + Raw .leaf${splitSuffix}`,
-                        )
-                        .on("click", Msg.ToggleSplit())
-                        .children(icon(h, I.splitHorizontal, 15));
-                    })()
-                  : null,
-                h.span
-                  .class("pill-drag-grip")
-                  .attr("title", "Drag to dock pill on any screen edge")
-                  .attr("aria-hidden", "true")
-                  .children(
-                    h.svg
-                      .attrs({
-                        viewBox: "0 0 10 14",
-                        width: "10",
-                        height: "14",
-                        fill: "currentColor",
-                        "aria-hidden": "true",
-                      })
-                      .children(
-                        h.path.attrs({
-                          d: "M2.5 2.5h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9zM2.5 6.2h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9zM2.5 9.9h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9z",
-                        }),
-                      ),
-                  ),
+                (() => {
+                  const controlsOpen =
+                    model.openPanel === "display" ||
+                    (model.openPanel === "script" && !isFullScreenScriptPanel(model));
+                  const syncWarn = Boolean(model.accountUserId && model.accountStatus === "reconnecting");
+                  const hasStudyNotice = suggestionCount > 0 || syncWarn;
+                  const dispKey = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
+                  const studyKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+                  const keyHint =
+                    dispKey && studyKey
+                      ? ` (${dispKey} / ${studyKey})`
+                      : dispKey
+                        ? ` (${dispKey})`
+                        : studyKey
+                          ? ` (${studyKey})`
+                          : "";
+                  const title =
+                    suggestionCount > 0
+                      ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} — Display & Study${keyHint}`
+                      : model.accountUserId
+                        ? `Display (${model.translation}) & ${accountProviderLabel()} (${model.accountStatus === "connected" ? "Live" : model.accountStatus})${keyHint}`
+                        : `Display (${model.translation}) & Study controls${keyHint}`;
+                  return h.button
+                    .class("pill-ico-btn pill-controls-btn", controlsOpen && "is-open")
+                    .attr("type", "button")
+                    .attr("aria-expanded", controlsOpen ? "true" : "false")
+                    .attr("aria-label", `Display (${model.translation}) and Study controls`)
+                    .attr("title", title)
+                    .on(
+                      "click",
+                      controlsOpen
+                        ? Msg.ClosePanels()
+                        : Msg.TogglePanel({ panel: hasStudyNotice ? "script" : "display" }),
+                    )
+                    .children(
+                      icon(h, I.sliders, 15),
+                      !controlsOpen && suggestionCount > 0
+                        ? h.span.class("guide-dot")
+                        : !controlsOpen && syncWarn
+                          ? h.span.class("sync-dot is-warn")
+                          : null,
+                    );
+                })(),
               ),
 
-              // Whisper-quiet sibling FAB: toggles between Reader and Raw .leaf
+              // Whisper-quiet sibling FAB: toggles between Reader and Raw .leaf (right-click for Split)
               (() => {
                 const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
                 const rawSuffix = rawKey ? ` (${rawKey})` : "";
+                const splitKey = formatShortcutCombo(resolveShortcutCombo("split", model.keybindings));
+                const splitHint = layout.canSplit
+                  ? `, right-click for Split${splitKey ? ` (${splitKey})` : ""}`
+                  : "";
                 const isRaw = layout.showsRaw;
-                return h.button
+                const fab = h.button
                   .class("raw-fab", isRaw && "is-raw")
                   .attr("type", "button")
                   .attr("aria-pressed", isRaw ? "true" : "false")
                   .attr("aria-label", isRaw ? "Switch to Reader view" : "Switch to Raw .leaf view")
-                  .attr("title", isRaw ? `Reader view${rawSuffix}` : `Raw .leaf view${rawSuffix}`)
-                  .on("click", Msg.SetViewMode({ mode: isRaw ? "reader" : "raw" }))
-                  .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
+                  .attr(
+                    "title",
+                    isRaw ? `Reader view${rawSuffix}${splitHint}` : `Raw .leaf view${rawSuffix}${splitHint}`,
+                  )
+                  .on("click", Msg.SetViewMode({ mode: isRaw ? "reader" : "raw" }));
+                return (
+                  layout.canSplit
+                    ? fab.on("contextmenu", Msg.ToggleSplit(), { preventDefault: true })
+                    : fab
+                ).children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
 
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
@@ -1388,13 +1345,37 @@ export const App = AppDef.make({
           ? renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools))
           : null,
 
-        // Compact floating Display Popover (4 clean segmented rows, live preview!)
+        // Compact floating Display Popover (unified Display | Study switcher, live preview!)
         model.openPanel === "display"
           ? h.div
               .class("popover-card display-popover")
               .attr("role", "dialog")
-              .attr("aria-label", "Reading display settings")
+              .attr("aria-label", "Display and Study controls")
               .children(
+                h.div
+                  .class("seg-ctrl ctrl-pop-tabs")
+                  .attr("role", "tablist")
+                  .attr("aria-label", "Controls section")
+                  .children(
+                    h.button
+                      .class("seg-opt is-active")
+                      .attr("type", "button")
+                      .attr("role", "tab")
+                      .attr("aria-selected", "true")
+                      .children("Display"),
+                    h.button
+                      .class("seg-opt")
+                      .attr("type", "button")
+                      .attr("role", "tab")
+                      .attr("aria-selected", "false")
+                      .on("click", Msg.TogglePanel({ panel: "script" }))
+                      .children(
+                        "Study",
+                        suggestionCount > 0 || (model.accountUserId && model.accountStatus === "reconnecting")
+                          ? h.span.class("ctrl-tab-dot").attr("aria-hidden", "true")
+                          : null,
+                      ),
+                  ),
                 h.div.class("disp-row").children(
                   h.span.class("disp-lbl").children("Translation"),
                   h.div.class("seg-ctrl").children(
@@ -1548,30 +1529,6 @@ export const App = AppDef.make({
                       .on("blur", Msg.CommitAuthor())
                       .on("keydown", ({ key }) => (key === "Enter" ? Msg.CommitAuthor() : undefined)),
                   ),
-                ),
-                h.div.class("disp-row disp-sync-row").children(
-                  h.span.class("disp-lbl").children("Sync"),
-                  h.button
-                    .class("disp-sync-btn")
-                    .attr("type", "button")
-                    .attr(
-                      "title",
-                      isRouteBibleHosted()
-                        ? "Live route.bible sync, automatic GitHub backup, and history log"
-                        : "Live sync, automatic GitHub backup, and history log",
-                    )
-                    .on("click", Msg.OpenSyncPanel())
-                    .children(
-                      h.span.class("disp-sync-label").children(
-                        model.accountUserId
-                          ? model.accountStatus === "connected"
-                            ? "Live"
-                            : "Syncing…"
-                          : model.obsFolderName
-                            ? `${model.obsFolderName}/`
-                            : "Sign in…",
-                      ),
-                    ),
                 ),
                 h.div.class("disp-row").children(
                   h.span.class("disp-lbl").children("Shortcuts"),

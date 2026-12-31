@@ -23,7 +23,14 @@ import {
 } from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
-import { CodeRowCache, refAtTextOffset, renderCodeHighlightLayer, urlAtTextOffset } from "../src/app/script-overlay";
+import {
+  chainUrlAtTextOffset,
+  CodeRowCache,
+  refAtTextOffset,
+  renderCodeHighlightLayer,
+  urlAtTextOffset,
+} from "../src/app/script-overlay";
+import { routeBibleChainUrl } from "../src/core/bible";
 import {
   activeHumanActor,
   CHAPTER_SLIDE_DURATION_MS,
@@ -974,6 +981,15 @@ const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));
 assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr.failures)}`);
 assert(ssr.html.includes('class="page') && ssr.html.includes("Romans 8"), "SSR HTML renders Reader page and Romans 8");
 assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTML includes floating actions pill and quiet Reader/Raw FAB");
+assert(
+  ssr.html.includes("pill-search-btn") &&
+    ssr.html.includes("pill-controls-btn") &&
+    !ssr.html.includes("pill-aa-btn") &&
+    !ssr.html.includes("pill-capture-btn") &&
+    !ssr.html.includes("pill-split-btn") &&
+    !ssr.html.includes("pill-drag-grip"),
+  "Consolidated floating pill keeps Search + Controls + Raw FAB and omits redundant Aa/Capture/Split/Drag-grip chrome",
+);
 
 // Exercise every slice view function headless without throwing
 const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
@@ -2254,9 +2270,19 @@ assert(
   const rootControlsHtml = JSON.stringify(App.view(rootControls, {}));
   assert(
     rootControlsHtml.includes("slip-popover") &&
+      rootControlsHtml.includes("ctrl-pop-tabs") &&
+      rootControlsHtml.includes("Quick capture") &&
       !rootControlsHtml.includes("is-wide") &&
       !rootControlsHtml.includes("washi-sheet"),
-    "Root Study Controls menu renders as compact slip-popover without is-wide",
+    "Root Study Controls menu renders as compact slip-popover with unified Display|Study tabs and Quick capture row",
+  );
+  const displayControls = step(booted.model, { _tag: "TogglePanel", panel: "display" }).model;
+  const displayControlsHtml = JSON.stringify(App.view(displayControls, {}));
+  assert(
+    displayControlsHtml.includes("display-popover") &&
+      displayControlsHtml.includes("ctrl-pop-tabs") &&
+      !displayControlsHtml.includes("disp-sync-row"),
+    "Display popover renders unified Display|Study tabs without duplicate Sync shortcut row",
   );
   const historyWashi = step(rootControls, { _tag: "SetScriptTab", tab: "history" }).model;
   const historyWashiHtml = JSON.stringify(App.view(historyWashi, {}));
@@ -6838,6 +6864,62 @@ date 2026-12-18
     jumpedBack.editorCursor > afterResort.source.indexOf("@PSA.58.1") &&
       jumpedBack.source.slice(0, jumpedBack.editorCursor).endsWith("What is a Miktam?"),
     "JumpToLastTypedRef moves cursor straight to the end of @PSA.58.1 block after resorting",
+  );
+}
+
+// Chains in RAW: canonical route.bible multi-passage chain URL + click-to-open badge + F12 navigation
+{
+  const seedUrl = routeBibleChainUrl({
+    name: "Seed of the Woman",
+    rel: "fulfills",
+    refs: ["GEN.3.15", "ISA.53.5", "GAL.4.4", "ROM.8.3", "REV.12.9"],
+  });
+  assert(
+    seedUrl === "https://route.bible/gen.3.15,isa.53.5,gal.4.4,rom.8.3,rev.12.9?read&chain=Seed+of+the+Woman&rel=fulfills",
+    `Expected exact route.bible chain URL, got ${seedUrl}`,
+  );
+  const seeUrl = routeBibleChainUrl({
+    name: "Covenant Promise",
+    rel: "see",
+    refs: ["GEN.12.1-3", "GAL.3.8"],
+  });
+  assert(
+    seeUrl === "https://route.bible/gen.12.1-3,gal.3.8?read&chain=Covenant+Promise",
+    `Default rel=see should omit rel param, got ${seeUrl}`,
+  );
+  const chainLeaf = [
+    'title "Chain Test"',
+    "v11n eng",
+    "by human:dylan",
+    "",
+    'chain "Seed of the Woman" [rel fulfills]',
+    "  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9",
+    "",
+  ].join("\n");
+  const titleOffset = chainLeaf.indexOf("Seed of the Woman") + 4;
+  assert(
+    chainUrlAtTextOffset(chainLeaf, titleOffset) === seedUrl,
+    "chainUrlAtTextOffset resolves canonical route.bible chain URL on chain header line",
+  );
+  assert(
+    chainUrlAtTextOffset(chainLeaf, chainLeaf.indexOf("GEN.3.15")) === null,
+    "chainUrlAtTextOffset does not hijack individual ref lines below chain header",
+  );
+  const rawChainModel = step(
+    { ...booted.model, source: chainLeaf, scriptScope: "all" as const },
+    { _tag: "SetViewMode", mode: "raw" },
+  ).model;
+  const rawChainHtml = JSON.stringify(App.view(rawChainModel, {}));
+  assert(
+    rawChainHtml.includes("raw-chain-launch") &&
+      rawChainHtml.includes("tok-chain-link") &&
+      rawChainHtml.includes(seedUrl!),
+    "RAW editor renders direct click-to-open route.bible anchor and tok-chain-link on chain header",
+  );
+  const f12OnChain = step(rawChainModel, { _tag: "EditorOpenRefAtCursor", offset: titleOffset });
+  assert(
+    JSON.stringify(f12OnChain.commands).includes(seedUrl!),
+    "F12 on a chain header line opens the canonical route.bible chain URL",
   );
 }
 

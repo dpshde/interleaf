@@ -5231,4 +5231,46 @@ by human:dylan
         XCTAssertTrue((loc?.blockEndUTF16 ?? 0) > miktamRange.location)
         XCTAssertNil(RawWorkspaceView.refBlockLocation(in: src, canonicalRef: "GEN.1.1"))
     }
+
+    func testRawChainsResolveToRouteBibleChainURLAndHighlightLink() {
+        let seedURL = BibleCanon.routeBibleChainURL(
+            refs: ["GEN.3.15", "ISA.53.5", "GAL.4.4", "ROM.8.3", "REV.12.9"],
+            name: "Seed of the Woman",
+            rel: "fulfills"
+        )
+        XCTAssertNotNil(seedURL)
+        XCTAssertEqual(seedURL?.host, "route.bible")
+        XCTAssertEqual(seedURL?.path, "/gen.3.15,isa.53.5,gal.4.4,rom.8.3,rev.12.9")
+        let comps = seedURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        XCTAssertTrue(comps?.queryItems?.contains(where: { $0.name == "read" }) == true)
+        XCTAssertEqual(comps?.queryItems?.first(where: { $0.name == "chain" })?.value, "Seed of the Woman")
+        XCTAssertEqual(comps?.queryItems?.first(where: { $0.name == "rel" })?.value, "fulfills")
+
+        // Default rel "see" omits rel param
+        let seeURL = BibleCanon.routeBibleChainURL(
+            refs: ["GEN.12.1-3", "GAL.3.8"],
+            name: "Covenant Promise",
+            rel: "see"
+        )
+        let seeComps = seeURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        XCTAssertNil(seeComps?.queryItems?.first(where: { $0.name == "rel" }))
+
+        let leaf = """
+        title "Chain Test"
+        v11n eng
+        by human:dylan
+
+        chain "Seed of the Woman" [rel fulfills]
+          GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
+        """
+        let ns = leaf as NSString
+        let titleRange = ns.range(of: "Seed of the Woman")
+        XCTAssertNotEqual(titleRange.location, NSNotFound)
+        XCTAssertEqual(LeafHighlighter.urlAtUTF16Offset(titleRange.location + 3, in: leaf), seedURL)
+
+        let storage = NSTextStorage(string: leaf)
+        LeafHighlighter.applyHighlightingInPlace(to: storage, palette: .paper)
+        let linkedURL = storage.attribute(LeafHighlighter.urlLinkKey, at: titleRange.location + 3, effectiveRange: nil) as? URL
+        XCTAssertEqual(linkedURL, seedURL)
+    }
 }

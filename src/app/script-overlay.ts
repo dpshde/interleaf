@@ -1,12 +1,28 @@
 import { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { expandRefToVerses, humanRefLabel, parseRef, splitTextWithAtRefs, type Translation } from "../core/bible";
+import {
+  expandRefToVerses,
+  humanRefLabel,
+  parseRef,
+  routeBibleChainUrl,
+  splitTextWithAtRefs,
+  type Translation,
+} from "../core/bible";
 import type { FindMatch } from "../core/find-replace";
 import type { LineCursorOverlay } from "../core/multi-cursor";
+import { parseDocument } from "../core/parser";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { VERSE_BY_REF } from "../demo-provider";
 import type { HighlightToken } from "../study-tools-types";
-import { type Model, type Msg, resolveLoadedChapterForRef, resolveModelSplitLayout, splitTextWithUrls } from "./def";
+import {
+  I,
+  icon,
+  type Model,
+  Msg,
+  resolveLoadedChapterForRef,
+  resolveModelSplitLayout,
+  splitTextWithUrls,
+} from "./def";
 
 const { toNode } = View;
 
@@ -194,9 +210,16 @@ export function resolveRawRefPreview(
   };
 }
 
+export interface RawChainLink {
+  readonly name: string;
+  readonly refs: readonly string[];
+  readonly rel: string;
+  readonly url: string;
+}
+
 export type RawPointHit =
   | { readonly kind: "ref"; readonly ref: string }
-  | { readonly kind: "url"; readonly url: string };
+  | { readonly kind: "url"; readonly url: string; readonly isChain?: boolean };
 
 /**
  * O(log N) hit-test against `.code-hl-layer` lines so hover preview and `Cmd+Click`
@@ -233,11 +256,33 @@ export function findRawLinkAtPoint(x: number, y: number): RawPointHit | null {
       const r = rects[j];
       if (x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1) {
         if (el.dataset.rawRef) return { kind: "ref", ref: el.dataset.rawRef };
-        if (el.dataset.rawUrl) return { kind: "url", url: el.dataset.rawUrl };
+        if (el.dataset.rawUrl) {
+          return {
+            kind: "url",
+            url: el.dataset.rawUrl,
+            ...(el.dataset.rawChain === "1" ? { isChain: true } : {}),
+          };
+        }
       }
     }
   }
   return null;
+}
+
+/**
+ * Resolves the `route.bible` chain URL if `offset` sits on a `chain "..."` header line
+ * (delegating `.leaf` chain parsing to single-source Rust WASM `parseDocument`).
+ */
+export function chainUrlAtTextOffset(text: string, offset: number): string | null {
+  if (!text || !text.includes("chain")) return null;
+  const pos = Math.max(0, Math.min(text.length, Math.floor(offset)));
+  let lineNum = 1;
+  for (let i = 0; i < pos; i++) {
+    if (text.charCodeAt(i) === 10) lineNum++;
+  }
+  const doc = parseDocument(text);
+  const hit = doc.chains.find((c) => c.line === lineNum);
+  return hit ? routeBibleChainUrl(hit) : null;
 }
 
 /**
@@ -574,8 +619,10 @@ function renderCodeRow(
   modActiveUrl: string | null,
   lineMatches: readonly LineMatchSpan[] | null,
   lineCursors: LineCursorOverlay | null,
+  chainLink: RawChainLink | null = null,
 ): View.Node<Msg> {
   let col = 0;
+  let linkedChainTitle = false;
   const children: Array<View.Content<Msg>> =
     lineToks.length > 0
       ? lineToks.map((tok, ti) => {
@@ -614,6 +661,15 @@ function renderCodeRow(
               return renderRawCodeRefSpan(h, key, parsedRef.canonical, tok.text, "tok-ref tok-ref-link", modActiveRef);
             }
           }
+          if (chainLink !== null && !linkedChainTitle && tok.kind === "string") {
+            linkedChainTitle = true;
+            return h.span
+              .key(key)
+              .class("tok-string tok-chain-link", modActiveUrl === chainLink.url && "is-mod-active")
+              .attr("data-raw-url", chainLink.url)
+              .attr("data-raw-chain", "1")
+              .children(tok.text);
+          }
           if (
             tok.kind === "string" &&
             (tok.text.includes("[[") ||
@@ -638,6 +694,26 @@ function renderCodeRow(
   if (lineCursors && lineCursors.carets.includes(col)) {
     children.push(h.span.key("eol").class("code-mc-caret").attr("aria-hidden", "true"));
   }
+  if (chainLink !== null) {
+    const label = chainLink.name.trim() || "chain";
+    const countLabel = `${chainLink.refs.length} passage${chainLink.refs.length === 1 ? "" : "s"}`;
+    children.push(
+      h.span
+        .key("cl:wrap")
+        .class("raw-chain-launch-wrap")
+        .children(
+          h.a
+            .class("raw-chain-launch")
+            .attr("href", chainLink.url)
+            .attr("target", "_blank")
+            .attr("rel", "noopener noreferrer")
+            .attr("aria-label", `Open chain ${label} in route.bible`)
+            .attr("title", `Open chain “${label}” (${countLabel}) in route.bible`)
+            .on("mousedown", Msg.Noop(), { preventDefault: true })
+            .children(icon(h, I.routeBible, 13)),
+        ),
+    );
+  }
   return toNode(
     h.span
       .key(rowKey)
@@ -651,6 +727,8 @@ interface CachedCodeRow {
   readonly guide: boolean;
   readonly ref: string | null;
   readonly url: string | null;
+  readonly chainUrl: string | null;
+  readonly chainCount: number;
   readonly node: View.Node<Msg>;
 }
 
@@ -696,15 +774,26 @@ export class CodeRowCache {
     guide: boolean,
     ref: string | null,
     url: string | null,
+    chainLink: RawChainLink | null,
     used: Map<number, CachedCodeRow>,
   ): View.Node<Msg> {
+    const chainUrl = chainLink?.url ?? null;
+    const chainCount = chainLink?.refs.length ?? 0;
     const hit = this.rows.get(id);
-    if (hit && hit.tokens === tokens && hit.guide === guide && hit.ref === ref && hit.url === url) {
+    if (
+      hit &&
+      hit.tokens === tokens &&
+      hit.guide === guide &&
+      hit.ref === ref &&
+      hit.url === url &&
+      hit.chainUrl === chainUrl &&
+      hit.chainCount === chainCount
+    ) {
       used.set(id, hit);
       return hit.node;
     }
-    const node = renderCodeRow(h, tokens, `ln:${id}`, guide, ref, url, null, null);
-    used.set(id, { tokens, guide, ref, url, node });
+    const node = renderCodeRow(h, tokens, `ln:${id}`, guide, ref, url, null, null, chainLink);
+    used.set(id, { tokens, guide, ref, url, chainUrl, chainCount, node });
     return node;
   }
 
@@ -722,6 +811,7 @@ export function renderCodeHighlightLayer(
   lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
   lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
   rowCache: CodeRowCache | null = null,
+  chainLinksByLine: ReadonlyMap<number, RawChainLink> | null = null,
 ) {
   const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
   const ids = rowCache ? rowCache.idsFor(tokenLines) : null;
@@ -733,10 +823,21 @@ export function renderCodeHighlightLayer(
     const guide = guideLines !== null && guideLines.has(lineNum);
     const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
     const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
+    const chainLink = chainLinksByLine?.get(lineNum) ?? null;
     out[li] =
       ids && rowCache && lineMatches === null && lineCursors === null
-        ? rowCache.row(h, ids[li], lineToks, guide, modActiveRef, modActiveUrl, used)
-        : renderCodeRow(h, lineToks, `ln:${ids ? ids[li] : li}`, guide, modActiveRef, modActiveUrl, lineMatches, lineCursors);
+        ? rowCache.row(h, ids[li], lineToks, guide, modActiveRef, modActiveUrl, chainLink, used)
+        : renderCodeRow(
+            h,
+            lineToks,
+            `ln:${ids ? ids[li] : li}`,
+            guide,
+            modActiveRef,
+            modActiveUrl,
+            lineMatches,
+            lineCursors,
+            chainLink,
+          );
   }
   rowCache?.commit(used);
   return h.pre.class("code-hl-layer").children(...out);

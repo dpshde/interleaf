@@ -55,8 +55,9 @@ description = "Deterministic lockstep release: classify SemVer bump (`plan` / `a
 run = "node scripts/release.mjs"
 
 [tasks.build]
-description = "Build production Cloudflare Worker and client assets"
+description = "Build production Cloudflare Worker and client assets (skips Docker container rebuild for fast local/CI checks; production deploys use `bun run build` / `cf deploy`)"
 depends = ["sync:agentic"]
+env = { INTERLEAF_DISABLE_CONTAINER = "1" }
 run = "bunx vite build"
 
 [tasks.dev]

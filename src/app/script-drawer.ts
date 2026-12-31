@@ -17,10 +17,10 @@ import {
   syncRawJumpFab,
   SyncRawJumpFab,
 } from "../storage";
-import { expandRefToVerses, humanRefLabel, parseRef, type Translation } from "../core/bible";
+import { expandRefToVerses, humanRefLabel, parseRef, routeBibleChainUrl, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
 import { buildLineCursorMap, cursorsToDistinctLines } from "../core/multi-cursor";
-import { formatShortcutCombo } from "../core/shortcuts";
+import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { mergeLeafForSync } from "../core/sync-merge";
 import { tokenizeScript } from "../core/highlight";
@@ -42,6 +42,7 @@ import {
 import {
   appendRefToChainInSource,
   batchApplyLinesInSource,
+  type ChainDef,
   deleteLinesFromSource,
   formatScopedScript,
   type ParsedDocument,
@@ -60,6 +61,7 @@ import type {
 import { getStudyTools } from "../study-tools-loader";
 import {
   activeHumanActor,
+  activeSelection,
   type AppCmd,
   type AppHandlerMap,
   type AppStep,
@@ -130,6 +132,7 @@ import {
   CodeRowCache,
   findRawLinkAtPoint,
   measureEditorCaretAnchor,
+  type RawChainLink,
   type RawRefPreview,
   renderCodeHighlightLayer,
   renderRawRefHoverPopover,
@@ -3372,6 +3375,7 @@ export interface ScriptDrawerState {
   readonly isReadOnly: boolean;
   readonly activeEditorText: string;
   readonly chapterLineMap: readonly (number | null)[] | null;
+  readonly targetChains: readonly ChainDef[];
   readonly sliceBlockCount: number;
   readonly activeFullLine: number | undefined;
   readonly primaryGuided: readonly GuidedDiagnostic[];
@@ -3400,6 +3404,7 @@ export function computeScriptDrawerState(
       isReadOnly: true,
       activeEditorText: composed.text,
       chapterLineMap: null,
+      targetChains: [],
       sliceBlockCount: composed.blockCount,
       activeFullLine: undefined,
       primaryGuided: [],
@@ -3487,6 +3492,7 @@ export function computeScriptDrawerState(
     isReadOnly: false,
     activeEditorText,
     chapterLineMap,
+    targetChains: targetDoc.chains,
     sliceBlockCount: chapterSlice?.blockCount ?? 0,
     activeFullLine,
     primaryGuided,
@@ -3722,6 +3728,67 @@ export function renderRawTopPill(
     );
 }
 
+let lastRoChainsText = "";
+let lastRoChains: readonly ChainDef[] = [];
+let lastChainLinkCacheKey: {
+  readonly chains: readonly ChainDef[];
+  readonly lineMap: readonly (number | null)[] | null;
+  readonly windowStart: number;
+  readonly result: Map<number, RawChainLink> | null;
+} | null = null;
+
+function resolveRawChainLinksByLine(
+  isReadOnly: boolean,
+  activeEditorText: string,
+  targetChains: readonly ChainDef[],
+  chapterLineMap: readonly (number | null)[] | null,
+  origToSliceLine: ReadonlyMap<number, number> | null,
+  windowStartLine: number,
+): ReadonlyMap<number, RawChainLink> | null {
+  let chains: readonly ChainDef[];
+  let mapRef: readonly (number | null)[] | null;
+  if (isReadOnly) {
+    if (!activeEditorText.includes("chain")) return null;
+    if (activeEditorText !== lastRoChainsText) {
+      lastRoChainsText = activeEditorText;
+      lastRoChains = parseDocument(activeEditorText).chains;
+    }
+    chains = lastRoChains;
+    mapRef = null;
+  } else {
+    chains = targetChains;
+    mapRef = chapterLineMap;
+  }
+  if (chains.length === 0) return null;
+  if (
+    lastChainLinkCacheKey &&
+    lastChainLinkCacheKey.chains === chains &&
+    lastChainLinkCacheKey.lineMap === mapRef &&
+    lastChainLinkCacheKey.windowStart === windowStartLine
+  ) {
+    return lastChainLinkCacheKey.result;
+  }
+  const byLine = new Map<number, RawChainLink>();
+  for (const chain of chains) {
+    const url = routeBibleChainUrl(chain);
+    if (!url) continue;
+    const sliceLine = !isReadOnly && origToSliceLine !== null ? origToSliceLine.get(chain.line) : chain.line;
+    if (!sliceLine) continue;
+    const visibleLine = sliceLine - windowStartLine;
+    if (visibleLine >= 1) {
+      byLine.set(visibleLine, {
+        name: chain.name,
+        refs: chain.refs,
+        rel: chain.rel,
+        url,
+      });
+    }
+  }
+  const result = byLine.size > 0 ? byLine : null;
+  lastChainLinkCacheKey = { chains, lineMap: mapRef, windowStart: windowStartLine, result };
+  return result;
+}
+
 function renderRawEditorBody(
   h: Html.H<Msg>,
   model: Model,
@@ -3827,6 +3894,14 @@ function renderRawEditorBody(
     : null;
   const modActiveRef = !hasMultiCursor && model.rawRefHover?.mod ? model.rawRefHover.ref : null;
   const modActiveUrl = !hasMultiCursor ? model.rawUrlHover : null;
+  const chainLinksByLine = resolveRawChainLinksByLine(
+    state.isReadOnly,
+    activeEditorText,
+    state.targetChains,
+    chapterLineMap,
+    origToSliceLine,
+    textWindow?.startLine ?? 0,
+  );
   const activeView = model.scriptScope === "view" ? activeSavedView(model) : null;
   const showViewBanner = Boolean(activeView && !model.findOpen);
   const hasTopBar = model.findOpen || hasMultiCursor || showViewBanner;
@@ -3974,7 +4049,7 @@ function renderRawEditorBody(
                     return Msg.SetRawRefHover({ hover: { ref: hit.ref, x, y, mod } });
                   }
                   if (hit?.kind === "url") {
-                    const nextUrl = mod ? hit.url : null;
+                    const nextUrl = mod || hit.isChain ? hit.url : null;
                     if (model.rawUrlHover !== nextUrl) {
                       return Msg.SetRawUrlHover({ url: nextUrl });
                     }
@@ -3992,10 +4067,13 @@ function renderRawEditorBody(
                       : undefined,
                 )
                 .on("click", ({ x, y, meta, ctrl, alt, shift, button }) => {
-                  if (button !== 0 || !(meta || ctrl) || alt || shift) return undefined;
+                  if (button !== 0 || alt || shift) return undefined;
                   const hit = findRawLinkAtPoint(x, y);
+                  if (hit?.kind === "url" && (meta || ctrl || hit.isChain)) {
+                    return Msg.OpenExternalUrl({ url: hit.url });
+                  }
+                  if (!(meta || ctrl)) return undefined;
                   if (hit?.kind === "ref") return Msg.JumpToRef({ ref: hit.ref });
-                  if (hit?.kind === "url") return Msg.OpenExternalUrl({ url: hit.url });
                   return undefined;
                 })
                 .children(
@@ -4009,8 +4087,19 @@ function renderRawEditorBody(
                         lineMatchesByLine,
                         null,
                         rawRowCache,
+                        chainLinksByLine,
                       )
-                    : h.lazy(renderCodeHighlightLayer, tokenLines, "", modActiveRef, modActiveUrl, null, null, rawRowCache),
+                    : h.lazy(
+                        renderCodeHighlightLayer,
+                        tokenLines,
+                        "",
+                        modActiveRef,
+                        modActiveUrl,
+                        null,
+                        null,
+                        rawRowCache,
+                        chainLinksByLine,
+                      ),
                 ),
               renderWindowPager("bottom"),
             )
@@ -4031,8 +4120,19 @@ function renderRawEditorBody(
                 lineMatchesByLine,
                 lineCursorsByLine,
                 rawRowCache,
+                chainLinksByLine,
               )
-            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl, null, null, rawRowCache),
+            : h.lazy(
+                renderCodeHighlightLayer,
+                tokenLines,
+                guideKey,
+                modActiveRef,
+                modActiveUrl,
+                null,
+                null,
+                rawRowCache,
+                chainLinksByLine,
+              ),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer", state.isReadOnly && "is-readonly")
@@ -4082,7 +4182,7 @@ function renderRawEditorBody(
                 return Msg.SetRawRefHover({ hover: { ref: hit.ref, x, y, mod } });
               }
               if (hit?.kind === "url") {
-                const nextUrl = mod ? hit.url : null;
+                const nextUrl = mod || (state.isReadOnly && hit.isChain) ? hit.url : null;
                 if (model.rawUrlHover !== nextUrl) {
                   return Msg.SetRawUrlHover({ url: nextUrl });
                 }
@@ -4113,6 +4213,12 @@ function renderRawEditorBody(
                 if (hit?.kind === "ref") return Msg.JumpToRef({ ref: hit.ref });
                 if (hit?.kind === "url") return Msg.OpenExternalUrl({ url: hit.url });
                 return undefined;
+              }
+              if (state.isReadOnly && !alt && !shift && !meta && !ctrl) {
+                const hit = findRawLinkAtPoint(x, y);
+                if (hit?.kind === "url" && hit.isChain) {
+                  return Msg.OpenExternalUrl({ url: hit.url });
+                }
               }
               if (alt && !meta && !ctrl) {
                 const prev = consumeAltClickPrevSelection(model.editorCursor);
@@ -5600,10 +5706,12 @@ export function renderScriptDrawer(
   }
 
   const isExportSub = model.scriptTab === "export";
+  const capKey = formatShortcutCombo(resolveShortcutCombo("quick_capture", model.keybindings));
+  const selRef = activeSelection(model)?.canonical;
   return h.div
     .class("popover-card slip-popover")
     .attr("role", "dialog")
-    .attr("aria-label", isExportSub ? drillTitle : "Study controls")
+    .attr("aria-label", isExportSub ? drillTitle : "Display and Study controls")
     .children(
       isExportSub
         ? h.div.class("slip-head").children(
@@ -5623,10 +5731,40 @@ export function renderScriptDrawer(
               .on("click", Msg.ClosePanels())
               .children(icon(h, I.close, 15)),
           )
-        : null,
+        : h.div.class("ctrl-pop-head").children(
+            h.div
+              .class("seg-ctrl ctrl-pop-tabs")
+              .attr("role", "tablist")
+              .attr("aria-label", "Controls section")
+              .children(
+                h.button
+                  .class("seg-opt")
+                  .attr("type", "button")
+                  .attr("role", "tab")
+                  .attr("aria-selected", "false")
+                  .on("click", Msg.TogglePanel({ panel: "display" }))
+                  .children("Display"),
+                h.button
+                  .class("seg-opt is-active")
+                  .attr("type", "button")
+                  .attr("role", "tab")
+                  .attr("aria-selected", "true")
+                  .children("Study"),
+              ),
+          ),
       isExportSub
         ? renderExportTab(h)
         : h.div.class("slip-list").children(
+              h.button
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {}))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.note, 14), "Quick capture"),
+                  h.span.class("slip-right").children(
+                    capKey ? h.span.class("disp-kbd").children(capKey) : null,
+                  ),
+                ),
               h.button
                 .class("slip-row slip-row-btn")
                 .attr("type", "button")

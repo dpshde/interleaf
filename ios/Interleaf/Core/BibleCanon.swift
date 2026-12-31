@@ -153,30 +153,60 @@ enum BibleCanon {
     }
 
     static let routeBibleBase = "https://route.bible"
+    private static let routeBibleChainRels: Set<String> = [
+        "quotes", "alludes", "fulfills", "parallel", "contrasts",
+    ]
+    private static let routeBibleMaxChainTitleLen = 140
+
+    private static func routeBiblePathSegment(for canonRef: String) -> String? {
+        guard let p = parseRef(canonRef) else { return nil }
+        let book = p.book.lowercased()
+        guard let ch = p.chapter else {
+            return "\(book).1"
+        }
+        let ech = p.endChapter ?? ch
+        if let vs = p.verseStart {
+            let ve = p.verseEnd ?? vs
+            if ech != ch {
+                return "\(book).\(ch).\(vs)-\(book).\(ech).\(ve)"
+            } else if ve != vs {
+                return "\(book).\(ch).\(vs)-\(ve)"
+            } else {
+                return "\(book).\(ch).\(vs)"
+            }
+        }
+        return ech != ch ? "\(book).\(ch)-\(ech)" : "\(book).\(ch)"
+    }
 
     /// Builds the canonical `route.bible` URL for any book, chapter, verse, or range reference.
     /// Book-only references (e.g. `ROM`) open chapter 1 (`https://route.bible/rom.1`).
     static func routeBibleURL(for canonRef: String) -> URL? {
-        guard let p = parseRef(canonRef) else { return nil }
-        let book = p.book.lowercased()
-        guard let ch = p.chapter else {
-            return URL(string: "\(routeBibleBase)/\(book).1")
+        guard let seg = routeBiblePathSegment(for: canonRef) else { return nil }
+        return URL(string: "\(routeBibleBase)/\(seg)")
+    }
+
+    /// Builds the canonical `route.bible` multi-passage chain reader URL matching
+    /// `route.bible`'s `formatMultiPassageReaderHref`:
+    /// `https://route.bible/gen.3.15,isa.53.5,...?read&chain=Seed+of+the+Woman&rel=fulfills`
+    static func routeBibleChainURL(refs: [String], name: String?, rel: String?) -> URL? {
+        let segs = refs.compactMap { routeBiblePathSegment(for: $0) }
+        guard !segs.isEmpty else { return nil }
+        if segs.count == 1 {
+            return URL(string: "\(routeBibleBase)/\(segs[0])")
         }
-        let ech = p.endChapter ?? ch
-        let path: String
-        if let vs = p.verseStart {
-            let ve = p.verseEnd ?? vs
-            if ech != ch {
-                path = "\(book).\(ch).\(vs)-\(book).\(ech).\(ve)"
-            } else if ve != vs {
-                path = "\(book).\(ch).\(vs)-\(ve)"
-            } else {
-                path = "\(book).\(ch).\(vs)"
-            }
-        } else {
-            path = ech != ch ? "\(book).\(ch)-\(ech)" : "\(book).\(ch)"
+        var comps = URLComponents(string: "\(routeBibleBase)/\(segs.joined(separator: ","))")
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = String(trimmed.prefix(routeBibleMaxChainTitleLen))
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "read", value: nil),
+            URLQueryItem(name: "chain", value: title.isEmpty ? "1" : title),
+        ]
+        let normRel = (rel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if routeBibleChainRels.contains(normRel) {
+            items.append(URLQueryItem(name: "rel", value: normRel))
         }
-        return URL(string: "\(routeBibleBase)/\(path)")
+        comps?.queryItems = items
+        return comps?.url
     }
 
     static func buildVerseRange(anchor: String, focus: String) -> (canonical: String, verses: [String]) {

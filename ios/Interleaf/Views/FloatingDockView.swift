@@ -218,46 +218,6 @@ struct FloatingDockView: View {
                         .padding(.horizontal, compact ? 1 : 2)
                         .allowsHitTesting(false)
 
-                    // `Aa` Display Settings button -> Native Display Sheet
-                    Button {
-                        InterleafHaptics.tap()
-                        store.openPanel = .display
-                    } label: {
-                        Text("Aa")
-                            .font(InterleafFonts.serif(15.5, weight: .medium))
-                            .foregroundStyle(store.openPanel == .display ? p.accent : p.inkSoft)
-                            .frame(width: toolW, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help("Display settings (⌘,)")
-                    .accessibilityLabel("Display and translation settings")
-
-                    // Study Controls (Files, History, JSON, Skill)
-                    Button {
-                        InterleafHaptics.tap()
-                        store.openPanel = .controls
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(store.openPanel == .controls ? p.accent : p.inkSoft)
-                                .frame(width: toolW, height: 44)
-                            if store.diagnosticErrorCount > 0 {
-                                Circle()
-                                    .fill(p.guide)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: -5, y: 11)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help("Study controls (⌘J)")
-                    .accessibilityLabel("Study controls, files, history, and JSON")
-
                     // Omnibox Search button
                     Button {
                         InterleafHaptics.medium()
@@ -274,91 +234,31 @@ struct FloatingDockView: View {
                     .help("Search & query (⌘K)")
                     .accessibilityLabel("Search passages, notes, and Strong's")
 
-                    // Side-by-side Split toggle (unfolded Apple iPhone Duo, iPad, Mac, wide landscape >= 600pt)
-                    if canSplit {
-                        Button {
-                            InterleafHaptics.medium()
-                            store.openPanel = .none
-                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                store.toggleSplit()
-                            }
-                        } label: {
-                            Image(systemName: "rectangle.split.2x1")
+                    // Unified Display & Study Controls (Display, Files, History, Skill)
+                    Button {
+                        InterleafHaptics.tap()
+                        store.controlsTab = store.diagnosticErrorCount > 0 ? .files : .display
+                        store.openPanel = .controls
+                    } label: {
+                        let controlsActive = store.openPanel == .controls || store.openPanel == .display
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(isSplitActive ? p.accent : p.inkSoft)
+                                .foregroundStyle(controlsActive ? p.accent : p.inkSoft)
                                 .frame(width: toolW, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .contextMenu {
-                            Button {
-                                InterleafHaptics.select()
-                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                    store.setSplit(side: .trailing)
-                                }
-                            } label: {
-                                if isSplitActive && store.splitRawSide == .trailing {
-                                    Label("Raw on Right", systemImage: "checkmark")
-                                } else {
-                                    Label("Raw on Right", systemImage: "sidebar.right")
-                                }
-                            }
-
-                            Button {
-                                InterleafHaptics.select()
-                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                    store.setSplit(side: .leading)
-                                }
-                            } label: {
-                                if isSplitActive && store.splitRawSide == .leading {
-                                    Label("Raw on Left", systemImage: "checkmark")
-                                } else {
-                                    Label("Raw on Left", systemImage: "sidebar.left")
-                                }
-                            }
-
-                            if isSplitActive {
-                                Divider()
-                                Button {
-                                    InterleafHaptics.select()
-                                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                        store.toggleSplitSync()
-                                    }
-                                } label: {
-                                    if store.splitSyncedToReader {
-                                        Label("Synced with Reader", systemImage: "checkmark")
-                                    } else {
-                                        Label("Sync with Reader", systemImage: "link")
-                                    }
-                                }
-                            }
-
-                            if isSplitActive && abs(store.splitRatio - SplitLayoutSpec.defaultSplitRatio) > SplitLayoutSpec.centerSnapTolerance {
-                                Divider()
-                                Button {
-                                    InterleafHaptics.soft()
-                                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                        store.resetSplitRatio()
-                                    }
-                                } label: {
-                                    Label("Reset 50/50 Split", systemImage: "rectangle.split.2x1")
-                                }
-                            }
-
-                            if isSplitActive {
-                                Divider()
-                                Button {
-                                    InterleafHaptics.medium()
-                                    store.viewMode = .reader
-                                } label: {
-                                    Label("Single Screen", systemImage: "book")
-                                }
+                            if store.diagnosticErrorCount > 0 {
+                                Circle()
+                                    .fill(p.guide)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -5, y: 11)
                             }
                         }
-                        .help(isSplitActive ? "Close split view (⌘\\)" : "Split view — Reader + Raw .leaf (⌘\\)")
-                        .accessibilityLabel(isSplitActive ? "Close split view" : "Open side-by-side split view")
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Display & Study controls (⌘, / ⌘J)")
+                    .accessibilityLabel("Display and study controls")
                 }
                 .padding(.horizontal, compact ? 4 : 5)
                 .frame(height: 50)
@@ -366,7 +266,7 @@ struct FloatingDockView: View {
                 .glassEffectID("readerPill", in: glassNamespace)
                 .animation(nil, value: store.currentChapter)
 
-                // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
+                // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf` (long-press / right-click for Split)
                 // Instant non-animated mode flip keeps the Liquid Glass pill & FAB completely steady (zero flash).
                 let effectiveIsRaw = isSplitActive
                     ? true
@@ -390,7 +290,78 @@ struct FloatingDockView: View {
                 .buttonStyle(LiquidGlassCircleButtonStyle())
                 .glassEffectID("modeFab", in: glassNamespace)
                 .hoverEffect(.lift)
-                .help(effectiveIsRaw ? "Switch to Reader (⌘E)" : "Switch to Raw .leaf (⌘E)")
+                .contextMenu {
+                    if canSplit {
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.setSplit(side: .trailing)
+                            }
+                        } label: {
+                            if isSplitActive && store.splitRawSide == .trailing {
+                                Label("Raw on Right", systemImage: "checkmark")
+                            } else {
+                                Label("Raw on Right", systemImage: "sidebar.right")
+                            }
+                        }
+
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.setSplit(side: .leading)
+                            }
+                        } label: {
+                            if isSplitActive && store.splitRawSide == .leading {
+                                Label("Raw on Left", systemImage: "checkmark")
+                            } else {
+                                Label("Raw on Left", systemImage: "sidebar.left")
+                            }
+                        }
+
+                        if isSplitActive {
+                            Divider()
+                            Button {
+                                InterleafHaptics.select()
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.toggleSplitSync()
+                                }
+                            } label: {
+                                if store.splitSyncedToReader {
+                                    Label("Synced with Reader", systemImage: "checkmark")
+                                } else {
+                                    Label("Sync with Reader", systemImage: "link")
+                                }
+                            }
+                        }
+
+                        if isSplitActive && abs(store.splitRatio - SplitLayoutSpec.defaultSplitRatio) > SplitLayoutSpec.centerSnapTolerance {
+                            Divider()
+                            Button {
+                                InterleafHaptics.soft()
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.resetSplitRatio()
+                                }
+                            } label: {
+                                Label("Reset 50/50 Split", systemImage: "rectangle.split.2x1")
+                            }
+                        }
+
+                        if isSplitActive {
+                            Divider()
+                            Button {
+                                InterleafHaptics.medium()
+                                store.viewMode = .reader
+                            } label: {
+                                Label("Single Screen", systemImage: "book")
+                            }
+                        }
+                    }
+                }
+                .help(
+                    canSplit
+                        ? (effectiveIsRaw ? "Switch to Reader (⌘E) — right-click for Split (⌘\\)" : "Switch to Raw .leaf (⌘E) — right-click for Split (⌘\\)")
+                        : (effectiveIsRaw ? "Switch to Reader (⌘E)" : "Switch to Raw .leaf (⌘E)")
+                )
                 .accessibilityLabel(effectiveIsRaw ? "Switch to Reader view" : "Switch to Raw .leaf view")
             }
         }
@@ -602,171 +573,172 @@ struct ChapterPickerSheetView: View {
     }
 }
 
-// MARK: - Native Display Settings (`Aa`) Sheet
+// MARK: - Shared Display Settings Body (used in both DisplaySheet and unified StudyControlsSheet)
 
-struct DisplaySettingsSheetView: View {
-    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
+struct DisplaySettingsContent: View {
     @Bindable var store: ReaderStore
-    @Binding var detent: PresentationDetent
     var canSplit: Bool = false
+    var showHistoryRow: Bool = true
+    var onAuthorFocusChange: ((Bool) -> Void)? = nil
     @State private var authorDraft: String = ""
     @FocusState private var authorFocused: Bool
 
     var body: some View {
         let p = store.palette
 
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    // Grouped reading typography & appearance card with Liquid Glass segmented controls
-                    VStack(spacing: 0) {
-                        nativeSettingRow("Translation", palette: p) {
-                            LiquidGlassSegmentedControl(
-                                selection: $store.translation,
-                                palette: p,
-                                height: 34,
-                                options: [
-                                    (.bsb, { Text("BSB") }),
-                                    (.kjv, { Text("KJV") }),
-                                ]
-                            )
-                            .frame(width: 176)
-                        }
+        ScrollView {
+            VStack(spacing: 14) {
+                // Grouped reading typography & appearance card with Liquid Glass segmented controls
+                VStack(spacing: 0) {
+                    nativeSettingRow("Translation", palette: p) {
+                        LiquidGlassSegmentedControl(
+                            selection: $store.translation,
+                            palette: p,
+                            height: 34,
+                            options: [
+                                (.bsb, { Text("BSB") }),
+                                (.kjv, { Text("KJV") }),
+                            ]
+                        )
+                        .frame(width: 176)
+                    }
+                    rowDivider(palette: p)
+
+                    nativeSettingRow("Layout", palette: p) {
+                        LiquidGlassSegmentedControl(
+                            selection: $store.layout,
+                            palette: p,
+                            height: 34,
+                            options: [
+                                (.paragraph, { Image(systemName: "text.alignleft") }),
+                                (.vbv, { Image(systemName: "list.bullet") }),
+                            ]
+                        )
+                        .frame(width: 176)
+                    }
+                    rowDivider(palette: p)
+
+                    nativeSettingRow("Notes", palette: p) {
+                        LiquidGlassSegmentedControl(
+                            selection: $store.marginNotes,
+                            palette: p,
+                            height: 34,
+                            options: [
+                                (.markers, { Text("Compact") }),
+                                (.preview, { Text("Inline") }),
+                            ]
+                        )
+                        .frame(width: 176)
+                    }
+                    rowDivider(palette: p)
+
+                    nativeSettingRow("Typeface", palette: p) {
+                        LiquidGlassSegmentedControl(
+                            selection: $store.fontFamily,
+                            palette: p,
+                            height: 34,
+                            options: [
+                                (.serif, { Text("Serif") }),
+                                (.sans, { Text("Sans") }),
+                            ]
+                        )
+                        .frame(width: 176)
+                    }
+                    rowDivider(palette: p)
+
+                    nativeSettingRow("Theme", palette: p) {
+                        LiquidGlassSegmentedControl(
+                            selection: $store.theme,
+                            palette: p,
+                            height: 34,
+                            options: [
+                                (.paper, { Image(systemName: "sun.max") }),
+                                (.ink, { Image(systemName: "moon") }),
+                            ]
+                        )
+                        .frame(width: 176)
+                    }
+
+                    if canSplit {
                         rowDivider(palette: p)
-
-                        nativeSettingRow("Layout", palette: p) {
+                        nativeSettingRow("Split", palette: p) {
                             LiquidGlassSegmentedControl(
-                                selection: $store.layout,
+                                selection: $store.splitDisplayOption,
                                 palette: p,
                                 height: 34,
                                 options: [
-                                    (.paragraph, { Image(systemName: "text.alignleft") }),
-                                    (.vbv, { Image(systemName: "list.bullet") }),
+                                    (.off, { SplitOptionGlyph(option: .off) }),
+                                    (.rawLeft, { SplitOptionGlyph(option: .rawLeft) }),
+                                    (.rawRight, { SplitOptionGlyph(option: .rawRight) }),
                                 ]
                             )
                             .frame(width: 176)
                         }
-                        rowDivider(palette: p)
-
-                        nativeSettingRow("Notes", palette: p) {
-                            LiquidGlassSegmentedControl(
-                                selection: $store.marginNotes,
-                                palette: p,
-                                height: 34,
-                                options: [
-                                    (.markers, { Text("Compact") }),
-                                    (.preview, { Text("Inline") }),
-                                ]
-                            )
-                            .frame(width: 176)
-                        }
-                        rowDivider(palette: p)
-
-                        nativeSettingRow("Typeface", palette: p) {
-                            LiquidGlassSegmentedControl(
-                                selection: $store.fontFamily,
-                                palette: p,
-                                height: 34,
-                                options: [
-                                    (.serif, { Text("Serif") }),
-                                    (.sans, { Text("Sans") }),
-                                ]
-                            )
-                            .frame(width: 176)
-                        }
-                        rowDivider(palette: p)
-
-                        nativeSettingRow("Theme", palette: p) {
-                            LiquidGlassSegmentedControl(
-                                selection: $store.theme,
-                                palette: p,
-                                height: 34,
-                                options: [
-                                    (.paper, { Image(systemName: "sun.max") }),
-                                    (.ink, { Image(systemName: "moon") }),
-                                ]
-                            )
-                            .frame(width: 176)
-                        }
-
-                        if canSplit {
+                        if store.viewMode == .split {
                             rowDivider(palette: p)
-                            nativeSettingRow("Split", palette: p) {
+                            nativeSettingRow("Raw Pane", palette: p) {
                                 LiquidGlassSegmentedControl(
-                                    selection: $store.splitDisplayOption,
+                                    selection: Binding(
+                                        get: { store.splitSyncedToReader },
+                                        set: { store.setSplitSynced($0) }
+                                    ),
                                     palette: p,
                                     height: 34,
                                     options: [
-                                        (.off, { SplitOptionGlyph(option: .off) }),
-                                        (.rawLeft, { SplitOptionGlyph(option: .rawLeft) }),
-                                        (.rawRight, { SplitOptionGlyph(option: .rawRight) }),
-                                    ]
-                                )
-                                .frame(width: 176)
-                            }
-                            if store.viewMode == .split {
-                                rowDivider(palette: p)
-                                nativeSettingRow("Raw Pane", palette: p) {
-                                    LiquidGlassSegmentedControl(
-                                        selection: Binding(
-                                            get: { store.splitSyncedToReader },
-                                            set: { store.setSplitSynced($0) }
-                                        ),
-                                        palette: p,
-                                        height: 34,
-                                        options: [
-                                            (true, { Text("Synced") }),
-                                            (false, { Text("Unsynced") }),
-                                        ]
-                                    )
-                                    .frame(width: 176)
-                                }
-                            }
-                        }
-
-                        if store.currentChapter == "PSA.51" {
-                            rowDivider(palette: p)
-                            nativeSettingRow("Numbering", palette: p) {
-                                LiquidGlassSegmentedControl(
-                                    selection: $store.v11n,
-                                    palette: p,
-                                    height: 34,
-                                    options: [
-                                        (.eng, { Text("English") }),
-                                        (.org, { Text("Hebrew +2") }),
+                                        (true, { Text("Synced") }),
+                                        (false, { Text("Unsynced") }),
                                     ]
                                 )
                                 .frame(width: 176)
                             }
                         }
                     }
-                    .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(p.cardBorder, lineWidth: 1)
-                    )
 
-                    // Grouped Author & History card
-                    VStack(spacing: 0) {
-                        nativeSettingRow("Author", palette: p) {
-                            TextField(
-                                BibleCanon.formatActorDisplay(store.activeHumanActor),
-                                text: $authorDraft
+                    if store.currentChapter == "PSA.51" {
+                        rowDivider(palette: p)
+                        nativeSettingRow("Numbering", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.v11n,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.eng, { Text("English") }),
+                                    (.org, { Text("Hebrew +2") }),
+                                ]
                             )
-                            .font(InterleafFonts.ui(14))
-                            .foregroundStyle(p.ink)
-                            .multilineTextAlignment(.trailing)
-                            .tint(p.accent)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.words)
-                            .submitLabel(.done)
-                            .focused($authorFocused)
-                            .onSubmit {
-                                store.commitAuthor(authorDraft)
-                                authorFocused = false
-                            }
-                            .frame(maxWidth: 176)
+                            .frame(width: 176)
                         }
+                    }
+                }
+                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(p.cardBorder, lineWidth: 1)
+                )
+
+                // Grouped Author (& optional History link) card
+                VStack(spacing: 0) {
+                    nativeSettingRow("Author", palette: p) {
+                        TextField(
+                            BibleCanon.formatActorDisplay(store.activeHumanActor),
+                            text: $authorDraft
+                        )
+                        .font(InterleafFonts.ui(14))
+                        .foregroundStyle(p.ink)
+                        .multilineTextAlignment(.trailing)
+                        .tint(p.accent)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .focused($authorFocused)
+                        .onSubmit {
+                            store.commitAuthor(authorDraft)
+                            authorFocused = false
+                        }
+                        .frame(maxWidth: 176)
+                    }
+
+                    if showHistoryRow {
                         rowDivider(palette: p)
 
                         Button {
@@ -792,56 +764,29 @@ struct DisplaySettingsSheetView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(p.cardBorder, lineWidth: 1)
-                    )
                 }
-                .padding(16)
+                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(p.cardBorder, lineWidth: 1)
+                )
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(p.sheetBg.ignoresSafeArea())
-            .navigationTitle("Display")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if isDesktopSheet {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            InterleafHaptics.soft()
-                            store.commitAuthor(authorDraft)
-                            store.openPanel = .none
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(p.inkSoft)
-                        }
-                        .accessibilityLabel("Close")
-                    }
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") {
-                        InterleafHaptics.soft()
-                        store.commitAuthor(authorDraft)
-                        authorFocused = false
-                    }
-                    .font(InterleafFonts.ui(14, weight: .semibold))
-                    .foregroundStyle(p.accent)
-                }
-            }
+            .padding(16)
         }
-        .tint(p.accent)
-        .preferredColorScheme(store.theme.colorScheme)
+        .scrollDismissesKeyboard(.interactively)
         .onAppear {
             authorDraft = store.authorId
         }
-        .onChange(of: authorFocused) { _, focused in
-            if focused {
-                withAnimation(InterleafMotion.snap) {
-                    detent = .large
-                }
+        .onDisappear {
+            if authorDraft != store.authorId {
+                store.commitAuthor(authorDraft)
             }
+        }
+        .onChange(of: authorFocused) { _, focused in
+            if !focused {
+                store.commitAuthor(authorDraft)
+            }
+            onAuthorFocusChange?(focused)
         }
     }
 
@@ -864,6 +809,54 @@ struct DisplaySettingsSheetView: View {
             .fill(p.border.opacity(0.65))
             .frame(height: 0.5)
             .padding(.leading, 14)
+    }
+}
+
+// MARK: - Native Display Settings (`⌘,`) Sheet
+
+struct DisplaySettingsSheetView: View {
+    @Environment(\.interleafDesktopSheet) private var isDesktopSheet
+    @Bindable var store: ReaderStore
+    @Binding var detent: PresentationDetent
+    var canSplit: Bool = false
+
+    var body: some View {
+        let p = store.palette
+
+        NavigationStack {
+            DisplaySettingsContent(
+                store: store,
+                canSplit: canSplit,
+                showHistoryRow: true,
+                onAuthorFocusChange: { focused in
+                    if focused {
+                        withAnimation(InterleafMotion.snap) {
+                            detent = .large
+                        }
+                    }
+                }
+            )
+            .background(p.sheetBg.ignoresSafeArea())
+            .navigationTitle("Display")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isDesktopSheet {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            InterleafHaptics.soft()
+                            store.openPanel = .none
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
     }
 }
 

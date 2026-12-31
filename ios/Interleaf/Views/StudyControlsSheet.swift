@@ -2,11 +2,12 @@ import PhotosUI
 import SwiftUI
 import VisionKit
 
-/// Study Controls Sheet (`Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
+/// Study Controls Sheet (`Display` | `Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
 struct StudyControlsSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
+    var canSplit: Bool = false
     let onOpenFileImporter: () -> Void
 
     private struct ExportSharePayload: Identifiable {
@@ -150,6 +151,12 @@ struct StudyControlsSheet: View {
 
                 // Tab Body
                 switch store.controlsTab {
+                case .display:
+                    DisplaySettingsContent(
+                        store: store,
+                        canSplit: canSplit,
+                        showHistoryRow: false
+                    )
                 case .files:
                     filesTab(palette: p)
                 case .history:
@@ -168,7 +175,7 @@ struct StudyControlsSheet: View {
                 )
             }
             .background(p.sheetBg.ignoresSafeArea())
-            .navigationTitle("Study")
+            .navigationTitle(store.controlsTab == .display ? "Display" : "Study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
