@@ -292,7 +292,7 @@ fn compute_constellation_layout(nodes: &mut [LayoutNode], edges: &[(usize, usize
     let golden_angle = 2.399_963_229_728_653_f64;
 
     for (order, indices) in &mut by_book {
-        indices.sort_by_key(|&i| nodes[i].chapter);
+        crate::sort::sort_by_key(&mut indices[..], |&i| nodes[i].chapter);
         let first = &nodes[indices[0]];
         let (bx, by) = match first.testament {
             "OT" => {
@@ -613,13 +613,13 @@ fn select_bounded_edges(
         .map(|(&(u, v), acc)| (u, v, acc.weight, acc.kind_mask))
         .collect();
     if all.len() <= max_edges {
-        all.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
+        crate::sort::sort_by(&mut all[..], |a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
         return all;
     }
 
     // Sort strongest & most hotspot-relevant edges first, while guaranteeing every connected node
     // keeps at least its strongest 2 edges so no active hub looks artificially disconnected.
-    all.sort_by(|a, b| {
+    crate::sort::sort_by(&mut all[..], |a, b| {
         let sa = (a.2 as u64) * 1000
             + (node_scores.get(a.0).copied().unwrap_or(0) as u64)
             + (node_scores.get(a.1).copied().unwrap_or(0) as u64);
@@ -1081,7 +1081,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
 
     // 1. Build sorted Book layer + constellation layout
     let mut book_ids: Vec<String> = books_acc.keys().cloned().collect();
-    book_ids.sort_by(|a, b| compare_canonical_ref(a, b));
+    crate::sort::sort_by(&mut book_ids[..], |a, b| compare_canonical_ref(a, b));
     let book_idx_map: HashMap<&str, usize> = book_ids
         .iter()
         .enumerate()
@@ -1125,7 +1125,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
 
     // 2. Build sorted Chapter layer + constellation layout
     let mut chapter_ids: Vec<String> = chapters_acc.keys().cloned().collect();
-    chapter_ids.sort_by(|a, b| compare_canonical_ref(a, b));
+    crate::sort::sort_by(&mut chapter_ids[..], |a, b| compare_canonical_ref(a, b));
     let ch_idx_map: HashMap<&str, usize> = chapter_ids
         .iter()
         .enumerate()
@@ -1171,14 +1171,14 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
     let total_unique_passages = passages_acc.len();
     let mut passage_ids: Vec<String> = passages_acc.keys().cloned().collect();
     if passage_ids.len() > passage_cap {
-        passage_ids.sort_by(|a, b| {
+        crate::sort::sort_by(&mut passage_ids[..], |a, b| {
             let sa = hotspot_score(&passages_acc[a]);
             let sb = hotspot_score(&passages_acc[b]);
             sb.cmp(&sa).then_with(|| compare_canonical_ref(a, b))
         });
         passage_ids.truncate(passage_cap);
     }
-    passage_ids.sort_by(|a, b| compare_canonical_ref(a, b));
+    crate::sort::sort_by(&mut passage_ids[..], |a, b| compare_canonical_ref(a, b));
     let p_idx_map: HashMap<&str, usize> = passage_ids
         .iter()
         .enumerate()
@@ -1223,7 +1223,7 @@ pub fn build_leaf_atlas_json(source: &str, max_passages: usize) -> String {
 
     // Top chains summary
     let mut chains_sorted: Vec<(String, u32)> = chain_counts.into_iter().collect();
-    chains_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    crate::sort::sort_by(&mut chains_sorted[..], |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     chains_sorted.truncate(MAX_CHAINS_LISTED);
 
     let total_links = total_xrefs + total_inline_links + total_chain_links;

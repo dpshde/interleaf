@@ -20,6 +20,7 @@ pub mod json;
 pub mod mutations;
 pub mod parser;
 pub mod phrase;
+pub mod sort;
 #[cfg(feature = "full")]
 pub mod query;
 #[cfg(feature = "full")]

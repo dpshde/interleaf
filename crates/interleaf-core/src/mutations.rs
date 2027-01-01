@@ -1805,7 +1805,7 @@ pub fn set_gui_xref_direction(
                     })
                     .map(|&(line, _, _)| line)
                     .collect();
-                to_remove.sort_unstable();
+                crate::sort::sort(&mut to_remove[..]);
                 to_remove.dedup();
                 if !to_remove.is_empty() {
                     for line in to_remove.into_iter().rev() {
@@ -1956,7 +1956,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                 }
             }
         }
-        mark_tags.sort();
+        crate::sort::sort(&mut mark_tags[..]);
         let mut apply_tags: Vec<String> = Vec::new();
         let mut seen_at: HashSet<String> = HashSet::new();
         for raw_tag in &req.apply_tags {
@@ -1966,7 +1966,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
                 }
             }
         }
-        apply_tags.sort();
+        crate::sort::sort(&mut apply_tags[..]);
 
         if clean_where.is_empty() || (clean_style.is_none() && apply_tags.is_empty()) {
             return SendArtifactResult {
@@ -1977,7 +1977,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
         let norm_where = normalize_ws_lower(clean_where);
         let dup = target_doc.rules.iter().any(|r| {
             let mut r_apply = r.apply_tags.clone();
-            r_apply.sort();
+            crate::sort::sort(&mut r_apply[..]);
             normalize_ws_lower(&r.where_expr) == norm_where
                 && r.style.as_deref() == clean_style
                 && r_apply == apply_tags
@@ -2058,7 +2058,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
             }
         }
     }
-    merged_tags.sort();
+    crate::sort::sort(&mut merged_tags[..]);
 
     let mut meta_parts: Vec<String> = Vec::new();
 
@@ -4119,7 +4119,7 @@ impl LeafSpanIndex {
                 } else if let Some(ids) = self.book_intro_index.get(&target.book) {
                     candidates.extend_from_slice(ids);
                 }
-                candidates.sort_unstable();
+                crate::sort::sort(&mut candidates[..]);
                 candidates.dedup();
                 for id in candidates {
                     if let Some(raw_anchor) = Self::block_raw_anchor(&self.source, &self.blocks[id]) {
@@ -4135,7 +4135,7 @@ impl LeafSpanIndex {
             }
         }
 
-        matched_ids.sort_unstable();
+        crate::sort::sort(&mut matched_ids[..]);
         matched_ids.dedup();
 
         let include_extras = !is_ref && include_chains_and_rules && !self.extra_spans.is_empty();
@@ -4553,7 +4553,7 @@ pub fn passage_touch_history(doc: &ParsedDocument, ref_str: &str) -> Vec<TouchEv
         }
     }
 
-    touches.sort_by(|a, b| b.date.cmp(&a.date));
+    crate::sort::sort_by(&mut touches[..], |a, b| b.date.cmp(&a.date));
     touches
 }
 
@@ -5455,7 +5455,7 @@ pub fn apply_structured_ops(
                         explicit_tags.push(ct.clone());
                     }
                 }
-                explicit_tags.sort();
+                crate::sort::sort(&mut explicit_tags[..]);
 
                 let quote: Option<String> = op_val
                     .get("quote")
@@ -5524,18 +5524,18 @@ pub fn apply_structured_ops(
                                 inherited.push(ct.clone());
                             }
                         }
-                        inherited.sort();
+                        crate::sort::sort(&mut inherited[..]);
                         inherited
                     } else {
                         explicit_tags.clone()
                     };
-                    next_tags.sort();
+                    crate::sort::sort(&mut next_tags[..]);
                     next_tags.dedup();
 
                     if matching.len() == 1 {
                         let (_, ref ex_style, ref ex_tr, ref ex_tags) = matching[0];
                         let mut sorted_ex = ex_tags.clone();
-                        sorted_ex.sort();
+                        crate::sort::sort(&mut sorted_ex[..]);
                         if ex_style == style && ex_tr == &tr && sorted_ex == next_tags {
                             continue;
                         }
@@ -5555,7 +5555,7 @@ pub fn apply_structured_ops(
                     if !matching.is_empty() {
                         // Delete duplicate verified human marks from bottom up, replace first in-place
                         let mut line_nums: Vec<usize> = matching.iter().map(|m| m.0).collect();
-                        line_nums.sort_unstable();
+                        crate::sort::sort(&mut line_nums[..]);
                         line_nums.dedup();
                         for &extra_line in line_nums[1..].iter().rev() {
                             cur = delete_lines(&cur, extra_line, extra_line);
@@ -5649,7 +5649,7 @@ pub fn apply_structured_ops(
                     }
                 }
 
-                delete_targets.sort_unstable();
+                crate::sort::sort(&mut delete_targets[..]);
                 delete_targets.dedup();
                 for ln in delete_targets.into_iter().rev() {
                     cur = delete_lines(&cur, ln, ln);
@@ -5691,7 +5691,7 @@ pub fn apply_structured_ops(
                         }
                     }
                 }
-                explicit_tags.sort();
+                crate::sort::sort(&mut explicit_tags[..]);
 
                 let date = op_val
                     .get("date")
@@ -5728,7 +5728,7 @@ pub fn apply_structured_ops(
                 }
 
                 if text.trim().is_empty() {
-                    existing.sort_by_key(|e| e.0);
+                    crate::sort::sort_by_key(&mut existing[..], |e| e.0);
                     for (s_ln, e_ln, _, _) in existing.into_iter().rev() {
                         cur = delete_lines(&cur, s_ln, e_ln);
                     }
@@ -5742,13 +5742,13 @@ pub fn apply_structured_ops(
                 } else {
                     Vec::new()
                 };
-                next_tags.sort();
+                crate::sort::sort(&mut next_tags[..]);
                 next_tags.dedup();
 
                 if existing.len() == 1 {
                     let cur_text = existing[0].2.replace("\r\n", "\n");
                     let mut cur_tags = existing[0].3.clone();
-                    cur_tags.sort();
+                    crate::sort::sort(&mut cur_tags[..]);
                     if cur_text.trim() == text.trim() && cur_tags == next_tags {
                         continue;
                     }
@@ -5764,7 +5764,7 @@ pub fn apply_structured_ops(
                 );
 
                 if !existing.is_empty() {
-                    existing.sort_by_key(|e| e.0);
+                    crate::sort::sort_by_key(&mut existing[..], |e| e.0);
                     for &(s_ln, e_ln, _, _) in existing[1..].iter().rev() {
                         cur = delete_lines(&cur, s_ln, e_ln);
                     }
@@ -5819,7 +5819,7 @@ pub fn apply_structured_ops(
                         _ => None,
                     })
                     .collect();
-                spans.sort_by_key(|s| s.0);
+                crate::sort::sort_by_key(&mut spans[..], |s| s.0);
                 for (s_ln, e_ln) in spans.into_iter().rev() {
                     cur = delete_lines(&cur, s_ln, e_ln);
                 }
@@ -5913,7 +5913,7 @@ pub fn apply_structured_ops(
                             _ => None,
                         })
                         .collect();
-                    remove_lines.sort_unstable();
+                    crate::sort::sort(&mut remove_lines[..]);
                     remove_lines.dedup();
                     for ln in remove_lines.into_iter().rev() {
                         cur = delete_lines(&cur, ln, ln);
@@ -5947,7 +5947,7 @@ pub fn apply_structured_ops(
                         _ => None,
                     })
                     .collect();
-                remove_lines.sort_unstable();
+                crate::sort::sort(&mut remove_lines[..]);
                 remove_lines.dedup();
                 for ln in remove_lines.into_iter().rev() {
                     cur = delete_lines(&cur, ln, ln);
@@ -6076,7 +6076,7 @@ pub fn apply_structured_ops(
                         _ => None,
                     })
                     .collect();
-                matched_lines.sort_unstable();
+                crate::sort::sort(&mut matched_lines[..]);
                 matched_lines.dedup();
                 for ln in matched_lines.into_iter().rev() {
                     let line_xref_count = doc

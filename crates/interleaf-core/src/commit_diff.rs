@@ -205,7 +205,7 @@ pub fn collapse_readable_refs(raw_refs: &[String]) -> Vec<String> {
     if unique.len() <= 1 {
         return unique.iter().map(|r| format_readable_ref(r)).collect();
     }
-    unique.sort_by(|a, b| compare_canonical_ref(a, b));
+    crate::sort::sort_by(&mut unique[..], |a, b| compare_canonical_ref(a, b));
 
     let parsed: Vec<Option<crate::refs::ParsedRef>> =
         unique.iter().map(|r| parse_ref(r)).collect();
@@ -775,7 +775,7 @@ fn pair_note_updates(
             }
         }
     }
-    candidates.sort_by(|a, b| {
+    crate::sort::sort_by(&mut candidates[..], |a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.1.cmp(&b.1))

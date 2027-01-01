@@ -123,7 +123,7 @@ fn push_collapsed_whole_highlights(
     tr: Option<&str>,
     entries: &mut Vec<RawEntry>,
 ) {
-    whole_hls.sort_by(|a, b| {
+    interleaf_core::sort::sort_by(&mut whole_hls[..], |a, b| {
         a.book
             .cmp(&b.book)
             .then_with(|| a.chapter.cmp(&b.chapter))

@@ -1094,7 +1094,7 @@ fn push_sorted_tags_into(out: &mut String, prefix_if_nonempty: &str, raw: &str) 
     if heap.is_empty() {
         let slice = &mut stack[..stack_len];
         if slice.len() > 1 {
-            slice.sort_unstable();
+            crate::sort::sort(&mut slice[..]);
         }
         let mut prev: Option<&str> = None;
         for &t in slice.iter() {
@@ -1108,7 +1108,7 @@ fn push_sorted_tags_into(out: &mut String, prefix_if_nonempty: &str, raw: &str) 
             prev = Some(t);
         }
     } else {
-        heap.sort_unstable();
+        crate::sort::sort(&mut heap[..]);
         heap.dedup();
         for (i, &t) in heap.iter().enumerate() {
             if i > 0 {
@@ -2344,7 +2344,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 ));
             }
         }
-        diags.sort_by_key(|d| d.line);
+        crate::sort::sort_by_key(&mut diags[..], |d| d.line);
     }
 
     if header.by.is_none() {

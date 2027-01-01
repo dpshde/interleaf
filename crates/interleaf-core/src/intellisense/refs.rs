@@ -963,7 +963,7 @@ fn rerank_xref_candidates(
             .filter(|t| sig.anchor_tags.contains(*t))
             .cloned()
             .collect();
-        shared.sort();
+        crate::sort::sort(&mut shared[..]);
         let is_co_linked = prev_target_links.iter().any(|l| refs_overlap(l, &b.canonical));
 
         if let Some(&idx) = by_canon.get(&b.canonical) {
@@ -1848,7 +1848,7 @@ pub(super) fn suggest_refs_or_search(
         ordered_hits.push((idx, is_tsk, parsed.canonical, hit.text.trim()));
     }
     if !tsk_refs.is_empty() {
-        ordered_hits.sort_by_key(|&(idx, is_tsk, _, _)| (!is_tsk, idx));
+        crate::sort::sort_by_key(&mut ordered_hits[..], |&(idx, is_tsk, _, _)| (!is_tsk, idx));
     }
 
     for (_, _, canonical, clean_text) in ordered_hits.into_iter().take(6) {

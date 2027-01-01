@@ -2288,7 +2288,7 @@ fn xref_rel_priority(rel: Option<&str>) -> u8 {
 /// (`["JER.25.11", "JER.25.12", "JER.29.10"]` -> `["JER.25.11-12", "JER.29.10"]`).
 fn coalesce_contiguous_verse_refs(refs: &[String]) -> Vec<String> {
     let mut sorted: Vec<String> = refs.to_vec();
-    sorted.sort_by_key(|r| canonical_ref_order_key(r));
+    interleaf_core::sort::sort_by_key(&mut sorted[..], |r| canonical_ref_order_key(r));
     sorted.dedup();
 
     // Separate single-chapter verse refs from chapter/cross-chapter refs
@@ -2344,7 +2344,7 @@ fn coalesce_contiguous_verse_refs(refs: &[String]) -> Vec<String> {
         out.push(r);
     }
     flush_run(&mut has_run, &run_book, run_ch, run_v1, run_v2, &mut out);
-    out.sort_by_key(|r| canonical_ref_order_key(r));
+    interleaf_core::sort::sort_by_key(&mut out[..], |r| canonical_ref_order_key(r));
     out.dedup();
     out
 }
@@ -2477,7 +2477,7 @@ fn dedupe_quoting_passages_xrefs(entries: &mut Vec<RawEntry>) {
     }
 
     // Final canonical sort & exact dedupe
-    final_edges.sort_by(|a, b| {
+    interleaf_core::sort::sort_by(&mut final_edges[..], |a, b| {
         canonical_ref_order_key(&a.0)
             .cmp(&canonical_ref_order_key(&b.0))
             .then_with(|| canonical_ref_order_key(&a.1).cmp(&canonical_ref_order_key(&b.1)))

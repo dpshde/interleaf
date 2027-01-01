@@ -1745,7 +1745,7 @@ fn collapse_strictly_contiguous_plus(parts: &[String]) -> Option<String> {
     if !parsed.iter().all(|p| p.book == book && p.chapter == Some(chapter) && p.end_chapter.unwrap_or(chapter) == chapter && p.verse_start.is_some()) {
         return None;
     }
-    parsed.sort_by_key(|p| p.verse_start.unwrap_or(0));
+    interleaf_core::sort::sort_by_key(&mut parsed[..], |p| p.verse_start.unwrap_or(0));
     let first_v = parsed[0].verse_start?;
     let mut run_end = parsed[0].verse_end.or(parsed[0].verse_start)?;
     for p in &parsed[1..] {
@@ -4558,7 +4558,7 @@ fn import_route_bible(
             }
         }
     } else {
-        events.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+        interleaf_core::sort::sort_by(&mut events[..], |a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
         for ev in events {
             let d = &ev.data;
             let ev_date = iso_date_from_ms(ev.ts);
@@ -4788,7 +4788,7 @@ fn import_route_bible(
     }
 
     // Group contiguous single-verse highlights of identical (book, chapter, style, tags)
-    single_hls.sort_by(|a, b| {
+    interleaf_core::sort::sort_by(&mut single_hls[..], |a, b| {
         a.book
             .cmp(&b.book)
             .then_with(|| a.chapter.cmp(&b.chapter))
@@ -4873,7 +4873,7 @@ fn import_route_bible(
             children.entry(pkey).or_default().push(b);
         }
         for list in children.values_mut() {
-            list.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+            interleaf_core::sort::sort_by(&mut list[..], |a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
         }
 
         fn walk_tree(

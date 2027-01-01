@@ -2211,7 +2211,7 @@ fn group_key_for(
 }
 
 fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
-    items.sort_by(|a, b| {
+    crate::sort::sort_by(&mut items[..], |a, b| {
         let ord = match order_by.field.as_str() {
             "ref" => compare_canonical_ref(&a.ref_str, &b.ref_str),
             "book" => {

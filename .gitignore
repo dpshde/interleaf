@@ -36,6 +36,7 @@ packages/python/dist/
 packages/python/interleaf_core/__pycache__/
 packages/android/dist/
 packages/blood/.blood/
+packages/scripture-label/.blood/
 ios/Frameworks/InterleafCore.xcframework/
 ios/build/
 ios/**/xcuserdata/

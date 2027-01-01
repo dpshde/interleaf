@@ -221,7 +221,7 @@ fn annotate_note_lines_with_wikilinks(
     if insertions.is_empty() {
         return lines;
     }
-    insertions.sort_by(|a, b| b.0.cmp(&a.0));
+    crate::sort::sort_by(&mut insertions[..], |a, b| b.0.cmp(&a.0));
     for (pos, marker) in insertions {
         let needs_space = pos > 0
             && buf[..pos]
@@ -3473,8 +3473,8 @@ fn collect_evidence_candidates(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.ref_str.cmp(&b.ref_str))
     };
-    pericopes.sort_by(cmp_pericope);
-    reverse_pericopes.sort_by(cmp_pericope);
+    crate::sort::sort_by(&mut pericopes[..], cmp_pericope);
+    crate::sort::sort_by(&mut reverse_pericopes[..], cmp_pericope);
 
     let mut out: Vec<ConvertEvidenceCandidate> = Vec::with_capacity(8);
     let mut seen_refs: HashSet<String> = HashSet::new();
@@ -6410,7 +6410,7 @@ fn ground_capture_span_in_bsb(
                 (*ref_s, score, matched, max_ev)
             })
             .collect();
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        crate::sort::sort_by(&mut scored[..], |a, b| b.1.total_cmp(&a.1));
         scored
     };
 

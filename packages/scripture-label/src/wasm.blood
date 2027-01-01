@@ -1,0 +1,84 @@
+/// 100% pure, 0-import Blood `wasm32-unknown-unknown` cdylib export surface (standalone streaming DFA).
+namespace blood_engraver
+
+@derive(Copy, Eq)
+pub enum Theme {
+    Paper,
+    Ink,
+    Vermilion,
+}
+
+fn theme_from_id(theme_id: u32) -> Option<Theme> {
+    if theme_id == 0u32 { return .Some(Theme.Paper) }
+    if theme_id == 1u32 { return .Some(Theme.Ink) }
+    if theme_id == 2u32 { return .Some(Theme.Vermilion) }
+    .None
+}
+
+fn parse_opt_utf8_bytes(raw: [u8]) -> Option<Option<str>> {
+    if raw.is_empty() {
+        return .Some(.None)
+    }
+    let s = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => return .None }
+    .Some(.Some(move s))
+}
+
+fn normalize_embed_bytes(src: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(src.len() + 1)
+    let i: u64 = 0
+    while i < src.len() {
+        if src[i] != 13u8 { out.push_byte(src[i]) }
+        i += 1
+    }
+    if out.len() > 0 && out.view_of()[out.len() - 1] != 10u8 {
+        out.push_byte(10u8)
+    }
+    out
+}
+
+@export("engrave_label_svg")
+pub fn engrave_label_svg(
+    src: [u8],
+    title_override: [u8],
+    scope_label: [u8],
+    theme_id: u32,
+    embed: u32,
+    mut out: [u8],
+) -> i64 {
+    let .Some(theme) = theme_from_id(theme_id) else { return -1i64 }
+    let .Some(t_ov) = parse_opt_utf8_bytes(title_override) else { return -1i64 }
+    let .Some(sc_lbl) = parse_opt_utf8_bytes(scope_label) else { return -1i64 }
+    let _ = try { std.text.from_utf8_slice(src)? } catch { std.Malformed { .. } => return -1i64 }
+
+    let do_embed = embed != 0u32
+    let facts = compute_facts_from_bytes(src, t_ov, sc_lbl, "-")
+    let plan = build_layout(facts, do_embed)
+    let svg_bytes: std.bytes.Bytes = if do_embed {
+        let norm = normalize_embed_bytes(src)
+        render_svg_bytes(facts, plan, theme, .Some(norm.view_of()))
+    } else {
+        render_svg_bytes(facts, plan, theme, .None)
+    }
+
+    let sv = svg_bytes.view_of()
+    if sv.len() > out.len() {
+        return -2i64
+    }
+    let _ = std.slice.copy_bytes(mut out[0..sv.len()], sv)
+    sv.len().to_i64()
+}
+
+@export("engrave_label_json")
+pub fn engrave_label_json(
+    src: [u8],
+    title_override: [u8],
+    scope_label: [u8],
+    mut out: [u8],
+) -> i64 {
+    let .Some(t_ov) = parse_opt_utf8_bytes(title_override) else { return -1i64 }
+    let .Some(sc_lbl) = parse_opt_utf8_bytes(scope_label) else { return -1i64 }
+    let _ = try { std.text.from_utf8_slice(src)? } catch { std.Malformed { .. } => return -1i64 }
+
+    let facts = compute_facts_from_bytes(src, t_ov, sc_lbl, "-")
+    write_facts_json_slice(facts, mut out)
+}

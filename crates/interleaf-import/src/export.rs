@@ -444,7 +444,7 @@ fn group_refs_by_book(
             .push(ref_key.clone());
     }
     for (_, (_, _, refs)) in &mut by_book {
-        refs.sort_by(|a, b| compare_canonical_ref(a, b));
+        interleaf_core::sort::sort_by(&mut refs[..], |a, b| compare_canonical_ref(a, b));
     }
     by_book
 }
@@ -617,7 +617,7 @@ fn render_ref_section(
                            tr: Option<&str>,
                            blame: &Blame|
          -> String {
-            dates.sort();
+            interleaf_core::sort::sort(&mut dates[..]);
             let mut details = Vec::new();
             if let Some(p) = plan {
                 details.push(format!("plan \"{p}\""));
@@ -1887,7 +1887,7 @@ pub fn export_to_csv(source: &str) -> String {
         }
     }
 
-    rows.sort_by(|a, b| compare_canonical_ref(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+    interleaf_core::sort::sort_by(&mut rows[..], |a, b| compare_canonical_ref(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut out = String::with_capacity(rows.len() * 96 + 128);
     push_csv_row(

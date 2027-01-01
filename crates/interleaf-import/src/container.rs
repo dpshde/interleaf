@@ -1065,7 +1065,7 @@ pub fn embed_leaf_in_pdf(pdf: &[u8], leaf: &str, filename: &str) -> Result<Vec<u
         entries.push((ef_id, ef_offset, 0));
         entries.push((fs_id, fs_offset, 0));
         entries.push((xref_id, xref_offset, 0));
-        entries.sort_by_key(|e| e.0);
+        interleaf_core::sort::sort_by_key(&mut entries[..], |e| e.0);
 
         // Group contiguous object IDs into /Index pairs and pack 7-byte entries (/W [1 4 2])
         let mut index_pairs: Vec<(usize, usize)> = Vec::new();

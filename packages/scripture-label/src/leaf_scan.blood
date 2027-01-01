@@ -1,0 +1,1197 @@
+// Tight single-pass streaming `.leaf` facts DFA for `scripture-label.wasm`.
+// Replaces `interleaf` (`parser.blood` 143 KB + `where_syntax.blood` 41 KB NFA + `phrase.blood` 11.5 KB
+// + `format_document_bytes` ~40 KB) with a zero-AST direct aggregator producing 100% bit-exact
+// `ScriptureFacts` JSON & SVG output. 100% safe Blood (`caps: []`, zero `std.Unsafe`).
+namespace blood_engraver
+
+@derive(Copy, Eq)
+pub enum ActorKind {
+    Human,
+    Source,
+    Ai,
+    Group,
+    Rule,
+    Tool,
+}
+
+@inline
+fn bytes_eq_str(a: [u8], s: str) -> bool {
+    let b: [u8] = s
+    std.bytes.eq(a, b)
+}
+
+@inline
+fn bytes_to_str_fast(b: [u8]) -> str {
+    try { std.text.from_utf8_slice(b)? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(b) }
+}
+
+@inline
+fn find_ws_idx(b: [u8], from: u64) -> u64 {
+    let i = from
+    let n = b.len()
+    while i < n && !is_ascii_ws(b[i]) {
+        i += 1
+    }
+    i
+}
+
+@inline
+fn split_once_byte(b: [u8], needle: u8) -> Option<u64> {
+    let pos = std.bytes.find_byte(b, 0, b.len(), needle)
+    if pos < b.len() { .Some(pos) } else { .None }
+}
+
+@inline
+fn leading_indent_cols(b: [u8]) -> u64 {
+    let cols: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 32u8 { cols += 1 }
+        else if c == 9u8 { cols += 2 }
+        else { break }
+        i += 1
+    }
+    cols
+}
+
+@inline
+fn next_line_span(src: [u8], mut pos: u64) -> Option<(u64, u64)> {
+    let n = src.len()
+    if pos >= n { return .None }
+    let start = pos
+    let lf = std.bytes.find_byte(src, pos, n, 10u8)
+    let end = if lf < n && lf > start && src[lf - 1] == 13u8 { lf - 1 }
+        else if lf == n && n > start && src[n - 1] == 13u8 { n - 1 }
+        else { lf }
+    pos = if lf < n { lf + 1 } else { n }
+    .Some((start, end))
+}
+
+@inline
+fn next_nonempty_indent(src: [u8], from: u64) -> u64 {
+    let p = from
+    while next_line_span(src, mut p) is .Some((ls, le)) {
+        let line = src[ls..le]
+        if trim_ascii_start_idx(line, 0, line.len()) < line.len() {
+            return leading_indent_cols(line)
+        }
+    }
+    0u64
+}
+
+@inline
+fn strip_kw_ci(b: [u8], kw: str) -> Option<u64> {
+    let kb: [u8] = kw
+    let klen = kb.len()
+    if b.len() <= klen { return .None }
+    if !eq_ascii_ci_bytes(b[0..klen], kb) { return .None }
+    if !is_ascii_ws(b[klen]) { return .None }
+    .Some(trim_ascii_start_idx(b, klen + 1, b.len()))
+}
+
+@inline
+fn strip_note_colon_ci(b: [u8]) -> Option<u64> {
+    let n = b.len()
+    if n < 5 || !eq_ascii_ci_bytes(b[0..4], "note") { return .None }
+    let i: u64 = 4
+    while i < n && (b[i] == 32u8 || b[i] == 9u8) { i += 1 }
+    if i >= n || b[i] != 58u8 { return .None }
+    let after = i + 1
+    if after == n { return .Some(n) }
+    if is_ascii_ws(b[after]) { return .Some(trim_ascii_start_idx(b, after, n)) }
+    .None
+}
+
+@inline
+fn is_valid_mark_style(raw: [u8]) -> bool {
+    let s = trim_ascii_bytes(raw)
+    eq_ascii_ci_str(s, "gold") || eq_ascii_ci_str(s, "yellow") || eq_ascii_ci_str(s, "amber")
+        || eq_ascii_ci_str(s, "blue") || eq_ascii_ci_str(s, "cyan") || eq_ascii_ci_str(s, "teal")
+        || eq_ascii_ci_str(s, "green") || eq_ascii_ci_str(s, "olive") || eq_ascii_ci_str(s, "sage")
+        || eq_ascii_ci_str(s, "pink") || eq_ascii_ci_str(s, "red") || eq_ascii_ci_str(s, "rose") || eq_ascii_ci_str(s, "crimson")
+        || eq_ascii_ci_str(s, "purple") || eq_ascii_ci_str(s, "violet") || eq_ascii_ci_str(s, "lavender")
+        || eq_ascii_ci_str(s, "orange") || eq_ascii_ci_str(s, "peach")
+        || eq_ascii_ci_str(s, "underline") || eq_ascii_ci_str(s, "u") || eq_ascii_ci_str(s, "ul") || eq_ascii_ci_str(s, "under")
+}
+
+@inline
+fn strip_leading_arrow(b: [u8]) -> Option<(u64, u64)> {
+    let n = b.len()
+    let s = trim_ascii_start_idx(b, 0, n)
+    let rem = b[s..n]
+    let mlen: u64 = 0
+    if rem.len() >= 4 && bytes_eq_str(rem[0..4], "<-->") { mlen = 4 }
+    else if rem.len() >= 3 && (bytes_eq_str(rem[0..3], "<->") || bytes_eq_str(rem[0..3], "<=>")
+        || bytes_eq_str(rem[0..3], "-->") || bytes_eq_str(rem[0..3], "→") || bytes_eq_str(rem[0..3], "↔")) { mlen = 3 }
+    else if rem.len() >= 2 && (bytes_eq_str(rem[0..2], "->") || bytes_eq_str(rem[0..2], "=>")) { mlen = 2 }
+    else { return .None }
+    let rs = trim_ascii_start_idx(b, s + mlen, n)
+    let re = trim_ascii_end_idx(b, rs, n)
+    .Some((rs, re))
+}
+
+@inline
+fn is_shorthand_bullet(trimmed: [u8]) -> bool {
+    trimmed.len() >= 2 && trimmed[0] == 45u8 && (trimmed[1] == 32u8 || trimmed[1] == 9u8)
+        && trim_ascii_start_idx(trimmed, 1, trimmed.len()) < trimmed.len()
+}
+
+fn looks_like_ref_stmt(trimmed: [u8]) -> bool {
+    strip_note_colon_ci(trimmed).is_some()
+        || strip_kw_ci(trimmed, "note").is_some()
+        || strip_kw_ci(trimmed, "mark").is_some()
+        || strip_kw_ci(trimmed, "hl").is_some()
+        || strip_kw_ci(trimmed, "highlight").is_some()
+        || strip_kw_ci(trimmed, "xref").is_some()
+        || strip_kw_ci(trimmed, "link").is_some()
+        || strip_kw_ci(trimmed, "cf").is_some()
+        || strip_kw_ci(trimmed, "read").is_some()
+        || strip_leading_arrow(trimmed).is_some()
+}
+
+fn strip_comment_end(b: [u8]) -> u64 {
+    let n = b.len()
+    if std.bytes.find_byte(b, 0, n, 35u8) == n { return n }
+    let in_quote: bool = false
+    let in_regex: bool = false
+    let esc: bool = false
+    let prev: u8 = 32u8
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if in_quote {
+            if esc { esc = false }
+            else if c == 92u8 { esc = true }
+            else if c == 34u8 { in_quote = false }
+            prev = c; i += 1; continue
+        }
+        if in_regex {
+            if esc { esc = false }
+            else if c == 92u8 { esc = true }
+            else if c == 47u8 { in_regex = false }
+            prev = c; i += 1; continue
+        }
+        if c == 34u8 { in_quote = true }
+        else if c == 47u8
+            && (i == 0 || is_ascii_ws(prev) || prev == 126u8 || prev == 40u8 || prev == 33u8)
+            && std.bytes.find_byte(b, i + 1, n, 47u8) < n
+        { in_regex = true }
+        else if c == 35u8 {
+            let next_ok = (i + 1 == n) || b[i + 1] == 32u8 || b[i + 1] == 9u8 || b[i + 1] == 35u8
+            if (i == 0 || is_ascii_ws(prev)) && next_ok { return i }
+        }
+        prev = c; i += 1
+    }
+    n
+}
+
+fn is_combining_mark(cp: u32) -> bool {
+    (cp >= 0x0300 && cp <= 0x036F)
+        || (cp >= 0x0591 && cp <= 0x05C7)
+        || (cp >= 0x1AB0 && cp <= 0x1AFF)
+        || (cp >= 0x1DC0 && cp <= 0x1DFF)
+        || (cp >= 0x20D0 && cp <= 0x20FF)
+        || (cp >= 0xFE20 && cp <= 0xFE2F)
+}
+
+fn is_valid_tag(b: [u8]) -> bool {
+    if b.len() < 2 || b[0] != 35u8 { return false }
+    if b[1] < 128u8 {
+        if !is_ascii_alpha(b[1]) { return false }
+        let all_ascii: bool = true
+        let i: u64 = 2
+        while i < b.len() {
+            let c = b[i]
+            if c >= 128u8 { all_ascii = false; break }
+            if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { return false }
+            i += 1
+        }
+        if all_ascii { return true }
+    }
+    let s = bytes_to_str_fast(b[1..b.len()])
+    let sb: [u8] = s
+    if sb.is_empty() { return false }
+    let first = std.text.decode_char(s, 0)
+    let first_ok = if first.c < 128 { is_ascii_alpha(first.c.to_u8()) } else { std.text.is_alphabetic(first.c) }
+    if !first_ok { return false }
+    let pos = first.len
+    while pos < sb.len() {
+        let dec = std.text.decode_char(s, pos)
+        pos += dec.len
+        if dec.c < 128 {
+            let cb = dec.c.to_u8()
+            if !is_ascii_alnum(cb) && cb != 95u8 && cb != 45u8 { return false }
+        } else if !std.text.is_alphanumeric(dec.c) && !is_combining_mark(dec.c) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_bare_actor_id(b: [u8]) -> bool {
+    if b.is_empty() || b.len() > 64 { return false }
+    if !is_ascii_alnum(b[0]) { return false }
+    let i: u64 = 1
+    while i < b.len() {
+        let c = b[i]
+        if !is_ascii_alnum(c) && c != 45u8 && c != 95u8 && c != 46u8 { return false }
+        i += 1
+    }
+    true
+}
+
+fn is_valid_named_actor(b: [u8]) -> bool {
+    if b.is_empty() || b.len() > 128 { return false }
+    if is_ascii_ws(b[0]) || is_ascii_ws(b[b.len() - 1]) { return false }
+    let s = bytes_to_str_fast(b)
+    let sb: [u8] = s
+    let has_alnum: bool = false
+    let pos: u64 = 0
+    while pos < sb.len() {
+        let dec = std.text.decode_char(s, pos)
+        pos += dec.len
+        let cp = dec.c
+        if cp < 32 || cp == 127 || cp == 34 || cp == 91 || cp == 93 || cp == 44 || cp == 92 { return false }
+        if cp < 128 {
+            if is_ascii_alnum(cp.to_u8()) { has_alnum = true }
+        } else if std.text.is_alphanumeric(cp) {
+            has_alnum = true
+        }
+    }
+    has_alnum
+}
+
+fn canonical_actor_prefix(pfx: [u8]) -> Option<str> {
+    if eq_ascii_ci_str(pfx, "human") { .Some("human") }
+    else if eq_ascii_ci_str(pfx, "source") { .Some("source") }
+    else if eq_ascii_ci_str(pfx, "ai") { .Some("ai") }
+    else if eq_ascii_ci_str(pfx, "group") { .Some("group") }
+    else if eq_ascii_ci_str(pfx, "rule") { .Some("rule") }
+    else if eq_ascii_ci_str(pfx, "tool") { .Some("tool") }
+    else { .None }
+}
+
+fn normalize_actor_prefix(b: [u8]) -> str {
+    let t = trim_ascii_bytes(b)
+    if split_once_byte(t, 58u8) is .Some(ci) {
+        if canonical_actor_prefix(t[0..ci]) is .Some(canon) {
+            let id = t[ci + 1..t.len()]
+            let out = std.bytes.Bytes.with_capacity(canon.len() + 1 + id.len())
+            out.push_str(canon)
+            out.push_byte(58u8)
+            out.push_bytes(id)
+            return try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(t) }
+        }
+    }
+    bytes_to_str_fast(t)
+}
+
+fn parse_actor_kind(raw: [u8]) -> Option<ActorKind> {
+    let b = trim_ascii_bytes(raw)
+    let .Some(ci) = split_once_byte(b, 58u8) else { return .None }
+    let pfx = b[0..ci]
+    let id = b[ci + 1..b.len()]
+    let kind: ActorKind = if bytes_eq_str(pfx, "human") { ActorKind.Human }
+        else if bytes_eq_str(pfx, "source") { ActorKind.Source }
+        else if bytes_eq_str(pfx, "ai") { ActorKind.Ai }
+        else if bytes_eq_str(pfx, "group") { ActorKind.Group }
+        else if bytes_eq_str(pfx, "rule") { ActorKind.Rule }
+        else if bytes_eq_str(pfx, "tool") { ActorKind.Tool }
+        else { return .None }
+    if is_bare_actor_id(id) { return .Some(kind) }
+    match kind {
+        .Human | .Source | .Group => if is_valid_named_actor(id) { .Some(kind) } else { .None }
+        .Ai | .Rule | .Tool => .None
+    }
+}
+
+struct QuotedRes {
+    text: str,
+    rem_start: u64,
+}
+
+fn parse_quoted_prefix(b: [u8]) -> Option<QuotedRes> {
+    let n = b.len()
+    if n == 0 || b[0] != 34u8 { return .None }
+    let i: u64 = 1
+    while i < n {
+        let c = b[i]
+        if c == 92u8 { break }
+        if c == 34u8 {
+            return .Some(QuotedRes { text: bytes_to_str_fast(b[1..i]), rem_start: trim_ascii_start_idx(b, i + 1, n) })
+        }
+        i += 1
+    }
+    let s = bytes_to_str_fast(b)
+    let sb: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(sb.len())
+    let esc: bool = false
+    let pos: u64 = 1
+    while pos < sb.len() {
+        let dec = std.text.decode_char(s, pos)
+        let next_pos = pos + dec.len
+        if esc { out.push_bytes(sb[pos..next_pos]); esc = false }
+        else if dec.c == 92 { esc = true }
+        else if dec.c == 34 {
+            let txt = try { out.into_str()? } catch { std.Malformed { .. } => return .None }
+            return .Some(QuotedRes { text: move txt, rem_start: trim_ascii_start_idx(sb, next_pos, sb.len()) })
+        } else { out.push_bytes(sb[pos..next_pos]) }
+        pos = next_pos
+    }
+    .None
+}
+
+fn decode_actor_wire(raw: [u8]) -> str {
+    let b = trim_ascii_bytes(raw)
+    let n = b.len()
+    if n == 0 { return "" }
+    if b[0] == 34u8 {
+        if parse_quoted_prefix(b) is .Some(q) {
+            if q.rem_start == n {
+                let qb: [u8] = q.text
+                return normalize_actor_prefix(qb)
+            }
+        }
+    }
+    if split_once_byte(b, 58u8) is .Some(ci) {
+        let pfx = b[0..ci]
+        let all_alpha = !pfx.is_empty()
+        let k: u64 = 0
+        while k < pfx.len() {
+            if !is_ascii_alpha(pfx[k]) { all_alpha = false; break }
+            k += 1
+        }
+        if all_alpha && ci + 1 < n && b[ci + 1] == 34u8 {
+            let ac = b[ci + 1..n]
+            if parse_quoted_prefix(ac) is .Some(q) {
+                if q.rem_start == ac.len() {
+                    let cp = canonical_actor_prefix(pfx) ?? bytes_to_str_fast(pfx)
+                    let ab = std.bytes.Bytes.with_capacity(cp.len() + 1 + q.text.len())
+                    ab.push_str(cp); ab.push_byte(58u8); ab.push_str(q.text)
+                    return try { ab.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+                }
+            }
+        }
+    }
+    normalize_actor_prefix(b)
+}
+
+struct ActorPrefixRes {
+    actor: str,
+    rem: str,
+}
+
+fn parse_actor_wire_prefix(raw: [u8]) -> Option<ActorPrefixRes> {
+    let ts = trim_ascii_start_idx(raw, 0, raw.len())
+    let b = raw[ts..raw.len()]
+    let n = b.len()
+    if n == 0 { return .None }
+    if b[0] == 34u8 {
+        let .Some(q) = parse_quoted_prefix(b) else { return .None }
+        let qb: [u8] = q.text
+        let re = trim_ascii_end_idx(b, q.rem_start, n)
+        return .Some(ActorPrefixRes { actor: normalize_actor_prefix(qb), rem: bytes_to_str_fast(b[q.rem_start..re]) })
+    }
+    let fws = find_ws_idx(b, 0)
+    let head = b[0..fws]
+    if split_once_byte(head, 58u8) is .Some(ci) {
+        let pfx = head[0..ci]
+        let all_alpha = !pfx.is_empty()
+        let k: u64 = 0
+        while k < pfx.len() {
+            if !is_ascii_alpha(pfx[k]) { all_alpha = false; break }
+            k += 1
+        }
+        if all_alpha && ci + 1 < n && b[ci + 1] == 34u8 {
+            let ac = b[ci + 1..n]
+            let .Some(q) = parse_quoted_prefix(ac) else { return .None }
+            let cp = canonical_actor_prefix(pfx) ?? bytes_to_str_fast(pfx)
+            let ab = std.bytes.Bytes.with_capacity(cp.len() + 1 + q.text.len())
+            ab.push_str(cp); ab.push_byte(58u8); ab.push_str(q.text)
+            let act = try { ab.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(head) }
+            let re = trim_ascii_end_idx(ac, q.rem_start, ac.len())
+            return .Some(ActorPrefixRes { actor: move act, rem: bytes_to_str_fast(ac[q.rem_start..re]) })
+        }
+    }
+    let rs = trim_ascii_start_idx(b, fws, n)
+    let re = trim_ascii_end_idx(b, rs, n)
+    .Some(ActorPrefixRes { actor: normalize_actor_prefix(head), rem: bytes_to_str_fast(b[rs..re]) })
+}
+
+struct MetaLight {
+    by: Option<str>,
+    via: Option<str>,
+    verified_by: Option<str>,
+    verified_date: Option<str>,
+    date: Option<str>,
+}
+
+fn parse_meta_seg(pb: [u8], mut m: MetaLight) {
+    let n = pb.len()
+    if strip_kw_ci(pb, "by") is .Some(rs) {
+        let re = trim_ascii_end_idx(pb, rs, n)
+        if rs < re { m.by = .Some(decode_actor_wire(pb[rs..re])) }
+        return
+    }
+    if strip_kw_ci(pb, "via") is .Some(rs) {
+        let re = trim_ascii_end_idx(pb, rs, n)
+        if rs < re { m.via = .Some(decode_actor_wire(pb[rs..re])) }
+        return
+    }
+    if strip_kw_ci(pb, "verified") is .Some(rs) {
+        if parse_actor_wire_prefix(pb[rs..n]) is .Some(aw) {
+            let rb: [u8] = aw.rem
+            if rb.is_empty() { m.verified_by = .Some(move aw.actor); return }
+            if find_ws_idx(rb, 0) == rb.len() {
+                m.verified_by = .Some(move aw.actor)
+                m.verified_date = .Some(move aw.rem)
+            }
+        }
+        return
+    }
+    let s0 = trim_ascii_start_idx(pb, 0, n)
+    let e0 = find_ws_idx(pb, s0)
+    let s1 = trim_ascii_start_idx(pb, e0, n)
+    if s1 >= n { return }
+    let e1 = find_ws_idx(pb, s1)
+    let s2 = trim_ascii_start_idx(pb, e1, n)
+    if s2 < n { return }
+    if eq_ascii_ci_str(pb[s0..e0], "date") {
+        m.date = .Some(bytes_to_str_fast(pb[s1..e1]))
+    }
+}
+
+@derive(Copy)
+struct SplitBracket {
+    body_start: u64,
+    body_end: u64,
+    has_meta: bool,
+    err: bool,
+}
+
+fn split_trailing_bracket(b: [u8], mut m: MetaLight) -> SplitBracket {
+    let te = trim_ascii_end_idx(b, 0, b.len())
+    if te == 0 || b[te - 1] != 93u8 {
+        return SplitBracket { body_start: trim_ascii_start_idx(b, 0, te), body_end: te, has_meta: false, err: false }
+    }
+    let in_q: bool = false
+    let esc: bool = false
+    let has_open: bool = false
+    let open_idx: u64 = 0
+    let i: u64 = 0
+    while i < te {
+        let c = b[i]
+        if esc { esc = false }
+        else if c == 92u8 && in_q { esc = true }
+        else if c == 34u8 { in_q = !in_q }
+        else if !in_q && c == 91u8 { has_open = true; open_idx = i }
+        i += 1
+    }
+    if in_q || !has_open {
+        return SplitBracket { body_start: trim_ascii_start_idx(b, 0, te), body_end: te, has_meta: false, err: true }
+    }
+    let iq: bool = false
+    let es: bool = false
+    let seg_s: u64 = open_idx + 1
+    let inside_e: u64 = te - 1
+    let p: u64 = seg_s
+    while p < inside_e {
+        let c = b[p]
+        if iq {
+            if es { es = false }
+            else if c == 92u8 { es = true }
+            else if c == 34u8 { iq = false }
+        } else if c == 34u8 {
+            iq = true
+        } else if c == 44u8 {
+            let ss = trim_ascii_start_idx(b, seg_s, p)
+            let se = trim_ascii_end_idx(b, ss, p)
+            if ss < se { parse_meta_seg(b[ss..se], mut m) }
+            seg_s = p + 1
+        }
+        p += 1
+    }
+    let sl = trim_ascii_start_idx(b, seg_s, inside_e)
+    let el = trim_ascii_end_idx(b, sl, inside_e)
+    if sl < el { parse_meta_seg(b[sl..el], mut m) }
+    let bs = trim_ascii_start_idx(b, 0, open_idx)
+    let be = trim_ascii_end_idx(b, bs, open_idx)
+    SplitBracket { body_start: bs, body_end: be, has_meta: true, err: false }
+}
+
+struct BlameLight {
+    ak: ActorKind,
+    is_prop: bool,
+    date: Option<str>,
+    vdate: Option<str>,
+}
+
+fn resolve_blame_light(
+    header_ak: ActorKind,
+    header_valid: bool,
+    header_date: Option<str>,
+    has_meta: bool,
+    m: MetaLight,
+) -> BlameLight {
+    if !has_meta {
+        let prop = header_ak == ActorKind.Ai || header_ak == ActorKind.Tool || !header_valid
+        let hd: Option<str> = match header_date { .Some(d) => .Some(d.clone()), .None => .None }
+        return BlameLight { ak: header_ak, is_prop: prop, date: move hd, vdate: .None }
+    }
+    let ak = header_ak
+    let inv_by = !header_valid
+    if m.by is .Some(mb) {
+        let mbb: [u8] = mb
+        match parse_actor_kind(mbb) {
+            .Some(k) => { ak = k; inv_by = false }
+            .None => { ak = ActorKind.Human; inv_by = true }
+        }
+    }
+    let via_needs: bool = false
+    let inv_via: bool = false
+    if m.via is .Some(mv) {
+        let mvb: [u8] = mv
+        match parse_actor_kind(mvb) {
+            .Some(k) => { if k == ActorKind.Ai || k == ActorKind.Tool { via_needs = true } }
+            .None => { inv_via = true }
+        }
+    }
+    let v_human: bool = false
+    if m.verified_by is .Some(vb) {
+        let vbb: [u8] = vb
+        if parse_actor_kind(vbb) == .Some(ActorKind.Human) { v_human = true }
+    }
+    let needs_v = ak == ActorKind.Ai || ak == ActorKind.Tool || via_needs || inv_by || inv_via
+    let is_prop = needs_v && !v_human
+    let d: Option<str> = match m.date {
+        .Some(md) => .Some(md.clone())
+        .None => match header_date { .Some(hd) => .Some(hd.clone()), .None => .None }
+    }
+    let vd: Option<str> = match m.verified_date { .Some(x) => .Some(x.clone()), .None => .None }
+    BlameLight { ak: ak, is_prop: is_prop, date: move d, vdate: move vd }
+}
+
+fn collect_tags_from_bytes(b: [u8], mut counts: Map<str, u64>, mut order: Vec<str>) {
+    let seen: Vec<str> = Vec.new()
+    let pos: u64 = 0
+    let n = b.len()
+    while pos < n {
+        let s = trim_ascii_start_idx(b, pos, n)
+        if s >= n { break }
+        let e = find_ws_idx(b, s)
+        let tok = b[s..e]
+        if is_valid_tag(tok) {
+            let ts = bytes_to_str_fast(tok)
+            if !seen.contains(ts) { seen.push(move ts) }
+        }
+        pos = e
+    }
+    let si: u64 = 0
+    while si < seen.len() {
+        let t = seen[si]
+        match counts.lookup(t) {
+            .Some(prev) => counts.insert(t.clone(), prev + 1u64)
+            .None => {
+                counts.insert(t.clone(), 1u64)
+                order.push(t.clone())
+            }
+        }
+        si += 1
+    }
+}
+
+fn tally_prov(
+    ak: ActorKind,
+    is_prop: bool,
+    mut p_human: u64,
+    mut p_source: u64,
+    mut p_group: u64,
+    mut p_ai: u64,
+    mut p_tool: u64,
+    mut p_rule: u64,
+    mut p_verified: u64,
+    mut p_proposed: u64,
+) {
+    match ak {
+        .Human => p_human += 1u64
+        .Source => p_source += 1u64
+        .Group => p_group += 1u64
+        .Ai => p_ai += 1u64
+        .Tool => p_tool += 1u64
+        .Rule => p_rule += 1u64
+    }
+    if is_prop { p_proposed += 1u64 } else { p_verified += 1u64 }
+}
+
+fn record_ref_coverage(
+    p: RefParts,
+    is_read: bool,
+    mut has_dc: bool,
+    mut book_artifacts: [u64; 85],
+    mut studied_ch: [bool; 1406],
+    mut read_ch: [bool; 1406],
+) {
+    let ord = p.book.to_u64()
+    if ord >= PROTESTANT_BOOKS { has_dc = true }
+    book_artifacts[ord] += 1u64
+    if is_read {
+        if p.chapter > 0u16 {
+            mark_chapter_span(ord, p.chapter, p.end_chapter, mut read_ch)
+            mark_chapter_span(ord, p.chapter, p.end_chapter, mut studied_ch)
+        } else {
+            let max_ch = eng_book_chapters(ord)
+            mark_chapter_span(ord, 1u16, max_ch, mut read_ch)
+            mark_chapter_span(ord, 1u16, max_ch, mut studied_ch)
+        }
+    } else if p.chapter > 0u16 {
+        mark_chapter_span(ord, p.chapter, p.end_chapter, mut studied_ch)
+    }
+}
+
+fn find_legacy_note_tags_start(b: [u8]) -> Option<u64> {
+    let .Some(q) = parse_quoted_prefix(b) else { return .None }
+    let n = b.len()
+    let rem_e = trim_ascii_end_idx(b, q.rem_start, n)
+    // Check if everything after first closing quote is valid #tags
+    let all_tags: bool = true
+    let p = q.rem_start
+    while p < rem_e {
+        let s = trim_ascii_start_idx(b, p, rem_e)
+        if s >= rem_e { break }
+        let e = find_ws_idx(b, s)
+        if !is_valid_tag(b[s..e]) { all_tags = false; break }
+        p = e
+    }
+    if q.rem_start >= rem_e || all_tags {
+        return .Some(q.rem_start)
+    }
+    // Fallback: scan trailing #tags from right
+    let end = trim_ascii_end_idx(b, 0, n)
+    while end > 1 {
+        let se = trim_ascii_end_idx(b, 0, end)
+        if se == 0 { break }
+        let ts = se
+        while ts > 0 && !is_ascii_ws(b[ts - 1]) { ts -= 1 }
+        if is_valid_tag(b[ts..se]) { end = ts } else { end = se; break }
+    }
+    let be = trim_ascii_end_idx(b, 0, end)
+    if be >= 2 && b[0] == 34u8 && b[be - 1] == 34u8 {
+        return .Some(trim_ascii_start_idx(b, be, n))
+    }
+    .Some(q.rem_start)
+}
+
+fn has_smart_quotes(b: [u8]) -> bool {
+    let n = b.len()
+    let p: u64 = 0
+    while p + 2 < n {
+        let hit = std.bytes.find_byte(b, p, n - 2, 0xE2u8)
+        if hit >= n - 2 { return false }
+        if b[hit + 1] == 0x80u8 && (b[hit + 2] == 0x9Cu8 || b[hit + 2] == 0x9Du8) { return true }
+        p = hit + 1
+    }
+    false
+}
+
+fn normalize_smart_quotes(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        if i + 2 < n && b[i] == 0xE2u8 && b[i + 1] == 0x80u8 && (b[i + 2] == 0x9Cu8 || b[i + 2] == 0x9Du8) {
+            out.push_byte(34u8)
+            i += 3
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    try { out.into_str()? } catch { std.Malformed { .. } => bytes_to_str_fast(b) }
+}
+
+/// Computes complete deterministic `ScriptureFacts` directly from UTF-8 `.leaf` bytes
+/// in ONE streaming pass — zero AST nodes, zero `where_syntax` NFA, zero note-body copies.
+pub fn compute_facts_from_bytes(
+    src: [u8],
+    title_override: Option<str>,
+    scope_label: Option<str>,
+    input_path: str,
+) -> ScriptureFacts {
+    let header_title: Option<str> = .None
+    let header_by: Option<str> = .None
+    let header_v11n: str = "eng"
+    let header_date: Option<str> = .None
+    let header_ak: ActorKind = ActorKind.Human
+    let header_valid: bool = true
+
+    let earliest_date: Option<str> = .None
+    let latest_date: Option<str> = .None
+
+    let studied_ch: [bool; 1406] = [false; 1406]
+    let read_ch: [bool; 1406] = [false; 1406]
+    let book_artifacts: [u64; 85] = [0u64; 85]
+    let has_dc: bool = false
+
+    let marks: u64 = 0u64
+    let notes: u64 = 0u64
+    let xrefs: u64 = 0u64
+    let direct_xrefs: u64 = 0u64
+    let chain_hops: u64 = 0u64
+    let reads: u64 = 0u64
+    let chains: u64 = 0u64
+    let rules: u64 = 0u64
+
+    let p_human: u64 = 0u64
+    let p_source: u64 = 0u64
+    let p_group: u64 = 0u64
+    let p_ai: u64 = 0u64
+    let p_tool: u64 = 0u64
+    let p_rule: u64 = 0u64
+    let p_verified: u64 = 0u64
+    let p_proposed: u64 = 0u64
+
+    let tag_counts: Map<str, u64> = Map.new()
+    let tag_order: Vec<str> = Vec.new()
+
+    // Streaming DFA state
+    let block_kind: u8 = 0u8 // 0=Top, 1=RefBlock, 2=ChainBlock, 3=RuleBlock
+    let cur_ref = RefParts { book: BookIdx(0), chapter: 0, verse_start: 0, end_chapter: 0, verse_end: 0 }
+    let note_open: bool = false
+    let note_indent: u64 = 0u64
+    let note_shorthand: bool = false
+    let draft_open: bool = false
+    let draft_indent: u64 = 0u64
+    let draft_colons: u64 = 3u64
+
+    // Active chain accumulator (just compact 10-byte RefParts!)
+    let ch_refs: Vec<RefParts> = Vec.new()
+    let ch_ak: ActorKind = ActorKind.Human
+    let ch_prop: bool = false
+    let ch_date: Option<str> = .None
+    let ch_vdate: Option<str> = .None
+
+    // Active rule accumulator
+    let rl_has_where: bool = false
+    let rl_has_action: bool = false
+
+    let pos: u64 = 0u64
+    while next_line_span(src, mut pos) is .Some((ls, le)) {
+        let raw_line = src[ls..le]
+
+        // 1. Inside `:::` draft fence -> skip until matching close fence
+        if draft_open {
+            let ind = leading_indent_cols(raw_line)
+            if ind <= draft_indent {
+                let ts0 = trim_ascii_start_idx(raw_line, 0, raw_line.len())
+                let col: u64 = 0
+                while ts0 + col < raw_line.len() && raw_line[ts0 + col] == 58u8 { col += 1 }
+                let need = if draft_colons > 3 { draft_colons } else { 3 }
+                if col >= need && trim_ascii_start_idx(raw_line, ts0 + col, raw_line.len()) == raw_line.len() {
+                    draft_open = false
+                }
+            }
+            continue
+        }
+
+        let ts_rel = trim_ascii_start_idx(raw_line, 0, raw_line.len())
+        let te_rel = trim_ascii_end_idx(raw_line, ts_rel, raw_line.len())
+        let indent = leading_indent_cols(raw_line)
+        let trimmed_raw = raw_line[ts_rel..te_rel]
+
+        // 2. Inside multiline `note:` or shorthand bullet -> skip body lines with 0 allocations!
+        if note_open {
+            if note_shorthand {
+                if trimmed_raw.is_empty() {
+                    note_open = false
+                    continue
+                }
+                if indent >= note_indent && is_shorthand_bullet(trimmed_raw) {
+                    continue
+                }
+                if indent > note_indent && !looks_like_ref_stmt(trimmed_raw) {
+                    continue
+                }
+                note_open = false
+            } else {
+                if trimmed_raw.is_empty() {
+                    if next_nonempty_indent(src, pos) > note_indent { continue }
+                    note_open = false
+                    continue
+                }
+                if indent > note_indent { continue }
+                note_open = false
+            }
+        }
+
+        // 3. Check `:::` draft fence open
+        if trimmed_raw.len() >= 3 && trimmed_raw[0] == 58u8 && trimmed_raw[1] == 58u8 && trimmed_raw[2] == 58u8 {
+            let col: u64 = 0
+            while col < trimmed_raw.len() && trimmed_raw[col] == 58u8 { col += 1 }
+            if indent == 0 || block_kind != 1u8 {
+                // Flush active chain/rule before top-level draft fence
+                if block_kind == 2u8 && ch_refs.len() >= 2 {
+                    chains += 1u64
+                    update_date_range_opt(ch_date, mut earliest_date, mut latest_date)
+                    update_date_range_opt(ch_vdate, mut earliest_date, mut latest_date)
+                    let ri: u64 = 0
+                    while ri < ch_refs.len() {
+                        let cp = ch_refs[ri]
+                        let ord = cp.book.to_u64()
+                        if ord >= PROTESTANT_BOOKS { has_dc = true }
+                        if cp.chapter > 0u16 { mark_chapter_span(ord, cp.chapter, cp.end_chapter, mut studied_ch) }
+                        if ri + 1 < ch_refs.len() {
+                            xrefs += 1u64; chain_hops += 1u64
+                            book_artifacts[ord] += 1u64
+                            tally_prov(ch_ak, ch_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+                        }
+                        ri += 1
+                    }
+                    ch_refs.clear()
+                } else if block_kind == 3u8 {
+                    if rl_has_where && rl_has_action { rules += 1u64 }
+                }
+                ch_refs.clear()
+                block_kind = 0u8
+            }
+            draft_open = true
+            draft_indent = indent
+            draft_colons = col
+            continue
+        }
+
+        // 4. Shorthand bullet note inside `@REF`
+        if block_kind == 1u8 && is_shorthand_bullet(trimmed_raw) {
+            notes += 1u64
+            let bl = resolve_blame_light(header_ak, header_valid, header_date, false, MetaLight { by: .None, via: .None, verified_by: .None, verified_date: .None, date: .None })
+            update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+            tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+            record_ref_coverage(cur_ref, false, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+            note_open = true
+            note_indent = indent
+            note_shorthand = true
+            continue
+        }
+
+        let clean_end = strip_comment_end(raw_line)
+        let cs = trim_ascii_start_idx(raw_line, 0, clean_end)
+        let ce = trim_ascii_end_idx(raw_line, cs, clean_end)
+        if cs >= ce { continue }
+        let code_b = raw_line[cs..ce]
+        let smart_owned = if has_smart_quotes(code_b) { normalize_smart_quotes(code_b) } else { "" }
+        let tb: [u8] = if smart_owned.is_empty() { code_b } else { smart_owned }
+        let tn = tb.len()
+
+        // 5. Top-level line (indent == 0) -> flush previous chain/rule, then dispatch
+        if indent == 0 {
+            if block_kind == 2u8 && ch_refs.len() >= 2 {
+                chains += 1u64
+                update_date_range_opt(ch_date, mut earliest_date, mut latest_date)
+                update_date_range_opt(ch_vdate, mut earliest_date, mut latest_date)
+                let ri: u64 = 0
+                while ri < ch_refs.len() {
+                    let cp = ch_refs[ri]
+                    let ord = cp.book.to_u64()
+                    if ord >= PROTESTANT_BOOKS { has_dc = true }
+                    if cp.chapter > 0u16 { mark_chapter_span(ord, cp.chapter, cp.end_chapter, mut studied_ch) }
+                    if ri + 1 < ch_refs.len() {
+                        xrefs += 1u64; chain_hops += 1u64
+                        book_artifacts[ord] += 1u64
+                        tally_prov(ch_ak, ch_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+                    }
+                    ri += 1
+                }
+            } else if block_kind == 3u8 {
+                if rl_has_where && rl_has_action { rules += 1u64 }
+            }
+            ch_refs.clear()
+            block_kind = 0u8
+
+            if tb[0] == 64u8 { // '@' RefBlock
+                if parse_ref_parts_bytes(tb[1..tn]) is .Some(rp) {
+                    cur_ref = rp
+                    block_kind = 1u8
+                }
+            } else if strip_kw_ci(tb, "title") is .Some(rs) {
+                let re = trim_ascii_end_idx(tb, rs, tn)
+                if parse_quoted_prefix(tb[rs..re]) is .Some(q) {
+                    if q.rem_start == re - rs { header_title = .Some(move q.text) }
+                }
+            } else if strip_kw_ci(tb, "v11n") is .Some(rs) {
+                let s = trim_ascii_bytes(tb[rs..tn])
+                if eq_ascii_ci_str(s, "eng") || eq_ascii_ci_str(s, "english") { header_v11n = "eng" }
+            } else if strip_kw_ci(tb, "by") is .Some(rs) {
+                let actor = decode_actor_wire(tb[rs..tn])
+                let ab: [u8] = actor
+                match parse_actor_kind(ab) {
+                    .Some(k) => { header_ak = k; header_valid = true }
+                    .None => { header_ak = ActorKind.Human; header_valid = false }
+                }
+                header_by = .Some(move actor)
+            } else if strip_kw_ci(tb, "date") is .Some(rs) {
+                let re = trim_ascii_end_idx(tb, rs, tn)
+                header_date = .Some(bytes_to_str_fast(tb[rs..re]))
+            } else if strip_kw_ci(tb, "chain") is .Some(rs) {
+                let rest = tb[rs..tn]
+                let m = MetaLight { by: .None, via: .None, verified_by: .None, verified_date: .None, date: .None }
+                let bi = split_trailing_bracket(rest, mut m)
+                if parse_quoted_prefix(rest[bi.body_start..bi.body_end]).is_some() {
+                    let bl = resolve_blame_light(header_ak, header_valid, header_date, bi.has_meta, m)
+                    block_kind = 2u8
+                    ch_ak = bl.ak
+                    ch_prop = bl.is_prop
+                    ch_date = move bl.date
+                    ch_vdate = move bl.vdate
+                    ch_refs.clear()
+                }
+            } else if strip_kw_ci(tb, "rule") is .Some(rs) {
+                let rest = tb[rs..tn]
+                let m = MetaLight { by: .None, via: .None, verified_by: .None, verified_date: .None, date: .None }
+                let bi = split_trailing_bracket(rest, mut m)
+                if parse_quoted_prefix(rest[bi.body_start..bi.body_end]).is_some() {
+                    block_kind = 3u8
+                    rl_has_where = false
+                    rl_has_action = false
+                }
+            }
+            continue
+        }
+
+        // 6. Indented line inside `chain` block
+        if block_kind == 2u8 {
+            let seg_s: u64 = 0
+            let ci: u64 = 0
+            while ci < tn {
+                let alen: u64 = 0
+                if ci + 4 <= tn && bytes_eq_str(tb[ci..ci + 4], "<-->") { alen = 4 }
+                else if ci + 3 <= tn && (bytes_eq_str(tb[ci..ci + 3], "<->") || bytes_eq_str(tb[ci..ci + 3], "<=>")
+                    || bytes_eq_str(tb[ci..ci + 3], "-->") || bytes_eq_str(tb[ci..ci + 3], "→") || bytes_eq_str(tb[ci..ci + 3], "↔")) { alen = 3 }
+                else if ci + 2 <= tn && (bytes_eq_str(tb[ci..ci + 2], "->") || bytes_eq_str(tb[ci..ci + 2], "=>")) { alen = 2 }
+                if alen > 0 {
+                    if parse_ref_parts_bytes(tb[seg_s..ci]) is .Some(rp) { ch_refs.push(rp) }
+                    ci += alen
+                    seg_s = ci
+                } else {
+                    ci += 1
+                }
+            }
+            if parse_ref_parts_bytes(tb[seg_s..tn]) is .Some(rp) { ch_refs.push(rp) }
+            continue
+        }
+
+        // 7. Indented line inside `rule` block
+        if block_kind == 3u8 {
+            if strip_kw_ci(tb, "where") is .Some(rs) {
+                if trim_ascii_end_idx(tb, rs, tn) > rs { rl_has_where = true }
+            } else {
+                let mrs = strip_kw_ci(tb, "mark")
+                if mrs is .None { mrs = strip_kw_ci(tb, "hl") }
+                if mrs is .None { mrs = strip_kw_ci(tb, "highlight") }
+                if mrs is .Some(rs) {
+                    let e0 = find_ws_idx(tb, rs)
+                    if is_valid_mark_style(tb[rs..e0]) { rl_has_action = true }
+                } else if strip_kw_ci(tb, "tag") is .Some(rs) {
+                    let tp = rs
+                    while tp < tn {
+                        let ts = trim_ascii_start_idx(tb, tp, tn)
+                        if ts >= tn { break }
+                        let te = find_ws_idx(tb, ts)
+                        if is_valid_tag(tb[ts..te]) { rl_has_action = true; break }
+                        tp = te
+                    }
+                }
+            }
+            continue
+        }
+
+        // 8. Indented statement inside `@REF` block
+        if block_kind != 1u8 { continue }
+        let m = MetaLight { by: .None, via: .None, verified_by: .None, verified_date: .None, date: .None }
+        let bi = split_trailing_bracket(tb, mut m)
+        if bi.err { continue }
+        let bl = resolve_blame_light(header_ak, header_valid, header_date, bi.has_meta, m)
+        let body = tb[bi.body_start..bi.body_end]
+        let bn = body.len()
+
+        // 8a. `mark` / `hl` / `highlight`
+        let mark_rs = strip_kw_ci(body, "mark")
+        if mark_rs is .None { mark_rs = strip_kw_ci(body, "hl") }
+        if mark_rs is .None { mark_rs = strip_kw_ci(body, "highlight") }
+        if mark_rs is .Some(rs) {
+            let ws = find_ws_idx(body, rs)
+            if !is_valid_mark_style(body[rs..ws]) { continue }
+            let as_s = trim_ascii_start_idx(body, ws, bn)
+            let as_e = trim_ascii_end_idx(body, as_s, bn)
+            let tag_s = as_s
+            if as_s < as_e && body[as_s] == 34u8 {
+                let .Some(q) = parse_quoted_prefix(body[as_s..as_e]) else { continue }
+                tag_s = as_s + q.rem_start
+            }
+            marks += 1u64
+            update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+            update_date_range_opt(bl.vdate, mut earliest_date, mut latest_date)
+            collect_tags_from_bytes(body[tag_s..as_e], mut tag_counts, mut tag_order)
+            tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+            record_ref_coverage(cur_ref, false, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+            continue
+        }
+
+        // 8b. `xref` / `link` / `cf` / bare arrow
+        let xref_targets: Option<(u64, u64)> = .None
+        if strip_kw_ci(body, "xref") is .Some(rs) {
+            if strip_leading_arrow(body[rs..bn]) is .Some((a, e)) { xref_targets = .Some((rs + a, rs + e)) }
+        } else {
+            let lrs = strip_kw_ci(body, "link")
+            if lrs is .None { lrs = strip_kw_ci(body, "cf") }
+            if lrs is .Some(rs) {
+                if strip_leading_arrow(body[rs..bn]) is .Some((a, e)) {
+                    if a < e { xref_targets = .Some((rs + a, rs + e)) }
+                }
+            } else if strip_leading_arrow(body) is .Some((a, e)) {
+                if a < e { xref_targets = .Some((a, e)) }
+            }
+        }
+        if xref_targets is .Some((x_s, x_e)) {
+            let tb2 = body[x_s..x_e]
+            let xp: u64 = 0
+            while xp <= tb2.len() {
+                let comma = std.bytes.find_byte(tb2, xp, tb2.len(), 44u8)
+                if parse_ref_parts_bytes(tb2[xp..comma]).is_some() {
+                    xrefs += 1u64
+                    direct_xrefs += 1u64
+                    update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+                    update_date_range_opt(bl.vdate, mut earliest_date, mut latest_date)
+                    tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+                    record_ref_coverage(cur_ref, false, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+                }
+                if comma == tb2.len() { break }
+                xp = comma + 1
+            }
+            continue
+        }
+
+        // 8c. `note:` multiline opener
+        if strip_note_colon_ci(body) is .Some(ts) {
+            notes += 1u64
+            update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+            update_date_range_opt(bl.vdate, mut earliest_date, mut latest_date)
+            collect_tags_from_bytes(body[ts..bn], mut tag_counts, mut tag_order)
+            tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+            record_ref_coverage(cur_ref, false, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+            note_open = true
+            note_indent = indent
+            note_shorthand = false
+            continue
+        }
+
+        // 8d. `read` (1 or more comma-separated ISO dates)
+        if strip_kw_ci(body, "read") is .Some(rs) {
+            let rest = body[rs..bn]
+            let rp: u64 = 0
+            while rp <= rest.len() {
+                let comma = std.bytes.find_byte(rest, rp, rest.len(), 44u8)
+                let ds = trim_ascii_start_idx(rest, rp, comma)
+                let de = trim_ascii_end_idx(rest, ds, comma)
+                if ds < de {
+                    let dt = bytes_to_str_fast(rest[ds..de])
+                    if is_iso_date(dt) {
+                        reads += 1u64
+                        update_date_range(dt, mut earliest_date, mut latest_date)
+                        update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+                        update_date_range_opt(bl.vdate, mut earliest_date, mut latest_date)
+                        tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+                        record_ref_coverage(cur_ref, true, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+                    }
+                }
+                if comma == rest.len() { break }
+                rp = comma + 1
+            }
+            continue
+        }
+
+        // 8e. Legacy `note "..." #tags`
+        if strip_kw_ci(body, "note") is .Some(rs) {
+            let re = trim_ascii_end_idx(body, rs, bn)
+            let rest_b = body[rs..re]
+            if find_legacy_note_tags_start(rest_b) is .Some(ts) {
+                notes += 1u64
+                update_date_range_opt(bl.date, mut earliest_date, mut latest_date)
+                update_date_range_opt(bl.vdate, mut earliest_date, mut latest_date)
+                collect_tags_from_bytes(rest_b[ts..rest_b.len()], mut tag_counts, mut tag_order)
+                tally_prov(bl.ak, bl.is_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+                record_ref_coverage(cur_ref, false, mut has_dc, mut book_artifacts, mut studied_ch, mut read_ch)
+            }
+            continue
+        }
+    }
+
+    // EOF flush of trailing chain/rule block
+    if block_kind == 2u8 && ch_refs.len() >= 2 {
+        chains += 1u64
+        update_date_range_opt(ch_date, mut earliest_date, mut latest_date)
+        update_date_range_opt(ch_vdate, mut earliest_date, mut latest_date)
+        let ri: u64 = 0
+        while ri < ch_refs.len() {
+            let cp = ch_refs[ri]
+            let ord = cp.book.to_u64()
+            if ord >= PROTESTANT_BOOKS { has_dc = true }
+            if cp.chapter > 0u16 { mark_chapter_span(ord, cp.chapter, cp.end_chapter, mut studied_ch) }
+            if ri + 1 < ch_refs.len() {
+                xrefs += 1u64; chain_hops += 1u64
+                book_artifacts[ord] += 1u64
+                tally_prov(ch_ak, ch_prop, mut p_human, mut p_source, mut p_group, mut p_ai, mut p_tool, mut p_rule, mut p_verified, mut p_proposed)
+            }
+            ri += 1
+        }
+    } else if block_kind == 3u8 {
+        if rl_has_where && rl_has_action { rules += 1u64 }
+    }
+
+    if earliest_date is .None {
+        update_date_range_opt(header_date, mut earliest_date, mut latest_date)
+    }
+
+    let title = resolve_title(title_override, header_title, input_path)
+    let scope: Option<str> = match scope_label {
+        .Some(sc) => {
+            let tr = sc.trim()
+            if tr.is_empty() { .None } else { .Some(tr.clone()) }
+        }
+        .None => .None
+    }
+    let by_raw: Option<str> = match header_by { .Some(b) => .Some(b.clone()), .None => .None }
+    let by_disp: Option<str> = match header_by { .Some(b) => .Some(display_actor(b)), .None => .None }
+    let v11n = if header_v11n.is_empty() { "eng" } else { header_v11n.clone() }
+
+    finalize_facts(
+        move title,
+        move scope,
+        move by_raw,
+        move by_disp,
+        move v11n,
+        move earliest_date,
+        move latest_date,
+        has_dc,
+        studied_ch,
+        read_ch,
+        book_artifacts,
+        marks,
+        notes,
+        xrefs,
+        direct_xrefs,
+        chain_hops,
+        reads,
+        chains,
+        rules,
+        p_human,
+        p_source,
+        p_group,
+        p_ai,
+        p_tool,
+        p_rule,
+        p_verified,
+        p_proposed,
+        move tag_counts,
+        move tag_order,
+    )
+}

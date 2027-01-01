@@ -231,7 +231,7 @@ fn merge_tags(base: &[String], extra: &[String]) -> Vec<String> {
             }
         }
     }
-    out.sort();
+    crate::sort::sort(&mut out[..]);
     out
 }
 
@@ -265,7 +265,7 @@ impl RefBucket {
         if dates.is_empty() {
             return (String::new(), String::new());
         }
-        dates.sort();
+        crate::sort::sort(&mut dates[..]);
         (dates[0].to_string(), dates[dates.len() - 1].to_string())
     }
 }
@@ -585,11 +585,11 @@ pub fn canonicalize_document(source: &str) -> String {
         None
     } else {
         let mut draft_blocks = extracted.draft_blocks;
-        draft_blocks.sort();
+        crate::sort::sort(&mut draft_blocks[..]);
         draft_blocks.dedup();
         let mut ref_draft_blocks = extracted.ref_draft_blocks;
         for v in ref_draft_blocks.values_mut() {
-            v.sort();
+            crate::sort::sort(&mut v[..]);
             v.dedup();
         }
         Some(DocComments {
@@ -643,20 +643,20 @@ fn render_buckets_to_source(
     }
 
     for r in &mut rules {
-        r.tags.sort();
+        crate::sort::sort(&mut r.tags[..]);
         r.tags.dedup();
-        r.apply_tags.sort();
+        crate::sort::sort(&mut r.apply_tags[..]);
         r.apply_tags.dedup();
     }
     if canonical_sort {
-        chains.sort_by(|a, b| {
+        crate::sort::sort_by(&mut chains[..], |a, b| {
             a.name
                 .cmp(&b.name)
                 .then_with(|| a.rel.cmp(&b.rel))
                 .then_with(|| a.blame.by.cmp(&b.blame.by))
                 .then_with(|| a.refs.cmp(&b.refs))
         });
-        rules.sort_by(|a, b| {
+        crate::sort::sort_by(&mut rules[..], |a, b| {
             a.name
                 .cmp(&b.name)
                 .then_with(|| a.where_expr.cmp(&b.where_expr))
@@ -757,10 +757,10 @@ fn render_buckets_to_source(
             }
         }
         for g in &mut read_groups {
-            g.1.sort();
+            crate::sort::sort(&mut g.1[..]);
         }
         if canonical_sort {
-            read_groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            crate::sort::sort_by(&mut read_groups[..], |a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         }
         for (_, dates, plan, tr, blame) in read_groups {
             let meta = build_meta_parts(
@@ -776,11 +776,11 @@ fn render_buckets_to_source(
         }
 
         for m in &mut b.marks {
-            m.3.sort();
+            crate::sort::sort(&mut m.3[..]);
             m.3.dedup();
         }
         if canonical_sort {
-            b.marks.sort_by(|a, b| {
+            crate::sort::sort_by(&mut b.marks[..], |a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.cmp(&b.1))
                     .then_with(|| a.2.cmp(&b.2))
@@ -835,9 +835,9 @@ fn render_buckets_to_source(
         }
         if canonical_sort {
             for g in &mut xref_groups {
-                g.3.sort_by(|a, b| compare_canonical_ref(a, b));
+                crate::sort::sort_by(&mut g.3[..], |a, b| compare_canonical_ref(a, b));
             }
-            xref_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
+            crate::sort::sort_by(&mut xref_groups[..], |a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
         }
         for (_, bidir, rel, targets, blame) in xref_groups {
             let arrow = if bidir { "<->" } else { "->" };
@@ -854,11 +854,11 @@ fn render_buckets_to_source(
         }
 
         for n in &mut b.notes {
-            n.1.sort();
+            crate::sort::sort(&mut n.1[..]);
             n.1.dedup();
         }
         if canonical_sort {
-            b.notes.sort_by(|a, b| {
+            crate::sort::sort_by(&mut b.notes[..], |a, b| {
                 a.2.by
                     .cmp(&b.2.by)
                     .then_with(|| a.0.cmp(&b.0))
@@ -1389,7 +1389,7 @@ fn combine_documents_to_source_inner(
     }
 
     let mut refs: Vec<String> = buckets.keys().cloned().collect();
-    refs.sort_by(|a, b| {
+    crate::sort::sort_by(&mut refs[..], |a, b| {
         let ba = &buckets[a];
         let bb = &buckets[b];
         match opts.order {
@@ -1456,7 +1456,7 @@ pub struct LeafSyncMergeResult {
 
 fn blame_sig(b: &Blame) -> String {
     let mut extras = b.extra_meta.clone();
-    extras.sort();
+    crate::sort::sort(&mut extras[..]);
     format!(
         "{}|{}|{}|{}|{}|{}",
         b.by,
@@ -1560,7 +1560,7 @@ fn merge_tag_delta(edited_tags: &[String], base_tags: &[String], other_tags: &[S
             out.retain(|x| x != t);
         }
     }
-    out.sort();
+    crate::sort::sort(&mut out[..]);
     out
 }
 
@@ -1579,7 +1579,7 @@ fn merge_notes_smart(
             keys.push(k);
         }
     }
-    keys.sort();
+    crate::sort::sort(&mut keys[..]);
 
     let mut out: Vec<SyncNoteVal> = Vec::with_capacity(keys.len());
     let mut local_added: Vec<SyncNoteVal> = Vec::new();
@@ -1783,7 +1783,7 @@ fn merge_keyed_map<T: Clone>(
             keys.push(k);
         }
     }
-    keys.sort();
+    crate::sort::sort(&mut keys[..]);
     let mut out = Vec::with_capacity(keys.len());
     for key in keys {
         let l = local_map.get(key);
@@ -2240,7 +2240,7 @@ pub fn merge_leaf_for_sync(
     let mut chains_before_refs = false;
     let refs: Vec<String> = if local_is_canonical || local_ref_order.len() < 2 {
         let mut sorted: Vec<String> = buckets.keys().cloned().collect();
-        sorted.sort_by(|a, b| compare_canonical_ref(a, b));
+        crate::sort::sort_by(&mut sorted[..], |a, b| compare_canonical_ref(a, b));
         sorted
     } else {
         // Preserve local's custom / Recent / Chronological block order while placing new remote blocks cleanly
@@ -2271,7 +2271,7 @@ pub fn merge_leaf_for_sync(
                     b.first_pos = idx;
                 }
             }
-            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
+            crate::sort::sort_by(&mut new_remote[..], |a, b| compare_canonical_ref(a, b));
             let base_pos = kept_local.len();
             for (idx, r) in new_remote.iter().enumerate() {
                 if let Some(b) = buckets.get_mut(r) {
@@ -2280,7 +2280,7 @@ pub fn merge_leaf_for_sync(
             }
             let mut combined = kept_local;
             combined.extend(new_remote);
-            combined.sort_by(|a, b| {
+            crate::sort::sort_by(&mut combined[..], |a, b| {
                 let (_, la) = buckets[a].date_bounds();
                 let (_, lb) = buckets[b].date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
@@ -2294,7 +2294,7 @@ pub fn merge_leaf_for_sync(
             });
             combined
         } else {
-            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
+            crate::sort::sort_by(&mut new_remote[..], |a, b| compare_canonical_ref(a, b));
             kept_local.extend(new_remote);
             kept_local
         }
