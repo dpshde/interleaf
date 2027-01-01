@@ -21,10 +21,11 @@ const wasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_wasm.wasm")
 const WASM_HASH = fs.existsSync(wasmFilePath)
   ? crypto.createHash("sha256").update(fs.readFileSync(wasmFilePath)).digest("hex").slice(0, 10)
   : "dev";
-const labelWasmFilePath = path.resolve(process.cwd(), "src/engrave/scripture-label.wasm");
-const LABEL_WASM_HASH = fs.existsSync(labelWasmFilePath)
-  ? crypto.createHash("sha256").update(fs.readFileSync(labelWasmFilePath)).digest("hex").slice(0, 10)
-  : "dev";
+const readerWasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_reader.wasm");
+const HAS_READER_WASM = fs.existsSync(readerWasmFilePath);
+const READER_WASM_HASH = HAS_READER_WASM
+  ? crypto.createHash("sha256").update(fs.readFileSync(readerWasmFilePath)).digest("hex").slice(0, 10)
+  : "";
 const searchPackBrPath = fs.existsSync(path.resolve(process.cwd(), "src/data/search-pack.json.br"))
   ? path.resolve(process.cwd(), "src/data/search-pack.json.br")
   : path.resolve(process.cwd(), "public/data/search-pack.json.br");
@@ -191,12 +192,14 @@ function markdownNegotiation(): Plugin {
 }
 
 function wasmPreloadHtml(): Plugin {
-  const wasmHref = `/interleaf_wasm.wasm?v=${WASM_HASH}`;
+  const wasmHref = HAS_READER_WASM
+    ? `/interleaf_reader.wasm?v=${READER_WASM_HASH}`
+    : `/interleaf_wasm.wasm?v=${WASM_HASH}`;
   return {
     name: "interleaf-wasm-preload",
     enforce: "post",
     transformIndexHtml(html, ctx) {
-      // Do not preload the 2.2 MB WASM binary on /landing — landing is pre-rendered
+      // Do not preload the WASM binary on /landing — landing is pre-rendered
       // at build time so 100% of first-100ms bandwidth goes to hero fonts & plates.
       if (ctx.path.includes("landing")) return html;
 
@@ -333,7 +336,7 @@ function seoVersionPlugin(): Plugin {
 export default defineConfig({
   define: {
     "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
-    "import.meta.env.VITE_LABEL_WASM_HASH": JSON.stringify(LABEL_WASM_HASH),
+    "import.meta.env.VITE_READER_WASM_HASH": JSON.stringify(READER_WASM_HASH),
     "import.meta.env.VITE_SEARCH_PACK_HASH": JSON.stringify(SEARCH_PACK_HASH),
   },
   environments: {

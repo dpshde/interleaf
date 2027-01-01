@@ -545,6 +545,23 @@ function buildEngine(instance) {
         error: parsed.error ?? null,
       };
     },
+    engraveScriptureLabel(source, options = {}) {
+      const format = options?.format === "json" ? "json" : "svg";
+      const payload = {
+        format,
+        source: String(source ?? ""),
+        ...(options?.titleOverride ? { titleOverride: String(options.titleOverride) } : {}),
+        ...(options?.scopeLabel ? { scopeLabel: String(options.scopeLabel) } : {}),
+        ...(format === "svg"
+          ? {
+              theme: String(options?.theme ?? "paper"),
+              embed: Boolean(options?.embed),
+            }
+          : {}),
+      };
+      const raw = call("wasm_engrave_scripture_label", JSON.stringify(payload));
+      return raw ? JSON.parse(raw) : { ok: false, error: "Empty WASM response" };
+    },
   });
 }
 

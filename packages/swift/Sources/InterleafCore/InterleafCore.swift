@@ -550,6 +550,11 @@ public enum InterleafCore {
         let decodedData = (wire.ok ? wire.bytesBase64.flatMap { Data(base64Encoded: $0) } : nil)
         return ContainerEmbedResult(ok: wire.ok, format: wire.format, data: decodedData, error: wire.error)
     }
+
+    public static func engraveScriptureLabelJSON(_ payload: [String: Any]) -> String {
+        guard let json = encodeJSON(payload) else { return #"{"ok":false,"error":"Encoding error"}"# }
+        return json.withCString { takeString(interleaf_engrave_scripture_label($0)) }
+    }
 }
 
 // MARK: - Public Value Models

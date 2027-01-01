@@ -52,7 +52,6 @@
 		C433415D58F83E69E665D099 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = E2B2C7855E31CD4CD630CB02 /* SKILL.md */; };
 		1774C3C0DA9F2C5B3D3679FC /* washi-cream.webp in Resources */ = {isa = PBXBuildFile; fileRef = 78FF4045545DA16E1E98933E /* washi-cream.webp */; };
 		C613764850ABFB2AA1FF2A3E /* vermilion-kozo.webp in Resources */ = {isa = PBXBuildFile; fileRef = 5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */; };
-		9F3A9E956D124E5A888A4240 /* scripture-label.wasm in Resources */ = {isa = PBXBuildFile; fileRef = 364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */; };
 		88E8B6B46173DFFD8B2BCAAD /* InterleafCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */; };
 /* End PBXBuildFile section */
 
@@ -113,7 +112,6 @@
 		E2B2C7855E31CD4CD630CB02 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = "SKILL.md"; path = "../skills/interleaf/SKILL.md"; sourceTree = "<group>"; };
 		78FF4045545DA16E1E98933E /* washi-cream.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; name = "washi-cream.webp"; path = "../assets/plates/washi-cream.webp"; sourceTree = "<group>"; };
 		5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; name = "vermilion-kozo.webp"; path = "../assets/plates/vermilion-kozo.webp"; sourceTree = "<group>"; };
-		364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */ = {isa = PBXFileReference; lastKnownFileType = file; name = "scripture-label.wasm"; path = "../src/engrave/scripture-label.wasm"; sourceTree = "<group>"; };
 		5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = InterleafCore.xcframework; path = Frameworks/InterleafCore.xcframework; sourceTree = "<group>"; };
 		A574263A5DF0A56EF53F018D /* Interleaf.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Interleaf.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D998C0ABE780D24D69FAB2B6 /* InterleafTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InterleafTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -212,7 +210,6 @@
 				E2B2C7855E31CD4CD630CB02 /* SKILL.md */,
 				78FF4045545DA16E1E98933E /* washi-cream.webp */,
 				5CF226D1C977DEA87F6C8315 /* vermilion-kozo.webp */,
-				364EBF067BDD5C3AF6CEE533 /* scripture-label.wasm */,
 			);
 			name = Data;
 			sourceTree = "<group>";
@@ -334,7 +331,6 @@
 				C433415D58F83E69E665D099 /* SKILL.md */,
 				1774C3C0DA9F2C5B3D3679FC /* washi-cream.webp */,
 				C613764850ABFB2AA1FF2A3E /* vermilion-kozo.webp */,
-				9F3A9E956D124E5A888A4240 /* scripture-label.wasm */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

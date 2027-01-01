@@ -59,6 +59,7 @@ internal object InterleafNative {
     @JvmStatic external fun loadExtractPack(input: ByteArray): ByteArray
     @JvmStatic external fun extractSpans(input: ByteArray): ByteArray
     @JvmStatic external fun planCapture(input: ByteArray): ByteArray
+    @JvmStatic external fun engraveScriptureLabel(input: ByteArray): ByteArray
 }
 
 data class LeafFile(val name: String, val source: String)
@@ -797,4 +798,7 @@ object InterleafCore {
         }
         return str(InterleafNative.embedLeafContainer(utf8(payload.toString())))
     }
+
+    fun engraveScriptureLabelJson(inputJson: String): String =
+        str(InterleafNative.engraveScriptureLabel(utf8(inputJson)))
 }

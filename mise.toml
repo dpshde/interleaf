@@ -23,7 +23,7 @@ sources = [
   "crates/interleaf-wasm/Cargo.toml",
   "crates/interleaf-wasm/src/**/*.rs",
 ]
-outputs = ["src/core/interleaf_wasm.wasm", "packages/interleaf/interleaf_wasm.wasm", "cli/leaf/interleaf_wasm.wasm.gz"]
+outputs = ["src/core/interleaf_reader.wasm", "src/core/interleaf_wasm.wasm", "packages/interleaf/interleaf_wasm.wasm", "cli/leaf/interleaf_wasm.wasm.gz"]
 run = "bun run build:wasm"
 
 [tasks."sync:packages"]
@@ -86,20 +86,22 @@ description = "Type-check TypeScript sources without emitting (incremental via .
 run = "bunx tsc --noEmit --incremental --tsBuildInfoFile .tmp/tsconfig.root.tsbuildinfo"
 
 [tasks."check:core"]
-description = "Verify only the zero-dependency Rust core & conformance vectors (default Part I core and full feature, no Node/Vite/Cloudflare)"
+description = "Verify only the zero-dependency Rust core & conformance vectors (default Part I core, reader tier, and full feature, no Node/Vite/Cloudflare)"
 tools = { "github:kunobi-ninja/kache" = "1.0.0" }
 env = { RUSTC_WRAPPER = "kache", RUSTFLAGS = "-D dead_code -D unused_imports" }
 run = """
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features reader &&
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features full
 """
 
 [tasks."check:rust"]
-description = "Run the full Rust workspace test suite across default Part I core and full feature tiers with dead_code and unused_imports denied"
+description = "Run the full Rust workspace test suite across default Part I core, reader tier, and full feature tiers with dead_code and unused_imports denied"
 tools = { "github:kunobi-ninja/kache" = "1.0.0" }
 env = { RUSTC_WRAPPER = "kache", RUSTFLAGS = "-D dead_code -D unused_imports" }
 run = """
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core &&
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core --features reader &&
 cargo check --tests --manifest-path crates/Cargo.toml -p interleaf-import &&
 cargo test --manifest-path crates/Cargo.toml
 """
@@ -212,30 +214,6 @@ description = "Verify zero-drift pure-Blood Part I package (packages/blood): cap
 depends = ["sync:packages"]
 run = "node scripts/verify-blood-pkg.mjs"
 
-[tasks."check:scripture-label"]
-description = "Verify standalone zero-dep Blood streaming-DFA Scripture Label package (packages/scripture-label): caps:[], 0 std.Unsafe, blood check & unit tests"
-run = """
-BLOOD_BIN="${BLOOD_BIN:-$(command -v blood || ([ -x "$HOME/.blood/bin/blood" ] && echo "$HOME/.blood/bin/blood") || true)}"
-if [ -z "$BLOOD_BIN" ]; then
-  echo "[check:scripture-label] blood compiler not installed; skipping native check (WASM verified by check:engrave)"
-  exit 0
-fi
-(cd packages/scripture-label && "$BLOOD_BIN" check && "$BLOOD_BIN" test)
-"""
-
-[tasks."build:scripture-label"]
-description = "Rebuild src/engrave/scripture-label.wasm from standalone Blood streaming DFA (packages/scripture-label) and run g:wasm-climb when wasm-opt is available"
-run = """
-set -euo pipefail
-BLOOD_BIN="${BLOOD_BIN:-$(command -v blood || ([ -x "$HOME/.blood/bin/blood" ] && echo "$HOME/.blood/bin/blood"))}"
-(cd packages/scripture-label && "$BLOOD_BIN" check && "$BLOOD_BIN" test && "$BLOOD_BIN" build --emit cdylib --target wasm32-unknown-unknown --opt z -o ../../src/engrave/scripture-label.wasm)
-if command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -Oz --merge-similar-functions --gufa-optimizing --converge src/engrave/scripture-label.wasm -o src/engrave/scripture-label.wasm
-fi
-cp src/engrave/scripture-label.wasm public/scripture-label.wasm
-bun run scripts/verify-engrave.ts
-"""
-
 [tasks."sync:blood-repo"]
 description = "Stage or publish standalone pure-Blood mirror repo (dpshde/leaf-blood) from packages/blood/ (supports `-- --out <dir>` or `-- --publish`)"
 depends = ["sync:packages"]
@@ -332,8 +310,8 @@ description = "Verify TypeScript, WASM conformance, versification, search parity
 depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:convert", "check:pkg", "check:embed", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:agentic"]
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, Scripture Label Blood DFA, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
-depends = ["check:web", "check:rust", "check:scripture-label"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, offline convert benchmark, npm packages, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
+depends = ["check:web", "check:rust"]
 
 [tasks."check:hosts"]
 description = "Verify all host suites (Web, WASM, Capture Worker, /v1/leaf + /mcp API, Go CLI/TUI/MCP, Python wheel, Android JNI, Blood package, and VS Code/Obsidian/Linguist editors) without re-running Rust unit tests"

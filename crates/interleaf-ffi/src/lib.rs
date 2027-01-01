@@ -1,11 +1,12 @@
 use interleaf_core::bridge::{
     apply_tag_rules_json, build_leaf_atlas_request_json, build_verse_range_json,
     combine_documents_json, compare_canonical_ref_json, describe_leaf_commit_json,
-    evaluate_query_json, evaluate_rules_json, expand_ref_json, find_phrase_spans_json,
-    format_usize_json, has_semantic_leaf_changes_json, merge_documents_json,
-    merge_leaf_for_sync_json, normalize_tag_str, order_document_json, parse_ref_json,
-    prepare_semantic_leaf_diff_pair_json, ref_in_scope_json, resolve_commit_message_json,
-    serialize_document_json, validate_proposal_json, validate_where_result, SearchEngineCache,
+    engrave_scripture_label_json, evaluate_query_json, evaluate_rules_json, expand_ref_json,
+    find_phrase_spans_json, format_usize_json, has_semantic_leaf_changes_json,
+    merge_documents_json, merge_leaf_for_sync_json, normalize_tag_str, order_document_json,
+    parse_ref_json, prepare_semantic_leaf_diff_pair_json, ref_in_scope_json,
+    resolve_commit_message_json, serialize_document_json, validate_proposal_json,
+    validate_where_result, SearchEngineCache,
 };
 use interleaf_core::{
     apply_mutation_json_with_corpus, books_catalog_json, canonicalize_document,
@@ -408,6 +409,11 @@ pub extern "C" fn interleaf_plan_capture(input_json: *const c_char) -> *mut c_ch
     string_to_cptr(search.plan_capture_json(corpus_guard.as_ref(), raw))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_engrave_scripture_label(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(engrave_scripture_label_json(cstr_to_str(input_json)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +489,15 @@ mod tests {
         let ext_out = unsafe { CStr::from_ptr(ext_ptr) }.to_str().unwrap().to_string();
         interleaf_free_string(ext_ptr);
         assert!(ext_out.contains("\"ok\":true") && ext_out.contains("@ROM.8.1") && ext_out.contains("romans-8.leaf"));
+
+        // Single-source Scripture Label SVG & JSON over C-FFI
+        let lbl_req = CString::new(
+            r#"{"format":"json","source":"by human:dylan\n@ROM.8.1\n  mark gold #grace\n"}"#,
+        )
+        .unwrap();
+        let lbl_ptr = interleaf_engrave_scripture_label(lbl_req.as_ptr());
+        let lbl_out = unsafe { CStr::from_ptr(lbl_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(lbl_ptr);
+        assert!(lbl_out.contains("\"schema\":\"interleaf.scripture-label.v1\""));
     }
 }

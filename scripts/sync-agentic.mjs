@@ -58,7 +58,9 @@ fs.writeFileSync(
 );
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
 copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
-copyFile("src/engrave/scripture-label.wasm", "scripture-label.wasm");
+if (fs.existsSync(path.join(ROOT, "src/core/interleaf_reader.wasm"))) {
+  copyFile("src/core/interleaf_reader.wasm", "interleaf_reader.wasm");
+}
 // Ensure packages/interleaf/interleaf_wasm.wasm exists in environments (e.g. Cloudflare Workers Builds)
 // that hydrate src/core/interleaf_wasm.wasm from cli/leaf/interleaf_wasm.wasm.gz without running build:wasm.
 const pkgWasmDest = path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm");
@@ -1018,6 +1020,11 @@ fs.writeFileSync(
     "",
     "/examples/*.leaf",
     "  Content-Type: text/plain; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/interleaf_reader.wasm",
+    "  Content-Type: application/wasm",
+    "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
     "/interleaf_wasm.wasm",

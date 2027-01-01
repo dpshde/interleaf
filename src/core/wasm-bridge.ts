@@ -6,13 +6,21 @@
  * - Node / Bun (CLI, tests): loads synchronously on first call via WebAssembly.Module.
  */
 
-// Browser fetches the single canonical `/interleaf_wasm.wasm` published by `sync-agentic.mjs`
-// (cache-busted via Vite-injected SHA-256 hash) so Vite never emits a duplicate 712 KB copy into `dist/assets/`.
+// Browser boots on Tier-1 Reader WASM (`/interleaf_reader.wasm`, parser/refs/v11n/query/mutations)
+// and upgrades lazily in the background (or on demand via `initFullInterleafWasm()`) to the full
+// Tier-2 engine (`/interleaf_wasm.wasm`, adding import/export, search, convert, atlas, scripture label).
 const wasmHash =
   typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_WASM_HASH === "string"
     ? import.meta.env.VITE_WASM_HASH
     : "";
+const readerWasmHash =
+  typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_READER_WASM_HASH === "string"
+    ? import.meta.env.VITE_READER_WASM_HASH
+    : "";
 export const wasmAssetUrl = wasmHash ? `/interleaf_wasm.wasm?v=${wasmHash}` : "/interleaf_wasm.wasm";
+export const readerWasmAssetUrl = readerWasmHash
+  ? `/interleaf_reader.wasm?v=${readerWasmHash}`
+  : wasmAssetUrl;
 
 interface InterleafWasmExports {
   memory: WebAssembly.Memory;
@@ -74,13 +82,43 @@ interface InterleafWasmExports {
   wasm_load_extract_pack(ptr: number, len: number): number;
   wasm_extract_spans(ptr: number, len: number): number;
   wasm_plan_capture(ptr: number, len: number): number;
+  wasm_engrave_scripture_label(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
 let decoder: TextDecoder | null = null;
 
 let instance: InterleafWasmExports | null = null;
+let fullReady = false;
+let fullWasmByteLength = 0;
+let fullWasmImportCount = 0;
 let initPromise: Promise<void> | null = null;
+let fullInitPromise: Promise<{ readonly wasmBytes: number; readonly importCount: number }> | null = null;
+let lastLoadedCorpusTsv: string | null = null;
+const registeredLayersMap = new Map<string, string>();
+
+function invokeWasmOn(ex: InterleafWasmExports, fn: WasmFnName, input: string): string {
+  const enc = (encoder ??= new TextEncoder());
+  const dec = (decoder ??= new TextDecoder());
+  const inBytes = enc.encode(input);
+  const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
+  if (inBytes.length > 0) {
+    new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+  }
+  const outPtr = ex[fn](inPtr, inBytes.length);
+  const outLen = ex.last_result_len();
+  if (inBytes.length > 0) {
+    ex.dealloc(inPtr, inBytes.length);
+  }
+  if (outPtr === 0 || outLen === 0) {
+    return "";
+  }
+  try {
+    return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+  } finally {
+    ex.dealloc(outPtr, outLen);
+  }
+}
 
 function isBrowser(): boolean {
   return typeof window !== "undefined" && typeof document !== "undefined";
@@ -111,7 +149,54 @@ function loadSyncNode(): InterleafWasmExports {
   const bytes = fsMod.readFileSync(target);
   const mod = new WebAssembly.Module(bytes);
   const inst = new WebAssembly.Instance(mod, {});
+  fullWasmByteLength = bytes.byteLength;
+  fullWasmImportCount = WebAssembly.Module.imports(mod).length;
+  fullReady = true;
   return inst.exports as unknown as InterleafWasmExports;
+}
+
+async function fetchAndInstantiateWasm(
+  url: string,
+): Promise<{ readonly exports: InterleafWasmExports; readonly wasmBytes: number; readonly importCount: number }> {
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Interleaf WASM (${resp.status})`);
+  }
+  const contentLen = Number(resp.headers.get("content-length") ?? "0");
+  if (typeof WebAssembly.instantiateStreaming === "function") {
+    try {
+      const res = await WebAssembly.instantiateStreaming(resp.clone(), {});
+      return {
+        exports: res.instance.exports as unknown as InterleafWasmExports,
+        wasmBytes: contentLen > 0 ? contentLen : 0,
+        importCount: WebAssembly.Module.imports(res.module).length,
+      };
+    } catch {
+      // Fall through to arrayBuffer instantiation
+    }
+  }
+  const buf = await resp.arrayBuffer();
+  const mod = await WebAssembly.compile(buf);
+  const inst = await WebAssembly.instantiate(mod, {});
+  return {
+    exports: inst.exports as unknown as InterleafWasmExports,
+    wasmBytes: buf.byteLength,
+    importCount: WebAssembly.Module.imports(mod).length,
+  };
+}
+
+function scheduleIdleFullUpgrade(): void {
+  if (!isBrowser() || fullReady || fullInitPromise) return;
+  const run = () => {
+    void initFullInterleafWasm().catch(() => {});
+  };
+  const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
+    .requestIdleCallback;
+  if (typeof ric === "function") {
+    ric(run, { timeout: 2500 });
+  } else {
+    globalThis.setTimeout(run, 1500);
+  }
 }
 
 export async function initInterleafWasm(): Promise<void> {
@@ -137,40 +222,79 @@ export async function initInterleafWasm(): Promise<void> {
           }
         }
         const buf = await file.arrayBuffer();
-        const res = await WebAssembly.instantiate(buf, {});
-        instance = res.instance.exports as unknown as InterleafWasmExports;
+        const mod = await WebAssembly.compile(buf);
+        const inst = await WebAssembly.instantiate(mod, {});
+        fullWasmByteLength = buf.byteLength;
+        fullWasmImportCount = WebAssembly.Module.imports(mod).length;
+        instance = inst.exports as unknown as InterleafWasmExports;
+        fullReady = true;
         return;
       }
       instance = loadSyncNode();
       return;
     }
-    const resp = await fetch(wasmAssetUrl);
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch Interleaf WASM (${resp.status})`);
-    }
-    let inst: WebAssembly.Instance;
-    if (typeof WebAssembly.instantiateStreaming === "function") {
-      try {
-        const res = await WebAssembly.instantiateStreaming(resp.clone(), {});
-        inst = res.instance;
-      } catch {
-        const buf = await resp.arrayBuffer();
-        const res = await WebAssembly.instantiate(buf, {});
-        inst = res.instance;
+    const loaded = await fetchAndInstantiateWasm(readerWasmAssetUrl);
+    if (!fullReady) {
+      instance = loaded.exports;
+      if (readerWasmAssetUrl === wasmAssetUrl) {
+        fullWasmByteLength = loaded.wasmBytes;
+        fullWasmImportCount = loaded.importCount;
+        fullReady = true;
+      } else {
+        scheduleIdleFullUpgrade();
       }
-    } else {
-      const buf = await resp.arrayBuffer();
-      const res = await WebAssembly.instantiate(buf, {});
-      inst = res.instance;
     }
-    instance = inst.exports as unknown as InterleafWasmExports;
   })();
 
   return initPromise;
 }
 
+/**
+ * Ensures the Tier-2 full Interleaf WASM engine (`interleaf_wasm.wasm` with import/export,
+ * search, convert, atlas, IntelliSense, and Scripture Label) is instantiated and has any
+ * corpus/overlay layers replayed from Tier-1 Reader WASM.
+ */
+export async function initFullInterleafWasm(): Promise<{
+  readonly wasmBytes: number;
+  readonly importCount: number;
+}> {
+  if (fullReady && instance) {
+    return { wasmBytes: fullWasmByteLength, importCount: fullWasmImportCount };
+  }
+  if (!isBrowser()) {
+    await initInterleafWasm();
+    return { wasmBytes: fullWasmByteLength, importCount: fullWasmImportCount };
+  }
+  if (fullInitPromise) return fullInitPromise;
+
+  fullInitPromise = (async () => {
+    const loaded = await fetchAndInstantiateWasm(wasmAssetUrl);
+    const fullEx = loaded.exports;
+    if (lastLoadedCorpusTsv !== null) {
+      invokeWasmOn(fullEx, "wasm_load_corpus", lastLoadedCorpusTsv);
+    }
+    for (const [key, rawLayer] of registeredLayersMap.entries()) {
+      invokeWasmOn(fullEx, "wasm_register_layer", `${key}\n${rawLayer}`);
+    }
+    instance = fullEx;
+    fullWasmByteLength = loaded.wasmBytes;
+    fullWasmImportCount = loaded.importCount;
+    fullReady = true;
+    return { wasmBytes: fullWasmByteLength, importCount: fullWasmImportCount };
+  })().catch((err) => {
+    fullInitPromise = null;
+    throw err;
+  });
+
+  return fullInitPromise;
+}
+
 export function isWasmReady(): boolean {
   return instance !== null;
+}
+
+export function isFullWasmReady(): boolean {
+  return fullReady && instance !== null;
 }
 
 function getExports(): InterleafWasmExports {
@@ -235,7 +359,8 @@ export type WasmFnName =
   | "wasm_convert_draft_blocks"
   | "wasm_load_extract_pack"
   | "wasm_extract_spans"
-  | "wasm_plan_capture";
+  | "wasm_plan_capture"
+  | "wasm_engrave_scripture_label";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();
@@ -260,27 +385,15 @@ export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
 }
 
 export function callWasm(fn: WasmFnName, input: string): string {
-  const ex = getExports();
-  const enc = (encoder ??= new TextEncoder());
-  const dec = (decoder ??= new TextDecoder());
-  const inBytes = enc.encode(input);
-  const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
-  if (inBytes.length > 0) {
-    new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+  if (fn === "wasm_load_corpus") {
+    lastLoadedCorpusTsv = input;
+  } else if (fn === "wasm_register_layer") {
+    const nl = input.indexOf("\n");
+    if (nl > 0) {
+      registeredLayersMap.set(input.slice(0, nl), input.slice(nl + 1));
+    }
   }
-  const outPtr = ex[fn](inPtr, inBytes.length);
-  const outLen = ex.last_result_len();
-  if (inBytes.length > 0) {
-    ex.dealloc(inPtr, inBytes.length);
-  }
-  if (outPtr === 0 || outLen === 0) {
-    return "";
-  }
-  try {
-    return dec.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
-  } finally {
-    ex.dealloc(outPtr, outLen);
-  }
+  return invokeWasmOn(getExports(), fn, input);
 }
 
 let cachedEngVerseCounts: Readonly<Record<string, readonly number[]>> | null = null;
@@ -490,7 +603,8 @@ export interface IntelliSenseRequestPayload {
 }
 
 export function completeLeaf(req: IntelliSenseRequestPayload): IntelliSenseResult {
-  if (!isWasmReady() && isBrowser()) {
+  if (!isFullWasmReady() && isBrowser()) {
+    void initFullInterleafWasm().catch(() => {});
     return { context: "none", label: "", items: [] };
   }
   const raw = callWasm("wasm_complete_leaf", JSON.stringify(req));
@@ -567,6 +681,20 @@ export function searchScriptureWasm(
   limit = 24,
   ignoreBookHint = false,
 ): WasmSearchResponse {
+  if (!isFullWasmReady() && isBrowser()) {
+    void initFullInterleafWasm().catch(() => {});
+    return {
+      ok: false,
+      error: "Loading full engine",
+      packLoaded: false,
+      bareBook: false,
+      bookHint: null,
+      chapterHint: null,
+      snapped: [],
+      confidence: 0,
+      results: [],
+    };
+  }
   const raw = callWasm(
     "wasm_search_scripture",
     JSON.stringify({
@@ -887,4 +1015,15 @@ export function embedLeafContainerWasm(
     bytes: parsed.ok && parsed.bytesBase64 ? base64ToBytes(parsed.bytesBase64) : null,
     error: parsed.error,
   };
+}
+
+export function engraveScriptureLabelWasm(payload: {
+  readonly format: "svg" | "json";
+  readonly source: string;
+  readonly titleOverride?: string;
+  readonly scopeLabel?: string;
+  readonly theme?: "paper" | "ink" | "vermilion";
+  readonly embed?: boolean;
+}): string {
+  return callWasm("wasm_engrave_scripture_label", JSON.stringify(payload));
 }

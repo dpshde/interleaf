@@ -1,6 +1,6 @@
 import { Effect, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
-import { initInterleafWasm } from "./core/wasm-bridge";
+import { initFullInterleafWasm, initInterleafWasm } from "./core/wasm-bridge";
 import { handleEarlyYouVersionHandoff } from "./core/youversion-import";
 import { ensurePanelStyles } from "./panel-styles";
 import "./styles.css";
@@ -389,7 +389,10 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
     } else if (pathname === "/graph" || pathname === "/preview/graph") {
       document.title = "Interleaf | Graph View";
       void ensurePanelStyles();
-      void loadChunkWithRecovery(() => import("./extensions/graph-view"), root).then((mod) => {
+      void Promise.all([
+        initFullInterleafWasm(),
+        loadChunkWithRecovery(() => import("./extensions/graph-view"), root),
+      ]).then(([, mod]) => {
         mod?.mountGraphView?.(root);
       });
     } else {

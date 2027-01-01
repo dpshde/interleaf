@@ -4266,6 +4266,7 @@ impl LayerIndexStore {
                     .map(LeafSpanIndex::scope_index_json)
                     .unwrap_or_else(|| r#"{"totalBlocks":0,"extraCount":0,"books":[]}"#.to_string())
             }
+            #[cfg(feature = "full")]
             "atlas" => {
                 let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
                 let max_passages = val

@@ -23,7 +23,8 @@ path = "src/lib.rs"
 # IntelliSense, deterministic Scripture search (delegated to zero-dep `urim-search`),
 # draft conversion, atlas, and JSON bridge.
 default = []
-full = ["dep:urim-search"]
+reader = []
+full = ["reader", "dep:urim-search"]
 
 [dependencies]
 # Default Part I core stays strictly zero external crates; Part II (`full`) delegates

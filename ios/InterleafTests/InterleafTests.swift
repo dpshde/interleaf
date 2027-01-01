@@ -4679,10 +4679,6 @@ by human:dylan
 
     @MainActor
     func testScriptureLabelWasmHostAndSlicedPngEmbed() async throws {
-        let wasmURL = try XCTUnwrap(ScriptureLabelEngine.bundledWasmURL(), "scripture-label.wasm must be bundled in Interleaf.app")
-        let wasmBytes = try Data(contentsOf: wasmURL)
-        XCTAssertGreaterThan(wasmBytes.count, 100_000)
-
         let sampleLeaf = """
         title "Romans & Psalms"
         v11n eng

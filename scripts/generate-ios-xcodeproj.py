@@ -76,7 +76,6 @@ DATA_RESOURCES = [
     ("../skills/interleaf/SKILL.md", "SKILL.md", "net.daringfireball.markdown"),
     ("../assets/plates/washi-cream.webp", "washi-cream.webp", "image.webp"),
     ("../assets/plates/vermilion-kozo.webp", "vermilion-kozo.webp", "image.webp"),
-    ("../src/engrave/scripture-label.wasm", "scripture-label.wasm", "file"),
 ]
 
 

@@ -3,9 +3,9 @@
 
 #[cfg(feature = "full")]
 pub mod atlas;
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub mod bridge;
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub mod commit_diff;
 #[cfg(feature = "full")]
 pub mod convert;
@@ -16,14 +16,16 @@ pub mod intellisense;
 #[cfg(test)]
 mod invariants;
 pub mod json;
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub mod mutations;
 pub mod parser;
 pub mod phrase;
+#[cfg(feature = "full")]
+pub mod scripture_label;
 pub mod sort;
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub mod query;
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub mod query_guide;
 pub mod refs;
 #[cfg(feature = "full")]
@@ -34,7 +36,7 @@ pub mod workspace;
 
 #[cfg(feature = "full")]
 pub use atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub use commit_diff::{
     collapse_readable_refs, describe_leaf_commit, describe_leaf_commit_to_json,
     diff_leaf_for_commit, format_readable_ref, is_auto_or_generic_commit_message,
@@ -64,7 +66,7 @@ pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
 };
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
     apply_gui_mark_dated, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
@@ -88,18 +90,22 @@ pub use parser::{
 pub use phrase::{
     find_phrase_span_utf16, find_phrase_spans_utf16, find_phrase_spans_utf8, PhraseSpan,
 };
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub use query::{
     apply_tag_rules, apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query,
     evaluate_query_with_corpus, evaluate_query_with_index, evaluate_rules_with_corpus, lift_query,
     parse_query_parts_json, parse_top_level_query, split_top_level_and, ComputedRuleMark,
     CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
 };
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub use query_guide::{
     guide_query, guide_query_json, lift_shorthand_query, normalize_query_clauses, LiftedShorthand,
     NormalizedQuery, QueryClauseCorrection, QueryGuideRequest, QueryGuideResult,
     QuerySuggestionChip, StrongsHint,
+};
+#[cfg(feature = "full")]
+pub use scripture_label::{
+    engrave_scripture_label_facts_json, engrave_scripture_label_svg, ScriptureLabelTheme,
 };
 pub use refs::{
     book_matches_section, book_sections, book_short_label, books_catalog_json, build_verse_range,

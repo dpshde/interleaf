@@ -3,14 +3,17 @@
 //! Keeps request parsing, response serialization, and cached search-engine lifecycle in one
 //! single-source module so WASM and C-FFI remain thin ABI shells with zero duplicated logic.
 
+#[cfg(feature = "full")]
 use crate::atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
 use crate::commit_diff::{
     describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
 };
+#[cfg(feature = "full")]
 use crate::convert::{
     convert_draft_blocks_with_request, plan_capture, CaptureBsbVerseInput, CapturePlanSpanInput,
     ConvertDraftOptions, ConvertEvidenceSelection,
 };
+#[cfg(feature = "full")]
 use crate::extract::ExtractModel;
 use crate::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
@@ -28,6 +31,11 @@ use crate::refs::{
     build_verse_range, compare_canonical_ref, expand_ref_to_verses, parse_ref,
     parsed_ref_to_json, ref_in_scope,
 };
+#[cfg(feature = "full")]
+use crate::scripture_label::{
+    engrave_scripture_label_facts_json, engrave_scripture_label_svg, ScriptureLabelTheme,
+};
+#[cfg(feature = "full")]
 use crate::search::{
     parse_flat_search_pack_json, search_error_json, FlatSearchPack, ScriptureSearchEngine,
     ScriptureSearchResponse, SearchScratch,
@@ -39,6 +47,7 @@ use crate::workspace::{
 };
 use std::cmp::Ordering;
 
+#[cfg(feature = "full")]
 struct CachedSearchState {
     engine: ScriptureSearchEngine,
     scratch: SearchScratch,
@@ -46,6 +55,7 @@ struct CachedSearchState {
 
 /// Manages optional loaded `SearchPack` + lazily compiled `ScriptureSearchEngine` + reusable
 /// scratch buffers. Wrapped in `RefCell` by WASM and `Mutex` by C-FFI.
+#[cfg(feature = "full")]
 #[derive(Default)]
 pub struct SearchEngineCache {
     pack: Option<FlatSearchPack>,
@@ -54,6 +64,7 @@ pub struct SearchEngineCache {
 }
 
 /// Extracts top-level integer `"v"` and `"n"` header fields from a validated `SearchPackV3` JSON.
+#[cfg(feature = "full")]
 fn extract_pack_header_vn(raw: &str) -> (usize, usize) {
     let b = raw.as_bytes();
     let len = b.len();
@@ -116,6 +127,7 @@ fn extract_pack_header_vn(raw: &str) -> (usize, usize) {
     (v_out.unwrap_or(0), n_out.unwrap_or(0))
 }
 
+#[cfg(feature = "full")]
 impl SearchEngineCache {
     pub const fn new() -> Self {
         Self {
@@ -796,6 +808,7 @@ pub fn merge_leaf_for_sync_json(raw: &str) -> String {
     json
 }
 
+#[cfg(feature = "full")]
 pub fn build_leaf_atlas_request_json(raw: &str) -> String {
     if raw.trim_start().starts_with('{') {
         if let Ok(val) = parse_json(raw) {
@@ -810,6 +823,55 @@ pub fn build_leaf_atlas_request_json(raw: &str) -> String {
         }
     }
     build_leaf_atlas_json(raw, DEFAULT_ATLAS_MAX_PASSAGES)
+}
+
+#[cfg(feature = "full")]
+pub fn engrave_scripture_label_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"ok":false,"error":"Invalid JSON request"}"#.to_string();
+    };
+    let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let title_ov = val
+        .get("titleOverride")
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.is_empty());
+    let scope_lbl = val
+        .get("scopeLabel")
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.is_empty());
+    let fmt = val.get("format").and_then(JsonVal::as_str).unwrap_or("svg");
+    if fmt == "json" {
+        return engrave_scripture_label_facts_json(source, title_ov, scope_lbl);
+    }
+    let theme = if let Some(tid) = val.get("themeId").and_then(JsonVal::as_i64) {
+        if tid < 0 {
+            None
+        } else {
+            ScriptureLabelTheme::from_id(tid as u32)
+        }
+    } else if let Some(tname) = val.get("theme").and_then(JsonVal::as_str) {
+        ScriptureLabelTheme::from_name(tname)
+    } else {
+        Some(ScriptureLabelTheme::Paper)
+    };
+    let Some(theme) = theme else {
+        return r#"{"ok":false,"error":"Unknown Scripture Label theme"}"#.to_string();
+    };
+    let embed = val.get("embed").and_then(JsonVal::as_bool).unwrap_or(false);
+    let (svg, width, height) =
+        engrave_scripture_label_svg(source, title_ov, scope_lbl, theme, embed);
+    let svg_bytes = svg.len();
+    let mut out = String::with_capacity(svg_bytes + 96);
+    out.push_str("{\"ok\":true,\"svg\":");
+    push_json_escaped(&mut out, &svg);
+    out.push_str(",\"width\":");
+    push_json_usize(&mut out, width as usize);
+    out.push_str(",\"height\":");
+    push_json_usize(&mut out, height as usize);
+    out.push_str(",\"svgBytes\":");
+    push_json_usize(&mut out, svg_bytes);
+    out.push('}');
+    out
 }
 
 pub fn validate_proposal_json(source: &str) -> String {
@@ -849,7 +911,7 @@ pub fn find_phrase_spans_json(raw: &str) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
 

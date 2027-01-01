@@ -19,7 +19,7 @@ import {
 import {
   engMaxVerse,
   ensureWasmCorpusSynced,
-  initInterleafWasm,
+  initFullInterleafWasm,
   isWasmSearchPackLoaded,
   loadWasmExtractPackBytes,
   loadWasmSearchPackBytes,
@@ -561,7 +561,7 @@ export function ensureMainThreadSearchReady(): Promise<boolean> {
       const [resp, extractResp] = await Promise.all([
         fetch(packUrl),
         fetch("/pack/extract-pack.json").catch(() => null),
-        initInterleafWasm(),
+        initFullInterleafWasm(),
         loadFullCorpusPack(),
       ]);
       ensureWasmCorpusSynced(versesList);
@@ -617,7 +617,7 @@ export function loadSearchPack(): Promise<boolean> {
     try {
       const [resp] = await Promise.all([
         fetch(packUrl),
-        initInterleafWasm(),
+        initFullInterleafWasm(),
         loadFullCorpusPack(),
       ]);
       if (!resp.ok) {

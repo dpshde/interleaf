@@ -898,6 +898,57 @@ enum InterleafFFI {
         return CoreContainerEmbedResult(ok: wire.ok, format: wire.format, data: decoded, error: wire.error)
     }
 
+    struct CoreScriptureLabelSvgResult: Codable, Sendable, Hashable {
+        let ok: Bool
+        let svg: String?
+        let width: Int?
+        let height: Int?
+        let svgBytes: Int?
+        let error: String?
+    }
+
+    nonisolated static func engraveScriptureLabelSvg(
+        source: String,
+        titleOverride: String,
+        scopeLabel: String,
+        theme: String,
+        embed: Bool
+    ) -> CoreScriptureLabelSvgResult {
+        let payload: [String: Any] = [
+            "format": "svg",
+            "source": source,
+            "titleOverride": titleOverride,
+            "scopeLabel": scopeLabel,
+            "theme": theme,
+            "embed": embed,
+        ]
+        guard let str = encodeJSON(payload) else {
+            return CoreScriptureLabelSvgResult(ok: false, svg: nil, width: nil, height: nil, svgBytes: nil, error: "Failed to encode Scripture Label request")
+        }
+        let out = str.withCString { takeString(interleaf_engrave_scripture_label($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreScriptureLabelSvgResult.self, from: outData)
+        else {
+            return CoreScriptureLabelSvgResult(ok: false, svg: nil, width: nil, height: nil, svgBytes: nil, error: "Failed to decode Scripture Label SVG response")
+        }
+        return res
+    }
+
+    nonisolated static func engraveScriptureLabelJSON(
+        source: String,
+        titleOverride: String,
+        scopeLabel: String
+    ) -> String {
+        let payload: [String: Any] = [
+            "format": "json",
+            "source": source,
+            "titleOverride": titleOverride,
+            "scopeLabel": scopeLabel,
+        ]
+        guard let str = encodeJSON(payload) else { return "" }
+        return str.withCString { takeString(interleaf_engrave_scripture_label($0)) }
+    }
+
     struct ScopedFormatResponse: Codable, Sendable, Hashable {
         let text: String
         let changed: Bool

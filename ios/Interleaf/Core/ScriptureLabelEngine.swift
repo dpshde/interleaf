@@ -144,13 +144,6 @@ enum ScriptureLabelEngine {
     static let draftsUnsupportedError =
         "Scripture Label targets canonical .leaf artifacts, not unconverted drafts."
 
-    nonisolated static func bundledWasmURL() -> URL? {
-        if let url = Bundle.main.url(forResource: "scripture-label", withExtension: "wasm") {
-            return url
-        }
-        return Bundle(for: BundleLocator.self).url(forResource: "scripture-label", withExtension: "wasm")
-    }
-
     nonisolated static func slugifyFilename(_ raw: String) -> String {
         let folded = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
         var out = ""
@@ -462,21 +455,15 @@ enum ScriptureLabelEngine {
     }
 }
 
-private final class BundleLocator {}
-
-// MARK: - Offline Zero-Network WKWebView WASM Host & 2x Retina PNG Exporter
+// MARK: - Native Rust FFI Scripture Label Engine & Offline WKWebView Preview / 2x PNG Exporter
 
 enum ScriptureLabelHostError: LocalizedError, Sendable {
-    case missingWasmBundle
-    case wasmUnavailable(String)
     case renderFailed(String)
     case pngExportFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .missingWasmBundle:
-            return "Scripture Label WASM asset is missing from the app bundle."
-        case .wasmUnavailable(let msg), .renderFailed(let msg), .pngExportFailed(let msg):
+        case .renderFailed(let msg), .pngExportFailed(let msg):
             return msg
         }
     }
@@ -487,7 +474,6 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
     let webView: WKWebView
 
     private var shellLoaded = false
-    private var wasmInitialized = false
     private var shellWaiters: [CheckedContinuation<Void, Error>] = []
 
     override init() {
@@ -561,34 +547,6 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func ensureWasmReady() async throws {
-        try await waitForShell()
-        if wasmInitialized { return }
-        guard let url = ScriptureLabelEngine.bundledWasmURL(),
-              let wasmBytes = try? Data(contentsOf: url),
-              !wasmBytes.isEmpty
-        else {
-            throw ScriptureLabelHostError.missingWasmBundle
-        }
-        let b64 = wasmBytes.base64EncodedString()
-        let raw = try await webView.callAsyncJavaScript(
-            "return await window.__ilLabel.init(wasmB64);",
-            arguments: ["wasmB64": b64],
-            in: nil,
-            contentWorld: .page
-        )
-        guard let dict = raw as? [String: Any],
-              let ok = dict["ok"] as? Bool
-        else {
-            throw ScriptureLabelHostError.wasmUnavailable("Could not initialize Scripture Label WASM runtime.")
-        }
-        if !ok {
-            let msg = (dict["error"] as? String) ?? "WASM is unavailable in this environment."
-            throw ScriptureLabelHostError.wasmUnavailable(msg)
-        }
-        wasmInitialized = true
-    }
-
     func renderLabel(
         slicedLeaf: String,
         titleOverride: String,
@@ -596,33 +554,30 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
         theme: ScriptureLabelTheme,
         embed: Bool
     ) async throws -> ScriptureLabelRenderResult {
-        try await ensureWasmReady()
-        let raw = try await webView.callAsyncJavaScript(
-            "return window.__ilLabel.renderSvg(src, title, scope, themeId, embedFlag);",
-            arguments: [
-                "src": slicedLeaf,
-                "title": titleOverride.trimmingCharacters(in: .whitespacesAndNewlines),
-                "scope": scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines),
-                "themeId": theme.themeId,
-                "embedFlag": embed ? 1 : 0,
-            ],
+        let trimmedTitle = titleOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedScope = scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = InterleafFFI.engraveScriptureLabelSvg(
+            source: slicedLeaf,
+            titleOverride: trimmedTitle,
+            scopeLabel: trimmedScope,
+            theme: theme.rawValue,
+            embed: embed
+        )
+        guard res.ok, let svg = res.svg else {
+            throw ScriptureLabelHostError.renderFailed(res.error ?? "Could not engrave Scripture Label.")
+        }
+        let svgBytes = res.svgBytes ?? svg.utf8.count
+        let width = res.width ?? 500
+        let height = res.height ?? 700
+
+        try await waitForShell()
+        _ = try? await webView.callAsyncJavaScript(
+            "window.__ilLabel.setSvg(svg); return true;",
+            arguments: ["svg": svg],
             in: nil,
             contentWorld: .page
         )
-        guard let dict = raw as? [String: Any],
-              let ok = dict["ok"] as? Bool
-        else {
-            throw ScriptureLabelHostError.renderFailed("Unexpected response while engraving Scripture Label.")
-        }
-        guard ok, let svg = dict["svg"] as? String else {
-            let msg = (dict["error"] as? String) ?? "Could not engrave Scripture Label."
-            throw ScriptureLabelHostError.renderFailed(msg)
-        }
-        let svgBytes = (dict["svgBytes"] as? NSNumber)?.intValue ?? svg.utf8.count
-        let width = (dict["width"] as? NSNumber)?.intValue ?? 500
-        let height = (dict["height"] as? NSNumber)?.intValue ?? 700
 
-        let trimmedTitle = titleOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let docTitle = !trimmedTitle.isEmpty
             ? trimmedTitle
             : (InterleafFFI.parseDocument(slicedLeaf).header.title ?? "scripture-label")
@@ -649,24 +604,13 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
         titleOverride: String = "",
         scopeLabel: String = ""
     ) async throws -> String {
-        try await ensureWasmReady()
-        let raw = try await webView.callAsyncJavaScript(
-            "return window.__ilLabel.renderJson(src, title, scope);",
-            arguments: [
-                "src": slicedLeaf,
-                "title": titleOverride.trimmingCharacters(in: .whitespacesAndNewlines),
-                "scope": scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines),
-            ],
-            in: nil,
-            contentWorld: .page
+        let json = InterleafFFI.engraveScriptureLabelJSON(
+            source: slicedLeaf,
+            titleOverride: titleOverride.trimmingCharacters(in: .whitespacesAndNewlines),
+            scopeLabel: scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        guard let dict = raw as? [String: Any],
-              let ok = dict["ok"] as? Bool,
-              ok,
-              let json = dict["json"] as? String
-        else {
-            let msg = ((raw as? [String: Any])?["error"] as? String) ?? "Could not serialize Scripture Label JSON."
-            throw ScriptureLabelHostError.renderFailed(msg)
+        guard !json.isEmpty else {
+            throw ScriptureLabelHostError.renderFailed("Could not serialize Scripture Label JSON.")
         }
         return json
     }
@@ -777,16 +721,6 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
     <script>
     (() => {
       const enc = new TextEncoder();
-      const dec = new TextDecoder("utf-8", { fatal: true });
-      const MAX_OUT_CAP = 32 * 1024 * 1024;
-      let ex = null;
-
-      function base64ToBytes(b64) {
-        const bin = atob(b64);
-        const out = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-        return out;
-      }
 
       function bytesToBase64(bytes) {
         let bin = "";
@@ -797,128 +731,10 @@ final class ScriptureLabelWebHost: NSObject, WKNavigationDelegate {
         return btoa(bin);
       }
 
-      function parseDims(svg) {
-        const vb = /viewBox="0\\s+0\\s+(\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)"/.exec(svg);
-        if (vb) {
-          const w = Math.round(Number(vb[1]));
-          const h = Math.round(Number(vb[2]));
-          if (w > 0 && h > 0) return { width: w, height: h };
-        }
-        return { width: 500, height: 700 };
-      }
-
-      function withThreeInputs(srcBytes, titleBytes, scopeBytes, fn) {
-        const srcAllocLen = Math.max(1, srcBytes.byteLength);
-        const titleAllocLen = Math.max(1, titleBytes.byteLength);
-        const scopeAllocLen = Math.max(1, scopeBytes.byteLength);
-
-        const srcPtr = ex.blood_alloc(srcAllocLen, 8);
-        const titlePtr = srcPtr !== 0 ? ex.blood_alloc(titleAllocLen, 8) : 0;
-        const scopePtr = titlePtr !== 0 ? ex.blood_alloc(scopeAllocLen, 8) : 0;
-        if (srcPtr === 0 || titlePtr === 0 || scopePtr === 0) {
-          if (scopePtr !== 0) ex.blood_free(scopePtr, scopeAllocLen);
-          if (titlePtr !== 0) ex.blood_free(titlePtr, titleAllocLen);
-          if (srcPtr !== 0) ex.blood_free(srcPtr, srcAllocLen);
-          throw new Error("Scripture Label WASM input allocation failed.");
-        }
-        try {
-          const mem = ex.memory.buffer;
-          if (srcBytes.byteLength > 0) new Uint8Array(mem, srcPtr, srcBytes.byteLength).set(srcBytes);
-          if (titleBytes.byteLength > 0) new Uint8Array(mem, titlePtr, titleBytes.byteLength).set(titleBytes);
-          if (scopeBytes.byteLength > 0) new Uint8Array(mem, scopePtr, scopeBytes.byteLength).set(scopeBytes);
-          return fn(srcPtr, srcBytes.byteLength, titlePtr, titleBytes.byteLength, scopePtr, scopeBytes.byteLength);
-        } finally {
-          ex.blood_free(scopePtr, scopeAllocLen);
-          ex.blood_free(titlePtr, titleAllocLen);
-          ex.blood_free(srcPtr, srcAllocLen);
-        }
-      }
-
-      function callGrowingOut(initialCap, invoke) {
-        let outCap = Math.max(16384, initialCap);
-        while (outCap <= MAX_OUT_CAP) {
-          const outPtr = ex.blood_alloc(outCap, 8);
-          if (outPtr === 0) throw new Error("Scripture Label WASM output allocation failed.");
-          try {
-            const rc = Number(invoke(outPtr, outCap));
-            if (rc === -2) {
-              outCap *= 2;
-              continue;
-            }
-            if (rc < 0) throw new Error("Scripture Label WASM returned error code " + rc + ".");
-            return new Uint8Array(ex.memory.buffer.slice(outPtr, outPtr + rc));
-          } finally {
-            ex.blood_free(outPtr, outCap);
-          }
-        }
-        throw new Error("Scripture Label output exceeded 32 MB safety limit.");
-      }
-
       window.__ilLabel = {
-        async init(wasmB64) {
-          try {
-            if (ex) return { ok: true };
-            if (typeof WebAssembly !== "object" || typeof WebAssembly.compile !== "function" || typeof WebAssembly.instantiate !== "function") {
-              return { ok: false, error: "WASM is unavailable in this environment (for example, Lockdown Mode is enabled)." };
-            }
-            const raw = base64ToBytes(wasmB64);
-            const mod = await WebAssembly.compile(raw.buffer);
-            const imports = WebAssembly.Module.imports(mod);
-            if (imports.length !== 0) {
-              return { ok: false, error: "Expected 0-import Scripture Label WASM, got " + imports.length + " imports." };
-            }
-            const inst = await WebAssembly.instantiate(mod, {});
-            const exportsObj = inst.exports;
-            if (!exportsObj || !exportsObj.memory || typeof exportsObj.blood_alloc !== "function" || typeof exportsObj.blood_free !== "function" || typeof exportsObj.engrave_label_svg !== "function" || typeof exportsObj.engrave_label_json !== "function") {
-              return { ok: false, error: "Scripture Label WASM binary is missing required exports." };
-            }
-            if (typeof exportsObj.__wasm_call_ctors === "function") {
-              exportsObj.__wasm_call_ctors();
-            }
-            ex = exportsObj;
-            return { ok: true };
-          } catch (err) {
-            return { ok: false, error: err && err.message ? String(err.message) : "Could not initialize Scripture Label WASM." };
-          }
-        },
-
-        renderSvg(src, title, scope, themeId, embedFlag) {
-          try {
-            if (!ex) return { ok: false, error: "Scripture Label WASM is not initialized." };
-            const srcBytes = enc.encode(String(src || ""));
-            const titleBytes = enc.encode(String(title || ""));
-            const scopeBytes = enc.encode(String(scope || ""));
-            const initialCap = Math.max(65536, (embedFlag ? srcBytes.byteLength * 3 : 0) + 49152);
-            const bytes = withThreeInputs(srcBytes, titleBytes, scopeBytes, (sp, sl, tp, tl, qp, ql) =>
-              callGrowingOut(initialCap, (op, oc) =>
-                ex.engrave_label_svg(sp, sl, tp, tl, qp, ql, themeId | 0, embedFlag ? 1 : 0, op, oc)
-              )
-            );
-            const svg = dec.decode(bytes);
-            const dims = parseDims(svg);
-            const stage = document.getElementById("stage");
-            if (stage) stage.innerHTML = svg;
-            return { ok: true, svg, svgBytes: bytes.byteLength, width: dims.width, height: dims.height };
-          } catch (err) {
-            return { ok: false, error: err && err.message ? String(err.message) : "Could not engrave Scripture Label." };
-          }
-        },
-
-        renderJson(src, title, scope) {
-          try {
-            if (!ex) return { ok: false, error: "Scripture Label WASM is not initialized." };
-            const srcBytes = enc.encode(String(src || ""));
-            const titleBytes = enc.encode(String(title || ""));
-            const scopeBytes = enc.encode(String(scope || ""));
-            const bytes = withThreeInputs(srcBytes, titleBytes, scopeBytes, (sp, sl, tp, tl, qp, ql) =>
-              callGrowingOut(32768, (op, oc) =>
-                ex.engrave_label_json(sp, sl, tp, tl, qp, ql, op, oc)
-              )
-            );
-            return { ok: true, json: dec.decode(bytes) };
-          } catch (err) {
-            return { ok: false, error: err && err.message ? String(err.message) : "Could not serialize Scripture Label JSON." };
-          }
+        setSvg(svg) {
+          const stage = document.getElementById("stage");
+          if (stage) stage.innerHTML = String(svg || "");
         },
 
         async rasterizePng2x(svg, width, height) {

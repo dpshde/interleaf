@@ -30,6 +30,7 @@ import {
   type EngraveOptions,
   type EngraveSourceData,
 } from "./model";
+import { initFullInterleafWasm } from "../core/wasm-bridge";
 import { embedLeafInPng } from "./png-meta";
 
 export interface RenderedEngraveSlide {
@@ -844,6 +845,7 @@ async function renderSlideToBlob(
   });
 
   // Embed plain UTF-8 `.leaf` study payload into a standard PNG `iTXt` chunk
+  await initFullInterleafWasm();
   const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
   const withLeaf = embedLeafInPng(rawBytes, embeddedLeaf);
   const blob =

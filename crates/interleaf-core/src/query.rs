@@ -562,7 +562,55 @@ pub fn lift_query(raw: &str) -> Option<String> {
     }
 }
 
+#[cfg(feature = "full")]
 pub use urim_search::CorpusVerse;
+
+#[cfg(not(feature = "full"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusVerse {
+    pub ref_str: String,
+    pub text: String,
+    pub translations: Vec<(String, String)>,
+    pub strongs: Vec<String>,
+    pub entities: Vec<String>,
+}
+
+#[cfg(not(feature = "full"))]
+impl CorpusVerse {
+    pub fn simple(ref_str: String, text: String) -> Self {
+        Self {
+            ref_str,
+            text,
+            translations: Vec::new(),
+            strongs: Vec::new(),
+            entities: Vec::new(),
+        }
+    }
+
+    pub fn text_for(&self, tr: &str) -> &str {
+        if tr.is_empty() || tr.eq_ignore_ascii_case("BSB") {
+            return &self.text;
+        }
+        for (code, txt) in &self.translations {
+            if code.eq_ignore_ascii_case(tr) && !txt.is_empty() {
+                return txt.as_str();
+            }
+        }
+        &self.text
+    }
+
+    pub fn explicit_text_for(&self, tr: &str) -> &str {
+        if tr.eq_ignore_ascii_case("BSB") {
+            return &self.text;
+        }
+        for (code, txt) in &self.translations {
+            if code.eq_ignore_ascii_case(tr) {
+                return txt.as_str();
+            }
+        }
+        ""
+    }
+}
 
 /// Parses either 2-column TSV (`REF\tBSB`) or 5-column rich TSV
 /// (`REF\tBSB\tKJV\tG4151,G2631\tChrist Jesus|Spirit`) with Strong's normalization.

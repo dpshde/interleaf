@@ -32,13 +32,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            src/core/interleaf_reader.wasm
             src/core/interleaf_wasm.wasm
             packages/interleaf/interleaf_wasm.wasm
             cli/leaf/interleaf_wasm.wasm.gz
             crates/target/release/libinterleaf_ffi.so
             crates/target/release/.ffi-host.stamp
             crates/target/.ci-rust-verified
-          key: ci-rust-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE') }}
+          key: ci-rust-v4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/Cargo.toml', 'crates/Cargo.lock', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE') }}
 
       - name: Setup toolchain (skipping Rust on cache hit, skipping Go)
         id: setup
@@ -61,7 +62,7 @@ jobs:
             && [ -f crates/target/release/.ffi-host.stamp ] \
             && [ -f crates/target/release/libinterleaf_ffi.so ]; then
             echo "Rust inputs unchanged since last green CI run — reusing verified WASM + host FFI and skipping Rust toolchain & rebuild."
-            touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz crates/target/release/libinterleaf_ffi.so crates/target/release/.ffi-host.stamp
+            touch src/core/interleaf_reader.wasm src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz crates/target/release/libinterleaf_ffi.so crates/target/release/.ffi-host.stamp
             mise run check:web ::: check:capture ::: check:api ::: check:python ::: check:editors
           else
             mise run check:web ::: check:capture ::: check:api ::: check:python ::: check:editors ::: check:rust ::: check:crates
@@ -90,7 +91,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/.ci-blood-verified
-          key: ci-blood-v1-0.0.23-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/blood/**', 'packages/scripture-label/**', 'cli/leaf/interleaf_wasm.wasm.gz', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE', 'package.json', 'scripts/verify-blood-pkg.mjs') }}
+          key: ci-blood-v1-0.0.23-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/blood/**', 'cli/leaf/interleaf_wasm.wasm.gz', 'vectors/v0.1.json', 'examples/*.leaf', 'LICENSE', 'package.json', 'scripts/verify-blood-pkg.mjs') }}
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -143,7 +144,6 @@ jobs:
               node scripts/verify-blood-pkg.mjs
             else
               node scripts/verify-blood-pkg.mjs --require-compiler
-              (cd packages/scripture-label && "$BLOOD_BIN" check && "$BLOOD_BIN" test)
               mkdir -p .tmp
               date -u +"%Y-%m-%dT%H:%M:%SZ" > .tmp/.ci-blood-verified
             fi

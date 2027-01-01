@@ -1,9 +1,0 @@
-Package {
-    name: "scripture_label"
-    src: "src"
-    caps: []
-    test_caps: []
-    ffi: Ffi {
-        symbols: ["engrave_*"]
-    }
-}

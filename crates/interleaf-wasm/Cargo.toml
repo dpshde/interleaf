@@ -12,6 +12,11 @@ description = "Zero-dependency WASM bridge exposing interleaf-core and interleaf
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+[features]
+default = ["full"]
+reader = ["interleaf-core/reader"]
+full = ["reader", "interleaf-core/full", "dep:interleaf-import"]
+
 [dependencies]
-interleaf-core = { path = "../interleaf-core", features = ["full"] }
-interleaf-import = { path = "../interleaf-import" }
+interleaf-core = { path = "../interleaf-core", default-features = false, features = ["reader"] }
+interleaf-import = { path = "../interleaf-import", optional = true }

@@ -291,6 +291,18 @@ readDist("vectors/v0.1.json");
 readDist("interleaf-core.mjs");
 readDist("interleaf-core.d.ts");
 assert(fs.existsSync(path.join(DIST, "interleaf_wasm.wasm")), "Missing dist/interleaf_wasm.wasm");
+const srcReaderWasmPath = path.join(process.cwd(), "src/core/interleaf_reader.wasm");
+if (fs.existsSync(srcReaderWasmPath)) {
+  assert(fs.existsSync(path.join(DIST, "interleaf_reader.wasm")), "Missing dist/interleaf_reader.wasm");
+  assert(
+    html.includes('href="/interleaf_reader.wasm?v='),
+    "index.html must preload Tier-1 /interleaf_reader.wasm instead of full /interleaf_wasm.wasm",
+  );
+  assert(
+    !html.includes('href="/interleaf_wasm.wasm'),
+    "index.html must not preload full /interleaf_wasm.wasm ahead of Tier-1 Reader boot",
+  );
+}
 const srcWasmBytes = fs.readFileSync(path.join(process.cwd(), "src/core/interleaf_wasm.wasm"));
 const pkgWasmPath = path.join(process.cwd(), "packages/interleaf/interleaf_wasm.wasm");
 assert(fs.existsSync(pkgWasmPath), "Missing packages/interleaf/interleaf_wasm.wasm");
@@ -609,7 +621,10 @@ assert(landingHtml.includes('href="/fonts/Literata-Variable.woff2"'), "landing/i
 assert(/rel="preload"[^>]*vermilion-kozo[^"]*\.webp/i.test(landingHtml), "landing/index.html missing vermilion-kozo plate preload");
 assert(/rel="preload"[^>]*washi-cream[^"]*\.webp/i.test(landingHtml), "landing/index.html missing washi-cream plate preload");
 assert(!landingHtml.includes("fonts.googleapis.com"), "landing/index.html must not reference third-party Google Fonts");
-assert(!landingHtml.includes("interleaf_wasm.wasm"), "landing/index.html must not preload WASM ahead of hero paint");
+assert(
+  !landingHtml.includes("interleaf_wasm.wasm") && !landingHtml.includes("interleaf_reader.wasm"),
+  "landing/index.html must not preload WASM ahead of hero paint",
+);
 {
   const landingLdMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(landingHtml);
   assert(landingLdMatch !== null, "landing/index.html missing JSON-LD structured data");

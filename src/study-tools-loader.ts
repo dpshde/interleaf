@@ -24,6 +24,6 @@ export function ensureStudyTools(): Promise<StudyTools> {
 
 export async function ensureWasmReady(): Promise<StudyTools> {
   const tools = await ensureStudyTools();
-  await tools.initInterleafWasm();
+  await tools.initFullInterleafWasm();
   return tools;
 }

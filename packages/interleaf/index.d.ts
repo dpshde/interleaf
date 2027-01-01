@@ -969,6 +969,16 @@ export interface InterleafEngine {
     leaf: string,
     options?: { readonly filename?: string },
   ): LeafContainerEmbedResult;
+  engraveScriptureLabel(
+    source: string,
+    options?: {
+      readonly format?: "svg" | "json";
+      readonly titleOverride?: string;
+      readonly scopeLabel?: string;
+      readonly theme?: "paper" | "ink" | "vermilion";
+      readonly embed?: boolean;
+    },
+  ): Record<string, unknown>;
 }
 
 export type LeafContainerFormat = "png" | "pdf" | "epub";

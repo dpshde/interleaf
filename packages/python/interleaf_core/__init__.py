@@ -74,6 +74,7 @@ __all__ = [
     "load_extract_pack",
     "extract_spans",
     "plan_capture",
+    "engrave_scripture_label",
 ]
 
 
@@ -189,6 +190,7 @@ _FFI_STR1_FUNCS: tuple[str, ...] = (
     "interleaf_load_extract_pack",
     "interleaf_extract_spans",
     "interleaf_plan_capture",
+    "interleaf_engrave_scripture_label",
 )
 
 
@@ -725,6 +727,28 @@ class InterleafEngine:
             "error": parsed.get("error"),
         }
 
+    def engrave_scripture_label(
+        self,
+        source: str,
+        *,
+        output_format: str = "svg",
+        title_override: str = "",
+        scope_label: str = "",
+        theme: str = "paper",
+        embed: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "format": "json" if output_format == "json" else "svg",
+            "source": source,
+            "titleOverride": title_override,
+            "scopeLabel": scope_label,
+        }
+        if payload["format"] == "svg":
+            payload["theme"] = theme
+            payload["embed"] = bool(embed)
+        out = self._call_json("interleaf_engrave_scripture_label", payload)
+        return json.loads(out) if out else {"ok": False, "error": "empty ffi response"}
+
 
 _DEFAULT_ENGINE: Optional[InterleafEngine] = None
 
@@ -915,6 +939,24 @@ def extract_spans(text: str) -> dict[str, Any]:
 
 def plan_capture(request: dict[str, Any]) -> dict[str, Any]:
     return load_interleaf().plan_capture(request)
+
+def engrave_scripture_label(
+    source: str,
+    *,
+    output_format: str = "svg",
+    title_override: str = "",
+    scope_label: str = "",
+    theme: str = "paper",
+    embed: bool = False,
+) -> dict[str, Any]:
+    return load_interleaf().engrave_scripture_label(
+        source,
+        output_format=output_format,
+        title_override=title_override,
+        scope_label=scope_label,
+        theme=theme,
+        embed=embed,
+    )
 
 def search_scripture(
     query_text: str,

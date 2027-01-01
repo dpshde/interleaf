@@ -1,4 +1,4 @@
-import { initInterleafWasm } from "../core/wasm-bridge";
+import { initFullInterleafWasm } from "../core/wasm-bridge";
 import "./landing.css";
 
 const READER_TITLE = "Interleaf (.leaf) | Plain-Text Bible Study Format & Reader";
@@ -182,8 +182,8 @@ const showLanding = (): void => {
 
 function ensureLandingHydrated(): Promise<LandingHandle> {
   if (hydratePromise) return hydratePromise;
-  // Initialize Rust WASM first because `src/core/bible.ts` evaluates the book catalog on import.
-  hydratePromise = initInterleafWasm()
+  // Initialize full Rust WASM (includes live importer/exporter converter & book catalog).
+  hydratePromise = initFullInterleafWasm()
     .then(() => import("./landing-page"))
     .then(({ mountLandingPage }) => {
       const handle = mountLandingPage(landingHost!, {

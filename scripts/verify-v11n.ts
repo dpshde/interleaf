@@ -96,6 +96,31 @@ if (hostHome.length > 4) {
   );
 }
 
+// 2c. Tier-1 Reader WASM contract (zero imports, no path leaks, strictly smaller than full WASM).
+const readerWasmPath = path.join(ROOT, "src/core/interleaf_reader.wasm");
+assert(fs.existsSync(readerWasmPath), "Missing src/core/interleaf_reader.wasm (run bun run build:wasm)");
+const readerWasmBytes = fs.readFileSync(readerWasmPath);
+const readerWasmModule = new WebAssembly.Module(readerWasmBytes);
+const readerImports = WebAssembly.Module.imports(readerWasmModule);
+assert(
+  readerImports.length === 0,
+  `interleaf_reader.wasm must have zero host imports (found ${readerImports.map((i) => `${i.module}.${i.name}`).join(", ")})`,
+);
+assert(
+  readerWasmBytes.length < srcWasmBytes.length * 0.55,
+  `interleaf_reader.wasm (${readerWasmBytes.length} B) regressed past 55% of full interleaf_wasm.wasm (${srcWasmBytes.length} B)`,
+);
+assert(
+  !readerWasmBytes.includes(Buffer.from("/Users/")),
+  "src/core/interleaf_reader.wasm must not leak local macOS /Users/ host paths",
+);
+if (hostHome.length > 4) {
+  assert(
+    !readerWasmBytes.includes(Buffer.from(hostHome)),
+    "src/core/interleaf_reader.wasm must not leak $HOME path",
+  );
+}
+
 // 3. No duplicated 85-book canon tables or reference regex parsers in TS or Swift.
 const tsBible = readRepoFile("src/core/bible.ts");
 for (const forbidden of ["RAW_BOOKS", "Wisdom of Solomon", "Song of the Three Young Men", "parseRefUncached"]) {

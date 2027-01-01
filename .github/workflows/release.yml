@@ -97,14 +97,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            src/core/interleaf_reader.wasm
             src/core/interleaf_wasm.wasm
             packages/interleaf/interleaf_wasm.wasm
             cli/leaf/interleaf_wasm.wasm.gz
-          key: release-wasm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/interleaf-core/src/**', 'crates/interleaf-import/src/**', 'crates/interleaf-wasm/src/**', 'crates/interleaf-core/Cargo.toml', 'crates/interleaf-wasm/Cargo.toml') }}
+          key: release-wasm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.rust-cache-key }}-${{ hashFiles('crates/interleaf-core/src/**', 'crates/interleaf-import/src/**', 'crates/interleaf-wasm/src/**', 'crates/interleaf-core/Cargo.toml', 'crates/interleaf-wasm/Cargo.toml') }}
 
       - name: Mark cached shipping WASM outputs fresh for mise
         if: steps.release-wasm-cache.outputs.cache-hit == 'true'
-        run: touch src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
+        run: touch src/core/interleaf_reader.wasm src/core/interleaf_wasm.wasm packages/interleaf/interleaf_wasm.wasm cli/leaf/interleaf_wasm.wasm.gz
 
       - name: Verify published packages & cross-compile interleaf tarballs in parallel
         # Web/Capture/API/crates.io dry-run suites already run in ci.yml on the release commit;

@@ -4,7 +4,7 @@ import { extractLeafFromContainer } from "./engrave/png-meta";
 import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument, todayIsoDate } from "./core/parser";
-import { convertDraftBlocksWasm } from "./core/wasm-bridge";
+import { convertDraftBlocksWasm, initFullInterleafWasm } from "./core/wasm-bridge";
 import {
   fetchLibraryCatalog,
   fetchLibraryLeafSource,
@@ -195,6 +195,7 @@ async function readImportableFile(file: File): Promise<ImportedDiskFile> {
   const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
   const isEpub = file.type === "application/epub+zip" || lower.endsWith(".epub");
   if (isPng || isPdf || isEpub) {
+    await initFullInterleafWasm();
     const bytes = new Uint8Array(await file.arrayBuffer());
     const extracted = extractLeafFromContainer(bytes);
     if (extracted.ok && extracted.leaf) {
@@ -1559,7 +1560,8 @@ export const ExportMarkdownFile = Command.make(
     },
   },
   ({ filename, source, wikilinks }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
+      await initFullInterleafWasm();
       const md = exportToMarkdown(source, {
         wikilinks,
         includeRules: true,
@@ -1575,7 +1577,8 @@ export const ExportHtmlFile = Command.make(
   "ExportHtmlFile",
   { args: { filename: Schema.String, source: Schema.String } },
   ({ filename, source }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
+      await initFullInterleafWasm();
       const html = exportToHtml(source, { includeRules: true });
       const outName = filename.endsWith(".html") ? filename : `${filename}.html`;
       downloadBlobFile(outName, html, "text/html;charset=utf-8");
@@ -1587,7 +1590,8 @@ export const ExportCsvFile = Command.make(
   "ExportCsvFile",
   { args: { filename: Schema.String, source: Schema.String } },
   ({ filename, source }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
+      await initFullInterleafWasm();
       const csv = exportToCsv(source);
       const outName = filename.endsWith(".csv") ? filename : `${filename}.csv`;
       downloadBlobFile(outName, csv, "text/csv;charset=utf-8");
@@ -1599,7 +1603,8 @@ export const ExportJsonFile = Command.make(
   "ExportJsonFile",
   { args: { filename: Schema.String, source: Schema.String } },
   ({ filename, source }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
+      await initFullInterleafWasm();
       const json = exportToJson(source);
       const outName = filename.endsWith(".json") ? filename : `${filename}.json`;
       downloadBlobFile(outName, json, "application/json;charset=utf-8");

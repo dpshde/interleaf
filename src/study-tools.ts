@@ -79,7 +79,7 @@ export {
   applyDiagnosticFix,
   formatDocument,
 } from "./core/format";
-export { initInterleafWasm } from "./core/wasm-bridge";
+export { initFullInterleafWasm, initInterleafWasm } from "./core/wasm-bridge";
 export {
   canonicalizeDocument,
   combineDocumentsToSource,

@@ -1515,7 +1515,7 @@ pub(crate) fn draft_fence_open(raw_line: &str) -> Option<(usize, usize, &str)> {
 
 /// Column-0-only variant for top-level block partitioning (never matches indented lines inside blocks).
 #[inline]
-#[cfg(feature = "full")]
+#[cfg(feature = "reader")]
 pub(crate) fn draft_fence_open_col0(raw_line: &str) -> Option<(usize, &str)> {
     let colons = raw_line.bytes().take_while(|&b| b == b':').count();
     if colons >= 3 {
