@@ -2482,3 +2482,32 @@ God works all things for good (Rom. 8:28), just as Joseph testified to his broth
     assert!(html_res.source.contains("([[1JN.1.7]]; [[JAS.3.2]] ff.)"), "{}", html_res.source);
     assert_clean_idempotent_leaf(&html_res.source, "html-treatise");
 }
+
+#[test]
+fn markdown_h1_passage_heading_imports_note() {
+    let md = "# Romans 8:1\n\nPaul opens with a verdict.\n";
+    let res = import_to_leaf(
+        md,
+        &ImportOptions {
+            filename: Some("romans-8-1.md".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.imported_notes, 1, "{}", res.source);
+    assert!(res.source.contains("@ROM.8.1"), "{}", res.source);
+    assert!(res.source.contains("Paul opens with a verdict."), "{}", res.source);
+    assert_clean_idempotent_leaf(&res.source, "md-h1-passage");
+
+    let md_book = "# Romans\n\nOverview of the letter to Rome.\n";
+    let res_book = import_to_leaf(
+        md_book,
+        &ImportOptions {
+            filename: Some("romans.md".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res_book.imported_notes, 1, "{}", res_book.source);
+    assert!(res_book.source.contains("@ROM\n"), "{}", res_book.source);
+    assert!(res_book.source.contains("Overview of the letter to Rome."), "{}", res_book.source);
+    assert_clean_idempotent_leaf(&res_book.source, "md-h1-book");
+}

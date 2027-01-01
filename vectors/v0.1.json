@@ -211,6 +211,42 @@
     {
       "input": "GEN.50.26-EXO.1.1",
       "invalid": true
+    },
+    {
+      "input": "Song of Songs 2:1",
+      "canonical": "SNG.2.1",
+      "label": "Song of Solomon 2:1",
+      "verses": ["SNG.2.1"]
+    },
+    {
+      "input": "I John 4:8",
+      "canonical": "1JN.4.8",
+      "label": "1 John 4:8",
+      "verses": ["1JN.4.8"]
+    },
+    {
+      "input": "1st John 4:8",
+      "canonical": "1JN.4.8",
+      "label": "1 John 4:8",
+      "verses": ["1JN.4.8"]
+    },
+    {
+      "input": "II Cor 5:17",
+      "canonical": "2CO.5.17",
+      "label": "2 Corinthians 5:17",
+      "verses": ["2CO.5.17"]
+    },
+    {
+      "input": "3rd John 4",
+      "canonical": "3JN.1.4",
+      "label": "3 John 1:4",
+      "verses": ["3JN.1.4"]
+    },
+    {
+      "input": "Revelations 3:20",
+      "canonical": "REV.3.20",
+      "label": "Revelation 3:20",
+      "verses": ["REV.3.20"]
     }
   ],
   "documents": [
@@ -717,6 +753,24 @@
       "expectWarnings": [
         "W006"
       ]
+    },
+    {
+      "id": "unicode-tags-canonical",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n\n@ROM.8.1\n  mark gold #은혜 #gnädig #café #χάρις #חֶסֶד\n  note: #은혜 #gnädig\n    Grace in every tongue.\n",
+      "expectErrors": [],
+      "expectWarnings": [],
+      "expectArtifacts": 2
+    },
+    {
+      "id": "combining-mark-actors-canonical",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:\"Jose\u0301\"\n\n@ROM.8.1\n  mark gold [by human:\"हर्ष\"]\n  note: [by human:\"Jose\u0301\"]\n    Combining accents and Devanagari virama are valid in names.\n",
+      "expectErrors": [],
+      "expectWarnings": [],
+      "expectArtifacts": 2
     }
   ],
   "queries": [

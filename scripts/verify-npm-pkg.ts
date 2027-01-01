@@ -199,6 +199,49 @@ assert(
   "extractLeafContainer(pdf) must round-trip exact UTF-8 .leaf and filename",
 );
 assert(syncLeaf.normalizeTag("  #Study/John:3! ") === "#study-john-3", "normalizeTag must delegate to Rust WASM");
+assert(syncLeaf.normalizeTag("Café") === "#café", "normalizeTag must preserve accented Unicode letters");
+assert(syncLeaf.normalizeTag("God’s Word!") === "#gods-word", "normalizeTag must strip apostrophes before splitting");
+assert(syncLeaf.normalizeTag("은혜") === "#은혜", "normalizeTag must preserve non-Latin Unicode scripts");
+assert(syncLeaf.parseRef("Song of Songs 2:1")?.canonical === "SNG.2.1", "parseRef must recognize Song of Songs");
+assert(syncLeaf.parseRef("I John 4:8")?.canonical === "1JN.4.8", "parseRef must recognize Roman numeral book prefixes");
+assert(syncLeaf.parseRef("1st John 4:8")?.canonical === "1JN.4.8", "parseRef must recognize ordinal book prefixes");
+assert(syncLeaf.parseRef("Revelations 3:20")?.canonical === "REV.3.20", "parseRef must recognize Revelations alias");
+{
+  const unicodeDoc = syncLeaf.parse('by human:"Jose\u0301"\n\n@ROM.8.1\n  mark gold #은혜 #gnädig [by human:"हर्ष"]\n');
+  assert(
+    unicodeDoc.diagnostics.length === 0 && unicodeDoc.artifacts.length === 1,
+    `Unicode tags and combining-mark actor names must parse cleanly: ${JSON.stringify(unicodeDoc.diagnostics)}`,
+  );
+  const h1Imported = syncLeaf.importToLeaf("# Romans 8:1\n\nPaul opens with a verdict.\n", {
+    filename: "romans-8-1.md",
+  });
+  assert(
+    h1Imported.importedNotes === 1 && h1Imported.source.includes("@ROM.8.1"),
+    `H1 Markdown passage heading must import cleanly:\n${h1Imported.source}`,
+  );
+  const unicodeToks = syncLeaf.tokenizeLine("  mark gold #은혜 #gnädig");
+  assert(
+    unicodeToks.filter((t: { kind: string }) => t.kind === "tag").length === 2,
+    "tokenizeLine must highlight Unicode #tags",
+  );
+  // Cross-realm Uint8Array (e.g. jsdom TextEncoder) must work in loadInterleaf and callBytes
+  const vm = await import("node:vm");
+  const foreignWasm = vm.runInNewContext("new Uint8Array(buf)", { buf: wasmBytes });
+  assert(!(foreignWasm instanceof Uint8Array), "vm Uint8Array must be cross-realm");
+  const foreignLeaf = await loadInterleaf(foreignWasm);
+  assert(foreignLeaf.parse("by human:dylan\n@ROM.8.1\n  mark gold\n").diagnostics.length === 0, "cross-realm WASM load must work");
+  // Non-URL string with missing base must produce a clear actionable error (bundled CJS servers)
+  let cjsErr = "";
+  try {
+    await loadInterleaf("http://[invalid");
+  } catch (e) {
+    cjsErr = e instanceof Error ? e.message : String(e);
+  }
+  assert(
+    cjsErr.includes("loadInterleaf(await readFile"),
+    `loadInterleaf invalid URL error must guide bundled CJS users, got: ${cjsErr}`,
+  );
+}
 const viaToks = syncLeaf.tokenizeLine("  note: [by human:dylan, via tool:capture, date 2026-12-19]");
 assert(
   viaToks.some((t: { kind: string; text: string }) => t.kind === "header-kw" && t.text === "via") &&

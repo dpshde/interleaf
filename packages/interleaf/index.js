@@ -51,7 +51,19 @@ async function instantiateWasm(input) {
     const { instance } = await WebAssembly.instantiate(await input.arrayBuffer(), {});
     return instance;
   }
-  const url = input instanceof URL ? input : new URL(String(input), import.meta.url);
+  let url;
+  if (input instanceof URL) {
+    url = input;
+  } else {
+    const base = typeof import.meta?.url === "string" && import.meta.url ? import.meta.url : null;
+    try {
+      url = base ? new URL(String(input), base) : new URL(String(input));
+    } catch {
+      throw new Error(
+        `Cannot resolve default interleaf_wasm.wasm URL (import.meta.url is unavailable in bundled CommonJS). Pass the WASM bytes or a file/URL explicitly, e.g. loadInterleaf(await readFile(path)) or createInterleafSync(wasmModule).`,
+      );
+    }
+  }
   if (url.protocol === "file:") {
     const fsSpecifier = "node:" + "fs/promises";
     const fs = await import(/* @vite-ignore */ fsSpecifier);
@@ -86,7 +98,9 @@ function buildEngine(instance) {
   let cachedEngCounts = null;
 
   function callBytes(fnName, inBytes) {
-    const bytes = inBytes instanceof Uint8Array ? inBytes : enc.encode(String(inBytes ?? ""));
+    const bytes = ArrayBuffer.isView(inBytes)
+      ? new Uint8Array(inBytes.buffer, inBytes.byteOffset, inBytes.byteLength)
+      : enc.encode(String(inBytes ?? ""));
     const inPtr = bytes.length > 0 ? ex.alloc(bytes.length) : 0;
     if (bytes.length > 0) {
       new Uint8Array(ex.memory.buffer, inPtr, bytes.length).set(bytes);

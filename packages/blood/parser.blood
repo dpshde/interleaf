@@ -499,6 +499,8 @@ fn is_valid_named_actor_id_bytes(b: [u8]) -> bool {
         }
         if is_alnum {
             has_alnum = true
+        } else if has_alnum && is_combining_word_mark(cp) {
+            // Combining marks (NFD accents, Devanagari virama/matras, Hebrew/Arabic points, etc.)
         } else if cp == 32 || cp == 46 || cp == 95 || cp == 45 || cp == 39 || cp == 0x2019 || cp == 38 || cp == 44 {
             // Allowed name punctuation
         } else {
@@ -1101,12 +1103,44 @@ fn strip_comment_end_idx(b: [u8]) -> u64 {
 
 @inline
 fn is_valid_tag_bytes(b: [u8]) -> bool {
-    if b.len() < 2 || b[0] != 35u8 || !is_ascii_alpha(b[1]) { return false }
-    let i: u64 = 2
-    while i < b.len() {
-        let c = b[i]
-        if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { return false }
-        i += 1
+    if b.len() < 2 || b[0] != 35u8 { return false }
+    if b[1] < 128u8 {
+        if !is_ascii_alpha(b[1]) { return false }
+        let all_ascii: bool = true
+        let i: u64 = 2
+        while i < b.len() {
+            let c = b[i]
+            if c >= 128u8 {
+                all_ascii = false
+                break
+            }
+            if !is_ascii_alnum(c) && c != 95u8 && c != 45u8 { return false }
+            i += 1
+        }
+        if all_ascii { return true }
+    }
+    let s = bytes_to_str_fast(b[1..b.len()])
+    let sb: [u8] = s
+    if sb.is_empty() { return false }
+    let first = std.text.decode_char(s, 0)
+    let fcp: u32 = first.c
+    let first_ok: bool = if fcp < 128 {
+        is_ascii_alpha(fcp.to_u8())
+    } else {
+        std.text.is_alphabetic(first.c)
+    }
+    if !first_ok { return false }
+    let pos: u64 = first.len
+    while pos < sb.len() {
+        let dec = std.text.decode_char(s, pos)
+        let cp: u32 = dec.c
+        pos += dec.len
+        if cp < 128 {
+            let cb = cp.to_u8()
+            if !is_ascii_alnum(cb) && cb != 95u8 && cb != 45u8 { return false }
+        } else if !std.text.is_alphanumeric(dec.c) && !is_combining_word_mark(cp) {
+            return false
+        }
     }
     true
 }

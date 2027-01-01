@@ -70,6 +70,25 @@ import wasmUrl from "interleaf/wasm?url";
 const leaf = await loadInterleaf(wasmUrl);
 ```
 
+In bundled CommonJS Node servers (`esbuild --format=cjs`), `import.meta.url` is empty so `loadInterleaf()` cannot infer the default WASM path — read the `.wasm` bytes directly and pass them in:
+
+```ts
+import { readFile } from "node:fs/promises";
+import { loadInterleaf } from "interleaf";
+
+const leaf = await loadInterleaf(await readFile(pathToInterleafWasm));
+```
+
+## Validating Serialized Exports
+
+`serialize()` formats a `ParsedDocument` structure verbatim without re-running parser validation. When exporting from your own app's records, always run `order(..., "canonical")` and verify `parse(output).diagnostics` has zero errors before saving:
+
+```ts
+const out = leaf.order(leaf.serialize(doc), "canonical");
+const errors = leaf.parse(out).diagnostics.filter((d) => d.severity === "error");
+if (errors.length > 0) throw new Error(errors.map((e) => `${e.code}: ${e.message}`).join("; "));
+```
+
 ## Offline Draft Conversion & Scoped Views
 
 `convertDraftBlocks()` grounds closed `::: ... :::` draft containers (column-0 standalone drafts or 2-space indented `  :::` drafts owned by an `@REF` block) into `[via tool:convert]` proposals. Explicit references work with zero data; for full offline `v6-Det` paraphrase and quote matching, load a verse corpus plus the published `SearchPackV3` pack once:

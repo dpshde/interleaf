@@ -45,7 +45,7 @@ fn first_artifact_ref(doc: ParsedDocument) -> Option<str> {
     }
 }
 
-test "conformance: vectors/v0.1.json refs (31/31)" {
+test "conformance: vectors/v0.1.json refs (37/37)" {
     {
         assert parse_ref("ROM.8.1") == .Some("ROM.8.1")
         assert human_ref_label("ROM.8.1") == "Romans 8:1"
@@ -233,9 +233,51 @@ test "conformance: vectors/v0.1.json refs (31/31)" {
     {
         assert parse_ref("GEN.50.26-EXO.1.1") == .None
     }
+    {
+        assert parse_ref("Song of Songs 2:1") == .Some("SNG.2.1")
+        assert human_ref_label("Song of Songs 2:1") == "Song of Solomon 2:1"
+        let vs = expand_ref("Song of Songs 2:1")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "SNG.2.1"
+    }
+    {
+        assert parse_ref("I John 4:8") == .Some("1JN.4.8")
+        assert human_ref_label("I John 4:8") == "1 John 4:8"
+        let vs = expand_ref("I John 4:8")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "1JN.4.8"
+    }
+    {
+        assert parse_ref("1st John 4:8") == .Some("1JN.4.8")
+        assert human_ref_label("1st John 4:8") == "1 John 4:8"
+        let vs = expand_ref("1st John 4:8")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "1JN.4.8"
+    }
+    {
+        assert parse_ref("II Cor 5:17") == .Some("2CO.5.17")
+        assert human_ref_label("II Cor 5:17") == "2 Corinthians 5:17"
+        let vs = expand_ref("II Cor 5:17")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "2CO.5.17"
+    }
+    {
+        assert parse_ref("3rd John 4") == .Some("3JN.1.4")
+        assert human_ref_label("3rd John 4") == "3 John 1:4"
+        let vs = expand_ref("3rd John 4")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "3JN.1.4"
+    }
+    {
+        assert parse_ref("Revelations 3:20") == .Some("REV.3.20")
+        assert human_ref_label("Revelations 3:20") == "Revelation 3:20"
+        let vs = expand_ref("Revelations 3:20")
+        assert vs.len() == 1u64
+        assert vs[0u64] == "REV.3.20"
+    }
 }
 
-test "conformance: vectors/v0.1.json documents part 1 (26 vectors)" {
+test "conformance: vectors/v0.1.json documents part 1 (28 vectors)" {
     { // strict-missing-by
         let src = "@ROM.8.1\n  mark gold\n"
         let doc = parse_document(src)
@@ -725,6 +767,26 @@ test "conformance: vectors/v0.1.json documents part 2 (26 vectors)" {
         let doc = parse_document(src)
         assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
         assert has_diag_code(doc.diagnostics.view_of(), "warning", "W006")
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // unicode-tags-canonical
+        let src = "by human:dylan\n\n@ROM.8.1\n  mark gold #은혜 #gnädig #café #χάρις #חֶסֶד\n  note: #은혜 #gnädig\n    Grace in every tongue.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert count_severity(doc.diagnostics.view_of(), "warning") == 0u64
+        assert doc.artifacts.len() == 2u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // combining-mark-actors-canonical
+        let src = "by human:\"Jose\u{0301}\"\n\n@ROM.8.1\n  mark gold [by human:\"हर्ष\"]\n  note: [by human:\"Jose\u{0301}\"]\n    Combining accents and Devanagari virama are valid in names.\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert count_severity(doc.diagnostics.view_of(), "warning") == 0u64
+        assert doc.artifacts.len() == 2u64
         let f1 = format_document(src)
         let f2 = format_document(f1)
         assert f1 == f2

@@ -57,10 +57,22 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut last_dash = false;
     for ch in trimmed.chars() {
-        let low = ch.to_ascii_lowercase();
-        if low.is_ascii_alphanumeric() || low == '_' || low == '-' {
-            out.push(low);
-            last_dash = false;
+        // Strip apostrophes inside words (`God's Word!` -> `#gods-word`, `don't` -> `#dont`)
+        if matches!(ch, '\'' | '\u{2019}' | '\u{2018}' | '\u{02BC}') {
+            continue;
+        }
+        if ch.is_alphanumeric() || (!out.is_empty() && crate::phrase::is_combining_word_mark(ch)) || ch == '_' || ch == '-' {
+            if ch == '-' {
+                if !last_dash && !out.is_empty() {
+                    out.push('-');
+                    last_dash = true;
+                }
+            } else {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+                last_dash = false;
+            }
         } else if !last_dash && !out.is_empty() {
             out.push('-');
             last_dash = true;
@@ -70,7 +82,7 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     if clean.is_empty() {
         return None;
     }
-    if clean.as_bytes()[0].is_ascii_alphabetic() {
+    if clean.chars().next().is_some_and(char::is_alphabetic) {
         Some(format!("#{clean}"))
     } else {
         Some(format!("#t-{clean}"))

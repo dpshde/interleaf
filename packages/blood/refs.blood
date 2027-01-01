@@ -74,14 +74,14 @@ pub const BOOK_SECTIONS: [str; 85] = [
 
 pub const BOOK_ALIAS_OFFSETS: [u16; 86] = [
     0, 4, 8, 12, 16, 20, 23, 26, 29, 33, 37, 40, 43, 46, 49,
-    51, 53, 56, 57, 62, 66, 69, 73, 76, 79, 81, 84, 87, 89, 91,
-    93, 96, 98, 100, 103, 105, 108, 110, 113, 115, 119, 122, 125, 128, 130,
-    134, 138, 142, 145, 147, 150, 152, 155, 158, 161, 164, 166, 169, 171, 174,
-    178, 182, 185, 188, 191, 193, 196, 198, 201, 206, 210, 215, 217, 221, 226,
-    228, 230, 234, 238, 242, 246, 250, 254, 259, 263, 266,
+    51, 53, 56, 57, 62, 66, 69, 74, 77, 80, 82, 85, 88, 90, 92,
+    94, 97, 99, 101, 104, 106, 109, 111, 114, 116, 120, 123, 126, 129, 131,
+    135, 139, 143, 146, 148, 151, 153, 156, 159, 162, 165, 167, 170, 172, 175,
+    179, 183, 186, 189, 192, 194, 198, 200, 203, 208, 212, 217, 219, 223, 228,
+    230, 232, 236, 240, 244, 248, 252, 256, 261, 265, 268,
 ]
 
-pub const BOOK_ALIASES: [str; 266] = [
+pub const BOOK_ALIASES: [str; 268] = [
     "gen", "ge", "gn", "genesis", "exo", "ex", "exod", "exodus",
     "lev", "le", "lv", "leviticus", "num", "nu", "nm", "numbers",
     "deu", "dt", "deut", "deuteronomy", "jos", "josh", "joshua", "jdg",
@@ -91,7 +91,7 @@ pub const BOOK_ALIASES: [str; 266] = [
     "2 chronicles", "ezr", "ezra", "neh", "nehemiah", "est", "esth", "esther",
     "job", "psa", "ps", "pss", "psalm", "psalms", "pro", "pr",
     "prov", "proverbs", "ecc", "eccl", "ecclesiastes", "sng", "song", "sos",
-    "song of solomon", "isa", "is", "isaiah", "jer", "je", "jeremiah", "lam",
+    "song of solomon", "song of songs", "isa", "is", "isaiah", "jer", "je", "jeremiah", "lam",
     "lamentations", "ezk", "ezek", "ezekiel", "dan", "da", "daniel", "hos",
     "hosea", "jol", "joel", "amo", "amos", "oba", "obad", "obadiah",
     "jon", "jonah", "mic", "micah", "nam", "nah", "nahum", "hab",
@@ -106,7 +106,7 @@ pub const BOOK_ALIASES: [str; 266] = [
     "philemon", "heb", "hebrews", "jas", "jam", "james", "1pe", "1pet",
     "1 pet", "1 peter", "2pe", "2pet", "2 pet", "2 peter", "1jn", "1john",
     "1 john", "2jn", "2john", "2 john", "3jn", "3john", "3 john", "jud",
-    "jude", "rev", "re", "revelation", "tob", "tobit", "jdt", "jdth",
+    "jude", "rev", "re", "revelation", "revelations", "tob", "tobit", "jdt", "jdth",
     "judith", "esg", "gkest", "greek esther", "addesth", "additions to esther", "wis", "wisd",
     "wisdom", "wisdom of solomon", "sir", "sirach", "ecclus", "ecclesiasticus", "ben sira", "bar",
     "baruch", "lje", "epjer", "letter of jeremiah", "epistle of jeremiah", "s3y", "pr azar", "prayer of azariah",
@@ -445,8 +445,7 @@ fn check_book_candidate(idx: u64, first_lo: u8, trimmed: [u8]) -> bool {
     false
 }
 
-pub fn lookup_book_bytes(raw: [u8]) -> Option<BookIdx> {
-    let trimmed = trim_end_dots(trim_ascii_bytes(raw))
+fn lookup_book_direct_bytes(trimmed: [u8]) -> Option<BookIdx> {
     if trimmed.is_empty() {
         return .None
     }
@@ -479,6 +478,62 @@ pub fn lookup_book_bytes(raw: [u8]) -> Option<BookIdx> {
         }
     }
     .None
+}
+
+pub fn lookup_book_bytes(raw: [u8]) -> Option<BookIdx> {
+    let trimmed = trim_end_dots(trim_ascii_bytes(raw))
+    if trimmed.is_empty() {
+        return .None
+    }
+    let direct = lookup_book_direct_bytes(trimmed)
+    if direct.is_some() {
+        return direct
+    }
+    // Normalize leading ordinal (`1st`, `2nd`, `3rd`, `4th`) or Roman (`I`, `II`, `III`, `IV`) prefix
+    let n = trimmed.len()
+    let end: u64 = 0
+    while end < n && is_ascii_alnum(trimmed[end]) {
+        end += 1
+    }
+    if end == 0 || end >= n {
+        return .None
+    }
+    let after: u64 = end
+    if trimmed[after] == 46u8 {
+        after += 1
+    }
+    if after >= n || !is_ascii_ws(trimmed[after]) {
+        return .None
+    }
+    let rs = trim_ascii_start_idx(trimmed, after, n)
+    if rs >= n {
+        return .None
+    }
+    let pfx = trimmed[0..end]
+    let digit: u8 = if eq_ascii_ci_str(pfx, "1st") || eq_ascii_ci_str(pfx, "i") {
+        49u8
+    } else if eq_ascii_ci_str(pfx, "2nd") || eq_ascii_ci_str(pfx, "ii") {
+        50u8
+    } else if eq_ascii_ci_str(pfx, "3rd") || eq_ascii_ci_str(pfx, "iii") {
+        51u8
+    } else if eq_ascii_ci_str(pfx, "4th") || eq_ascii_ci_str(pfx, "iv") {
+        52u8
+    } else {
+        return .None
+    }
+    let rlen = n - rs
+    if rlen > 60 {
+        return .None
+    }
+    let buf: [u8; 64] = [0u8; 64]
+    buf[0] = digit
+    buf[1] = 32u8
+    let k: u64 = 0
+    while k < rlen {
+        buf[2 + k] = trimmed[rs + k]
+        k += 1
+    }
+    lookup_book_direct_bytes(buf[0..2 + rlen])
 }
 
 @inline

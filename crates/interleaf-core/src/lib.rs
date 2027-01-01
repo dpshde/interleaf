@@ -3459,4 +3459,64 @@ chain "Creation to New Creation" [rel parallel]
             "scoped splice must land above trailing draft-only @REF:\n{spliced}"
         );
     }
+
+    #[test]
+    fn unicode_tags_combining_actors_and_book_aliases() {
+        // 1. normalize_tag preserves Unicode letters/accents and strips apostrophes
+        assert_eq!(normalize_tag("Café").as_deref(), Some("#café"));
+        assert_eq!(normalize_tag("Ünïcode").as_deref(), Some("#ünïcode"));
+        assert_eq!(normalize_tag("God’s Word!").as_deref(), Some("#gods-word"));
+        assert_eq!(normalize_tag("God's Word!").as_deref(), Some("#gods-word"));
+        assert_eq!(normalize_tag("은혜").as_deref(), Some("#은혜"));
+        assert_eq!(normalize_tag("gnädig").as_deref(), Some("#gnädig"));
+        assert_eq!(normalize_tag("123").as_deref(), Some("#t-123"));
+        assert_eq!(normalize_tag("   !!!   "), None);
+
+        // 2. Parser + query accept Unicode tags and NFD / Devanagari combining-mark names
+        let src = "by human:\"Jose\u{0301}\"\n\n@ROM.8.1\n  mark gold #은혜 #gnädig #café [by human:\"हर्ष\"]\n  note: #은혜\n    Grace note.\n";
+        let doc = parse_document(src);
+        assert!(
+            doc.diagnostics.is_empty(),
+            "expected zero diagnostics, got: {:?}",
+            doc.diagnostics
+        );
+        assert_eq!(doc.artifacts.len(), 2);
+        #[cfg(feature = "full")]
+        {
+            let q = evaluate_query_with_corpus("artifacts where tag = #은혜", &doc, None);
+            assert!(q.error.is_none(), "unexpected query error: {:?}", q.error);
+            assert_eq!(q.items.len(), 2);
+            let q_ci = evaluate_query_with_corpus("marks where tag = #GNÄDIG", &doc, None);
+            assert!(q_ci.error.is_none(), "unexpected query error: {:?}", q_ci.error);
+            assert_eq!(q_ci.items.len(), 1);
+        }
+        assert_eq!(format_document(src), format_document(&format_document(src)));
+
+        // Leading bare combining mark without a letter must still be rejected
+        let bad_actor = "by human:\"\u{0301}\"\n@ROM.8.1\n  mark gold\n";
+        assert!(parse_document(bad_actor).diagnostics.iter().any(|d| d.code == "E002"));
+
+        // 3. Common book aliases, Roman numerals, and ordinal prefixes
+        for (raw, expected) in [
+            ("Song of Songs 2:1", "SNG.2.1"),
+            ("I John 4:8", "1JN.4.8"),
+            ("1st John 4:8", "1JN.4.8"),
+            ("1st. John 4:8", "1JN.4.8"),
+            ("II Corinthians 5:17", "2CO.5.17"),
+            ("2nd Cor 5:17", "2CO.5.17"),
+            ("III John 4", "3JN.1.4"),
+            ("3rd John 4", "3JN.1.4"),
+            ("IV Maccabees 1:1", "4MA.1.1"),
+            ("4th Macc 1:1", "4MA.1.1"),
+            ("Revelations 3:20", "REV.3.20"),
+            ("Song of Songs", "SNG"),
+            ("1st John", "1JN"),
+            ("I John", "1JN"),
+        ] {
+            let parsed = parse_ref(raw).unwrap_or_else(|| panic!("expected parse_ref({raw:?}) to succeed"));
+            assert_eq!(parsed.canonical, expected, "raw={raw:?}");
+        }
+        assert!(parse_ref("I 4:8").is_none());
+        assert_eq!(parse_ref("Is 53:5").unwrap().canonical, "ISA.53.5");
+    }
 }

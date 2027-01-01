@@ -9,7 +9,7 @@ enum LeafHighlighter {
     private static let queryOps: Set<String> = ["in", "and", "or", "not", "group"]
 
     private static let masterRegex = try! NSRegularExpression(
-        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))|(\b(?:human|source|group):"(?:[^"\\]|\\.)*"|\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)"#
+        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))|(\b(?:human|source|group):"(?:[^"\\]|\\.)*"|\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#\p{L}[\p{L}\p{N}\p{M}_-]*)|(<->|->|--|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)"#
     )
 
     private static func splitComment(_ line: String) -> (code: String, comment: String) {

@@ -27,8 +27,8 @@ const LEAF_STMT_KWS = new Set([
 const LEAF_QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 const LEAF_MASTER_RE = new RegExp(
-  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${LEAF_AT_REF_PATTERN})|(\\b(?:human|source|group):"(?:[^"\\\\]|\\\\.)*"|\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
-  "g",
+  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${LEAF_AT_REF_PATTERN})|(\\b(?:human|source|group):"(?:[^"\\\\]|\\\\.)*"|\\b(?:ai|human|source|group|rule|tool):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?\\b)|(#\\p{L}[\\p{L}\\p{N}\\p{M}_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
+  "gu",
 );
 
 const EMPTY_TOKENS = Object.freeze([]);
@@ -224,7 +224,7 @@ function tokenizeDraftFenceOpenLine(line, indent, colons) {
   const rest = line.slice(indent + colons);
   if (!rest) return tokens;
   let last = 0;
-  for (const m of rest.matchAll(/(#[A-Za-z][A-Za-z0-9_-]*)|(:{3,})|(\.{3})|(\S+)/g)) {
+  for (const m of rest.matchAll(/(#\p{L}[\p{L}\p{N}\p{M}_-]*)|(:{3,})|(\.{3})|(\S+)/gu)) {
     const idx = m.index ?? 0;
     if (idx > last) tokens.push({ kind: "plain", text: rest.slice(last, idx) });
     if (m[1]) tokens.push({ kind: "tag", text: m[1] });

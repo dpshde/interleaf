@@ -3244,19 +3244,40 @@ fn import_markdown_or_text(
             section_mode = SectionMode::Passages;
         }
 
-        // Skip document-level H1 title (`# DPS Prim Library`) matching frontmatter title
+        // Skip document-level H1 title (`# DPS Prim Library`, `# Romans 8 — Life in the Spirit`),
+        // unless the entire H1 is itself a Scripture passage or book reference (`# Romans 8:1`).
         if let Some(h1) = trimmed.strip_prefix("# ") {
             if !h1.starts_with('#') {
-                if meta.title.is_none() && current_ref.is_none() {
-                    meta.title = Some(h1.trim().to_string());
-                    continue;
-                }
-                if meta
-                    .title
-                    .as_deref()
-                    .is_some_and(|dt| dt.eq_ignore_ascii_case(h1.trim()))
-                {
-                    continue;
+                let heading = h1.trim();
+                let is_pure_ref_h1 = !is_generated && normalize_external_ref(heading).is_some();
+                if is_pure_ref_h1 {
+                    if let Some((canon, _)) = normalize_external_ref(heading) {
+                        if parse_ref(&canon).is_some_and(|p| p.chapter.is_none()) {
+                            if meta.title.is_none() && current_ref.is_none() {
+                                meta.title = Some(heading.to_string());
+                            }
+                            section_mode = SectionMode::Passages;
+                            current_book = Some(canon);
+                            current_ref = None;
+                            current_tr = default_tr.map(str::to_string);
+                            current_date = meta.date.clone();
+                            current_tags = doc_tags.clone();
+                            continue;
+                        }
+                        section_mode = SectionMode::Passages;
+                    }
+                } else {
+                    if meta.title.is_none() && current_ref.is_none() {
+                        meta.title = Some(heading.to_string());
+                        continue;
+                    }
+                    if meta
+                        .title
+                        .as_deref()
+                        .is_some_and(|dt| dt.eq_ignore_ascii_case(heading))
+                    {
+                        continue;
+                    }
                 }
             }
         }

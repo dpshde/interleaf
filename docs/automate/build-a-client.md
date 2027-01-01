@@ -112,7 +112,21 @@ pub fn example(src: str) {
 }
 ```
 
-## 3. Mapping `.leaf` to Your App's Data Model
+## 3. Exporting from an Existing App (Checklist)
+
+When exporting your app's own database records into `.leaf` (rather than editing an existing `.leaf` file with `applyMutation`), follow this checklist to avoid subtle export bugs:
+
+- **Serialize, order, then validate:** Build a `ParsedDocument`, call `serialize(doc)`, run `order(source, "canonical")`, and verify `parse(output).diagnostics` has zero `error` entries before writing the file (`serialize()` formats verbatim and does not re-validate).
+- **Keep `[[REF]]` links intact and non-reflexive:** Preserve inline `[[ROM.5.16]]` links whole (never split a range like `[[ROM.5.1]]-11`), and omit links pointing back to the note's own `@REF` passage.
+- **Use `xref` for link-only entries:** Emit `xref -> ...` instead of a `note:` when a record holds only cross-references.
+- **Keep note bodies plain Markdown:** Reduce rich text to paragraphs, `-` bullets, `*italic*`/`**bold**`, and plain URLs.
+- **Leave out pasted Bible text and redundant titles:** Never copy Scripture verse text into `note:` bodies, and drop auto-generated headings that only repeat the passage or date.
+- **Attach `[tr <CODE>]` only to quoted phrases:** Put `[tr ESV]` on `mark ... "quoted words"` (or `read`), not on whole-verse highlights.
+- **Distinguish `by` vs. `via`:** Use `by source:<app>` for app-authored commentary, and `by human:"<User Name>"` with `[via source:<app>]` for notes the reader wrote inside your app.
+- **Skip redundant book tags:** Omit synthetic tags that merely duplicate the passage's book name (e.g. `#romans` under `@ROM.8.1`). Unicode user tags (`#은혜`, `#gnädig`, `#café`) are natively valid via `normalizeTag()`.
+- **Handle verse-free notes deliberately:** Part I is strictly Scripture-anchored; place verse-free prayers or sermon outlines inside `::: ... :::` blocks (which preserve text verbatim with `W007`) or export them alongside `.leaf` as sibling Markdown.
+
+## 4. Mapping `.leaf` to Your App's Data Model
 
 | `.leaf` Concept | Your App's Storage | Interop Rule |
 | --- | --- | --- |
@@ -124,14 +138,14 @@ pub fn example(src: str) {
 | `by human:*` / `by ai:*` / `verified` | Authorship & AI state | Display human authors by name (`dylan`, not `human:dylan`); keep `ai:*` items marked `proposed` until a human verifies them |
 | Unknown `[meta]` & `#` comments | Round-trip passthrough | Preserve untouched (`W004`) when mutating via `applyMutation` + `mergeForSync` |
 
-## 4. Free Migration & Ready-Made Commentary Packs
+## 5. Free Migration & Ready-Made Commentary Packs
 
 Shipping `.leaf` support gives your app two immediate bonuses without writing bespoke parsers:
 
 - **Import users from other Bible apps (`interleaf-import`):** One call (`importToLeaf`) converts exports from **YouVersion, Logos, Obsidian, Olive Tree, Readwise, `route.bible`, TSK, HTML, CSV, and JSON** directly into canonical `.leaf` ([Importers & Exporters](/docs/workflows/importing)).
 - **49 validated open `.leaf` commentary & TSK packs (`325,305` notes, `406,610` xrefs, `8,526` chains):** Mount read-only layers in memory with `leaf.mergeDocuments(...)` (or collapse with `leaf.combine(...)`) from `https://interleaf.bible/library/catalog.json` (CORS `*`, Brotli-11), [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) (41 Public Domain / CC0 packs), or [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) on Hugging Face. Minimal ~200-LOC starter: [`dpshde/bible-app-starter`](https://github.com/dpshde/bible-app-starter).
 
-## 5. Git Repositories & Next Step: Live Sync (Preview)
+## 6. Git Repositories & Next Step: Live Sync (Preview)
 
 - **`.leaf` in Git / iCloud / Dropbox:** Run `format()` before write, keep one `study.leaf` organized with `#tags` (compatible with `git clone interleaf-study.bundle`), and resolve conflicts via `mergeForSync(ours, theirs, base).merged`—never leave `<<<<<<<` conflict markers.
 - **Next: Live Sync via OAuth 2.1 & API Keys (Preview):** Once your app reads and writes `.leaf`, you are one thin transport layer away from syncing a user's live `.leaf` file over `/v1/leaf` (`ETag`/`If-Match` + `interleaf-poke-v1` WebSocket pokes) via OAuth 2.1 or scoped user API keys. See [Live Sync (Preview)](/docs/automate/live-sync).

@@ -6210,13 +6210,7 @@ fn where_ast_requires_corpus(ast: &WhereAst, target: &str) -> bool {
 }
 
 fn is_simple_tag_token(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    bytes.len() > 1
-        && bytes[0] == b'#'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+    crate::parser::is_valid_tag(raw)
 }
 
 fn is_strongs_token(raw: &str) -> bool {

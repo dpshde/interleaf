@@ -46,7 +46,7 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "PSA", short: "Ps", name: "Psalms", aliases: &["psa", "ps", "pss", "psalm", "psalms"], testament: "OT", section: "Wisdom", chapters: 150, order: 18 },
     BookMeta { code: "PRO", short: "Prov", name: "Proverbs", aliases: &["pro", "pr", "prov", "proverbs"], testament: "OT", section: "Wisdom", chapters: 31, order: 19 },
     BookMeta { code: "ECC", short: "Eccl", name: "Ecclesiastes", aliases: &["ecc", "eccl", "ecclesiastes"], testament: "OT", section: "Wisdom", chapters: 12, order: 20 },
-    BookMeta { code: "SNG", short: "Song", name: "Song of Solomon", aliases: &["sng", "song", "sos", "song of solomon"], testament: "OT", section: "Wisdom", chapters: 8, order: 21 },
+    BookMeta { code: "SNG", short: "Song", name: "Song of Solomon", aliases: &["sng", "song", "sos", "song of solomon", "song of songs"], testament: "OT", section: "Wisdom", chapters: 8, order: 21 },
     BookMeta { code: "ISA", short: "Isa", name: "Isaiah", aliases: &["isa", "is", "isaiah"], testament: "OT", section: "Prophets", chapters: 66, order: 22 },
     BookMeta { code: "JER", short: "Jer", name: "Jeremiah", aliases: &["jer", "je", "jeremiah"], testament: "OT", section: "Prophets", chapters: 52, order: 23 },
     BookMeta { code: "LAM", short: "Lam", name: "Lamentations", aliases: &["lam", "lamentations"], testament: "OT", section: "Prophets", chapters: 5, order: 24 },
@@ -90,7 +90,7 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "2JN", short: "2 John", name: "2 John", aliases: &["2jn", "2john", "2 john"], testament: "NT", section: "Epistles", chapters: 1, order: 62 },
     BookMeta { code: "3JN", short: "3 John", name: "3 John", aliases: &["3jn", "3john", "3 john"], testament: "NT", section: "Epistles", chapters: 1, order: 63 },
     BookMeta { code: "JUD", short: "Jude", name: "Jude", aliases: &["jud", "jude"], testament: "NT", section: "Epistles", chapters: 1, order: 64 },
-    BookMeta { code: "REV", short: "Rev", name: "Revelation", aliases: &["rev", "re", "revelation"], testament: "NT", section: "Apocalyptic", chapters: 22, order: 65 },
+    BookMeta { code: "REV", short: "Rev", name: "Revelation", aliases: &["rev", "re", "revelation", "revelations"], testament: "NT", section: "Apocalyptic", chapters: 22, order: 65 },
     // Standard USFM 3.0 Deuterocanonical / Apocryphal books (Paratext eng.vrs)
     BookMeta { code: "TOB", short: "Tob", name: "Tobit", aliases: &["tob", "tobit"], testament: "DC", section: "Deuterocanon", chapters: 14, order: 66 },
     BookMeta { code: "JDT", short: "Jdt", name: "Judith", aliases: &["jdt", "jdth", "judith"], testament: "DC", section: "Deuterocanon", chapters: 16, order: 67 },
@@ -209,8 +209,7 @@ fn eq_ignore_ascii_ws_case(a: &str, b: &str) -> bool {
     }
 }
 
-pub fn lookup_book(raw: &str) -> Option<&'static BookMeta> {
-    let trimmed = raw.trim().trim_end_matches('.');
+fn lookup_book_direct(trimmed: &str) -> Option<&'static BookMeta> {
     let bytes = trimmed.as_bytes();
     if bytes.is_empty() {
         return None;
@@ -232,6 +231,63 @@ pub fn lookup_book(raw: &str) -> Option<&'static BookMeta> {
             })
         {
             return Some(b);
+        }
+    }
+    None
+}
+
+/// Normalizes leading ordinal (`1st`, `2nd`, `3rd`, `4th`) or Roman numeral (`I`, `II`, `III`, `IV`)
+/// book prefixes into `(digit, remainder)` when followed by whitespace (or `.` + whitespace).
+fn split_ordinal_or_roman_prefix(trimmed: &str) -> Option<(u8, &str)> {
+    let bytes = trimmed.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    if end == 0 || end >= bytes.len() {
+        return None;
+    }
+    let mut after = end;
+    if bytes[after] == b'.' {
+        after += 1;
+    }
+    if after >= bytes.len() || !bytes[after].is_ascii_whitespace() {
+        return None;
+    }
+    let rest = trimmed[after..].trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    let pfx = &trimmed[..end];
+    let digit = if pfx.eq_ignore_ascii_case("1st") || pfx.eq_ignore_ascii_case("i") {
+        b'1'
+    } else if pfx.eq_ignore_ascii_case("2nd") || pfx.eq_ignore_ascii_case("ii") {
+        b'2'
+    } else if pfx.eq_ignore_ascii_case("3rd") || pfx.eq_ignore_ascii_case("iii") {
+        b'3'
+    } else if pfx.eq_ignore_ascii_case("4th") || pfx.eq_ignore_ascii_case("iv") {
+        b'4'
+    } else {
+        return None;
+    };
+    Some((digit, rest))
+}
+
+pub fn lookup_book(raw: &str) -> Option<&'static BookMeta> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if let Some(hit) = lookup_book_direct(trimmed) {
+        return Some(hit);
+    }
+    if let Some((digit, rest)) = split_ordinal_or_roman_prefix(trimmed) {
+        let rest_bytes = rest.as_bytes();
+        if rest_bytes.len() <= 60 {
+            let mut buf = [0u8; 64];
+            buf[0] = digit;
+            buf[1] = b' ';
+            buf[2..2 + rest_bytes.len()].copy_from_slice(rest_bytes);
+            if let Ok(rewritten) = core::str::from_utf8(&buf[..2 + rest_bytes.len()]) {
+                return lookup_book_direct(rewritten);
+            }
         }
     }
     None

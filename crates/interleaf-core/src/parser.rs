@@ -386,6 +386,8 @@ fn is_valid_named_actor_id(id: &str) -> bool {
     for ch in id.chars() {
         if ch.is_alphanumeric() {
             has_alnum = true;
+        } else if has_alnum && crate::phrase::is_combining_word_mark(ch) {
+            // Combining marks (NFD accents, Devanagari virama/matras, Hebrew/Arabic points, etc.)
         } else if matches!(ch, ' ' | '.' | '_' | '-' | '\'' | '\u{2019}' | '&' | ',') {
             // Allowed name punctuation and single spaces; forbids `/`, `\`, `"`, `:`, `[`, `]`, `|`, `*`, control chars
         } else {
@@ -1001,12 +1003,23 @@ pub(crate) fn split_inline_comment(line: &str) -> (&str, Option<&str>) {
 }
 
 #[inline]
-fn is_valid_tag(tok: &str) -> bool {
-    let b = tok.as_bytes();
-    b.len() >= 2
-        && b[0] == b'#'
-        && b[1].is_ascii_alphabetic()
-        && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+pub(crate) fn is_valid_tag(tok: &str) -> bool {
+    let Some(rest) = tok.strip_prefix('#') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_alphabetic() {
+        return false;
+    }
+    chars.all(|ch| {
+        ch.is_alphanumeric()
+            || crate::phrase::is_combining_word_mark(ch)
+            || ch == '_'
+            || ch == '-'
+    })
 }
 
 fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec<String> {
