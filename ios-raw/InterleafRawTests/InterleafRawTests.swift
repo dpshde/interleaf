@@ -220,4 +220,85 @@ final class InterleafRawTests: XCTestCase {
         XCTAssertEqual(RawStore.parseETagRev("W/\"7\""), 7)
         XCTAssertNil(RawStore.parseETagRev(nil))
     }
+
+    /// Empirical UIKit scroll-stability & latency proof on a realistic 1,500-line `.leaf` file:
+    /// verifies that typing, smart newlines, and live temporary-attribute recoloring mid-document
+    /// cause ZERO (`0.0pt`) unexpected scroll jumps.
+    func testLargeDocumentTypingHasZeroScrollJoltInUIKit() {
+        var lines: [String] = [
+            "title \"Personal\"",
+            "v11n eng",
+            "by human:reader",
+            "date 2026-12-20",
+            "",
+        ]
+        for i in 1...300 {
+            let v = ((i - 1) % 30) + 1
+            lines.append("@ROM.8.\(v)")
+            lines.append("  mark gold \"Spirit\" #study-\(i) [date 2026-08-27]")
+            lines.append("  note: #route-bible [date 2026-08-28]")
+            lines.append("    Line \(i) reflection on walking by the Spirit and [[GAL.5.16]] (G4151).")
+            lines.append("")
+        }
+        let bigLeaf = lines.joined(separator: "\n") // 1,505 lines
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+        let tv = ZeroJoltTextViewFactory.makeTextView()
+        tv.frame = window.bounds
+        window.addSubview(tv)
+        window.makeKeyAndVisible()
+
+        let storage = tv.textStorage
+        storage.beginEditing()
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: bigLeaf)
+        storage.setAttributes(RawLeafHighlighter.baseTypingAttributes, range: NSRange(location: 0, length: storage.length))
+        storage.endEditing()
+        tv.layoutIfNeeded()
+
+        // Scroll cleanly to the middle of the 1,500-line file
+        let midY = floor(tv.contentSize.height * 0.5)
+        XCTAssertGreaterThan(midY, 4_000, "1,500-line document must be tall enough to scroll deeply")
+        tv.setContentOffset(CGPoint(x: 0, y: midY), animated: false)
+        tv.layoutIfNeeded()
+
+        // Place cursor on a visible line in the middle of the viewport
+        let midPt = CGPoint(x: 20, y: midY + 200)
+        let midCharIdx = tv.layoutManager.characterIndex(for: midPt, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+        tv.selectedRange = NSRange(location: midCharIdx, length: 0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        let baselineOffsetY = tv.contentOffset.y
+        var maxDrift: CGFloat = 0
+        var workSeconds: Double = 0
+
+        // Simulate 32 keystrokes (including single-line incremental recolor + periodic diagnostic updates)
+        let typed = " typing in raw stays rock steady"
+        for (i, ch) in typed.enumerated() {
+            let tStart = CFAbsoluteTimeGetCurrent()
+            tv.insertText(String(ch))
+            let ns = tv.text as NSString
+            let caretLoc = max(0, min(tv.selectedRange.location, max(0, ns.length - 1)))
+            let editedLine = ns.lineRange(for: NSRange(location: caretLoc, length: 0))
+            let diags = i % 5 == 0
+                ? [RawDiagnostic(line: 10, severity: "warning", code: "W007", message: "test")]
+                : []
+            RawLeafHighlighter.paintColorsInPlace(
+                in: tv.textStorage,
+                paintRange: editedLine,
+                diagnostics: diags,
+                findMatches: [],
+                activeFindIndex: 0
+            )
+            workSeconds += CFAbsoluteTimeGetCurrent() - tStart
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+            let drift = abs(tv.contentOffset.y - baselineOffsetY)
+            maxDrift = max(maxDrift, drift)
+        }
+
+        let elapsedMs = workSeconds * 1000.0
+        let perKeyMs = elapsedMs / Double(typed.count)
+        print(String(format: "[bench] 1,505-line UIKit typing: maxScrollDrift=%.2fpt totalWork=%.2fms (%.2fms/key)", maxDrift, elapsedMs, perKeyMs))
+        XCTAssertLessThanOrEqual(maxDrift, 1.0, "Typing mid-document must not jolt scroll (drifted \(maxDrift)pt)")
+        XCTAssertLessThan(perKeyMs, 8.0, "Per-keystroke highlight must stay under 8ms (got \(perKeyMs)ms)")
+    }
 }

@@ -927,7 +927,7 @@ final class RawStore {
             }
             if res.merged, let mergedRemote = res.source {
                 lastSyncedSource = mergedRemote
-                if source == localSnapshot && activeLeafID == LeafLibrary.remoteLeafID {
+                if source == localSnapshot && mergedRemote != source && activeLeafID == LeafLibrary.remoteLeafID {
                     applyReplacedSource(mergedRemote, resetScroll: false)
                 }
             } else {

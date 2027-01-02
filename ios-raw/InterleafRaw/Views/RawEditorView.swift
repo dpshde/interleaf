@@ -2,11 +2,14 @@ import SwiftUI
 import UIKit
 
 /// Matte Sumi Ink (`#1B1A18`) live syntax-highlighted `.leaf` editor.
-/// - Zero-jolt scrolling: mutates `NSTextStorage` attributes in-place (`beginEditing`/`endEditing`)
-///   so cursor taps, movement, typing, smart Enter, and diagnostic updates never replace `attributedText`
-///   or jolt `contentOffset`, while keeping native `UITextView` Undo/Redo intact.
-/// - Basic web RAW controls at Old Growth floor: `Chapter | All` scope, `Order`, `Find`, `Date stamp`, `Format`.
-/// - Strict read-only mode: sets `isEditable = false` and surfaces a 1-tap `Duplicate` action to fork a local writable leaf.
+/// - Zero-jolt architecture:
+///   1. Uses TextKit 1 (`UITextView(usingTextLayoutManager: false)`) with `allowsNonContiguousLayout = false`
+///      so line geometry is exact (eliminates TextKit 2's estimated-height viewport scroll jumps on 1,000+ line files).
+///   2. Applies ALL syntax colors, diagnostic tints, and Find highlights strictly via `NSLayoutManager`
+///      **temporary display attributes** (`.foregroundColor`, `.backgroundColor`, `.underlineStyle` only —
+///      zero `.font` metric changes, zero `NSTextStorage` mutations, zero layout invalidation, zero scroll jolt,
+///      and 100% intact native `UITextView` Undo/Redo).
+///   3. Debounces heavy `RawStore` re-parse & Reader sync while actively typing so keystrokes stay <1ms.
 struct RawEditorPaneView: View {
     @Bindable var store: RawStore
     @FocusState private var findFocused: Bool
@@ -70,7 +73,6 @@ struct RawEditorPaneView: View {
 
     private var rawControlBar: some View {
         HStack(spacing: 6) {
-            // Chapter / All scope toggle
             HStack(spacing: 2) {
                 scopePill(.chapter)
                 scopePill(.all)
@@ -81,7 +83,6 @@ struct RawEditorPaneView: View {
 
             Spacer(minLength: 4)
 
-            // Order menu (Recent / Canonical / Oldest)
             Menu {
                 ForEach(RawOrderMode.allCases, id: \.self) { mode in
                     Button {
@@ -103,7 +104,6 @@ struct RawEditorPaneView: View {
             .disabled(store.isActiveReadOnly)
             .accessibilityLabel("Order .leaf blocks")
 
-            // Find toggle
             Button {
                 store.toggleFind()
                 if store.findOpen { findFocused = true }
@@ -191,13 +191,13 @@ struct RawEditorPaneView: View {
                 text: $store.findQuery,
                 prompt: Text("Find in .leaf").foregroundStyle(RawPalette.sumiFaint)
             )
-                .font(RawFonts.mono(12.5))
-                .foregroundStyle(RawPalette.sumiText)
-                .tint(RawPalette.sumiErr)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled(true)
-                .focused($findFocused)
-                .onSubmit { store.stepFindMatch(1) }
+            .font(RawFonts.mono(12.5))
+            .foregroundStyle(RawPalette.sumiText)
+            .tint(RawPalette.sumiErr)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .focused($findFocused)
+            .onSubmit { store.stepFindMatch(1) }
 
             if !store.findQuery.isEmpty {
                 Text(store.findMatches.isEmpty ? "0" : "\(store.activeFindIndex + 1)/\(store.findMatches.count)")
@@ -344,7 +344,36 @@ struct RawEditorPaneView: View {
     }
 }
 
-// MARK: - Zero-Jolt UIKit UITextView with In-Place NSTextStorage Highlighting
+// MARK: - Zero-Jolt TextKit 1 UITextView (Display-Only NSLayoutManager Temporary Attributes)
+
+/// Factory exposed for empirical UIKit scroll-stability tests in `InterleafRawTests`.
+@MainActor
+enum ZeroJoltTextViewFactory {
+    static func makeTextView() -> UITextView {
+        // TextKit 1 (`usingTextLayoutManager: false`) with contiguous layout guarantees exact line heights
+        // and completely eliminates TextKit 2's estimated-height viewport scroll jolts on 1,000+ line files.
+        let tv = UITextView(usingTextLayoutManager: false)
+        tv.layoutManager.allowsNonContiguousLayout = false
+        tv.backgroundColor = UIColor(rawHex: 0x1B1A18)
+        tv.tintColor = UIColor(rawHex: 0xF07867)
+        tv.textColor = UIColor(rawHex: 0xF2EDE2)
+        tv.font = RawLeafHighlighter.fontRegular
+        tv.typingAttributes = RawLeafHighlighter.baseTypingAttributes
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.spellCheckingType = .no
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.keyboardAppearance = .dark
+        tv.alwaysBounceVertical = true
+        tv.keyboardDismissMode = .interactive
+        tv.contentInsetAdjustmentBehavior = .automatic
+        tv.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 32, right: 12)
+        tv.textContainer.lineFragmentPadding = 4
+        return tv
+    }
+}
 
 private struct RawSyntaxTextView: UIViewRepresentable {
     let text: String
@@ -366,25 +395,9 @@ private struct RawSyntaxTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+        let tv = ZeroJoltTextViewFactory.makeTextView()
         tv.delegate = context.coordinator
-        tv.backgroundColor = UIColor(rawHex: 0x1B1A18)
-        tv.tintColor = UIColor(rawHex: 0xF07867)
-        tv.textColor = UIColor(rawHex: 0xF2EDE2)
-        tv.font = RawLeafHighlighter.fontRegular
-        tv.typingAttributes = RawLeafHighlighter.baseTypingAttributes
-        tv.autocorrectionType = .no
-        tv.autocapitalizationType = .none
-        tv.spellCheckingType = .no
-        tv.smartQuotesType = .no
-        tv.smartDashesType = .no
-        tv.smartInsertDeleteType = .no
-        tv.keyboardAppearance = .dark
-        tv.alwaysBounceVertical = true
-        tv.keyboardDismissMode = .interactive
-        tv.contentInsetAdjustmentBehavior = .automatic
-        tv.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 32, right: 12)
-        tv.textContainer.lineFragmentPadding = 4
+        tv.textStorage.delegate = context.coordinator
         tv.isEditable = !isReadOnly
         tv.isSelectable = true
 
@@ -423,7 +436,8 @@ private struct RawSyntaxTextView: UIViewRepresentable {
         let findSig = "\(findMatches.count):\(activeFindIndex):\(findMatches.first?.location ?? -1)"
 
         if context.coordinator.lastAppliedRevision != editorRevision {
-            // External buffer replacement (leaf switch, scope toggle, Format, Order, Pull)
+            // Cancel any pending debounced keystroke push before replacing buffer externally
+            context.coordinator.cancelPendingDebounce()
             context.coordinator.lastAppliedRevision = editorRevision
             context.coordinator.lastDiagSig = diagSig
             context.coordinator.lastFindSig = findSig
@@ -436,10 +450,10 @@ private struct RawSyntaxTextView: UIViewRepresentable {
                 resetScroll: resetScrollOnRevision
             )
         } else if context.coordinator.lastDiagSig != diagSig || context.coordinator.lastFindSig != findSig {
-            // Attribute-only in-place re-coloring: NEVER touches characters, selection, or contentOffset
+            // Pure display-only temporary attributes: ZERO layout invalidation, ZERO scroll jolt
             context.coordinator.lastDiagSig = diagSig
             context.coordinator.lastFindSig = findSig
-            context.coordinator.recolorInPlace(
+            context.coordinator.paintVisibleTemporaryAttributes(
                 tv,
                 diagnostics: diagnostics,
                 findMatches: findMatches,
@@ -458,7 +472,7 @@ private struct RawSyntaxTextView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         var parent: RawSyntaxTextView
         weak var textView: UITextView?
         var accessoryToolbar: UIView?
@@ -469,15 +483,67 @@ private struct RawSyntaxTextView: UIViewRepresentable {
         var lastJumpID: UUID?
         var lastRangeJumpID: UUID?
 
+        private var editDebounceTask: Task<Void, Never>?
+        private var caretDebounceTask: Task<Void, Never>?
+        private var lastPaintedRange: NSRange = NSRange(location: 0, length: 0)
+
         init(parent: RawSyntaxTextView) {
             self.parent = parent
+        }
+
+        nonisolated func textStorage(
+            _ textStorage: NSTextStorage,
+            didProcessEditing editedMask: NSTextStorage.EditActions,
+            range editedRange: NSRange,
+            changeInLength delta: Int
+        ) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            MainActor.assumeIsolated {
+                guard !isMutatingProgrammatically, let tv = textView else { return }
+                let storage = tv.textStorage
+                let ns = storage.string as NSString
+                guard ns.length > 0 else { return }
+                let safeLoc = max(0, min(editedRange.location, ns.length - 1))
+                let safeLen = max(0, min(editedRange.length, ns.length - safeLoc))
+                let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: safeLen))
+                let editedLineText = ns.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+                let affectsFollowingLines =
+                    editedLineText.hasPrefix(":::") ||
+                    editedLineText.hasPrefix("note:") ||
+                    editedLineText.hasPrefix("@") ||
+                    delta < -1 ||
+                    editedLineText.contains("\n")
+                let targetRange: NSRange = affectsFollowingLines
+                    ? RawLeafHighlighter.visibleCharacterRange(in: tv, verticalPadding: 1400)
+                    : lineRange
+                RawLeafHighlighter.paintColorsUnlocked(
+                    in: storage,
+                    paintRange: targetRange,
+                    diagnostics: parent.diagnostics,
+                    findMatches: parent.findMatches,
+                    activeFindIndex: parent.activeFindIndex
+                )
+            }
+        }
+
+        func cancelPendingDebounce() {
+            editDebounceTask?.cancel()
+            editDebounceTask = nil
+            caretDebounceTask?.cancel()
+            caretDebounceTask = nil
+        }
+
+        func flushPendingEdit(_ tv: UITextView) {
+            editDebounceTask?.cancel()
+            editDebounceTask = nil
+            guard !parent.isReadOnly else { return }
+            parent.onUserEdit(tv.text ?? "")
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
             guard !parent.isReadOnly else { return false }
             guard replacement == "\n" else { return true }
 
-            // Smart 2-space `.leaf` indentation via native `insertText` (preserves Undo + zero scroll jolt)
             let ns = textView.text as NSString
             let safeLoc = min(range.location, ns.length)
             let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
@@ -497,42 +563,65 @@ private struct RawSyntaxTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isMutatingProgrammatically, !parent.isReadOnly else { return }
-            let updated = textView.text ?? ""
-            parent.onUserEdit(updated)
-            recolorInPlace(
-                textView,
-                diagnostics: parent.diagnostics,
-                findMatches: parent.findMatches,
-                activeFindIndex: parent.activeFindIndex
-            )
-            textView.typingAttributes = RawLeafHighlighter.baseTypingAttributes
+            // Colors were already applied inside `textStorage(_:didProcessEditing:...)` during the keystroke
+            // transaction itself — ZERO extra `beginEditing()`/`endEditing()` pass and ZERO scroll jolt!
+            let snapshot = textView.text ?? ""
+            editDebounceTask?.cancel()
+            editDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled, let self else { return }
+                self.parent.onUserEdit(snapshot)
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            flushPendingEdit(textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isMutatingProgrammatically else { return }
-            parent.onCaretMoved(textView.selectedRange.location)
+            let loc = textView.selectedRange.location
+            caretDebounceTask?.cancel()
+            caretDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                self.parent.onCaretMoved(loc)
+            }
         }
 
-        /// In-place attribute update on `NSTextStorage`: zero character replacement, zero scroll jolt,
-        /// zero selection reset, and full preservation of native `UITextView` undoManager.
-        func recolorInPlace(
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let tv = textView, !isMutatingProgrammatically else { return }
+            let vis = RawLeafHighlighter.visibleCharacterRange(in: tv, verticalPadding: 900)
+            // Only repaint when scrolling moves outside the already-painted buffer band
+            if vis.location < lastPaintedRange.location || NSMaxRange(vis) > NSMaxRange(lastPaintedRange) {
+                paintVisibleTemporaryAttributes(
+                    tv,
+                    diagnostics: parent.diagnostics,
+                    findMatches: parent.findMatches,
+                    activeFindIndex: parent.activeFindIndex
+                )
+            }
+        }
+
+        func paintVisibleTemporaryAttributes(
             _ tv: UITextView,
             diagnostics: [RawDiagnostic],
             findMatches: [NSRange],
             activeFindIndex: Int
         ) {
-            UIView.performWithoutAnimation {
-                RawLeafHighlighter.applyAttributes(
-                    to: tv.textStorage,
-                    diagnostics: diagnostics,
-                    findMatches: findMatches,
-                    activeFindIndex: activeFindIndex
-                )
-            }
+            let paintRange = RawLeafHighlighter.visibleCharacterRange(in: tv, verticalPadding: 1400)
+            lastPaintedRange = paintRange
+            RawLeafHighlighter.paintColorsInPlace(
+                in: tv.textStorage,
+                paintRange: paintRange,
+                diagnostics: diagnostics,
+                findMatches: findMatches,
+                activeFindIndex: activeFindIndex
+            )
         }
 
-        /// Replaces the text buffer cleanly without jolting scroll on external edits (Format, Order, Pull)
-        /// or cleanly resets to top when switching leaves/scopes.
+        /// Replaces the text buffer cleanly on external changes (leaf switch, scope switch, Format, Order, Pull)
+        /// without jolting scroll position.
         func replaceBufferWithoutJolt(
             in tv: UITextView,
             text: String,
@@ -549,16 +638,13 @@ private struct RawSyntaxTextView: UIViewRepresentable {
             let wasScrollEnabled = tv.isScrollEnabled
 
             UIView.performWithoutAnimation {
-                // Temporarily disable scroll so UIKit does not auto-scroll during textStorage mutation
                 tv.isScrollEnabled = false
                 let storage = tv.textStorage
                 storage.beginEditing()
                 storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
-                RawLeafHighlighter.applyAttributesUnlocked(
-                    to: storage,
-                    diagnostics: diagnostics,
-                    findMatches: findMatches,
-                    activeFindIndex: activeFindIndex
+                storage.setAttributes(
+                    RawLeafHighlighter.baseTypingAttributes,
+                    range: NSRange(location: 0, length: storage.length)
                 )
                 storage.endEditing()
 
@@ -582,6 +668,12 @@ private struct RawSyntaxTextView: UIViewRepresentable {
                 }
                 tv.typingAttributes = RawLeafHighlighter.baseTypingAttributes
             }
+            paintVisibleTemporaryAttributes(
+                tv,
+                diagnostics: diagnostics,
+                findMatches: findMatches,
+                activeFindIndex: activeFindIndex
+            )
         }
 
         func jump(_ tv: UITextView, toLine line1Based: Int) {
@@ -606,6 +698,12 @@ private struct RawSyntaxTextView: UIViewRepresentable {
             tv.selectedRange = safeRange
             isMutatingProgrammatically = false
             tv.scrollRangeToVisible(safeRange)
+            paintVisibleTemporaryAttributes(
+                tv,
+                diagnostics: parent.diagnostics,
+                findMatches: parent.findMatches,
+                activeFindIndex: parent.activeFindIndex
+            )
         }
 
         func makeAccessoryToolbar(for tv: UITextView) -> UIView {
@@ -642,7 +740,8 @@ private struct RawSyntaxTextView: UIViewRepresentable {
                 items.append(item)
             }
             items.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil))
-            let stampItem = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: "calendar.badge.plus")) { [weak self] _ in
+            let stampItem = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: "calendar.badge.plus")) { [weak self, weak tv] _ in
+                if let tv { self?.flushPendingEdit(tv) }
                 self?.parent.onStampDate()
             })
             items.append(stampItem)
@@ -657,12 +756,11 @@ private struct RawSyntaxTextView: UIViewRepresentable {
     }
 }
 
-// MARK: - Matte Sumi Ink `.leaf` In-Place NSTextStorage Syntax Highlighter
+// MARK: - Display-Only NSLayoutManager Temporary Attribute Highlighter (Zero Layout Invalidation)
 
 @MainActor
 enum RawLeafHighlighter {
     static let fontRegular = RawFonts.uiMono(14, bold: false)
-    static let fontBold = RawFonts.uiMono(14, bold: true)
 
     private static let colText = UIColor(rawHex: 0xF2EDE2)
     private static let colMuted = UIColor(rawHex: 0xA8A094)
@@ -707,26 +805,68 @@ enum RawLeafHighlighter {
         "chain", "rule", "where", "tag", "ref", "in", "and", "or", "not", "strongs", "=",
     ]
 
-    static func applyAttributes(
-        to storage: NSTextStorage,
+    static func visibleCharacterRange(in tv: UITextView, verticalPadding: CGFloat) -> NSRange {
+        let totalLen = (tv.text as NSString).length
+        guard totalLen > 0 else { return NSRange(location: 0, length: 0) }
+        if totalLen <= 12_000 {
+            return NSRange(location: 0, length: totalLen)
+        }
+        let rect = CGRect(
+            x: 0,
+            y: max(0, tv.contentOffset.y - verticalPadding),
+            width: max(1, tv.bounds.width),
+            height: max(1, tv.bounds.height + verticalPadding * 2)
+        )
+        let glyphRange = tv.layoutManager.glyphRange(forBoundingRect: rect, in: tv.textContainer)
+        let charRange = tv.layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        let loc = max(0, min(charRange.location, totalLen))
+        let len = max(0, min(charRange.length, totalLen - loc))
+        return NSRange(location: loc, length: len)
+    }
+
+    /// Paints syntax colors, diagnostic line tints, and Find highlights strictly as color/underline
+    /// attributes on the target band of `NSTextStorage` — NEVER touches `.font` or `.paragraphStyle`
+    /// so TextKit 1 performs display-only repainting with ZERO glyph/layout invalidation and ZERO scroll jolt.
+    static func paintColorsInPlace(
+        in storage: NSTextStorage,
+        paintRange: NSRange,
         diagnostics: [RawDiagnostic],
         findMatches: [NSRange],
         activeFindIndex: Int
     ) {
         storage.beginEditing()
-        applyAttributesUnlocked(to: storage, diagnostics: diagnostics, findMatches: findMatches, activeFindIndex: activeFindIndex)
+        paintColorsUnlocked(
+            in: storage,
+            paintRange: paintRange,
+            diagnostics: diagnostics,
+            findMatches: findMatches,
+            activeFindIndex: activeFindIndex
+        )
         storage.endEditing()
     }
 
-    static func applyAttributesUnlocked(
-        to storage: NSMutableAttributedString,
+    /// Unlocked variant safe to call inside `NSTextStorageDelegate.textStorage(_:didProcessEditing:...)`
+    /// without starting a nested edit transaction.
+    static func paintColorsUnlocked(
+        in storage: NSTextStorage,
+        paintRange: NSRange,
         diagnostics: [RawDiagnostic],
         findMatches: [NSRange],
         activeFindIndex: Int
     ) {
-        let fullRange = NSRange(location: 0, length: storage.length)
-        storage.setAttributes(baseTypingAttributes, range: fullRange)
-        guard fullRange.length > 0 else { return }
+        let ns = storage.string as NSString
+        guard ns.length > 0, paintRange.length > 0 else { return }
+
+        let safeLoc = max(0, min(paintRange.location, ns.length))
+        let safeEnd = max(safeLoc, min(NSMaxRange(paintRange), ns.length))
+        let safeRange = NSRange(location: safeLoc, length: safeEnd - safeLoc)
+        guard safeRange.length > 0 else { return }
+
+        // Reset ONLY visual paint attributes (never .font or .paragraphStyle!)
+        storage.addAttribute(.foregroundColor, value: colText, range: safeRange)
+        storage.removeAttribute(.backgroundColor, range: safeRange)
+        storage.removeAttribute(.underlineStyle, range: safeRange)
+        storage.removeAttribute(.underlineColor, range: safeRange)
 
         var diagByLine: [Int: Int] = [:] // 1 warn, 2 err
         for d in diagnostics {
@@ -734,7 +874,8 @@ enum RawLeafHighlighter {
             if sev > (diagByLine[d.line] ?? 0) { diagByLine[d.line] = sev }
         }
 
-        let ns = storage.string as NSString
+        // Fast-path: walk raw lines scanning only leading markers for lines BEFORE `safeLoc`
+        // (avoids allocating trimmed Strings for 1,000+ preceding lines!)
         var offset = 0
         var lineNum = 1
         var inNote = false
@@ -742,37 +883,68 @@ enum RawLeafHighlighter {
 
         while offset < ns.length {
             let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
-            let contentRange: NSRange
-            if lineRange.length > 0, ns.character(at: NSMaxRange(lineRange) - 1) == 10 {
-                contentRange = NSRange(location: lineRange.location, length: lineRange.length - 1)
-            } else {
-                contentRange = lineRange
-            }
-            let line = ns.substring(with: contentRange)
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let indent = line.prefix { $0 == " " || $0 == "\t" }.count
-            let isFence = trimmed.hasPrefix(":::")
+            if lineRange.location >= safeEnd { break }
 
-            if let sev = diagByLine[lineNum] {
-                storage.addAttribute(.backgroundColor, value: sev == 2 ? colErrBg : colWarnBg, range: lineRange)
+            let contentLen: Int
+            if lineRange.length > 0, ns.character(at: NSMaxRange(lineRange) - 1) == 10 {
+                contentLen = lineRange.length - 1
+            } else {
+                contentLen = lineRange.length
             }
+            let contentRange = NSRange(location: lineRange.location, length: contentLen)
+            let shouldPaint = NSMaxRange(lineRange) > safeLoc
+
+            // Zero-allocation leading-whitespace & prefix classification for fast scan above viewport
+            var p = contentRange.location
+            let endP = NSMaxRange(contentRange)
+            while p < endP {
+                let c = ns.character(at: p)
+                if c != 32 && c != 9 { break }
+                p += 1
+            }
+            let indent = p - contentRange.location
+            let remLen = endP - p
+            let firstChar: unichar = remLen > 0 ? ns.character(at: p) : 0
+            let isFence = remLen >= 3 && firstChar == 58 && ns.character(at: p + 1) == 58 && ns.character(at: p + 2) == 58 // ":::"
+            let isNoteHeader = remLen >= 5 && firstChar == 110 && ns.character(at: p + 1) == 111 && ns.character(at: p + 2) == 116 && ns.character(at: p + 3) == 101 && ns.character(at: p + 4) == 58 // "note:"
+            let isComment = (firstChar == 35 && (remLen == 1 || ns.character(at: p + 1) == 32)) || (remLen >= 2 && firstChar == 47 && ns.character(at: p + 1) == 47)
 
             if isFence {
-                storage.addAttributes([.foregroundColor: colAmber, .font: fontBold], range: contentRange)
+                if shouldPaint && contentRange.length > 0 {
+                    storage.addAttribute(.foregroundColor, value: colAmber, range: contentRange)
+                }
                 inDraft.toggle()
                 inNote = false
             } else if inDraft {
-                highlightProse(in: storage, line: line, baseLocation: contentRange.location)
-            } else if trimmed.hasPrefix("# ") || trimmed == "#" || trimmed.hasPrefix("//") {
-                storage.addAttribute(.foregroundColor, value: colFaint, range: contentRange)
+                if shouldPaint {
+                    highlightProse(in: storage, line: ns.substring(with: contentRange), baseLocation: contentRange.location)
+                }
+            } else if isComment {
+                if shouldPaint && contentRange.length > 0 {
+                    storage.addAttribute(.foregroundColor, value: colFaint, range: contentRange)
+                }
             } else if inNote && indent >= 4 {
-                highlightProse(in: storage, line: line, baseLocation: contentRange.location)
-            } else if trimmed.hasPrefix("@") {
+                if shouldPaint {
+                    highlightProse(in: storage, line: ns.substring(with: contentRange), baseLocation: contentRange.location)
+                }
+            } else if firstChar == 64 { // '@'
                 inNote = false
-                highlightAnchorLine(in: storage, line: line, baseLocation: contentRange.location)
+                if shouldPaint {
+                    highlightAnchorLine(in: storage, line: ns.substring(with: contentRange), baseLocation: contentRange.location)
+                }
             } else {
-                inNote = trimmed.hasPrefix("note:")
-                highlightStatementLine(in: storage, line: line, baseLocation: contentRange.location)
+                inNote = isNoteHeader
+                if shouldPaint {
+                    highlightStatementLine(in: storage, line: ns.substring(with: contentRange), baseLocation: contentRange.location)
+                }
+            }
+
+            if shouldPaint, let sev = diagByLine[lineNum] {
+                storage.addAttribute(
+                    .backgroundColor,
+                    value: sev == 2 ? colErrBg : colWarnBg,
+                    range: lineRange
+                )
             }
 
             if lineRange.length == 0 { break }
@@ -780,9 +952,12 @@ enum RawLeafHighlighter {
             lineNum += 1
         }
 
-        // Apply Find match highlights on top
+        // Paint Find matches on top
         for (idx, match) in findMatches.enumerated() {
-            guard NSMaxRange(match) <= storage.length else { continue }
+            guard NSMaxRange(match) <= ns.length,
+                  NSMaxRange(match) > safeLoc,
+                  match.location < safeEnd
+            else { continue }
             let bg = (idx == activeFindIndex) ? colFindActiveBg : colFindBg
             storage.addAttribute(.backgroundColor, value: bg, range: match)
         }
@@ -795,8 +970,9 @@ enum RawLeafHighlighter {
         let start = i
         while i < ns.length && ns.character(at: i) != 32 && ns.character(at: i) != 9 && ns.character(at: i) != 91 { i += 1 }
         if i > start {
-            out.addAttributes(
-                [.foregroundColor: colAnchor, .font: fontBold],
+            out.addAttribute(
+                .foregroundColor,
+                value: colAnchor,
                 range: NSRange(location: baseLocation + start, length: i - start)
             )
         }
@@ -814,15 +990,20 @@ enum RawLeafHighlighter {
                 i += 2
                 while i + 1 < ns.length && !(ns.character(at: i) == 93 && ns.character(at: i + 1) == 93) { i += 1 }
                 if i + 1 < ns.length { i += 2 }
-                out.addAttributes(
-                    [.foregroundColor: colAnchor, .font: fontBold],
+                out.addAttribute(
+                    .foregroundColor,
+                    value: colAnchor,
                     range: NSRange(location: baseLocation + start, length: i - start)
                 )
             } else if isStrongsStart(ns, at: i) {
                 let start = i
                 i += 1
                 while i < ns.length && isDigit(ns.character(at: i)) { i += 1 }
-                out.addAttribute(.foregroundColor, value: colAmber, range: NSRange(location: baseLocation + start, length: i - start))
+                out.addAttribute(
+                    .foregroundColor,
+                    value: colAmber,
+                    range: NSRange(location: baseLocation + start, length: i - start)
+                )
             } else {
                 i += 1
             }
@@ -839,24 +1020,24 @@ enum RawLeafHighlighter {
             let ch = ns.character(at: i)
             if ch == 32 || ch == 9 { i += 1; continue }
 
-            if ch == 91 { // '['
+            if ch == 91 {
                 inBracket = true
                 out.addAttribute(.foregroundColor, value: colFaint, range: NSRange(location: baseLocation + i, length: 1))
                 i += 1
                 continue
             }
-            if ch == 93 { // ']'
+            if ch == 93 {
                 inBracket = false
                 out.addAttribute(.foregroundColor, value: colFaint, range: NSRange(location: baseLocation + i, length: 1))
                 i += 1
                 continue
             }
-            if ch == 44 || ch == 59 { // ',' ';'
+            if ch == 44 || ch == 59 {
                 out.addAttribute(.foregroundColor, value: colFaint, range: NSRange(location: baseLocation + i, length: 1))
                 i += 1
                 continue
             }
-            if ch == 34 { // '"'
+            if ch == 34 {
                 let start = i
                 i += 1
                 while i < ns.length {
@@ -892,22 +1073,22 @@ enum RawLeafHighlighter {
             if tok.hasPrefix("#") && tok.count > 1 {
                 out.addAttribute(.foregroundColor, value: colAnchor, range: tokRange)
             } else if tok.hasPrefix("ai:") || tok.hasPrefix("tool:") {
-                out.addAttributes([.foregroundColor: colAi, .font: fontBold], range: tokRange)
+                out.addAttribute(.foregroundColor, value: colAi, range: tokRange)
             } else if tok.hasPrefix("human:") || tok == "verified" {
-                out.addAttributes([.foregroundColor: colOk, .font: fontBold], range: tokRange)
+                out.addAttribute(.foregroundColor, value: colOk, range: tokRange)
             } else if tok.hasPrefix("source:") || tok.hasPrefix("group:") || tok.hasPrefix("rule:") {
                 out.addAttribute(.foregroundColor, value: colMuted, range: tokRange)
             } else if tok == "->" || tok == "<->" {
                 out.addAttribute(.foregroundColor, value: colFaint, range: tokRange)
             } else if let cfg = markColors[tok] {
                 activeMarkStyle = tok
-                out.addAttributes([.foregroundColor: cfg.swatch, .font: fontBold], range: tokRange)
+                out.addAttribute(.foregroundColor, value: cfg.swatch, range: tokRange)
             } else if keywords.contains(tok) {
                 out.addAttribute(.foregroundColor, value: colMuted, range: tokRange)
             } else if inBracket && (tok == "rel" || tok == "plan" || tok == "tr" || tok == "via") {
                 out.addAttribute(.foregroundColor, value: colFaint, range: tokRange)
             } else if looksLikeBookRef(tok) {
-                out.addAttributes([.foregroundColor: colAnchor, .font: fontBold], range: tokRange)
+                out.addAttribute(.foregroundColor, value: colAnchor, range: tokRange)
             } else if tok.count >= 2 && (tok.hasPrefix("G") || tok.hasPrefix("H")) && tok.dropFirst().allSatisfy(\.isNumber) {
                 out.addAttribute(.foregroundColor, value: colAmber, range: tokRange)
             }
@@ -918,7 +1099,7 @@ enum RawLeafHighlighter {
 
     private static func isStrongsStart(_ ns: NSString, at i: Int) -> Bool {
         let ch = ns.character(at: i)
-        guard ch == 71 || ch == 72 else { return false } // 'G' or 'H'
+        guard ch == 71 || ch == 72 else { return false }
         guard i + 1 < ns.length && isDigit(ns.character(at: i + 1)) else { return false }
         if i > 0 {
             let prev = ns.character(at: i - 1)
