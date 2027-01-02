@@ -6,12 +6,9 @@ import {
   resolveBookCode,
 } from "./bible";
 import {
-  appendRefToChainInSource,
-  applyGuiReadToSource,
+  applyInlineInputInSource,
   formatActor,
-  insertIntoRefBlock,
   MARK_STYLES,
-  parseDocument,
   sanitizeAuthorSlug,
   stampStatementLineDateInSource,
   todayIsoDate,
@@ -684,36 +681,7 @@ export function applyInlineInputToSource(
   rawInput: string,
   actor = "human:reader",
 ): string {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return source;
-  const doc = parseDocument(source);
-  const actorWire = formatActor(actor);
-  const headerWire = doc.header.by ? formatActor(doc.header.by) : null;
-  const needBy = headerWire !== actorWire;
-
-  const norm = normalizeInlineInput(trimmed);
-  if (!norm) return source;
-
-  if (norm.kind === "chain" && norm.chainName) {
-    return appendRefToChainInSource(source, norm.chainName, ref, actorWire);
-  }
-  if (norm.kind === "read" && norm.readDates && norm.readDates.length === 1 && !norm.readHasBy) {
-    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actorWire);
-  }
-
-  const lines = norm.statement.split("\n");
-  let first = lines[0];
-  if (needBy && !/\bby\s+\S+/.test(first)) {
-    const bm = /\s*\[([^\]]+)\]\s*$/.exec(first);
-    first = bm
-      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actorWire}]`
-      : `${first} [by ${actorWire}]`;
-  }
-  const probe = `by ${actorWire}\n\n@${ref}\n  ${first}${lines.length > 1 ? "\n    _" : ""}\n`;
-  const stampedProbe = stampStatementLineDateInSource(probe, 4, todayIsoDate());
-  const stampedFirst = stampedProbe.split("\n")[3] ?? `  ${first}`;
-  const indented = [stampedFirst, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
-  return insertIntoRefBlock(source, ref, indented);
+  return applyInlineInputInSource(source, ref, rawInput, actor, todayIsoDate());
 }
 
 // ---------------------------------------------------------------------------

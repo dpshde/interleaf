@@ -6,9 +6,9 @@
 
 use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
 use crate::parser::{
-    decode_actor_wire_full, format_actor, format_document, is_placeholder_actor,
-    parse_actor_wire_prefix, parse_document, parsed_document_from_json, ActorKind, Artifact,
-    Blame, DocHeader, ParsedDocument,
+    canonical_mark_style, decode_actor_wire_full, format_actor, format_document,
+    is_placeholder_actor, parse_actor_wire_prefix, parse_document, parsed_document_from_json,
+    ActorKind, Artifact, Blame, DocHeader, ParsedDocument,
 };
 use crate::query::{
     evaluate_query_with_index, lift_query, parse_top_level_query, parse_where_ast, CompareOp,
@@ -1665,6 +1665,487 @@ pub fn apply_gui_phrase_mark_dated(
         ref_str,
         &format!("  mark {style} \"{clean_phrase}\"{meta}"),
     )
+}
+
+fn split_inline_tags_and_bracket(raw: &str) -> (String, Vec<String>, String) {
+    let mut text = raw.trim().to_string();
+    let mut bracket = String::new();
+
+    if text.ends_with(']') {
+        let (body, br) = split_trailing_bracket(&text);
+        if !br.is_empty() {
+            text = body;
+            bracket = br;
+        }
+    } else if let Some(open_idx) = text.rfind('[') {
+        let tail = &text[open_idx + 1..];
+        let low = tail.trim_start().to_ascii_lowercase();
+        if !tail.contains(']')
+            && (low.starts_with("by ")
+                || low.starts_with("rel ")
+                || low.starts_with("verified ")
+                || low.starts_with("plan ")
+                || low.starts_with("date ")
+                || low.starts_with("tr "))
+        {
+            bracket = format!("[{}]", tail.trim_end());
+            text = text[..open_idx].trim_end().to_string();
+        }
+    }
+
+    let mut tags: Vec<String> = Vec::new();
+    let mut core_lines: Vec<String> = Vec::new();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut in_quote = false;
+        let mut escaped = false;
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut seg_start = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_quote {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_quote = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = true;
+                i += 1;
+                continue;
+            }
+            if b == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
+                let mut end = i + 1;
+                while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+                    end += 1;
+                }
+                let tok = &line[i..end];
+                if let Some(norm) = normalize_tag(tok) {
+                    if i > seg_start {
+                        let pre = line[seg_start..i].trim_end_matches([' ', '\t']);
+                        if !pre.is_empty() {
+                            kept.push(pre);
+                        }
+                    }
+                    if !tags.iter().any(|t| t.eq_ignore_ascii_case(&norm)) {
+                        tags.push(norm);
+                    }
+                    let mut next = end;
+                    while next < bytes.len() && (bytes[next] == b' ' || bytes[next] == b'\t') {
+                        next += 1;
+                    }
+                    seg_start = next;
+                    i = next;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if seg_start < line.len() {
+            let rem = line[seg_start..].trim_end_matches([' ', '\t']);
+            if !rem.is_empty() {
+                kept.push(rem);
+            }
+        }
+        core_lines.push(kept.join(" "));
+    }
+    let core = core_lines.join("\n").trim_matches('\n').to_string();
+    (core, tags, bracket)
+}
+
+fn parse_inline_refs_list(raw: &str) -> Option<Vec<String>> {
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for p in parts {
+        let parsed = parse_ref(p)?;
+        out.push(parsed.canonical);
+    }
+    Some(out)
+}
+
+fn strip_inline_arrow(s: &str) -> Option<(&'static str, &str)> {
+    for (prefix, canon) in [
+        ("<->", "<->"),
+        ("<=>", "<->"),
+        ("↔", "<->"),
+        ("-->", "->"),
+        ("->", "->"),
+        ("=>", "->"),
+        ("→", "->"),
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            if rest.starts_with(char::is_whitespace) {
+                return Some((canon, rest.trim_start()));
+            }
+        }
+    }
+    None
+}
+
+fn extract_bracket_plan(bracket: &str) -> Option<String> {
+    let inner = bracket.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    for seg in split_meta_csv(inner) {
+        let trimmed = seg.trim();
+        if trimmed.len() > 5 && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"plan ") {
+            let val = trimmed[5..].trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(val)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn finalize_inline_header_line(
+    first: &str,
+    ref_str: &str,
+    actor_wire: &str,
+    need_by: bool,
+    today_iso: &str,
+    header_date: Option<&str>,
+    is_multiline: bool,
+) -> String {
+    let mut line = first.to_string();
+    let (body, bracket) = split_trailing_bracket(&line);
+    if need_by && !bracket_has_explicit_by(&bracket) {
+        line = if bracket.is_empty() {
+            format!("{body} [by {actor_wire}]")
+        } else {
+            let inner = bracket[1..bracket.len() - 1].trim();
+            if inner.is_empty() {
+                format!("{body} [by {actor_wire}]")
+            } else {
+                format!("{body} [{inner}, by {actor_wire}]")
+            }
+        };
+    }
+    let clean_today = today_iso.trim();
+    if is_valid_iso_date(clean_today) {
+        let mut probe = format!("by {actor_wire}\n");
+        let stmt_line_num = if let Some(hd) = header_date.filter(|d| is_valid_iso_date(d)) {
+            probe.push_str(&format!("date {hd}\n"));
+            5
+        } else {
+            4
+        };
+        probe.push_str(&format!("\n@{ref_str}\n  {line}"));
+        if is_multiline {
+            probe.push_str("\n    _");
+        }
+        probe.push('\n');
+        let stamped = stamp_statement_line_date(&probe, stmt_line_num, clean_today);
+        if let Some(s_line) = stamped.lines().nth(stmt_line_num - 1) {
+            return s_line.to_string();
+        }
+    }
+    format!("  {line}")
+}
+
+/// Single-source inline passage composer mutation shared identically across Web (WASM) and iOS (C-FFI).
+/// Accepts plain margin notes or structured shorthand (`mark`, `xref`/`->`/`<->`, `read`, `chain`, `note`)
+/// with optional leading `/` command prefix, decodes wire-quoted actors cleanly so matching `header.by`
+/// never emits redundant `[by ...]`, and stamps local `today_iso`.
+pub fn apply_inline_input(
+    source: &str,
+    ref_str: &str,
+    raw_input: &str,
+    actor: &str,
+    today_iso: &str,
+) -> String {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() || ref_str.trim().is_empty() {
+        return source.to_string();
+    }
+
+    let effective_raw = if let Some(after_slash) = trimmed.strip_prefix('/') {
+        let cmd = after_slash.trim_start();
+        let low = cmd.to_ascii_lowercase();
+        let is_known_slash = low == "read"
+            || low.starts_with("read ")
+            || low.starts_with("mark ")
+            || low.starts_with("xref ")
+            || low.starts_with("chain ")
+            || low.starts_with("note ")
+            || cmd.starts_with("->")
+            || cmd.starts_with("<->");
+        if is_known_slash {
+            cmd
+        } else {
+            return source.to_string();
+        }
+    } else {
+        trimmed
+    };
+
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor_clean = if actor_decoded.is_empty() {
+        "human:reader"
+    } else {
+        actor_decoded.as_ref()
+    };
+    let actor_wire = format_actor(actor_clean);
+    let doc = parse_document(source);
+    let need_by = doc.header.by.as_deref() != Some(actor_clean);
+    let header_date = doc.header.date.as_deref();
+    let low = effective_raw.to_ascii_lowercase();
+
+    // 1. `chain <name>`
+    if low.starts_with("chain ") {
+        let name = effective_raw[6..].trim().trim_matches('"').trim();
+        if !name.is_empty() {
+            return append_ref_to_chain(source, name, ref_str, actor_clean);
+        }
+    }
+
+    // 2. Arrow-led xref (`-> Rom 5:1`, `<-> GAL.4.6`, `→ ROM.5.1`, `↔ GAL.4.6`)
+    if let Some((arrow, rest)) = strip_inline_arrow(effective_raw) {
+        let (core, _tags, bracket) = split_inline_tags_and_bracket(rest);
+        if let Some(refs) = parse_inline_refs_list(&core) {
+            let br_str = if bracket.is_empty() {
+                String::new()
+            } else {
+                format!(" {bracket}")
+            };
+            let first = format!("xref {arrow} {}{br_str}", refs.join(", "));
+            let stmt = finalize_inline_header_line(
+                &first,
+                ref_str,
+                &actor_wire,
+                need_by,
+                today_iso,
+                header_date,
+                false,
+            );
+            return insert_into_ref_block(source, ref_str, &stmt);
+        }
+    }
+
+    // 3. Explicit `xref ...`
+    if low.starts_with("xref ") {
+        let (core, _tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
+        let (arrow, ref_part) = strip_inline_arrow(core.trim()).unwrap_or(("->", core.trim()));
+        if let Some(refs) = parse_inline_refs_list(ref_part) {
+            let br_str = if bracket.is_empty() {
+                String::new()
+            } else {
+                format!(" {bracket}")
+            };
+            let first = format!("xref {arrow} {}{br_str}", refs.join(", "));
+            let stmt = finalize_inline_header_line(
+                &first,
+                ref_str,
+                &actor_wire,
+                need_by,
+                today_iso,
+                header_date,
+                false,
+            );
+            return insert_into_ref_block(source, ref_str, &stmt);
+        }
+    }
+
+    // 4. `mark ...` (only when followed by a valid style alias or quoted phrase)
+    if low.starts_with("mark ") {
+        let (core, tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
+        let tag_str = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", tags.join(" "))
+        };
+        let br_str = if bracket.is_empty() {
+            String::new()
+        } else {
+            format!(" {bracket}")
+        };
+
+        if let Some(after_q) = core.strip_prefix('"') {
+            let phrase = after_q.strip_suffix('"').unwrap_or(after_q).trim();
+            if !phrase.is_empty() {
+                let first = format!(
+                    "mark gold \"{}\"{tag_str}{br_str}",
+                    escape_leaf_quoted(phrase)
+                );
+                let stmt = finalize_inline_header_line(
+                    &first,
+                    ref_str,
+                    &actor_wire,
+                    need_by,
+                    today_iso,
+                    header_date,
+                    false,
+                );
+                return insert_into_ref_block(source, ref_str, &stmt);
+            }
+        } else {
+            let mut split = core.splitn(2, char::is_whitespace);
+            let first_tok = split.next().unwrap_or("");
+            let rest = split.next().unwrap_or("").trim();
+            if let Some(style) = canonical_mark_style(first_tok) {
+                let phrase_part = if rest.is_empty() {
+                    String::new()
+                } else if let Some(after_q) = rest.strip_prefix('"') {
+                    let inner = after_q.strip_suffix('"').unwrap_or(after_q).trim();
+                    if inner.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" \"{}\"", escape_leaf_quoted(inner))
+                    }
+                } else {
+                    format!(" \"{}\"", escape_leaf_quoted(rest))
+                };
+                let first = format!("mark {style}{phrase_part}{tag_str}{br_str}");
+                let stmt = finalize_inline_header_line(
+                    &first,
+                    ref_str,
+                    &actor_wire,
+                    need_by,
+                    today_iso,
+                    header_date,
+                    false,
+                );
+                return insert_into_ref_block(source, ref_str, &stmt);
+            }
+        }
+    }
+
+    // 5. `read [dates] [meta]`
+    if low == "read" {
+        let dt = if is_valid_iso_date(today_iso.trim()) {
+            today_iso.trim()
+        } else {
+            "2026-12-15"
+        };
+        return apply_gui_read(source, ref_str, dt, None, actor_clean);
+    }
+    if low.starts_with("read ") {
+        let (core, _tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
+        let raw_parts: Vec<&str> = core
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut resolved: Vec<String> = Vec::new();
+        let mut all_valid = !raw_parts.is_empty();
+        for p in &raw_parts {
+            if let Some(iso) = resolve_natural_date(p, today_iso) {
+                resolved.push(iso);
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid {
+            let has_by = bracket_has_explicit_by(&bracket);
+            if resolved.len() == 1 && !has_by {
+                let plan = extract_bracket_plan(&bracket);
+                return apply_gui_read(source, ref_str, &resolved[0], plan.as_deref(), actor_clean);
+            }
+            let br_str = if bracket.is_empty() {
+                String::new()
+            } else {
+                format!(" {bracket}")
+            };
+            let first = format!("read {}{br_str}", resolved.join(", "));
+            let stmt = finalize_inline_header_line(
+                &first,
+                ref_str,
+                &actor_wire,
+                need_by,
+                "",
+                None,
+                false,
+            );
+            return insert_into_ref_block(source, ref_str, &stmt);
+        }
+    }
+
+    // 6. Explicit `note ...` or default plain prose note
+    let (body_text, tags, bracket) = if low.starts_with("note ") {
+        let (core, tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
+        if let Some(after_q) = core.strip_prefix('"') {
+            let inner = after_q.strip_suffix('"').unwrap_or(after_q).trim();
+            (
+                if inner.is_empty() { core } else { inner.to_string() },
+                tags,
+                bracket,
+            )
+        } else if !core.is_empty() {
+            let first_word = core
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let looks_like_sentence = matches!(
+                first_word.as_str(),
+                "how" | "that" | "the" | "this" | "these" | "why" | "when" | "what" | "here" | "also"
+            );
+            if looks_like_sentence {
+                let (full_core, full_tags, full_br) = split_inline_tags_and_bracket(effective_raw);
+                (full_core, full_tags, full_br)
+            } else {
+                (core, tags, bracket)
+            }
+        } else {
+            let (full_core, full_tags, full_br) = split_inline_tags_and_bracket(effective_raw);
+            (full_core, full_tags, full_br)
+        }
+    } else {
+        split_inline_tags_and_bracket(effective_raw)
+    };
+
+    let final_body = if body_text.trim().is_empty() {
+        effective_raw.to_string()
+    } else {
+        body_text
+    };
+    let tag_str = if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", tags.join(" "))
+    };
+    let br_str = if bracket.is_empty() {
+        String::new()
+    } else {
+        format!(" {bracket}")
+    };
+    let hdr_first = format!("note:{tag_str}{br_str}");
+    let stamped_hdr = finalize_inline_header_line(
+        &hdr_first,
+        ref_str,
+        &actor_wire,
+        need_by,
+        today_iso,
+        header_date,
+        true,
+    );
+    let mut out_lines = vec![stamped_hdr];
+    for l in final_body.replace("\r\n", "\n").split('\n') {
+        let t = l.trim();
+        if t.is_empty() {
+            out_lines.push(String::new());
+        } else {
+            out_lines.push(format!("    {t}"));
+        }
+    }
+    insert_into_ref_block(source, ref_str, &out_lines.join("\n"))
 }
 
 pub fn apply_gui_xref(
@@ -6953,6 +7434,16 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 .unwrap_or("2026-12-15");
             let plan = val.get("plan").and_then(JsonVal::as_str);
             apply_gui_read(source, ref_str, date, plan, actor)
+        }
+        "applyInlineInput" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let input = val.get("input").and_then(JsonVal::as_str).unwrap_or("");
+            let date = val
+                .get("date")
+                .and_then(JsonVal::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
+            apply_inline_input(source, ref_str, input, actor, date)
         }
         "updateNoteLines" => {
             let start_line = val

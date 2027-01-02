@@ -298,94 +298,14 @@ enum LeafMutations {
 
     /// Handles Passage Sheet inline composer commands (`/mark`, `/xref`, `/read`, `/chain`, `-> REF`, `<-> REF`, or plain note prose with `#tags`).
     static func applyInlineInput(source: String, ref: String, rawInput: String, actor: String = "human:reader") -> String {
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return source }
-
-        let input = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces) : trimmed
-        let lower = input.lowercased()
-
-        if lower.hasPrefix("mark ") {
-            let rest = String(input.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            let parts = rest.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            if let styleRaw = parts.first.map({ String($0).lowercased() }),
-               let style = MarkStyle(rawValue: styleRaw) {
-                if parts.count > 1 {
-                    let remainder = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                    if remainder.hasPrefix("\"") {
-                        let doc = InterleafFFI.parseDocument(source)
-                        let actorWire = formatActor(actor)
-                        let headerWire = doc.header.by.map { formatActor($0) }
-                        let meta = headerWire != actorWire && !remainder.contains("[") ? " [by \(actorWire)]" : ""
-                        let rawStmt = "  mark \(style.rawValue) \(remainder)\(meta)"
-                        let probe = "by \(actorWire)\n\n@\(ref)\n\(rawStmt)\n"
-                        let probeLines = stampStatementLineDate(source: probe, lineNum: 4).components(separatedBy: "\n")
-                        let stampedLine = probeLines.count > 3 ? probeLines[3] : rawStmt
-                        return insertIntoRefBlock(source: source, ref: ref, stmt: stampedLine)
-                    }
-                    return applyGuiPhraseMark(source: source, ref: ref, style: style, phrase: remainder, actor: actor)
-                }
-                return applyGuiMark(source: source, ref: ref, style: style, actor: actor)
-            }
-        }
-
-        if lower.hasPrefix("xref ") || input.hasPrefix("->") || input.hasPrefix("<->") {
-            let body = lower.hasPrefix("xref ") ? String(input.dropFirst(5)).trimmingCharacters(in: .whitespaces) : input
-            let bidir = body.hasPrefix("<->")
-            let afterArrow = body.hasPrefix("<->") ? String(body.dropFirst(3)) : (body.hasPrefix("->") ? String(body.dropFirst(2)) : body)
-            let targetRaw = afterArrow.trimmingCharacters(in: .whitespaces).components(separatedBy: "[").first?.trimmingCharacters(in: .whitespaces) ?? ""
-            if let parsed = BibleCanon.parseRef(targetRaw) {
-                return applyGuiXref(source: source, anchorRef: ref, targetRef: parsed.canonical, actor: actor, bidirectional: bidir)
-            }
-        }
-
-        if lower == "read" || lower.hasPrefix("read ") {
-            let rest = lower == "read" ? "" : String(input.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            var date = rest.isEmpty ? todayISO() : rest
-            if !rest.isEmpty {
-                let probe = "by \(actor)\n\n@\(ref)\n  read \(rest)\n"
-                let probeLines = stampStatementLineDate(source: probe, lineNum: 4).components(separatedBy: "\n")
-                if probeLines.count > 3 {
-                    let line = probeLines[3].trimmingCharacters(in: .whitespaces)
-                    if line.lowercased().hasPrefix("read ") {
-                        date = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                    }
-                }
-            }
-            return applyGuiRead(source: source, ref: ref, date: date, actor: actor)
-        }
-
-        if lower.hasPrefix("chain ") {
-            let name = String(input.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-            return appendRefToChain(source: source, chainName: name, ref: ref, actor: actor)
-        }
-
-        let doc = InterleafFFI.parseDocument(source)
-        let today = todayISO()
-        let actorWire = formatActor(actor)
-        let headerWire = doc.header.by.map { formatActor($0) }
-        let meta = headerWire != actorWire ? " [by \(actorWire), date \(today)]" : " [date \(today)]"
-        var textBody = trimmed
-        if lower.hasPrefix("note ") {
-            textBody = String(input.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
-        }
-
-        var trailingTags: [String] = []
-        var tokens = textBody.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
-        while let last = tokens.last, last.hasPrefix("#"), last.count > 1,
-              last.dropFirst().allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) {
-            trailingTags.insert(last, at: 0)
-            tokens.removeLast()
-        }
-        let cleanedNote = tokens.joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        let tagStr = trailingTags.isEmpty ? "" : " \(trailingTags.joined(separator: " "))"
-
-        let finalNote = cleanedNote.isEmpty ? textBody : cleanedNote
-        let indented = finalNote
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "    \($0)" }
-            .joined(separator: "\n")
-        return insertIntoRefBlock(source: source, ref: ref, stmt: "  note:\(tagStr)\(meta)\n\(indented)")
+        InterleafFFI.applyMutation([
+            "op": "applyInlineInput",
+            "source": source,
+            "ref": ref,
+            "input": rawInput,
+            "actor": actor,
+            "date": todayISO(),
+        ])
     }
 
     // MARK: - Scoped Raw Editor Extract & Splice (Chapter / Book / Query View)

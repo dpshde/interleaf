@@ -67,7 +67,8 @@ pub use json::{
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
     apply_gui_mark_dated, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
-    apply_gui_xref_dated, apply_mutation_json, apply_mutation_json_with_corpus, apply_rule,
+    apply_gui_xref_dated, apply_inline_input, apply_mutation_json, apply_mutation_json_with_corpus,
+    apply_rule,
     apply_structured_ops, batch_apply_lines, chain_hops_to_json, chains_containing_verse,
     delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, format_scoped_slice,
     insert_into_ref_block, passage_touch_history, recent_anchor, resolve_natural_date,
@@ -3610,6 +3611,33 @@ chain "Creation to New Creation" [rel parallel]
         assert!(
             !with_chain.contains("[by "),
             "append_ref_to_chain must not stamp redundant [by ...]:\n{with_chain}"
+        );
+
+        // 5. Single-source apply_inline_input handles prose notes, tags, mark, xref, read, chain, and spaced actor cleanly
+        let inline_note = apply_inline_input(spaced_base, "HAG.2.14", "Why is the work defiled? #mens-bstudy", wire_actor, "2027-01-01");
+        assert!(
+            inline_note.contains("  note: #mens-bstudy [date 2027-01-01]\n    Why is the work defiled?") && !inline_note.contains("[by "),
+            "apply_inline_input must emit clean note: without redundant [by ...]:\n{inline_note}"
+        );
+        let inline_prose_note = apply_inline_input(spaced_base, "HAG.2.9", "Note that God calls us to work today.", wire_actor, "2027-01-01");
+        assert!(
+            inline_prose_note.contains("    Note that God calls us to work today."),
+            "apply_inline_input must preserve natural English starting with 'Note that...':\n{inline_prose_note}"
+        );
+        let inline_xref = apply_inline_input(spaced_base, "HAG.2.9", "-> mat 6:34 [rel parallel]", wire_actor, "2027-01-01");
+        assert!(
+            inline_xref.contains("  xref -> MAT.6.34 [rel parallel, date 2027-01-01]") && !inline_xref.contains("[by "),
+            "apply_inline_input must normalize arrow-led xref:\n{inline_xref}"
+        );
+        let inline_mark = apply_inline_input(spaced_base, "HAG.2.9", "mark yellow \"future promise\" #hope", wire_actor, "2027-01-01");
+        assert!(
+            inline_mark.contains("  mark gold \"future promise\" #hope [date 2027-01-01]") && !inline_mark.contains("[by "),
+            "apply_inline_input must normalize mark alias + phrase + tag:\n{inline_mark}"
+        );
+        let inline_read = apply_inline_input(spaced_base, "HAG.2", "/read today", wire_actor, "2027-01-01");
+        assert!(
+            inline_read.contains("  read 2027-01-01") && !inline_read.contains("[by "),
+            "apply_inline_input must handle /read today cleanly:\n{inline_read}"
         );
     }
 }

@@ -287,6 +287,16 @@ export function applyGuiMarkToSource(
   return callMutation({ op: "applyGuiMark", source, ref, style, actor, date });
 }
 
+export function applyInlineInputInSource(
+  source: string,
+  ref: string,
+  input: string,
+  actor = "human:reader",
+  date: string | null = todayIsoDate(),
+): string {
+  return callMutation({ op: "applyInlineInput", source, ref, input, actor, date });
+}
+
 export type XrefDirection = "in" | "out" | "bidir";
 
 export function setGuiXrefDirectionInSource(

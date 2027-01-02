@@ -528,6 +528,14 @@ export type MutationPayload =
       readonly actor?: string;
     }
   | {
+      readonly op: "applyInlineInput";
+      readonly source: string;
+      readonly ref: string;
+      readonly input: string;
+      readonly actor?: string;
+      readonly date?: string | null;
+    }
+  | {
       readonly op: "updateNoteLines";
       readonly source: string;
       readonly startLine: number;

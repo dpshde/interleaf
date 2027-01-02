@@ -1632,3 +1632,50 @@ fn intellisense_blocks_hash_tags_on_read_and_xref_lines() {
     assert_eq!(res_inline_note.context, "tag");
     assert!(res_inline_note.items.iter().any(|i| i.label == "#mens-bstudy"));
 }
+
+#[test]
+fn intellisense_grammar_parity_accepted_tags_never_cause_parser_errors() {
+    let provider = IntelliSenseProvider {
+        tags: vec![
+            ProviderTag { tag: "#mens-bstudy".into(), count: 5 },
+            ProviderTag { tag: "#grace".into(), count: 3 },
+        ],
+        ..Default::default()
+    };
+    let contexts: &[(&str, &str)] = &[
+        ("mark", "by human:dylan\n\n@HAG.2.9\n  mark gold #m"),
+        ("note", "by human:dylan\n\n@HAG.2.9\n  note: #m"),
+        ("read", "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #m"),
+        ("xref_out", "by human:dylan\n\n@HAG.2.9\n  xref -> MAT.6.34 #m"),
+        ("xref_bidir", "by human:dylan\n\n@HAG.2.9\n  xref <-> MAT.6.34 #m"),
+        ("chain", "by human:dylan\n\nchain \"Temple\" #m"),
+        ("rule_tag", "by human:dylan\n\nrule \"Grace\"\n  where ref in HAG.2\n  tag #m"),
+        ("rule_where", "by human:dylan\n\nrule \"Grace\"\n  where tag = #m"),
+    ];
+    for &(label, text) in contexts {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: text.into(),
+            cursor_utf16: text.encode_utf16().count(),
+            provider: provider.clone(),
+            ..Default::default()
+        });
+        for item in &res.items {
+            let (s_byte, _) = utf16_to_byte(text, item.replace_start);
+            let (e_byte, _) = utf16_to_byte(text, item.replace_end);
+            let mut accepted = format!("{}{}{}", &text[..s_byte], item.insert_text, &text[e_byte..]);
+            if label == "note" {
+                accepted.push_str("\n    Body line.\n");
+            } else if label == "rule_where" {
+                accepted.push_str("\n  mark gold\n");
+            }
+            let parsed = crate::parser::parse_document(&accepted);
+            let errors: Vec<_> = parsed.diagnostics.iter().filter(|d| d.severity == "error").collect();
+            assert!(
+                errors.is_empty(),
+                "Accepted IntelliSense item {:?} on {label} must never cause parser error:\n{accepted}\nerrors: {errors:?}",
+                item.label
+            );
+        }
+    }
+}
