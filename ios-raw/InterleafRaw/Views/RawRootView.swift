@@ -4,9 +4,11 @@ import SwiftUI
 /// - Adaptive full-bleed Folded Crease Spread: Fold White (`#FDFCF9`) Reader beside warm paper
 ///   stone (`#F4F2EC`) RAW in Paper mode, or Matte Sumi Ink (`#1B1A18`) in Ink mode — extending
 ///   seamlessly under top/bottom/side safe areas with zero awkward margins or status-bar clash.
-/// - Individual toolbar buttons let iOS 27.1 on iPhone Duo pivot `<` / `>` and trailing tools
-///   natively into the right-hand vertical edge rail while keeping the chapter pill top-leading.
-/// - Drives split layout from `@Environment(\.horizontalSizeClass)` + iOS 27.1 physical `.division` fold.
+/// - Compact / iPhone Duo cover screen uses a native `TabView` (`Reader` / `Raw`) with
+///   `.toolbarVerticalCompressionBehavior(.prefersTabBar)` so iOS 27.1 places the tab buttons
+///   natively on the vertical side rail (and as a bottom Liquid Glass tab bar on standard iPhone).
+/// - Regular / unfolded iPhone Duo inner screen uses `NavigationStack` + full-bleed Split View
+///   aligned to physical `ReservedRegion(kind: .division)` fold boundaries.
 struct RawRootView: View {
     @Bindable var store: RawStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -15,31 +17,28 @@ struct RawRootView: View {
 
     private var palette: RawPalette { store.theme.palette }
     private var isRegularHorizontal: Bool { horizontalSizeClass == .regular }
-    private var showWideToolbar: Bool { isRegularHorizontal || stageCanSplit }
+    private var rawBackdrop: Color { palette.isDark ? RawPalette.sumiBg : palette.subtle }
 
     var body: some View {
-        NavigationStack {
-            splitStage
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar {
-                    leadingChapterToolbar
-                    trailingControlsToolbar
-                }
-                .duoVerticalToolbarSupport()
-                .overlay(alignment: .top) {
-                    if let toast = store.statusToast {
-                        Text(toast)
-                            .font(RawFonts.mono(11.5, bold: true))
-                            .foregroundStyle(palette.ok)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.top, 6)
-                            .transition(.opacity)
-                            .allowsHitTesting(false)
-                    }
-                }
+        Group {
+            if isRegularHorizontal {
+                wideSplitShell
+            } else {
+                compactTabShell
+            }
+        }
+        .overlay(alignment: .top) {
+            if let toast = store.statusToast {
+                Text(toast)
+                    .font(RawFonts.mono(11.5, bold: true))
+                    .foregroundStyle(palette.ok)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
         }
         .preferredColorScheme(store.theme.colorScheme)
         .sheet(isPresented: $store.pickerPresented) {
@@ -51,6 +50,54 @@ struct RawRootView: View {
         .sheet(isPresented: $store.leavesSheetPresented) {
             LeavesSheet(store: store, palette: palette)
         }
+    }
+
+    private var wideSplitShell: some View {
+        NavigationStack {
+            splitStage
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar {
+                    leadingChapterToolbar
+                    wideTrailingToolbar
+                }
+                .duoVerticalToolbarSupport()
+        }
+    }
+
+    private var compactTabShell: some View {
+        TabView(selection: $store.compactPane) {
+            Tab("Reader", systemImage: "book.closed", value: CompactPane.reader) {
+                NavigationStack {
+                    SimpleReaderView(store: store, palette: palette, isSplitActive: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.bg.ignoresSafeArea())
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbarBackground(.hidden, for: .navigationBar)
+                        .toolbar {
+                            leadingChapterToolbar
+                            compactTrailingToolbar
+                        }
+                        .duoCompactTabVerticalToolbarSupport()
+                }
+            }
+
+            Tab("Raw", systemImage: "chevron.left.forwardslash.chevron.right", value: CompactPane.raw) {
+                NavigationStack {
+                    RawEditorPaneView(store: store, palette: palette)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(rawBackdrop.ignoresSafeArea())
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbarBackground(.hidden, for: .navigationBar)
+                        .toolbar {
+                            leadingChapterToolbar
+                            compactTrailingToolbar
+                        }
+                        .duoCompactTabVerticalToolbarSupport()
+                }
+            }
+        }
+        .tint(palette.accent)
     }
 
     // MARK: - Full-Bleed Edge-to-Edge Folded Crease Spread
@@ -170,6 +217,7 @@ struct RawRootView: View {
                 store.stepChapter(-1)
             } label: {
                 Image(systemName: "chevron.left")
+                    .foregroundStyle(palette.ink)
             }
             .accessibilityLabel("Previous chapter")
 
@@ -188,124 +236,122 @@ struct RawRootView: View {
                 store.stepChapter(1)
             } label: {
                 Image(systemName: "chevron.right")
+                    .foregroundStyle(palette.ink)
             }
             .accessibilityLabel("Next chapter")
         }
     }
 
     @ToolbarContentBuilder
-    private var trailingControlsToolbar: some ToolbarContent {
-        if showWideToolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    store.leavesSheetPresented = true
-                    RawHaptics.selection()
-                } label: {
-                    Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
-                        .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
-                }
-                .accessibilityLabel("Switch or duplicate leaves")
+    private var wideTrailingToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                store.leavesSheetPresented = true
+                RawHaptics.selection()
+            } label: {
+                Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                    .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
+            }
+            .accessibilityLabel("Switch or duplicate leaves")
 
-                Menu {
-                    Picker("View", selection: $store.viewMode) {
-                        Label("Reader", systemImage: "book.closed").tag(RawViewMode.reader)
-                        Label("Split", systemImage: "rectangle.split.2x1").tag(RawViewMode.split)
-                        Label("Raw", systemImage: "chevron.left.forwardslash.chevron.right").tag(RawViewMode.raw)
+            Menu {
+                Picker("View", selection: $store.viewMode) {
+                    Label("Reader", systemImage: "book.closed").tag(RawViewMode.reader)
+                    Label("Split", systemImage: "rectangle.split.2x1").tag(RawViewMode.split)
+                    Label("Raw", systemImage: "chevron.left.forwardslash.chevron.right").tag(RawViewMode.raw)
+                }
+                if store.viewMode == .split {
+                    Divider()
+                    Button {
+                        store.rawLeading.toggle()
+                        RawHaptics.selection()
+                    } label: {
+                        Label("Swap Sides", systemImage: "arrow.left.arrow.right")
                     }
-                    if store.viewMode == .split {
-                        Divider()
-                        Button {
-                            store.rawLeading.toggle()
-                            RawHaptics.selection()
-                        } label: {
-                            Label("Swap Sides", systemImage: "arrow.left.arrow.right")
-                        }
-                    }
-                } label: {
-                    Image(systemName: wideModeIcon)
                 }
-                .accessibilityLabel("Layout mode")
+            } label: {
+                Image(systemName: wideModeIcon)
+            }
+            .accessibilityLabel("Layout mode")
 
-                Button {
-                    store.showAST.toggle()
-                    if store.showAST && store.viewMode == .raw { store.viewMode = .split }
-                    RawHaptics.selection()
-                } label: {
-                    Image(systemName: "curlybraces")
-                        .foregroundStyle(store.showAST ? palette.accent : palette.inkSoft)
-                }
-                .accessibilityLabel(store.showAST ? "Show Reader" : "Inspect AST")
+            Button {
+                store.showAST.toggle()
+                if store.showAST && store.viewMode == .raw { store.viewMode = .split }
+                RawHaptics.selection()
+            } label: {
+                Image(systemName: "curlybraces")
+                    .foregroundStyle(store.showAST ? palette.accent : palette.inkSoft)
+            }
+            .accessibilityLabel(store.showAST ? "Show Reader" : "Inspect AST")
 
+            Button {
+                store.apiSheetPresented = true
+                RawHaptics.selection()
+            } label: {
+                Image(systemName: syncIconName)
+                    .foregroundStyle(syncIconColor)
+            }
+            .accessibilityLabel("Interleaf API sync")
+
+            Button {
+                store.theme = (store.theme == .paper) ? .ink : .paper
+                RawHaptics.selection()
+            } label: {
+                Image(systemName: store.theme == .paper ? "moon" : "sun.max")
+            }
+            .accessibilityLabel(store.theme == .paper ? "Ink theme" : "Paper theme")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var compactTrailingToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                store.leavesSheetPresented = true
+                RawHaptics.selection()
+            } label: {
+                Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                    .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
+            }
+            .accessibilityLabel("Switch or duplicate leaves")
+
+            Menu {
                 Button {
                     store.apiSheetPresented = true
-                    RawHaptics.selection()
                 } label: {
-                    Image(systemName: syncIconName)
-                        .foregroundStyle(syncIconColor)
+                    Label("Interleaf API", systemImage: syncIconName)
                 }
-                .accessibilityLabel("Interleaf API sync")
-
+                Button {
+                    store.showAST.toggle()
+                    if store.showAST { store.compactPane = .reader }
+                } label: {
+                    Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
+                }
                 Button {
                     store.theme = (store.theme == .paper) ? .ink : .paper
-                    RawHaptics.selection()
                 } label: {
-                    Image(systemName: store.theme == .paper ? "moon" : "sun.max")
+                    Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
                 }
-                .accessibilityLabel(store.theme == .paper ? "Ink theme" : "Paper theme")
-            }
-        } else {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    store.toggleCompactPane()
-                } label: {
-                    Text(store.compactPane == .raw ? "Reader" : "Raw")
-                        .font(RawFonts.ui(13, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                }
-                .accessibilityLabel(store.compactPane == .raw ? "Switch to Reader" : "Switch to Raw editor")
-
-                Menu {
+                if store.hasAPIKey {
+                    Divider()
                     Button {
-                        store.leavesSheetPresented = true
+                        Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
                     } label: {
-                        Label("Leaves", systemImage: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                        Label("Pull from Interleaf", systemImage: "arrow.down")
                     }
-                    Button {
-                        store.apiSheetPresented = true
-                    } label: {
-                        Label("Interleaf API", systemImage: syncIconName)
-                    }
-                    Button {
-                        store.showAST.toggle()
-                        if store.showAST { store.compactPane = .reader }
-                    } label: {
-                        Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
-                    }
-                    Button {
-                        store.theme = (store.theme == .paper) ? .ink : .paper
-                    } label: {
-                        Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
-                    }
-                    if store.hasAPIKey {
-                        Divider()
+                    if !store.isActiveReadOnly {
                         Button {
-                            Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
+                            Task { await store.pushToInterleaf(allowShrink: false) }
                         } label: {
-                            Label("Pull from Interleaf", systemImage: "arrow.down")
-                        }
-                        if !store.isActiveReadOnly {
-                            Button {
-                                Task { await store.pushToInterleaf(allowShrink: false) }
-                            } label: {
-                                Label("Push to Interleaf", systemImage: "arrow.up")
-                            }
+                            Label("Push to Interleaf", systemImage: "arrow.up")
                         }
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
                 }
-                .accessibilityLabel("More options")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.ink)
             }
+            .accessibilityLabel("More options")
         }
     }
 
@@ -392,6 +438,19 @@ private extension View {
         #if IOS27_DUO_SDK
         if #available(iOS 27.1, *) {
             self.toolbarVerticalCompressionBehavior(.prefersToolbarItems)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func duoCompactTabVerticalToolbarSupport() -> some View {
+        #if IOS27_DUO_SDK
+        if #available(iOS 27.1, *) {
+            self.toolbarVerticalCompressionBehavior(.prefersTabBar)
         } else {
             self
         }
