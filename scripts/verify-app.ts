@@ -74,7 +74,7 @@ import {
   type LibraryPack,
 } from "../src/core/leaf-library";
 import { CURATED_LENS_PACKS, CURATED_LENS_SOURCES } from "../src/core/curated-lenses.generated";
-import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
+import { applyAllGuideFixes, applyGuideFix, applyInlineInputToSource, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
@@ -3057,20 +3057,26 @@ assert(
     "canStampToday must be false in Chapter scope when document header.date already dates statements",
   );
 
-  // E019 guidance on `read <date> #tag` explains tags aren't valid on read and offers [plan "..."] + remove fixes
+  // `read <date> #tag` parses cleanly with 0 errors and preserves tags through inline composer
   const readTagSrc = "by human:dylan\n\n@ROM.8\n  read 2027-01-01 #mens-bstudy\n";
   const readTagDoc = parseDocument(readTagSrc);
-  const readTagGuided = guideDocumentDiagnostics(readTagSrc, readTagDoc.diagnostics, {
-    todayIso: "2027-01-01",
-  });
-  const readTagE019 = readTagGuided.find((g) => g.code === "E019");
   assert(
-    Boolean(readTagE019) &&
-      readTagE019!.message.includes("#tags") &&
-      readTagE019!.message.includes('[plan "mens-bstudy"]') &&
-      readTagE019!.fixes.some((f) => f.replacement[0]?.trim() === 'read 2027-01-01 [plan "mens-bstudy"]') &&
-      readTagE019!.fixes.some((f) => f.replacement[0]?.trim() === "read 2027-01-01"),
-    `E019 guidance for read #tag must offer plan and strip fixes (got ${JSON.stringify(readTagE019)})`,
+    readTagDoc.diagnostics.length === 0 &&
+      readTagDoc.artifacts.length === 1 &&
+      readTagDoc.artifacts[0]?.kind === "read" &&
+      readTagDoc.artifacts[0].tags.length === 1 &&
+      readTagDoc.artifacts[0].tags[0] === "#mens-bstudy",
+    `read <date> #tag must parse cleanly with tags attached (got ${JSON.stringify(readTagDoc)})`,
+  );
+  const inlineReadTagged = applyInlineInputToSource(
+    "by human:dylan\n",
+    "HAG.2",
+    "read 2027-01-01 #mens-bstudy",
+    "human:dylan",
+  );
+  assert(
+    inlineReadTagged.includes("  read 2027-01-01 #mens-bstudy"),
+    `applyInlineInputToSource must preserve #tags on read statements (got ${inlineReadTagged})`,
   );
 
   // Spaced human actor header (`by human:"dylan shade"`) must NOT stamp redundant `[by human:"dylan shade"]` on notes/marks

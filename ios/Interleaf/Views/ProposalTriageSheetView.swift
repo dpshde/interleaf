@@ -353,14 +353,16 @@ struct ProposalTriageSheetView: View {
         case .mark(let mark):
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(p.swatchFill(for: mark.style))
-                        .frame(width: 14, height: 14)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .stroke(p.borderStrong, lineWidth: 1)
-                        )
-                    Text(mark.quote.map { "“\($0)”" } ?? mark.style.rawValue)
+                    if mark.style != .none {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(p.swatchFill(for: mark.style))
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(p.borderStrong, lineWidth: 1)
+                            )
+                    }
+                    Text(mark.quote.map { "“\($0)”" } ?? (mark.style == .none ? "Passage tag" : mark.style.rawValue))
                         .font(InterleafFonts.serif(16))
                         .foregroundStyle(p.ink)
                 }

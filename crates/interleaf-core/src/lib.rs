@@ -3523,25 +3523,110 @@ chain "Creation to New Creation" [rel parallel]
 
     #[cfg(feature = "full")]
     #[test]
-    fn read_tag_e019_fix_and_header_date_stamp_guard() {
-        // 1. E019 quick-fix moves trailing `#tag` on `read` line into `[plan "..."]`
-        let bad_read = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n";
-        let doc = parse_document(bad_read);
-        assert!(doc.diagnostics.iter().any(|d| d.code == "E019"));
-        let fixed = apply_diagnostic_fix(bad_read, "E019", 4, "human:dylan");
-        assert_eq!(fixed, "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"mens-bstudy\"]\n");
-        assert!(parse_document(&fixed).diagnostics.is_empty(), "fixed read must parse cleanly");
-
-        // Merges cleanly with existing `[tr ESV]` and strips `#tag` if `[plan "..."]` already exists
-        let bad_with_tr = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy [tr ESV]\n";
-        assert_eq!(
-            apply_diagnostic_fix(bad_with_tr, "E019", 4, "human:dylan"),
-            "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"mens-bstudy\", tr ESV]\n"
+    fn read_tags_and_header_date_stamp_guard() {
+        // 1. `read` supports optional trailing `#tags` alongside single/multi dates and `[plan "...", tr ...]`
+        let tagged_read = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n  read 2026-12-15, 2027-01-01 #z #a [plan \"Church 2027\", tr ESV]\n";
+        let doc = parse_document(tagged_read);
+        assert!(doc.diagnostics.is_empty(), "tagged read must parse cleanly: {:?}", doc.diagnostics);
+        assert_eq!(doc.artifacts.len(), 3);
+        match &doc.artifacts[0] {
+            Artifact::Read { date, tags, plan, .. } => {
+                assert_eq!(date, "2027-01-01");
+                assert_eq!(tags, &vec!["#mens-bstudy".to_string()]);
+                assert_eq!(plan, &None);
+            }
+            other => panic!("expected Read, got {other:?}"),
+        }
+        match &doc.artifacts[1] {
+            Artifact::Read { date, tags, plan, tr, .. } => {
+                assert_eq!(date, "2026-12-15");
+                assert_eq!(tags, &vec!["#z".to_string(), "#a".to_string()]);
+                assert_eq!(plan.as_deref(), Some("Church 2027"));
+                assert_eq!(tr.as_deref(), Some("ESV"));
+            }
+            other => panic!("expected Read, got {other:?}"),
+        }
+        match &doc.artifacts[2] {
+            Artifact::Read { date, tags, .. } => {
+                assert_eq!(date, "2027-01-01");
+                assert_eq!(tags, &vec!["#z".to_string(), "#a".to_string()]);
+            }
+            other => panic!("expected Read, got {other:?}"),
+        }
+        let formatted = format_document(tagged_read);
+        assert!(
+            formatted.contains("  read 2026-12-15, 2027-01-01 #a #z [plan \"Church 2027\", tr ESV]"),
+            "formatter must sort/dedupe read tags idempotently:\n{formatted}"
         );
-        let bad_with_plan = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy [plan \"Church 2027\"]\n";
-        assert_eq!(
-            apply_diagnostic_fix(bad_with_plan, "E019", 4, "human:dylan"),
-            "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"Church 2027\"]\n"
+        assert_eq!(format_document(&formatted), formatted);
+        let serialized = serialize_document(&doc);
+        assert!(serialized.contains("  read 2027-01-01 #mens-bstudy\n"), "serialize must emit read tags:\n{serialized}");
+        assert!(
+            serialized.contains("  read 2026-12-15, 2027-01-01 #a #z [plan \"Church 2027\", tr ESV]\n"),
+            "serialize must group multi-date read tags:\n{serialized}"
+        );
+
+        // Invalid read shapes still emit E019 / E018
+        let no_date_doc = parse_document("by human:dylan\n\n@HAG.2\n  read #mens-bstudy\n");
+        assert!(no_date_doc.diagnostics.iter().any(|d| d.code == "E019"));
+        let bad_tag_doc = parse_document("by human:dylan\n\n@HAG.2\n  read 2027-01-01 #123\n");
+        assert!(bad_tag_doc.diagnostics.iter().any(|d| d.code == "E018"));
+
+        // Queries + rule tag + sync merge + batch tag mutations work on tagged reads
+        let q_reads = evaluate_query("reads where tag = #mens-bstudy", &doc);
+        assert_eq!(q_reads.items.len(), 1);
+        assert_eq!(q_reads.items[0].ref_str, "HAG.2");
+        let q_arts = evaluate_query("artifacts where tag = #mens-bstudy", &doc);
+        assert_eq!(q_arts.items.len(), 1);
+        let q_chaps = evaluate_query("chapters where has tag", &doc);
+        assert_eq!(q_chaps.items.len(), 1);
+        assert_eq!(q_chaps.items[0].ref_str, "HAG.2");
+
+        let with_rule = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n\nrule \"Auto\"\n  where ref in HAG.2\n  tag #auto\n";
+        let rule_doc = apply_tag_rules(&parse_document(with_rule));
+        match &rule_doc.artifacts[0] {
+            Artifact::Read { computed_tags, .. } => {
+                assert_eq!(computed_tags, &vec!["#auto".to_string()]);
+            }
+            other => panic!("expected Read, got {other:?}"),
+        }
+
+        // apply_gui_read must not append an untagged date onto a tagged read line
+        let with_extra_read = apply_gui_read(
+            "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n",
+            "HAG.2",
+            "2027-01-02",
+            None,
+            "human:dylan",
+        );
+        assert!(
+            with_extra_read.contains("  read 2027-01-01 #mens-bstudy\n")
+                && with_extra_read.contains("  read 2027-01-02\n"),
+            "untagged read must not clobber/attach to tagged read line:\n{with_extra_read}"
+        );
+
+        // Batch addTag/removeTag work on read lines
+        let added = batch_apply_lines(
+            "by human:dylan\n\n@HAG.2\n  read 2027-01-01\n",
+            &[4],
+            "addTag",
+            "#mens-bstudy",
+            "human:dylan",
+            None,
+        );
+        assert!(added.contains("  read 2027-01-01 #mens-bstudy\n"), "batch addTag on read:\n{added}");
+        let removed = batch_apply_lines(&added, &[4], "removeTag", "#mens-bstudy", "human:dylan", None);
+        assert!(removed.contains("  read 2027-01-01\n") && !removed.contains("#mens-bstudy"), "batch removeTag on read:\n{removed}");
+
+        // 3-way sync merge preserves & unions read tags
+        let base_sync = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n";
+        let local_sync = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy #winter\n";
+        let remote_sync = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy #group\n";
+        let merged = merge_leaf_for_sync(local_sync, remote_sync, Some(base_sync));
+        assert!(
+            merged.merged.contains("  read 2027-01-01 #group #mens-bstudy #winter\n"),
+            "3-way sync merge must union read tags:\n{}",
+            merged.merged
         );
 
         // 2. Stamping a line with the exact `header.date` is a no-op (prevents redundant stamp/elide churn)
@@ -3639,5 +3724,109 @@ chain "Creation to New Creation" [rel parallel]
             inline_read.contains("  read 2027-01-01") && !inline_read.contains("[by "),
             "apply_inline_input must handle /read today cleanly:\n{inline_read}"
         );
+    }
+
+    #[test]
+    fn styleless_mark_parse_format_serialize_and_guards() {
+        let src = "by human:dylan\n\n@ROM.8.28\n  mark #comfort #memory [date 2027-01-01]\n  mark none #은혜 #alpha\n";
+        let doc = parse_document(src);
+        assert!(doc.diagnostics.is_empty(), "unexpected diagnostics: {:?}", doc.diagnostics);
+        assert_eq!(doc.artifacts.len(), 2);
+        match &doc.artifacts[0] {
+            Artifact::Mark { style, quote, tags, .. } => {
+                assert_eq!(style, "none");
+                assert!(quote.is_none());
+                assert_eq!(tags, &vec!["#comfort".to_string(), "#memory".to_string()]);
+            }
+            other => panic!("expected styleless mark, got {other:?}"),
+        }
+        match &doc.artifacts[1] {
+            Artifact::Mark { style, tags, .. } => {
+                assert_eq!(style, "none");
+                assert_eq!(tags, &vec!["#은혜".to_string(), "#alpha".to_string()]);
+            }
+            other => panic!("expected styleless mark, got {other:?}"),
+        }
+
+        // Formatter canonicalizes `mark none #z #a` -> `mark #a #z` idempotently
+        let formatted = format_document(src);
+        assert!(
+            formatted.contains("  mark #comfort #memory [date 2027-01-01]\n  mark #alpha #은혜\n"),
+            "formatted:\n{formatted}"
+        );
+        assert_eq!(format_document(&formatted), formatted);
+
+        // Serializer omits "none" and round-trips cleanly
+        let serialized = serialize_document(&doc);
+        assert!(!serialized.contains("mark none"), "serialized:\n{serialized}");
+        assert!(serialized.contains("  mark #comfort #memory [date 2027-01-01]"), "serialized:\n{serialized}");
+        assert!(parse_document(&serialized).diagnostics.is_empty());
+
+        // Reject tagless `mark none`, quoted `mark none "foo"`, invalid tag `mark #123`, and rule `mark none`
+        for (bad, code) in [
+            ("by human:dylan\n@ROM.8.28\n  mark none\n", "E011"),
+            ("by human:dylan\n@ROM.8.28\n  mark none \"all things\" #providence\n", "E011"),
+            ("by human:dylan\n@ROM.8.28\n  mark #123\n", "E018"),
+            ("by human:dylan\nrule \"Bad\"\n  where ref in ROM.8\n  mark none #grace\n", "E011"),
+        ] {
+            let p = parse_document(bad);
+            assert!(
+                p.diagnostics.iter().any(|d| d.code == code),
+                "expected {code} for {bad:?}, got {:?}",
+                p.diagnostics
+            );
+            assert!(p.artifacts.is_empty(), "broken mark must not emit artifact: {bad:?}");
+        }
+
+        #[cfg(feature = "full")]
+        {
+            let mixed = "by human:dylan\n\n@ROM.8.1\n  mark gold #justification\n\n@ROM.8.28\n  mark #memory #providence\n";
+            let mdoc = parse_document(mixed);
+            let q_none = evaluate_query_with_corpus("marks where style = none", &mdoc, None);
+            assert!(q_none.error.is_none(), "{:?}", q_none.error);
+            assert_eq!(q_none.items.len(), 1);
+            assert_eq!(q_none.items[0].ref_str, "ROM.8.28");
+
+            let q_styled = evaluate_query_with_corpus("marks where style != none", &mdoc, None);
+            assert!(q_styled.error.is_none(), "{:?}", q_styled.error);
+            assert_eq!(q_styled.items.len(), 1);
+            assert_eq!(q_styled.items[0].ref_str, "ROM.8.1");
+
+            let q_tag = evaluate_query_with_corpus("artifacts where tag = #memory", &mdoc, None);
+            assert!(q_tag.error.is_none(), "{:?}", q_tag.error);
+            assert_eq!(q_tag.items.len(), 1);
+
+            let corpus = vec![
+                CorpusVerse { ref_str: "ROM.8.1".into(), text: "No condemnation.".into(), translations: vec![], strongs: vec![], entities: vec![] },
+                CorpusVerse { ref_str: "ROM.8.28".into(), text: "All things work together.".into(), translations: vec![], strongs: vec![], entities: vec![] },
+            ];
+            let q_has_mark = evaluate_query_with_corpus("verses where has mark", &mdoc, Some(&corpus));
+            assert_eq!(q_has_mark.items.len(), 2);
+            let q_has_hl = evaluate_query_with_corpus("verses where has highlight", &mdoc, Some(&corpus));
+            assert_eq!(q_has_hl.items.len(), 1);
+            assert_eq!(q_has_hl.items[0].ref_str, "ROM.8.1");
+            let q_has_tag = evaluate_query_with_corpus("verses where has tag", &mdoc, Some(&corpus));
+            assert_eq!(q_has_tag.items.len(), 2);
+
+            // Toggling a visual highlight on a verse with a styleless mark must never clobber the tags
+            let with_gold = apply_gui_mark_dated(mixed, "ROM.8.28", "gold", "human:dylan", None);
+            assert!(
+                with_gold.contains("mark #memory #providence") && with_gold.contains("mark gold"),
+                "apply_gui_mark must preserve styleless mark:\n{with_gold}"
+            );
+            let toggled_off = apply_gui_mark_dated(&with_gold, "ROM.8.28", "gold", "human:dylan", None);
+            assert!(
+                toggled_off.contains("mark #memory #providence") && !toggled_off.contains("@ROM.8.28\n  mark gold"),
+                "toggling gold off must preserve styleless mark:\n{toggled_off}"
+            );
+
+            // Batch removeTag removing the final tag on a styleless mark must delete the line cleanly
+            let single = "by human:dylan\n\n@ROM.8.28\n  mark #memory\n";
+            let removed = batch_apply_lines(single, &[4], "removeTag", "#memory", "human:dylan", None);
+            assert!(
+                !removed.contains("mark") && parse_document(&removed).diagnostics.is_empty(),
+                "removing last tag from styleless mark must not leave bare mark:\n{removed}"
+            );
+        }
     }
 }

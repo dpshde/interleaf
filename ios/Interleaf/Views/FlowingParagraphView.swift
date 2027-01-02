@@ -460,7 +460,8 @@ struct FlowingParagraphView: UIViewRepresentable {
             let isSelected = selectedVerses.contains(verse.ref)
 
             let fullText = verse.text(for: translation)
-            let wholeVerseMark = staticMarks.first { $0.quote == nil }
+            let visualMarks = staticMarks.filter { $0.style != .none }
+            let wholeVerseMark = visualMarks.first { $0.quote == nil }
             let nsText = fullText as NSString
 
             var spans: [TextSpan] = []
@@ -473,7 +474,7 @@ struct FlowingParagraphView: UIViewRepresentable {
                 }
             }
 
-            for m in staticMarks {
+            for m in visualMarks {
                 guard let quote = m.quote, !quote.isEmpty else { continue }
                 if let sp = InterleafFFI.findPhraseSpan(in: fullText, quote: quote) {
                     pushSpan(sp.start, sp.end, m.style)
@@ -565,13 +566,16 @@ struct FlowingParagraphView: UIViewRepresentable {
             let vInXrefs = incomingXrefsByVerse[verse.ref] ?? []
             let vChains = chainsByVerse[verse.ref] ?? []
             let vReads = readsByVerse[verse.ref] ?? []
+            let vStaticMarks = (marksByVerse[verse.ref] ?? []).filter { $0.ruleName == nil }
             let hasHumanArtifact =
+                vStaticMarks.contains { $0.style == .none && !$0.blame.isUnverifiedAi } ||
                 vNotes.contains { !$0.blame.isUnverifiedAi } ||
                 vXrefs.contains { !$0.blame.isUnverifiedAi } ||
                 vInXrefs.contains { !$0.blame.isUnverifiedAi } ||
                 vChains.contains { !$0.blame.isUnverifiedAi } ||
                 vReads.contains { !$0.blame.isUnverifiedAi }
             let hasPendingAi =
+                vStaticMarks.contains { $0.style == .none && $0.blame.isUnverifiedAi } ||
                 vNotes.contains { $0.blame.isUnverifiedAi } ||
                 vXrefs.contains { $0.blame.isUnverifiedAi } ||
                 vInXrefs.contains { $0.blame.isUnverifiedAi } ||

@@ -311,7 +311,7 @@ function wrapTextSlice(textNode, startOffset, endOffset, mark) {
 
 function applyMarksToContainer(container, marks, engine) {
   const unmatchedMarks = [];
-  const wholeMarks = marks.filter((m) => !m.quote);
+  const wholeMarks = marks.filter((m) => !m.quote && m.style !== "none");
   if (wholeMarks.length > 0) {
     const primary = wholeMarks[0];
     container.dataset.wholeMark = primary.style;
@@ -320,7 +320,7 @@ function applyMarksToContainer(container, marks, engine) {
     }
   }
 
-  for (const mark of marks.filter((m) => Boolean(m.quote))) {
+  for (const mark of marks.filter((m) => Boolean(m.quote) && m.style !== "none")) {
     const { rawText, slices } = collectTextSlices(container);
     const span = engine.findPhraseSpan(rawText, mark.quote ?? "");
     if (!span) {
@@ -1242,6 +1242,7 @@ export class InterleafPassageElement extends BaseHTMLElement {
     panel.hidden = true;
     for (const r of reads) {
       const parts = [r.date];
+      if (r.tags && r.tags.length > 0) parts.push(r.tags.join(" "));
       if (r.plan) parts.push(r.plan);
       if (r.tr) parts.push(r.tr);
       panel.append(el("div", "il-read-line", parts.join(" · ")));

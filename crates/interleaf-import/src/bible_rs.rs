@@ -516,7 +516,7 @@ fn import_bible_rs_json(
         ));
     }
 
-    // 3. Bookmarks (`mark underline #bookmark` + `#bookmark` note when `label` is non-empty)
+    // 3. Bookmarks (`mark #bookmark` + `#bookmark` note when `label` is non-empty)
     if let Some(arr) = root.get("bookmarks").and_then(JsonVal::as_arr) {
         for item in arr {
             let Some(canon_ref) = resolve_export_verse_ref(item) else {
@@ -528,7 +528,7 @@ fn import_bible_rs_json(
             entries.push(RawEntry {
                 ref_str: canon_ref.clone(),
                 kind: "mark",
-                style: Some("underline".into()),
+                style: Some("none".into()),
                 date: date.clone(),
                 tags: vec!["#bookmark".into()],
                 ..Default::default()
@@ -834,7 +834,7 @@ fn import_bible_rs_markdown(
                     entries.push(RawEntry {
                         ref_str: canon_ref.clone(),
                         kind: "mark",
-                        style: Some("underline".into()),
+                        style: Some("none".into()),
                         tags: vec!["#bookmark".into()],
                         ..Default::default()
                     });

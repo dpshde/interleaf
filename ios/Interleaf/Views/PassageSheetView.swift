@@ -2822,7 +2822,7 @@ struct PassageSheetView: View {
         var id: String { tag.lowercased() }
     }
 
-    static func collectPassageTags(marks: [MarkArtifact], rules: [MarkArtifact]) -> [PassageTagItem] {
+    static func collectPassageTags(marks: [MarkArtifact], rules: [MarkArtifact], reads: [ReadArtifact] = []) -> [PassageTagItem] {
         var order: [String] = []
         var byKey: [String: (tag: String, hasExplicit: Bool)] = [:]
 
@@ -2840,6 +2840,12 @@ struct PassageSheetView: View {
         for m in marks {
             let computed = Set((m.computedTags ?? []).map { $0.lowercased() })
             for t in m.tags {
+                upsert(t, explicit: !computed.contains(t.lowercased()))
+            }
+        }
+        for r in reads {
+            let computed = Set((r.computedTags ?? []).map { $0.lowercased() })
+            for t in r.tags {
                 upsert(t, explicit: !computed.contains(t.lowercased()))
             }
         }
@@ -2974,6 +2980,7 @@ struct PassageSheetView: View {
         var existingHumanMark: MarkArtifact?
         var marks: [MarkArtifact] = []
         var notes: [NoteArtifact] = []
+        var reads: [ReadArtifact] = []
         var xrefs: [XrefArtifact] = []
         var incomingXrefs: [XrefArtifact] = []
         var rules: [MarkArtifact] = []
@@ -2987,6 +2994,7 @@ struct PassageSheetView: View {
         var d = PassageDetails()
         for a in store.mergedDoc.artifacts {
             if case .mark(let m) = a,
+               m.style != .none,
                m.ref == selection.canonical,
                m.quote == nil,
                m.ruleName == nil,
@@ -2998,6 +3006,7 @@ struct PassageSheetView: View {
 
         var seenMarks: Set<String> = []
         var seenNotes: Set<String> = []
+        var seenReads: Set<String> = []
         var seenXrefs: Set<String> = []
         var seenInXrefs: Set<String> = []
         var seenRules: Set<String> = []
@@ -3011,6 +3020,8 @@ struct PassageSheetView: View {
                     if seenMarks.insert(m.id).inserted { d.marks.append(m) }
                 case .note(let n) where n.ref == selection.canonical:
                     if seenNotes.insert(n.id).inserted { d.notes.append(n) }
+                case .read(let r) where r.ref == selection.canonical:
+                    if seenReads.insert(r.id).inserted { d.reads.append(r) }
                 case .xref(let x):
                     if x.from == selection.canonical || (x.bidirectional && x.to == selection.canonical) {
                         if seenXrefs.insert(x.id).inserted { d.xrefs.append(x) }
@@ -3028,6 +3039,9 @@ struct PassageSheetView: View {
         for vr in selection.verses {
             for n in store.notesByVerse[vr] ?? [] where seenNotes.insert(n.id).inserted {
                 d.notes.append(n)
+            }
+            for r in store.readsByVerse[vr] ?? [] where seenReads.insert(r.id).inserted {
+                d.reads.append(r)
             }
             for x in store.xrefsByVerse[vr] ?? [] where seenXrefs.insert(x.id).inserted {
                 d.xrefs.append(x)
@@ -3053,7 +3067,7 @@ struct PassageSheetView: View {
             }
         }
 
-        d.passageTags = Self.collectPassageTags(marks: d.marks, rules: d.rules)
+        d.passageTags = Self.collectPassageTags(marks: d.marks, rules: d.rules, reads: d.reads)
         for x in d.xrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for x in d.incomingXrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for n in d.notes { for r in n.inlineRefs { d.existingLinkedRefs.insert(r) } }

@@ -131,7 +131,7 @@ When exporting your app's own database records into `.leaf` (rather than editing
 | `.leaf` Concept | Your App's Storage | Interop Rule |
 | --- | --- | --- |
 | `@ROM.8.1-2` / `@ISA.52.13-53.12` | Verse / passage ID | Store canonical USFM (`v11n: eng`, 85 books); use `parseRef` / `expandRef` to map any translation's verse display |
-| `mark gold "phrase" #tag [tr BSB]` | Highlight color + optional quote | 6 standard styles (`gold`, `blue`, `green`, `pink`, `purple`, `orange`) + `underline`; quote & `[tr]` degrade cleanly to whole-verse highlight in other translations |
+| `mark gold "phrase" #tag [tr BSB]` / `mark #bookmark` | Highlight color, optional quote, or styleless bookmark/tag | 6 standard styles (`gold`, `blue`, `green`, `pink`, `purple`, `orange`) + `underline`, or omit `<style>` (`style: "none"`) with ≥1 `#tag` for unhighlighted bookmarks/passage tags; quote & `[tr]` degrade cleanly to whole-verse highlight in other translations |
 | `note: #tag` (multi-line body) | Margin note / study note | Plain text or `-` bullet outline; inline `[[ROM.5.16]]` wikilinks |
 | `xref -> ISA.53.5 [rel fulfills]` | Cross-reference link | Directed (`->`) or bidirectional (`<->`) with relation label |
 | `read 2026-12-19 [plan "..."]` | Reading history / plan check | Completed reading dates only (never pre-fill future dates) |

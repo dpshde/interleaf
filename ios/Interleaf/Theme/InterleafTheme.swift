@@ -274,7 +274,7 @@ struct ThemePalette: Sendable {
             case .pink: return UIColor(hex: 0xF088B4, alpha: 0.24)
             case .purple: return UIColor(hex: 0xB092F5, alpha: 0.26)
             case .orange: return UIColor(hex: 0xF8A662, alpha: 0.24)
-            case .underline: return .clear
+            case .underline, .none: return .clear
             }
         } else {
             switch style {
@@ -284,7 +284,7 @@ struct ThemePalette: Sendable {
             case .pink: return UIColor(hex: 0xEB80AA, alpha: 0.25)
             case .purple: return UIColor(hex: 0xA484EE, alpha: 0.25)
             case .orange: return UIColor(hex: 0xF29C56, alpha: 0.27)
-            case .underline: return .clear
+            case .underline, .none: return .clear
             }
         }
     }
@@ -298,6 +298,7 @@ struct ThemePalette: Sendable {
         case .purple: return isDark ? Color(hex: 0xB092F5, alpha: 0.55) : Color(hex: 0xA484EE, alpha: 0.52)
         case .orange: return isDark ? Color(hex: 0xF8A662, alpha: 0.55) : Color(hex: 0xF29C56, alpha: 0.52)
         case .underline: return bg
+        case .none: return .clear
         }
     }
 

@@ -35,7 +35,7 @@ pub(super) fn target_fields_for(target: &str) -> &'static [(&'static str, &'stat
         ],
         "marks" => &[
             ("ref in", "ref in ", "limit to book, chapter, or testament"),
-            ("style =", "style = ", "gold | blue | green | pink | purple | orange | underline"),
+            ("style =", "style = ", "gold | blue | green | pink | purple | orange | underline | none"),
             ("tag =", "tag = #", "filter by #tag"),
             ("by =", "by = ", "filter by author"),
             ("via =", "via = ", "filter by mediating tool or AI (tool:convert, none)"),

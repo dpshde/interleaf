@@ -395,6 +395,7 @@ export interface NormalizedInlineCommand {
   /** For `read`, the parsed ISO dates + optional plan so `applyGuiReadToSource` can merge compactly */
   readonly readDates?: readonly string[];
   readonly readPlan?: string | null;
+  readonly readTags?: readonly string[];
   readonly readHasBy?: boolean;
   /** For `chain`, the target chain name */
   readonly chainName?: string;
@@ -423,7 +424,7 @@ function splitTrailingTagsAndBracket(raw: string): {
 
   const tags: string[] = [];
   const core = text
-    .replace(/(?:^|[ \t]+)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$)/g, (_, tag: string) => {
+    .replace(/(?:^|[ \t]+)(#\p{L}[\p{L}\p{N}\p{M}_-]*)(?=\s|$)/gu, (_, tag: string) => {
       tags.push(tag);
       return "";
     })
@@ -522,12 +523,22 @@ export function normalizeInlineInput(
     }
   }
 
-  // 4. `mark ...` (only when followed by a style/color alias OR quoted phrase — never hijacks "Mark of the Spirit...")
+  // 4. `mark ...` (style/color alias, styleless `#tag`, OR quoted phrase — never hijacks "Mark of the Spirit...")
   const markM = /^mark\s+(.+)$/i.exec(trimmed);
   if (markM) {
     const { core, tags, bracket } = splitTrailingTagsAndBracket(markM[1]);
     const tagStr = tags.length > 0 ? ` ${tags.join(" ")}` : "";
     const brStr = bracket ? ` ${bracket}` : "";
+
+    // `mark #tag` or `mark none #tag` (styleless passage tag/bookmark)
+    if ((!core || /^none$/i.test(core)) && tags.length > 0) {
+      const stmt = `mark${tagStr}${brStr}`;
+      return {
+        kind: "mark",
+        statement: stmt,
+        normalized: stmt !== trimmed,
+      };
+    }
 
     // `mark "phrase"` (omitted style -> default gold)
     if (core.startsWith('"')) {
@@ -563,27 +574,33 @@ export function normalizeInlineInput(
     // Otherwise fall through to plain note! ("Mark of a true believer...")
   }
 
-  // 5. `read ...` (only when followed by recognizable dates / today / yesterday — never hijacks "Read this aloud...")
+  // 5. `read ...` (only when followed by recognizable dates / today / yesterday, or `#tags` shorthand for today — never hijacks "Read this aloud...")
   const readM = /^read\s+(.+)$/i.exec(trimmed);
   if (readM) {
-    const { core, bracket } = splitTrailingTagsAndBracket(readM[1]);
+    const { core, tags, bracket } = splitTrailingTagsAndBracket(readM[1]);
     const rawParts = core
       .split(",")
       .map((d) => d.trim())
       .filter(Boolean);
     const resolved: string[] = [];
     let allValid = rawParts.length > 0;
-    for (const part of rawParts) {
-      const iso = resolveNaturalDate(part, todayIso);
-      if (!iso) {
-        allValid = false;
-        break;
+    if (rawParts.length === 0 && tags.length > 0) {
+      resolved.push(todayIso);
+      allValid = true;
+    } else {
+      for (const part of rawParts) {
+        const iso = resolveNaturalDate(part, todayIso);
+        if (!iso) {
+          allValid = false;
+          break;
+        }
+        resolved.push(iso);
       }
-      resolved.push(iso);
     }
     if (allValid) {
+      const tagStr = tags.length > 0 ? ` ${tags.join(" ")}` : "";
       const brStr = bracket ? ` ${bracket}` : "";
-      const stmt = `read ${resolved.join(", ")}${brStr}`;
+      const stmt = `read ${resolved.join(", ")}${tagStr}${brStr}`;
       const planM = /\bplan\s+"([^"]+)"/.exec(bracket);
       const hasBy = /\bby\s+\S+/.test(bracket);
       return {
@@ -591,6 +608,7 @@ export function normalizeInlineInput(
         statement: stmt,
         normalized: stmt !== trimmed,
         readDates: resolved,
+        readTags: tags,
         readPlan: planM ? planM[1] : null,
         readHasBy: hasBy,
       };
@@ -616,8 +634,18 @@ export function normalizeInlineInput(
     }
   }
 
-  // 7. Plain margin note prose (default — zero friction!)
+  // 7. Bare `#tag` list (no prose) -> styleless passage mark (`mark #tag...`)
   const { core, tags, bracket } = splitTrailingTagsAndBracket(trimmed);
+  if (!core && tags.length > 0) {
+    const brStr = bracket ? ` ${bracket}` : "";
+    return {
+      kind: "mark",
+      statement: `mark ${tags.join(" ")}${brStr}`,
+      normalized: true,
+    };
+  }
+
+  // 8. Plain margin note prose (default — zero friction!)
   const stmt = formatNoteStatement(core || trimmed, tags, bracket);
   return { kind: "note", statement: stmt, normalized: false };
 }
@@ -1704,71 +1732,17 @@ export function guideDocumentDiagnostics(
       case "E019": {
         const dtM = /date '([^']+)'/.exec(d.message);
         const badDt = dtM?.[1] ?? "";
-        const { core: rawCore, bracket: existingBracket } = splitTrailingTagsAndBracket(
+        const { core: rawCore, tags: rawTags, bracket: existingBracket } = splitTrailingTagsAndBracket(
           rawLine.trim().replace(/^read\s+/i, ""),
         );
-        const rawReadTail = rawLine.trim().replace(/^read\s+/i, "");
-        const bracketIdx = existingBracket ? rawReadTail.lastIndexOf(existingBracket) : -1;
-        const preBracket = bracketIdx >= 0 ? rawReadTail.slice(0, bracketIdx).trim() : rawReadTail;
-        const hashTags = (preBracket.match(/(?:^|\s)(#[^\s,\[\]]+)/g) ?? []).map((t) => t.trim());
-        const cleanedDateParts = preBracket
-          .split(",")
-          .map((seg) =>
-            seg
-              .split(/\s+/)
-              .filter((tok) => tok && !tok.startsWith("#"))
-              .join(" "),
-          )
-          .filter(Boolean);
-        const resolvedParts = cleanedDateParts.map((p) => resolveNaturalDate(p, todayIso));
-        if (hashTags.length > 0 && cleanedDateParts.length > 0 && resolvedParts.every((r): r is string => r !== null)) {
-          const cleanDatesStr = resolvedParts.join(", ");
-          const planName = hashTags
-            .map((t) => t.replace(/^#+/, ""))
-            .filter(Boolean)
-            .join(" ");
-          const escapedPlan = planName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-          const innerMeta = existingBracket ? existingBracket.slice(1, -1).trim() : "";
-          const hasPlan = /(?:^|,)\s*plan\s+/i.test(innerMeta);
-          const fixes: GuideFix[] = [];
-          if (!hasPlan && planName) {
-            const nextBracket = innerMeta
-              ? `[plan "${escapedPlan}", ${innerMeta}]`
-              : `[plan "${escapedPlan}"]`;
-            const planLine = `${indent}read ${cleanDatesStr} ${nextBracket}`;
-            fixes.push({
-              id: `fix:E019:plan:${d.line}`,
-              label: `Use [plan "${planName}"]`,
-              preview: planLine.trim(),
-              startLine: d.line,
-              endLine: d.line,
-              replacement: [planLine],
-            });
-          }
-          const stripLine = `${indent}read ${cleanDatesStr}${existingBracket ? ` ${existingBracket}` : ""}`;
-          fixes.push({
-            id: `fix:E019:strip:${d.line}`,
-            label: `Remove ${hashTags.join(" ")}`,
-            preview: stripLine.trim(),
-            startLine: d.line,
-            endLine: d.line,
-            replacement: [stripLine],
-          });
-          out.push({
-            line: d.line,
-            code: d.code,
-            tone: "suggestion",
-            message: `Reading logs don't take #tags (${hashTags.join(" ")}) — use [plan "${planName || "Reading Plan"}"] for a plan or group, or remove the tag.`,
-            fixes,
-          });
-          break;
-        }
         const resolved = badDt ? resolveNaturalDate(badDt, todayIso) : (rawCore ? resolveNaturalDate(rawCore, todayIso) : todayIso);
         const fixes: GuideFix[] = [];
         if (resolved) {
+          const tagSuffix = rawTags.length > 0 ? ` ${rawTags.join(" ")}` : "";
+          const brSuffix = existingBracket ? ` ${existingBracket}` : "";
           const nextLine = badDt && rawLine.includes(badDt)
             ? rawLine.replace(badDt, resolved)
-            : `${indent}read ${resolved}`;
+            : `${indent}read ${resolved}${tagSuffix}${brSuffix}`;
           fixes.push({
             id: `fix:E019:${d.line}`,
             label: `Use ${resolved}`,

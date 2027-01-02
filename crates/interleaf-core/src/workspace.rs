@@ -241,13 +241,13 @@ struct RefBucket {
     marks: Vec<(String, Option<String>, Option<String>, Vec<String>, Blame)>,
     xrefs: Vec<(String, bool, String, Blame)>,
     notes: Vec<(String, Vec<String>, Blame)>,
-    reads: Vec<(String, Option<String>, Option<String>, Blame)>,
+    reads: Vec<(String, Option<String>, Option<String>, Vec<String>, Blame)>,
 }
 
 impl RefBucket {
     fn date_bounds(&self) -> (String, String) {
         let mut dates: Vec<&str> = Vec::new();
-        for (d, _, _, _) in &self.reads {
+        for (d, _, _, _, _) in &self.reads {
             dates.push(d.as_str());
         }
         for (_, _, _, _, b) in &self.marks {
@@ -733,14 +733,23 @@ fn render_buckets_to_source(
         }
         lines.push(format!("@{ref_key}"));
 
-        // Compact read lines grouped by (plan, tr, full blame signature including via/status/verified/extra_meta)
-        let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> =
-            Vec::new();
-        for (dt, plan, tr, blame) in b.reads {
+        // Compact read lines grouped by (plan, tr, sorted tags, full blame signature)
+        let mut read_groups: Vec<(
+            String,
+            Vec<String>,
+            Option<String>,
+            Option<String>,
+            Vec<String>,
+            Blame,
+        )> = Vec::new();
+        for (dt, plan, tr, mut rtags, blame) in b.reads {
+            rtags.sort();
+            rtags.dedup();
             let gk = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 plan.as_deref().unwrap_or(""),
                 tr.as_deref().unwrap_or(""),
+                rtags.join(","),
                 blame.by,
                 blame.via.as_deref().unwrap_or(""),
                 blame.status,
@@ -753,7 +762,7 @@ fn render_buckets_to_source(
                     existing.1.push(dt);
                 }
             } else {
-                read_groups.push((gk, vec![dt], plan, tr, blame));
+                read_groups.push((gk, vec![dt], plan, tr, rtags, blame));
             }
         }
         for g in &mut read_groups {
@@ -762,7 +771,12 @@ fn render_buckets_to_source(
         if canonical_sort {
             read_groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         }
-        for (_, dates, plan, tr, blame) in read_groups {
+        for (_, dates, plan, tr, rtags, blame) in read_groups {
+            let t = if rtags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", rtags.join(" "))
+            };
             let meta = build_meta_parts(
                 &blame,
                 header_by,
@@ -772,7 +786,7 @@ fn render_buckets_to_source(
                 tr.as_deref(),
                 false,
             );
-            lines.push(format!("  read {}{}", dates.join(", "), meta));
+            lines.push(format!("  read {}{t}{meta}", dates.join(", ")));
         }
 
         for m in &mut b.marks {
@@ -807,7 +821,12 @@ fn render_buckets_to_source(
                 tr.as_deref(),
                 true,
             );
-            lines.push(format!("  mark {style}{q}{t}{meta}"));
+            let st_part = if style == "none" {
+                String::new()
+            } else {
+                format!(" {style}")
+            };
+            lines.push(format!("  mark{st_part}{q}{t}{meta}"));
         }
 
         // Group xrefs with identical arrow/rel/full blame signature (including via/status/extra_meta)
@@ -986,9 +1005,9 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
                 let b = bucket_mut(ref_str, &mut buckets, &mut ref_order);
                 b.notes.push((text.clone(), merge_tags(tags, &[]), blame.clone()));
             }
-            Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+            Artifact::Read { ref_str, date, plan, tr, tags, blame, .. } => {
                 let b = bucket_mut(ref_str, &mut buckets, &mut ref_order);
-                b.reads.push((date.clone(), plan.clone(), tr.clone(), blame.clone()));
+                b.reads.push((date.clone(), plan.clone(), tr.clone(), merge_tags(tags, &[]), blame.clone()));
             }
         }
     }
@@ -1296,8 +1315,9 @@ fn combine_documents_to_source_inner(
                     }
                     added += 1;
                 }
-                Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                Artifact::Read { ref_str, date, plan, tr, tags, blame, .. } => {
                     let eff_blame = mediate_proposal_blame(blame, via_actor);
+                    let merged = merge_tags(tags, &per_file_tags);
                     let key = read_identity_key(
                         ref_str,
                         date,
@@ -1308,7 +1328,8 @@ fn combine_documents_to_source_inner(
                     if opts.dedupe {
                         if let Some(&idx) = seen_reads.get(&key) {
                             let existing = &mut buckets.get_mut(ref_str).unwrap().reads[idx];
-                            existing.3 = merge_blame(&existing.3, &eff_blame);
+                            existing.3 = merge_tags(&existing.3, &merged);
+                            existing.4 = merge_blame(&existing.4, &eff_blame);
                             skipped_duplicates += 1;
                             continue;
                         }
@@ -1323,6 +1344,7 @@ fn combine_documents_to_source_inner(
                         date.clone(),
                         plan.clone(),
                         tr.clone(),
+                        merged,
                         eff_blame,
                     ));
                     if opts.dedupe {
@@ -1946,7 +1968,7 @@ pub fn merge_leaf_for_sync(
     type MarkVal = (String, String, Option<String>, Option<String>, Vec<String>, Blame);
     type XrefVal = (String, String, bool, String, Blame);
     type NoteVal = (String, String, Vec<String>, Blame);
-    type ReadVal = (String, String, Option<String>, Option<String>, Blame);
+    type ReadVal = (String, String, Option<String>, Option<String>, Vec<String>, Blame);
 
     // During a 2-way union (`base_source == None`), an untitled anonymous scratch buffer
     // (`by human:reader`) must never clobber an established study's `title`, `by`, or `date`,
@@ -2071,8 +2093,9 @@ pub fn merge_leaf_for_sync(
                             (ref_str.clone(), text.clone(), norm_tags, norm_blame)
                         });
                 }
-                Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                Artifact::Read { ref_str, date, plan, tr, tags, blame, .. } => {
                     let norm_blame = normalize_blame(blame);
+                    let norm_tags = merge_tags(tags, &[]);
                     let k = read_identity_key(
                         ref_str,
                         date,
@@ -2083,10 +2106,11 @@ pub fn merge_leaf_for_sync(
                     idx.reads
                         .entry(k)
                         .and_modify(|existing| {
-                            existing.4 = merge_blame(&existing.4, &norm_blame);
+                            existing.4 = merge_tags(&existing.4, &norm_tags);
+                            existing.5 = merge_blame(&existing.5, &norm_blame);
                         })
                         .or_insert_with(|| {
-                            (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), norm_blame)
+                            (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), norm_tags, norm_blame)
                         });
                 }
             }
@@ -2158,8 +2182,8 @@ pub fn merge_leaf_for_sync(
         b_idx.as_ref().map(|x| &x.reads),
         &l_idx.reads,
         &r_idx.reads,
-        |v| blame_sig(&v.4),
-        |l, r| (l.0.clone(), l.1.clone(), l.2.clone(), l.3.clone(), merge_blame(&l.4, &r.4)),
+        |v| format!("{}|{}", v.4.join(","), blame_sig(&v.5)),
+        |l, r| (l.0.clone(), l.1.clone(), l.2.clone(), l.3.clone(), merge_tags(&l.4, &r.4), merge_blame(&l.5, &r.5)),
         &mut stats,
     );
     let chains = merge_keyed_map(
@@ -2215,8 +2239,8 @@ pub fn merge_leaf_for_sync(
     for (ref_str, text, tags, blame) in notes {
         buckets.entry(ref_str).or_default().notes.push((text, tags, blame));
     }
-    for (ref_str, date, plan, tr, blame) in reads {
-        buckets.entry(ref_str).or_default().reads.push((date, plan, tr, blame));
+    for (ref_str, date, plan, tr, tags, blame) in reads {
+        buckets.entry(ref_str).or_default().reads.push((date, plan, tr, tags, blame));
     }
 
     let mut local_ref_order: Vec<String> = Vec::new();

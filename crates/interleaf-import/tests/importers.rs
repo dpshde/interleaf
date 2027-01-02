@@ -404,10 +404,13 @@ fn semantic_snapshot(doc: &ParsedDocument) -> SemanticSnapshot {
                 date,
                 plan,
                 tr,
+                tags,
                 blame,
                 ..
             } => {
-                reads.push(format!("{ref_str}|{date}|{:?}|{:?}|{}", plan, tr, blame.by));
+                let mut sorted_tags = tags.clone();
+                sorted_tags.sort();
+                reads.push(format!("{ref_str}|{date}|{:?}|{:?}|{:?}|{}", plan, tr, sorted_tags, blame.by));
             }
         }
     }
@@ -2226,15 +2229,15 @@ fn importer_bible_rs_json_v2_and_v1() {
         "bookmark verse text must never become a spurious note:\n{}",
         res.source
     );
-    // Bookmarks: empty-label emits mark underline #bookmark; labeled emits mark + #bookmark note
+    // Bookmarks: empty-label emits styleless mark #bookmark; labeled emits mark #bookmark + #bookmark note
     assert!(
-        res.source.contains("mark underline #bookmark [date 2026-11-01]"),
+        res.source.contains("mark #bookmark [date 2026-11-01]"),
         "empty-label bookmark:\n{}",
         res.source
     );
     assert!(
         res.source.contains("@ROM.8.28")
-            && res.source.contains("mark underline #bookmark [date 2026-11-05]")
+            && res.source.contains("mark #bookmark [date 2026-11-05]")
             && res.source.contains("Memory verse #providence"),
         "labeled bookmark:\n{}",
         res.source
@@ -2394,7 +2397,7 @@ Notice how verse 16 flows into verse 17 #gospel.
         res.source
     );
     assert!(
-        res.source.contains("mark underline #bookmark")
+        res.source.contains("mark #bookmark")
             && res.source.contains("Memory verse #hope"),
         "bookmarks imported:\n{}",
         res.source

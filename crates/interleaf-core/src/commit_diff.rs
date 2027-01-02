@@ -48,6 +48,7 @@ pub struct ReadEntry {
     pub date: String,
     pub plan: Option<String>,
     pub tr: Option<String>,
+    pub tags: Vec<String>,
     pub blame: Blame,
 }
 
@@ -372,11 +373,12 @@ fn note_sig(n: &NoteEntry) -> String {
 
 fn read_sig_with(r: &ReadEntry, by: &str) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         r.ref_str,
         r.date,
         r.plan.as_deref().unwrap_or(""),
         r.tr.as_deref().unwrap_or(""),
+        norm_tags(&r.tags).join(","),
         by,
         r.blame.via.as_deref().unwrap_or(""),
         r.blame.verified_by.as_deref().unwrap_or("")
@@ -956,12 +958,13 @@ pub fn diff_leaf_for_commit(prev_source: Option<&str>, next_source: &str) -> Lea
                     };
                     notes.insert(note_sig(&e), e);
                 }
-                Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                Artifact::Read { ref_str, date, plan, tr, tags, blame, .. } => {
                     let e = ReadEntry {
                         ref_str: ref_str.clone(),
                         date: date.clone(),
                         plan: plan.clone(),
                         tr: tr.clone(),
+                        tags: tags.clone(),
                         blame: blame.clone(),
                     };
                     reads.insert(read_sig(&e), e);

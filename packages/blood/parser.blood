@@ -64,6 +64,8 @@ pub enum Artifact {
         date: str,
         plan: Option<str>,
         tr: Option<str>,
+        tags: Vec<str>,
+        computed_tags: Vec<str>,
         blame: Blame,
         source_file: Option<str>,
     },
@@ -1143,6 +1145,17 @@ fn is_valid_tag_bytes(b: [u8]) -> bool {
         }
     }
     true
+}
+
+fn find_read_tags_start_idx(b: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 35u8 && (i == 0 || is_ascii_ws(b[i - 1])) {
+            return i
+        }
+        i += 1
+    }
+    b.len()
 }
 
 fn parse_tags_strict_bytes(b: [u8], line: u64, mut diags: Vec<Diagnostic>) -> Vec<str> {
@@ -2282,15 +2295,67 @@ fn parse_ref_statement_bytes(
     if mark_rs is .None { mark_rs = strip_kw_ci_idx(body, "hl") }
     if mark_rs is .None { mark_rs = strip_kw_ci_idx(body, "highlight") }
     if mark_rs is .Some(rs) {
+        if rs < bn && body[rs] == 35u8 {
+            let tags = parse_tags_strict_bytes(body[rs..bn], line_num, mut diags)
+            if tags.is_empty() { return }
+            let tr_opt: Option<str> = if bi.has_meta {
+                match meta.tr { .Some(t) => .Some(t.clone()), .None => .None }
+            } else {
+                .None
+            }
+            artifacts.push(Artifact.Mark {
+                line: line_num,
+                ref_str: ps.ref_anchor.clone(),
+                style: "none",
+                quote: .None,
+                tr: move tr_opt,
+                tags: move tags,
+                computed_tags: Vec.new(),
+                blame: move blame,
+                source_file: .None,
+            })
+            return
+        }
         let ws = find_ws_idx(body, rs)
         let st_b = body[rs..ws]
+        let as_s = trim_ascii_start_idx(body, ws, bn)
+        let as_e = trim_ascii_end_idx(body, as_s, bn)
+        if eq_ascii_ci_str(st_b, "none") {
+            if as_s >= as_e || body[as_s] == 34u8 {
+                diags.push(diag_new(line_num, "error", "E011", "Styleless mark requires at least one #tag (e.g. mark #bookmark)"))
+                return
+            }
+            let prev_diags = diags.len()
+            let tags = parse_tags_strict_bytes(body[as_s..as_e], line_num, mut diags)
+            if tags.is_empty() {
+                if diags.len() == prev_diags {
+                    diags.push(diag_new(line_num, "error", "E011", "Styleless mark requires at least one #tag (e.g. mark #bookmark)"))
+                }
+                return
+            }
+            let tr_opt: Option<str> = if bi.has_meta {
+                match meta.tr { .Some(t) => .Some(t.clone()), .None => .None }
+            } else {
+                .None
+            }
+            artifacts.push(Artifact.Mark {
+                line: line_num,
+                ref_str: ps.ref_anchor.clone(),
+                style: "none",
+                quote: .None,
+                tr: move tr_opt,
+                tags: move tags,
+                computed_tags: Vec.new(),
+                blame: move blame,
+                source_file: .None,
+            })
+            return
+        }
         let .Some(canon_st) = canonical_mark_style_bytes(st_b) else {
             let st = bytes_to_str_fast(st_b)
             diags.push(diag_new(line_num, "error", "E011", "Unknown mark style '${st}'"))
             return
         }
-        let as_s = trim_ascii_start_idx(body, ws, bn)
-        let as_e = trim_ascii_end_idx(body, as_s, bn)
         let quote_opt: Option<str> = .None
         let tag_s: u64 = as_s
         let tag_e: u64 = as_e
@@ -2375,8 +2440,16 @@ fn parse_ref_statement_bytes(
         } else {
             .None
         }
-        if std.bytes.find_byte(rest, 0, rest.len(), 44u8) == rest.len() {
-            let dtb = trim_ascii_bytes(rest)
+        let hash_idx = find_read_tags_start_idx(rest)
+        let dates_end = trim_ascii_end_idx(rest, 0, hash_idx)
+        let dates_b = rest[0..dates_end]
+        let tags: Vec<str> = if hash_idx < rest.len() {
+            parse_tags_strict_bytes(rest[hash_idx..rest.len()], line_num, mut diags)
+        } else {
+            Vec.new()
+        }
+        if std.bytes.find_byte(dates_b, 0, dates_b.len(), 44u8) == dates_b.len() {
+            let dtb = trim_ascii_bytes(dates_b)
             if dtb.is_empty() {
                 diags.push(diag_new(line_num, "error", "E019", "Expected ISO date after 'read'"))
                 return
@@ -2394,6 +2467,8 @@ fn parse_ref_statement_bytes(
                     date: move dt,
                     plan: move plan_opt,
                     tr: move tr_opt,
+                    tags: move tags,
+                    computed_tags: Vec.new(),
                     blame: move rb,
                     source_file: .None,
                 })
@@ -2401,13 +2476,13 @@ fn parse_ref_statement_bytes(
         } else {
             let any_date: bool = false
             let p: u64 = 0
-            while p <= rest.len() {
-                let comma = std.bytes.find_byte(rest, p, rest.len(), 44u8)
-                let ds = trim_ascii_start_idx(rest, p, comma)
-                let de = trim_ascii_end_idx(rest, ds, comma)
+            while p <= dates_b.len() {
+                let comma = std.bytes.find_byte(dates_b, p, dates_b.len(), 44u8)
+                let ds = trim_ascii_start_idx(dates_b, p, comma)
+                let de = trim_ascii_end_idx(dates_b, ds, comma)
                 if ds < de {
                     any_date = true
-                    let dtb = rest[ds..de]
+                    let dtb = dates_b[ds..de]
                     if !is_iso_date_bytes(dtb) {
                         let dt = bytes_to_str_fast(dtb)
                         diags.push(diag_new(line_num, "error", "E019", "Invalid read date '${dt}'"))
@@ -2415,18 +2490,26 @@ fn parse_ref_statement_bytes(
                         let dt = bytes_to_str_fast(dtb)
                         let rb = blame.clone()
                         rb.date = .Some(dt.clone())
+                        let rtags: Vec<str> = Vec.with_capacity(tags.len())
+                        let ti: u64 = 0
+                        while ti < tags.len() {
+                            rtags.push(tags[ti].clone())
+                            ti += 1
+                        }
                         artifacts.push(Artifact.Read {
                             line: line_num,
                             ref_str: ps.ref_anchor.clone(),
                             date: move dt,
                             plan: plan_opt.clone(),
                             tr: tr_opt.clone(),
+                            tags: move rtags,
+                            computed_tags: Vec.new(),
                             blame: move rb,
                             source_file: .None,
                         })
                     }
                 }
-                if comma == rest.len() { break }
+                if comma == dates_b.len() { break }
                 p = comma + 1
             }
             if !any_date {
@@ -2965,7 +3048,7 @@ pub fn write_document_json_slice(doc: ParsedDocument, mut dst: [u8]) -> i64 {
                 }
                 out_byte(mut dst, mut w, 125u8)
             }
-            .Read { line, ref_str, date, plan, tr, blame, source_file } => {
+            .Read { line, ref_str, date, plan, tr, tags, computed_tags, blame, source_file } => {
                 out_str(mut dst, mut w, "{\"kind\":\"read\",\"id\":\"")
                 if source_file is .Some(sf) {
                     out_json_escaped_inner(mut dst, mut w, sf)
@@ -2989,6 +3072,12 @@ pub fn write_document_json_slice(doc: ParsedDocument, mut dst: [u8]) -> i64 {
                 out_json_opt_str(mut dst, mut w, plan)
                 out_str(mut dst, mut w, ",\"tr\":")
                 out_json_opt_str(mut dst, mut w, tr)
+                out_str(mut dst, mut w, ",\"tags\":")
+                out_json_str_array(mut dst, mut w, tags.view_of())
+                if !computed_tags.is_empty() {
+                    out_str(mut dst, mut w, ",\"computedTags\":")
+                    out_json_str_array(mut dst, mut w, computed_tags.view_of())
+                }
                 out_str(mut dst, mut w, ",\"blame\":")
                 out_json_blame(mut dst, mut w, blame)
                 if source_file is .Some(sf) {
@@ -3687,10 +3776,36 @@ fn format_code_line_bytes(
     if mrs is .None { mrs = strip_kw_ci_idx(body, "hl") }
     if mrs is .None { mrs = strip_kw_ci_idx(body, "highlight") }
     if mrs is .Some(rs) {
+        if rs < bn && body[rs] == 35u8 {
+            let saved = w.pos
+            out_str(mut dst, mut w, "  mark")
+            if out_sorted_tags_bytes(mut dst, mut w, " ", body[rs..bn]) < 0 {
+                w.pos = saved
+                out_str(mut dst, mut w, "  mark ")
+                out_bytes(mut dst, mut w, body[rs..bn])
+            }
+            if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
         let ws = find_ws_idx(body, rs)
         let st_b = body[rs..ws]
         let as_s = trim_ascii_start_idx(body, ws, bn)
         let as_e = trim_ascii_end_idx(body, as_s, bn)
+        if eq_ascii_ci_str(st_b, "none") && as_s < as_e && body[as_s] != 34u8 {
+            let saved = w.pos
+            out_str(mut dst, mut w, "  mark")
+            if out_sorted_tags_bytes(mut dst, mut w, " ", body[as_s..as_e]) < 0 {
+                w.pos = saved
+                out_str(mut dst, mut w, "  mark ")
+                out_bytes(mut dst, mut w, body[as_s..as_e])
+            }
+            if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
+            out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
+            fmt_finish_content(mut dst, mut w, mut st)
+            return
+        }
         out_str(mut dst, mut w, "  mark ")
         if canonical_mark_style_bytes(st_b) is .Some(cs) {
             out_str(mut dst, mut w, cs)
@@ -3768,8 +3883,22 @@ fn format_code_line_bytes(
 
     // 4. `read`
     if strip_kw_ci_idx(body, "read") is .Some(rs) {
-        out_str(mut dst, mut w, "  read ")
-        out_bytes(mut dst, mut w, body[rs..bn])
+        let rest = body[rs..bn]
+        let hash_idx = find_read_tags_start_idx(rest)
+        let de = trim_ascii_end_idx(rest, 0, hash_idx)
+        if de > 0 && hash_idx < rest.len() {
+            let saved = w.pos
+            out_str(mut dst, mut w, "  read ")
+            out_bytes(mut dst, mut w, rest[0..de])
+            if out_sorted_tags_bytes(mut dst, mut w, " ", rest[hash_idx..rest.len()]) < 0 {
+                w.pos = saved
+                out_str(mut dst, mut w, "  read ")
+                out_bytes(mut dst, mut w, rest)
+            }
+        } else {
+            out_str(mut dst, mut w, "  read ")
+            out_bytes(mut dst, mut w, rest)
+        }
         if bi.has_meta { out_meta_bracket(mut dst, mut w, meta) }
         out_comment_tail(mut dst, mut w, src, has_ic, ic_s, ic_e)
         fmt_finish_content(mut dst, mut w, mut st)

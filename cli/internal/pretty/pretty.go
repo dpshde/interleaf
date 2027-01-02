@@ -358,6 +358,9 @@ func renderGroup(b *strings.Builder, ref string, items []leaf.Artifact, headerBy
 		parts := make([]string, 0, len(reads))
 		for _, rd := range reads {
 			s := rd.Date
+			if len(rd.Tags) > 0 {
+				s += " " + strings.Join(rd.Tags, " ")
+			}
 			if rd.Plan != nil && strings.TrimSpace(*rd.Plan) != "" {
 				s += " (" + strings.TrimSpace(*rd.Plan) + ")"
 			}
@@ -674,6 +677,9 @@ func tokenizeNoteWords(s string, st styles) []styledWord {
 
 func renderStyleWord(style string, st styles) string {
 	s := strings.ToLower(strings.TrimSpace(style))
+	if s == "none" {
+		return st.muted.Render("mark")
+	}
 	if sw, ok := st.swatches[s]; ok {
 		return sw.Render("mark " + s)
 	}

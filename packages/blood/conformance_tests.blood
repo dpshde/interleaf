@@ -277,7 +277,7 @@ test "conformance: vectors/v0.1.json refs (37/37)" {
     }
 }
 
-test "conformance: vectors/v0.1.json documents part 1 (28 vectors)" {
+test "conformance: vectors/v0.1.json documents part 1 (30 vectors)" {
     { // strict-missing-by
         let src = "@ROM.8.1\n  mark gold\n"
         let doc = parse_document(src)
@@ -787,6 +787,44 @@ test "conformance: vectors/v0.1.json documents part 2 (26 vectors)" {
         assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
         assert count_severity(doc.diagnostics.view_of(), "warning") == 0u64
         assert doc.artifacts.len() == 2u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // styleless-mark-canonical
+        let src = "by human:dylan\n\n@ROM.8.28\n  mark #memory #comfort [date 2027-01-01]\n  mark #은혜\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert count_severity(doc.diagnostics.view_of(), "warning") == 0u64
+        assert doc.artifacts.len() == 2u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // styleless-mark-none-without-tag-e011
+        let src = "by human:dylan\n\n@ROM.8.28\n  mark none\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E011")
+        assert doc.artifacts.len() == 0u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // read-tags-canonical
+        let src = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n  read 2026-12-15, 2027-01-01 #study #advent [plan \"Church 2027\", tr ESV]\n"
+        let doc = parse_document(src)
+        assert count_severity(doc.diagnostics.view_of(), "error") == 0u64
+        assert count_severity(doc.diagnostics.view_of(), "warning") == 0u64
+        assert doc.artifacts.len() == 3u64
+        let f1 = format_document(src)
+        let f2 = format_document(f1)
+        assert f1 == f2
+    }
+    { // read-tags-without-date-e019
+        let src = "by human:dylan\n\n@HAG.2\n  read #mens-bstudy\n"
+        let doc = parse_document(src)
+        assert has_diag_code(doc.diagnostics.view_of(), "error", "E019")
+        assert doc.artifacts.len() == 0u64
         let f1 = format_document(src)
         let f2 = format_document(f1)
         assert f1 == f2

@@ -138,6 +138,7 @@ const PAPER_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
   purple: "rgba(164, 132, 238, 0.25)",
   orange: "rgba(242, 156, 86, 0.27)",
   underline: "rgba(26, 26, 26, 0.82)",
+  none: "transparent",
 };
 
 const INK_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
@@ -148,6 +149,7 @@ const INK_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
   purple: "rgba(176, 146, 245, 0.28)",
   orange: "rgba(248, 166, 98, 0.26)",
   underline: "rgba(242, 237, 226, 0.82)",
+  none: "transparent",
 };
 
 const VERMILION_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
@@ -158,6 +160,7 @@ const VERMILION_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
   purple: "rgba(248, 246, 231, 0.20)",
   orange: "rgba(248, 246, 231, 0.22)",
   underline: "rgba(248, 246, 231, 0.88)",
+  none: "transparent",
 };
 
 /** Resolves strict DESIGN.md palette tokens for any Engraver theme. */
@@ -351,7 +354,7 @@ function buildScriptureExcerpt(
     const entry = verseLookup.get(vr);
     if (!entry) continue;
     const text = entry.text[translation] || entry.text.BSB;
-    const vMarks = (marksByVerse.get(vr) ?? []).filter((m) => !isUnverifiedAi(m.blame));
+    const vMarks = (marksByVerse.get(vr) ?? []).filter((m) => m.style !== "none" && !isUnverifiedAi(m.blame));
     const { wholeStyle, spans } = computeVerseHighlightSpans(text, vMarks);
     verses.push({
       verse: entry.verse,

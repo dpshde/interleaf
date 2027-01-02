@@ -47,7 +47,7 @@ struct TriageProposalItem: Identifiable, Hashable, Sendable {
     var kindLabel: String {
         switch payload {
         case .note: return "Margin note"
-        case .mark(let m): return "Highlight · \(m.style.rawValue)"
+        case .mark(let m): return m.style == .none ? "Tag" : "Highlight · \(m.style.rawValue)"
         case .xref(let x): return "Cross-reference · \(x.rel)"
         case .read: return "Reading log"
         case .chain(let c): return "Chain · \(c.rel)"
@@ -4151,10 +4151,13 @@ final class ReaderStore {
                 let quoteText: String
                 if let q = m.quote, !q.isEmpty {
                     quoteText = "“\(q.count > 120 ? String(q.prefix(119)) + "…" : q)”"
+                } else if m.style == .none {
+                    quoteText = m.tags.isEmpty ? "Passage tag" : m.tags.joined(separator: " ")
                 } else {
                     quoteText = "\(m.style.rawValue) highlight"
                 }
-                let detail = m.tr.map { "\(m.style.rawValue) · \($0)" } ?? m.style.rawValue
+                let styleLabel = m.style == .none ? "tag" : m.style.rawValue
+                let detail = m.tr.map { "\(styleLabel) · \($0)" } ?? styleLabel
                 items.append(SelectableAnnotationItem(
                     line: m.line,
                     kind: "mark",

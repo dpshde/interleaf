@@ -152,7 +152,7 @@ pub fn map_color_to_style(raw: Option<&str>, fallback: &str) -> String {
     }
     if matches!(
         s.as_str(),
-        "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline"
+        "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline" | "none"
     ) {
         return s;
     }
@@ -1581,7 +1581,7 @@ fn import_csv(
             || kind_raw == "mark"
             || is_bookmark
         {
-            let fallback_st = if is_bookmark && style_raw.is_empty() { "underline" } else { default_style };
+            let fallback_st = if is_bookmark && style_raw.is_empty() { "none" } else { default_style };
             entries.push(RawEntry {
                 ref_str: canon_ref.clone(),
                 kind: "mark",
@@ -1628,10 +1628,11 @@ fn import_csv(
             emitted = true;
         }
         if !emitted {
+            let fallback_style = if !tags.is_empty() { "none" } else { default_style };
             entries.push(RawEntry {
                 ref_str: canon_ref,
                 kind: "mark",
-                style: Some(default_style.to_string()),
+                style: Some(fallback_style.to_string()),
                 quote: None,
                 text: None,
                 to: None,
@@ -2793,6 +2794,7 @@ fn push_md_read_group(
     let (dates_part, meta_part) = split_trailing_italic_meta(s);
     let mut plan: Option<String> = None;
     let mut tr = current_tr.clone();
+    let mut tags: Vec<String> = Vec::new();
     let mut by_override: Option<String> = None;
     let mut verified_by: Option<String> = None;
     let mut verified_date: Option<String> = None;
@@ -2802,6 +2804,7 @@ fn push_md_read_group(
         if parsed.tr.is_some() {
             tr = parsed.tr;
         }
+        tags = parsed.tags;
         by_override = parsed.by;
         verified_by = parsed.verified_by;
         verified_date = parsed.verified_date;
@@ -2814,6 +2817,7 @@ fn push_md_read_group(
                 date: Some(dt),
                 plan: plan.clone(),
                 tr: tr.clone(),
+                tags: tags.clone(),
                 by: by_override.clone(),
                 verified_by: verified_by.clone(),
                 verified_date: verified_date.clone(),
@@ -5104,7 +5108,12 @@ fn entries_to_leaf_source(
                             format!(" \"{}\"", escape_quoted(&flat))
                         })
                         .unwrap_or_default();
-                    lines.push(format!("  mark {st}{q}{tag_str}{meta_str}"));
+                    if st == "none" && q.is_empty() && !tag_str.is_empty() {
+                        lines.push(format!("  mark{tag_str}{meta_str}"));
+                    } else {
+                        let resolved_st = if st == "none" { "gold" } else { st };
+                        lines.push(format!("  mark {resolved_st}{q}{tag_str}{meta_str}"));
+                    }
                 }
                 "xref" => {
                     if let Some(ref to) = e.to {
@@ -5114,7 +5123,7 @@ fn entries_to_leaf_source(
                 }
                 "read" => {
                     if let Some(ref d) = e.date {
-                        lines.push(format!("  read {d}{meta_str}"));
+                        lines.push(format!("  read {d}{tag_str}{meta_str}"));
                     }
                 }
                 "note" => {

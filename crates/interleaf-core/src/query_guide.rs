@@ -185,6 +185,11 @@ const STYLE_ALIASES: &[(&str, &str)] = &[
     ("ul", "underline"),
     ("line", "underline"),
     ("under", "underline"),
+    ("none", "none"),
+    ("plain", "none"),
+    ("unstyled", "none"),
+    ("styleless", "none"),
+    ("bookmark", "none"),
 ];
 
 const NAMED_SCOPES: &[(&str, &str)] = &[

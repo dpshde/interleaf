@@ -451,7 +451,7 @@ assert(brRes.format === "bible-rs", `bible-rs JSON format detected (${brRes.form
 assert(brRes.source.includes("@JHN.3.16-17") && brRes.source.includes("mark gold [date 2026-11-01]"), "bible-rs contiguous yellow highlights collapsed");
 assert(brRes.source.includes('mark blue "no condemnation" [date 2026-11-02, tr KJV]'), "bible-rs phrase highlight preserved");
 assert(brRes.source.includes("Heart of the gospel #grace") && !brRes.source.includes("For God so loved"), "bible-rs note preserved without verse text leak");
-assert(brRes.source.includes("mark underline #bookmark [date 2026-11-05]") && brRes.source.includes("Memory verse") && !brRes.source.includes("all things work together"), "bible-rs bookmark preserved without verse text leak");
+assert(brRes.source.includes("mark #bookmark [date 2026-11-05]") && brRes.source.includes("Memory verse") && !brRes.source.includes("all things work together"), "bible-rs bookmark preserved without verse text leak");
 assert(brRes.source.includes("@ROM.8\n  read 2026-11-05 [tr BSB]"), "bible-rs reading history mapped");
 assert(brRes.source.includes('@MAT.5.1-16\n  read 2026-11-01 [plan "Sermon on the Mount"]'), "bible-rs built-in plan mapped");
 assert(!brRes.source.includes("@GEN.1.1"), "bible-rs deleted tombstone excluded");

@@ -392,7 +392,7 @@ fn is_valid_enum_value(f: [u8], v: [u8]) -> bool {
     if eq_ascii_ci_str(f, "style") {
         return eq_ascii_ci_str(v, "gold") || eq_ascii_ci_str(v, "blue") || eq_ascii_ci_str(v, "green")
             || eq_ascii_ci_str(v, "pink") || eq_ascii_ci_str(v, "purple") || eq_ascii_ci_str(v, "orange")
-            || eq_ascii_ci_str(v, "underline")
+            || eq_ascii_ci_str(v, "underline") || eq_ascii_ci_str(v, "none")
     }
     if eq_ascii_ci_str(f, "rel") {
         return eq_ascii_ci_str(v, "quotes") || eq_ascii_ci_str(v, "alludes") || eq_ascii_ci_str(v, "fulfills")

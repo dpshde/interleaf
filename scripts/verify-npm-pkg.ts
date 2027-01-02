@@ -207,10 +207,30 @@ assert(syncLeaf.parseRef("I John 4:8")?.canonical === "1JN.4.8", "parseRef must 
 assert(syncLeaf.parseRef("1st John 4:8")?.canonical === "1JN.4.8", "parseRef must recognize ordinal book prefixes");
 assert(syncLeaf.parseRef("Revelations 3:20")?.canonical === "REV.3.20", "parseRef must recognize Revelations alias");
 {
-  const unicodeDoc = syncLeaf.parse('by human:"Jose\u0301"\n\n@ROM.8.1\n  mark gold #은혜 #gnädig [by human:"हर्ष"]\n');
+  const unicodeDoc = syncLeaf.parse('by human:"Jose\u0301"\n\n@ROM.8.1\n  mark gold #은혜 #gnädig [by human:"हर्ष"]\n@ROM.8.28\n  mark #memory #은혜\n');
   assert(
-    unicodeDoc.diagnostics.length === 0 && unicodeDoc.artifacts.length === 1,
-    `Unicode tags and combining-mark actor names must parse cleanly: ${JSON.stringify(unicodeDoc.diagnostics)}`,
+    unicodeDoc.diagnostics.length === 0 && unicodeDoc.artifacts.length === 2,
+    `Unicode tags, styleless mark, and combining-mark actor names must parse cleanly: ${JSON.stringify(unicodeDoc.diagnostics)}`,
+  );
+  assert(
+    unicodeDoc.artifacts[1]?.kind === "mark" && unicodeDoc.artifacts[1].style === "none",
+    `Styleless mark must parse with style === "none": ${JSON.stringify(unicodeDoc.artifacts[1])}`,
+  );
+  const stylelessQ = syncLeaf.query(
+    'by human:dylan\n@ROM.8.1\n  mark gold #grace\n@ROM.8.28\n  mark #memory\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n',
+    "marks where style = none",
+  );
+  assert(
+    !stylelessQ.error && stylelessQ.items.length === 1 && stylelessQ.items[0]?.ref === "ROM.8.28",
+    `marks where style = none must match styleless marks: ${JSON.stringify(stylelessQ)}`,
+  );
+  const taggedReadQ = syncLeaf.query(
+    'by human:dylan\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n',
+    "reads where tag = #mens-bstudy",
+  );
+  assert(
+    !taggedReadQ.error && taggedReadQ.items.length === 1 && taggedReadQ.items[0]?.ref === "HAG.2",
+    `reads where tag = #mens-bstudy must match tagged reads: ${JSON.stringify(taggedReadQ)}`,
   );
   const h1Imported = syncLeaf.importToLeaf("# Romans 8:1\n\nPaul opens with a verdict.\n", {
     filename: "romans-8-1.md",

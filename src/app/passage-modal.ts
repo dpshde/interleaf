@@ -42,6 +42,7 @@ import {
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
+  type ReadArtifact,
   parseDocument,
   passageTouchHistory,
   sendArtifactToLeaf,
@@ -1193,19 +1194,21 @@ export interface PassageTagItem {
   readonly isAuto: boolean;
   readonly fromMark: boolean;
   readonly fromNote: boolean;
+  readonly fromRead?: boolean;
   readonly fromRule: boolean;
 }
 
 /**
- * Collects deduplicated tags across highlights (marks), notes, and matching rules
+ * Collects deduplicated tags across highlights (marks), notes, reading logs, and matching rules
  * on the selected verse/passage so every tag attached to a passage is visible in
- * `.study-modal-body` — including mark-only tags like `mark gold #grace` or
- * `mark underline "Abba, Father!" #adoption`.
+ * `.study-modal-body` — including mark-only tags (`mark #memory`, `mark gold #grace`) and
+ * tagged reading logs (`read 2027-01-01 #mens-bstudy`).
  */
 export function collectPassageTags(
   marks: readonly MarkArtifact[],
   notes: readonly NoteArtifact[],
   rules: readonly MarkArtifact[],
+  reads: readonly ReadArtifact[] = [],
 ): readonly PassageTagItem[] {
   const byKey = new Map<
     string,
@@ -1214,13 +1217,14 @@ export function collectPassageTags(
       hasExplicit: boolean;
       fromMark: boolean;
       fromNote: boolean;
+      fromRead: boolean;
       fromRule: boolean;
     }
   >();
 
   const upsert = (
     rawTag: string,
-    opts: { explicit: boolean; fromMark?: boolean; fromNote?: boolean; fromRule?: boolean },
+    opts: { explicit: boolean; fromMark?: boolean; fromNote?: boolean; fromRead?: boolean; fromRule?: boolean },
   ) => {
     const key = rawTag.toLowerCase();
     const cur = byKey.get(key);
@@ -1228,6 +1232,7 @@ export function collectPassageTags(
       if (opts.explicit) cur.hasExplicit = true;
       if (opts.fromMark) cur.fromMark = true;
       if (opts.fromNote) cur.fromNote = true;
+      if (opts.fromRead) cur.fromRead = true;
       if (opts.fromRule) cur.fromRule = true;
     } else {
       byKey.set(key, {
@@ -1235,6 +1240,7 @@ export function collectPassageTags(
         hasExplicit: opts.explicit,
         fromMark: Boolean(opts.fromMark),
         fromNote: Boolean(opts.fromNote),
+        fromRead: Boolean(opts.fromRead),
         fromRule: Boolean(opts.fromRule),
       });
     }
@@ -1254,6 +1260,13 @@ export function collectPassageTags(
       upsert(t, { explicit: !isComputed, fromNote: !isComputed, fromRule: isComputed });
     }
   }
+  for (const r of reads) {
+    const computedSet = new Set((r.computedTags ?? []).map((t) => t.toLowerCase()));
+    for (const t of r.tags) {
+      const isComputed = computedSet.has(t.toLowerCase());
+      upsert(t, { explicit: !isComputed, fromRead: !isComputed, fromRule: isComputed });
+    }
+  }
   for (const rm of rules) {
     for (const t of rm.tags) {
       upsert(t, { explicit: false, fromRule: true });
@@ -1268,6 +1281,7 @@ export function collectPassageTags(
       isAuto: !item.hasExplicit,
       fromMark: item.fromMark,
       fromNote: item.fromNote,
+      fromRead: item.fromRead,
       fromRule: item.fromRule,
     };
     if (entry.isAuto) auto.push(entry);
@@ -1340,13 +1354,15 @@ export function renderPassageModal(
     xrefsByVerse,
     incomingXrefsByVerse,
     notesByVerse,
+    readsByVerse,
     bookNotesByBook,
   } = ws;
     const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
 
-    // Collect deduplicated marks, notes, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
+    // Collect deduplicated marks, notes, reads, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
     const selMarks: MarkArtifact[] = [];
     const selNotes: NoteArtifact[] = [];
+    const selReads: ReadArtifact[] = [];
     const selXrefs: XrefArtifact[] = [];
     const selIncomingXrefs: XrefArtifact[] = [];
     const selStrongs = new Set<string>();
@@ -1356,6 +1372,7 @@ export function renderPassageModal(
       ? doc.artifacts.find(
           (a): a is MarkArtifact =>
             a.kind === "mark" &&
+            a.style !== "none" &&
             a.ref === sel.canonical &&
             a.quote === null &&
             !a.ruleName &&
@@ -1371,6 +1388,11 @@ export function renderPassageModal(
         }
         for (const n of allNotes) {
           if (n.ref === sel.canonical) selNotes.push(n);
+        }
+        for (const a of doc.artifacts) {
+          if (a.kind === "read" && a.ref === sel.canonical && !selReads.some((x) => x.id === a.id)) {
+            selReads.push(a);
+          }
         }
         for (const x of allXrefs) {
           if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) {
@@ -1388,6 +1410,9 @@ export function renderPassageModal(
       for (const vr of sel.verses) {
         for (const n of notesByVerse.get(vr) ?? []) {
           if (!selNotes.some((x) => x.id === n.id)) selNotes.push(n);
+        }
+        for (const r of readsByVerse.get(vr) ?? []) {
+          if (!selReads.some((x) => x.id === r.id)) selReads.push(r);
         }
         for (const x of xrefsByVerse.get(vr) ?? []) {
           if (!selXrefs.some((y) => y.id === x.id)) selXrefs.push(x);
@@ -1412,7 +1437,7 @@ export function renderPassageModal(
         for (const s of VERSE_BY_REF.get(vr)?.strongs ?? []) selStrongs.add(s);
       }
     }
-    const selPassageTags = collectPassageTags(selMarks, selNotes, selRules);
+    const selPassageTags = collectPassageTags(selMarks, selNotes, selRules, selReads);
 
     const matchedPhraseStrongs =
       sel && model.selectedPhrase
@@ -2312,7 +2337,9 @@ export function renderPassageModal(
                                             ? "Tagged on highlight & note"
                                             : pt.fromMark
                                               ? "Tagged on highlight"
-                                              : "Tagged on note";
+                                              : pt.fromNote
+                                                ? "Tagged on note"
+                                                : "Tagged on reading log";
                                         return h.button
                                           .key(`ptg:${pt.tag.toLowerCase()}`)
                                           .class("dock-note-tag", pt.isAuto && "is-auto")

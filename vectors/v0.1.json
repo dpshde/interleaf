@@ -771,6 +771,46 @@
       "expectErrors": [],
       "expectWarnings": [],
       "expectArtifacts": 2
+    },
+    {
+      "id": "styleless-mark-canonical",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n\n@ROM.8.28\n  mark #memory #comfort [date 2027-01-01]\n  mark #은혜\n",
+      "expectErrors": [],
+      "expectWarnings": [],
+      "expectArtifacts": 2
+    },
+    {
+      "id": "styleless-mark-none-without-tag-e011",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n\n@ROM.8.28\n  mark none\n",
+      "expectErrors": [
+        "E011"
+      ],
+      "expectWarnings": [],
+      "expectArtifacts": 0
+    },
+    {
+      "id": "read-tags-canonical",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n  read 2026-12-15, 2027-01-01 #study #advent [plan \"Church 2027\", tr ESV]\n",
+      "expectErrors": [],
+      "expectWarnings": [],
+      "expectArtifacts": 3
+    },
+    {
+      "id": "read-tags-without-date-e019",
+      "part": 1,
+      "tier": "canonical",
+      "source": "by human:dylan\n\n@HAG.2\n  read #mens-bstudy\n",
+      "expectErrors": [
+        "E019"
+      ],
+      "expectWarnings": [],
+      "expectArtifacts": 0
     }
   ],
   "queries": [

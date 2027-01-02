@@ -48,7 +48,7 @@ struct RefSection<'a> {
     marks: Vec<(&'a str, Option<&'a str>, Option<&'a str>, &'a [String], &'a Blame)>,
     notes: Vec<(&'a str, &'a [String], &'a Blame)>,
     xrefs: Vec<(&'a str, bool, &'a str, &'a Blame)>,
-    reads: Vec<(&'a str, Option<&'a str>, Option<&'a str>, &'a Blame)>,
+    reads: Vec<(&'a str, Option<&'a str>, Option<&'a str>, &'a [String], &'a Blame)>,
 }
 
 /// Computes a standard GitHub-Flavored Markdown (GFM) heading anchor slug.
@@ -411,6 +411,7 @@ fn collect_sections<'a>(doc: &'a ParsedDocument) -> BTreeMap<String, RefSection<
                 date,
                 plan,
                 tr,
+                tags,
                 blame,
                 ..
             } => {
@@ -418,6 +419,7 @@ fn collect_sections<'a>(doc: &'a ParsedDocument) -> BTreeMap<String, RefSection<
                     date.as_str(),
                     plan.as_deref(),
                     tr.as_deref(),
+                    tags.as_slice(),
                     blame,
                 ));
             }
@@ -594,13 +596,17 @@ fn render_ref_section(
         }
     }
 
-    // 4. Reading log entries (grouped by plan + tr + blame)
-    let mut read_groups: Vec<(String, Vec<&str>, Option<&str>, Option<&str>, &Blame)> = Vec::new();
-    for (dt, plan, tr, blame) in &sec.reads {
+    // 4. Reading log entries (grouped by plan + tr + tags + blame)
+    let mut read_groups: Vec<(String, Vec<&str>, Option<&str>, Option<&str>, Vec<String>, &Blame)> = Vec::new();
+    for (dt, plan, tr, tags, blame) in &sec.reads {
+        let mut sorted_tags: Vec<String> = tags.iter().cloned().collect();
+        sorted_tags.sort();
+        sorted_tags.dedup();
         let gk = format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}",
             plan.unwrap_or(""),
             tr.unwrap_or(""),
+            sorted_tags.join(" "),
             blame.by
         );
         if let Some(g) = read_groups.iter_mut().find(|x| x.0 == gk) {
@@ -608,13 +614,14 @@ fn render_ref_section(
                 g.1.push(dt);
             }
         } else {
-            read_groups.push((gk, vec![*dt], *plan, *tr, *blame));
+            read_groups.push((gk, vec![*dt], *plan, *tr, sorted_tags, *blame));
         }
     }
     if !read_groups.is_empty() {
         let format_read = |dates: &mut Vec<&str>,
                            plan: Option<&str>,
                            tr: Option<&str>,
+                           tags: &[String],
                            blame: &Blame|
          -> String {
             dates.sort();
@@ -624,6 +631,13 @@ fn render_ref_section(
             }
             if let Some(t) = tr {
                 details.push(t.to_string());
+            }
+            if !tags.is_empty() {
+                let formatted_tags: Vec<String> = tags
+                    .iter()
+                    .map(|t| format_tag_md(t, wikilinks))
+                    .collect();
+                details.push(formatted_tags.join(" "));
             }
             if let Some(bn) = format_blame_note(blame, header_by, header_date, false) {
                 details.push(bn);
@@ -636,17 +650,17 @@ fn render_ref_section(
         };
 
         if read_groups.len() == 1 {
-            let (_, mut dates, plan, tr, blame) = read_groups.remove(0);
+            let (_, mut dates, plan, tr, tags, blame) = read_groups.remove(0);
             out.push_str(&format!(
                 "- **Read:** {}\n\n",
-                format_read(&mut dates, plan, tr, blame)
+                format_read(&mut dates, plan, tr, &tags, blame)
             ));
         } else {
             out.push_str("- **Read:**\n");
-            for (_, mut dates, plan, tr, blame) in read_groups {
+            for (_, mut dates, plan, tr, tags, blame) in read_groups {
                 out.push_str(&format!(
                     "  - {}\n",
-                    format_read(&mut dates, plan, tr, blame)
+                    format_read(&mut dates, plan, tr, &tags, blame)
                 ));
             }
             out.push('\n');
@@ -658,7 +672,9 @@ fn collect_all_tags(doc: &ParsedDocument) -> Vec<String> {
     let mut set = BTreeSet::new();
     for a in &doc.artifacts {
         match a {
-            Artifact::Mark { tags, .. } | Artifact::Note { tags, .. } => {
+            Artifact::Mark { tags, .. }
+            | Artifact::Note { tags, .. }
+            | Artifact::Read { tags, .. } => {
                 for t in tags {
                     set.insert(t.trim_start_matches('#').to_string());
                 }
@@ -983,6 +999,11 @@ pub fn export_to_obsidian_vault(
                     }
                 }
                 for (_, tags, _) in &sec.notes {
+                    for t in *tags {
+                        book_tags.insert(t.trim_start_matches('#').to_string());
+                    }
+                }
+                for (_, _, _, tags, _) in &sec.reads {
                     for t in *tags {
                         book_tags.insert(t.trim_start_matches('#').to_string());
                     }
@@ -1616,13 +1637,20 @@ a:hover{border-bottom-color:var(--accent);}\n\
             // Reading log
             if !sec.reads.is_empty() {
                 let mut parts = Vec::new();
-                for (dt, plan, tr, blame) in &sec.reads {
+                for (dt, plan, tr, tags, blame) in &sec.reads {
                     let mut det = Vec::new();
                     if let Some(p) = plan {
                         det.push(format!("plan &quot;{}&quot;", escape_html(p)));
                     }
                     if let Some(t) = tr {
                         det.push(escape_html(t));
+                    }
+                    if !tags.is_empty() {
+                        let th: Vec<String> = tags
+                            .iter()
+                            .map(|t| format!("<span class=\"tag\">{}</span>", escape_html(t)))
+                            .collect();
+                        det.push(th.join(" "));
                     }
                     if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, false) {
                         det.push(badge);
@@ -1860,6 +1888,7 @@ pub fn export_to_csv(source: &str) -> String {
                 date,
                 plan,
                 tr,
+                tags,
                 blame,
                 ..
             } => {
@@ -1874,7 +1903,7 @@ pub fn export_to_csv(source: &str) -> String {
                         String::new(),
                         String::new(),
                         String::new(),
-                        String::new(),
+                        tags.join(" "),
                         tr.clone().unwrap_or_default(),
                         date.clone(),
                         plan.clone().unwrap_or_default(),

@@ -815,11 +815,11 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         }
     }
 
-    // 8. `#tag` completion on taggable statement lines (never on `read`, `xref`, `chain`, headers, or `# comment` lines)
+    // 8. `#tag` completion on taggable statement lines (never on `xref`, `chain`, headers, or `# comment` lines)
     let first_tok_low = tokens.first().map(|t| t.to_ascii_lowercase());
     let tag_allowed_here = matches!(
         first_tok_low.as_deref(),
-        Some("mark" | "hl" | "highlight" | "note" | "note:" | "tag" | "where")
+        Some("mark" | "hl" | "highlight" | "note" | "note:" | "read" | "tag" | "where")
     );
     if !trimmed.starts_with('#') && partial_word.starts_with('#') && tag_allowed_here {
         let items = suggest_tags(
@@ -1083,7 +1083,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 .map(|r| format!("directed cross-reference (e.g. {} · {})", r, human_ref_label(&r)));
                 let read_ins = format!("{}read {} ", pad, today);
                 let candidates: [(&str, String, String, bool); 5] = [
-                    ("mark", format!("{}mark ", pad), "mark <style> [\"phrase\"] [#tag]".to_string(), true),
+                    ("mark", format!("{}mark ", pad), "mark [<style>] [\"phrase\"] [#tag]".to_string(), true),
                     (
                         "xref ->",
                         format!("{}xref -> ", pad),
@@ -1130,10 +1130,24 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             if tokens.len() == 1 || (tokens.len() == 2 && !ends_with_space) {
                 let p = if ends_with_space { "" } else { partial_word };
                 let st = if ends_with_space { cursor_u16 } else { word_start_u16 };
+                let mut items = suggest_styles(p, st, cursor_u16, true, false);
+                if p.is_empty() || "#tag".starts_with(&p.to_ascii_lowercase()) || "none".starts_with(&p.to_ascii_lowercase()) {
+                    items.push(
+                        IntelliSenseItem::new(
+                            "#tag",
+                            "#",
+                            "Styleless passage tag / bookmark",
+                            "sigil",
+                            st,
+                            cursor_u16,
+                        )
+                        .with_chain(true),
+                    );
+                }
                 return IntelliSenseResult {
                     context: "mark_style",
-                    label: "Mark style".to_string(),
-                    items: suggest_styles(p, st, cursor_u16, true, false),
+                    label: "Mark style or #tag".to_string(),
+                    items,
                     search_query: None,
                 };
             }
@@ -1161,7 +1175,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 if let Some(tchip) = today_chip_for_line(full_line, line_start_u16, today) {
                     items.push(tchip);
                 }
-                if !trimmed.contains('"') {
+                if !trimmed.contains('"') && !tokens.get(1).is_some_and(|t| t.starts_with('#') || t.eq_ignore_ascii_case("none")) {
                     items.push(
                         IntelliSenseItem::new(
                             "\"phrase\"",
@@ -1363,6 +1377,10 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                         cursor_u16,
                     )
                     .with_chain(true),
+                );
+                items.push(
+                    IntelliSenseItem::new("#", format!("{}#", lead), "Add #tag", "sigil", cursor_u16, cursor_u16)
+                        .with_chain(true),
                 );
                 items.push(
                     IntelliSenseItem::new("[…]", format!("{}[", lead), "Metadata bracket", "meta", cursor_u16, cursor_u16)

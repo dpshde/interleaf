@@ -602,11 +602,14 @@ function renderArtifactBody(h: Html.H<Msg>, item: TriageItem, translation: Model
   }
 
   if (item.kind === "mark") {
+    const isStyleless = item.mark.style === "none";
     return h.div.class("triage-artifact-body").children(
       h.div.class("triage-mark-row").children(
-        h.span.class("triage-mark-swatch", `sw-${item.mark.style}`).attr("aria-hidden", "true"),
+        !isStyleless
+          ? h.span.class("triage-mark-swatch", `sw-${item.mark.style}`).attr("aria-hidden", "true")
+          : null,
         h.span.class("triage-mark-desc").children(
-          item.mark.quote ? `“${item.mark.quote}”` : item.mark.style,
+          item.mark.quote ? `“${item.mark.quote}”` : isStyleless ? "Passage tag" : item.mark.style,
         ),
       ),
       item.mark.tags.length > 0

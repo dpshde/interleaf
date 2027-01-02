@@ -149,77 +149,6 @@ fn source_header_date(source: &str) -> Option<&str> {
     None
 }
 
-fn fix_read_line_trailing_tags(line: &str) -> Option<String> {
-    let (indent, body, bracket, comment_suffix) = split_statement_parts(line);
-    if body.len() < 5 || !body.as_bytes()[..5].eq_ignore_ascii_case(b"read ") {
-        return None;
-    }
-    let after_read = body[5..].trim();
-    let mut tags: Vec<&str> = Vec::new();
-    let mut kept_parts: Vec<&str> = Vec::new();
-    for seg in after_read.split(',') {
-        let mut date_tokens: Vec<&str> = Vec::new();
-        for tok in seg.split_whitespace() {
-            if let Some(tag_body) = tok.strip_prefix('#') {
-                if !tag_body.is_empty() {
-                    tags.push(tag_body);
-                }
-            } else {
-                date_tokens.push(tok);
-            }
-        }
-        let cleaned = date_tokens.join(" ");
-        if !cleaned.is_empty() {
-            if !is_valid_iso_date(&cleaned) {
-                return None;
-            }
-            kept_parts.push(seg);
-        }
-    }
-    if tags.is_empty() || kept_parts.is_empty() {
-        return None;
-    }
-    let clean_dates: Vec<String> = after_read
-        .split(',')
-        .filter_map(|seg| {
-            let dt: String = seg
-                .split_whitespace()
-                .filter(|t| !t.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join(" ");
-            if dt.is_empty() { None } else { Some(dt) }
-        })
-        .collect();
-    if clean_dates.is_empty() || !clean_dates.iter().all(|d| is_valid_iso_date(d)) {
-        return None;
-    }
-    let inner = if bracket.len() >= 2 {
-        bracket[1..bracket.len() - 1].trim()
-    } else {
-        ""
-    };
-    let mut meta_parts: Vec<String> = split_meta_csv(inner)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let has_plan = meta_parts
-        .iter()
-        .any(|p| p.to_ascii_lowercase().starts_with("plan "));
-    if !has_plan {
-        let plan_name = escape_leaf_quoted(&tags.join(" "));
-        meta_parts.insert(0, format!("plan \"{plan_name}\""));
-    }
-    let bracket_out = if meta_parts.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", meta_parts.join(", "))
-    };
-    Some(format!(
-        "{indent}read {}{bracket_out}{comment_suffix}",
-        clean_dates.join(", ")
-    ))
-}
-
 /// Normalizes a user-entered human author name into a `.leaf`-valid human actor ID
 /// while preserving real-name spacing, casing, apostrophes, periods, `&`, `,`, and Unicode letters.
 ///
@@ -1399,15 +1328,26 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
     if low_start.starts_with("read ") {
         let (body, bracket) = split_trailing_bracket(code_trimmed);
         let after_read = body[5..].trim();
+        let (dates_raw, tags_raw) = match after_read
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .find(|&(i, &b)| b == b'#' && (i == 0 || after_read.as_bytes()[i - 1].is_ascii_whitespace()))
+        {
+            Some((i, _)) => (after_read[..i].trim(), after_read[i..].trim()),
+            None => (after_read, ""),
+        };
         let (norm_bracket, br_changed) = normalize_bracket_natural_dates(&bracket, clean_date);
         let mut dates_changed = false;
-        let next_dates: Option<String> = if let Some(single_iso) = resolve_natural_date(after_read, clean_date) {
-            if single_iso != after_read {
+        let next_dates: Option<String> = if dates_raw.is_empty() {
+            None
+        } else if let Some(single_iso) = resolve_natural_date(dates_raw, clean_date) {
+            if single_iso != dates_raw {
                 dates_changed = true;
             }
             Some(single_iso)
         } else {
-            let raw_parts: Vec<&str> = after_read.split(',').map(str::trim).collect();
+            let raw_parts: Vec<&str> = dates_raw.split(',').map(str::trim).collect();
             let mut resolved: Vec<String> = Vec::with_capacity(raw_parts.len());
             let mut ok = !raw_parts.is_empty();
             let mut i = 0;
@@ -1444,10 +1384,15 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         };
         if let Some(canon_dates) = next_dates {
             if dates_changed || br_changed {
-                let rebuilt = if norm_bracket.is_empty() {
-                    format!("{indent}read {canon_dates}{comment_suffix}")
+                let tag_suffix = if tags_raw.is_empty() {
+                    String::new()
                 } else {
-                    format!("{indent}read {canon_dates} {norm_bracket}{comment_suffix}")
+                    format!(" {tags_raw}")
+                };
+                let rebuilt = if norm_bracket.is_empty() {
+                    format!("{indent}read {canon_dates}{tag_suffix}{comment_suffix}")
+                } else {
+                    format!("{indent}read {canon_dates}{tag_suffix} {norm_bracket}{comment_suffix}")
                 };
                 lines[idx] = rebuilt;
                 return lines.join("\n");
@@ -1559,7 +1504,11 @@ pub fn apply_gui_mark_dated(
             ..
         } = a
         {
-            if m_ref == ref_str && blame.actor_kind == ActorKind::Human && blame.by == actor {
+            if m_ref == ref_str
+                && m_style != "none"
+                && blame.actor_kind == ActorKind::Human
+                && blame.by == actor
+            {
                 if m_style == style {
                     return delete_lines(source, *line, *line);
                 }
@@ -1962,7 +1911,7 @@ pub fn apply_inline_input(
         }
     }
 
-    // 4. `mark ...` (only when followed by a valid style alias or quoted phrase)
+    // 4. `mark ...` (styleless `#tag`, style/color alias, or quoted phrase)
     if low.starts_with("mark ") {
         let (core, tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
         let tag_str = if tags.is_empty() {
@@ -1975,6 +1924,21 @@ pub fn apply_inline_input(
         } else {
             format!(" {bracket}")
         };
+
+        // Styleless mark (`mark #tag...` or lenient `mark none #tag...`)
+        if (core.is_empty() || core.eq_ignore_ascii_case("none")) && !tags.is_empty() {
+            let first = format!("mark{tag_str}{br_str}");
+            let stmt = finalize_inline_header_line(
+                &first,
+                ref_str,
+                &actor_wire,
+                need_by,
+                today_iso,
+                header_date,
+                false,
+            );
+            return insert_into_ref_block(source, ref_str, &stmt);
+        }
 
         if let Some(after_q) = core.strip_prefix('"') {
             let phrase = after_q.strip_suffix('"').unwrap_or(after_q).trim();
@@ -2026,7 +1990,7 @@ pub fn apply_inline_input(
         }
     }
 
-    // 5. `read [dates] [meta]`
+    // 5. `read [dates] [#tag...] [meta]`
     if low == "read" {
         let dt = if is_valid_iso_date(today_iso.trim()) {
             today_iso.trim()
@@ -2036,7 +2000,7 @@ pub fn apply_inline_input(
         return apply_gui_read(source, ref_str, dt, None, actor_clean);
     }
     if low.starts_with("read ") {
-        let (core, _tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
+        let (core, tags, bracket) = split_inline_tags_and_bracket(&effective_raw[5..]);
         let raw_parts: Vec<&str> = core
             .split(',')
             .map(str::trim)
@@ -2044,26 +2008,41 @@ pub fn apply_inline_input(
             .collect();
         let mut resolved: Vec<String> = Vec::new();
         let mut all_valid = !raw_parts.is_empty();
-        for p in &raw_parts {
-            if let Some(iso) = resolve_natural_date(p, today_iso) {
-                resolved.push(iso);
+        if raw_parts.is_empty() && !tags.is_empty() {
+            let dt = if is_valid_iso_date(today_iso.trim()) {
+                today_iso.trim()
             } else {
-                all_valid = false;
-                break;
+                "2026-12-15"
+            };
+            resolved.push(dt.to_string());
+            all_valid = true;
+        } else {
+            for p in &raw_parts {
+                if let Some(iso) = resolve_natural_date(p, today_iso) {
+                    resolved.push(iso);
+                } else {
+                    all_valid = false;
+                    break;
+                }
             }
         }
         if all_valid {
             let has_by = bracket_has_explicit_by(&bracket);
-            if resolved.len() == 1 && !has_by {
+            if resolved.len() == 1 && tags.is_empty() && !has_by {
                 let plan = extract_bracket_plan(&bracket);
                 return apply_gui_read(source, ref_str, &resolved[0], plan.as_deref(), actor_clean);
             }
+            let tag_str = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", tags.join(" "))
+            };
             let br_str = if bracket.is_empty() {
                 String::new()
             } else {
                 format!(" {bracket}")
             };
-            let first = format!("read {}{br_str}", resolved.join(", "));
+            let first = format!("read {}{tag_str}{br_str}", resolved.join(", "));
             let stmt = finalize_inline_header_line(
                 &first,
                 ref_str,
@@ -2071,6 +2050,29 @@ pub fn apply_inline_input(
                 need_by,
                 "",
                 None,
+                false,
+            );
+            return insert_into_ref_block(source, ref_str, &stmt);
+        }
+    }
+
+    // 6. Bare `#tag...` (no prose) -> styleless passage mark (`mark #tag...`)
+    if !low.starts_with("note ") {
+        let (core, tags, bracket) = split_inline_tags_and_bracket(effective_raw);
+        if core.trim().is_empty() && !tags.is_empty() {
+            let br_str = if bracket.is_empty() {
+                String::new()
+            } else {
+                format!(" {bracket}")
+            };
+            let first = format!("mark {}{br_str}", tags.join(" "));
+            let stmt = finalize_inline_header_line(
+                &first,
+                ref_str,
+                &actor_wire,
+                need_by,
+                today_iso,
+                header_date,
                 false,
             );
             return insert_into_ref_block(source, ref_str, &stmt);
@@ -2775,7 +2777,18 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
             } else {
                 format!(" [{}]", meta_parts.join(", "))
             };
-            format!("  mark {style}{q_str}{tag_str}{meta_str}")
+            let st_part = if style == "none" {
+                if merged_tags.is_empty() {
+                    return SendArtifactResult {
+                        source: target_source.to_string(),
+                        added: false,
+                    };
+                }
+                String::new()
+            } else {
+                format!(" {style}")
+            };
+            format!("  mark{st_part}{q_str}{tag_str}{meta_str}")
         }
         _ => {
             return SendArtifactResult {
@@ -2809,12 +2822,14 @@ pub fn apply_gui_read(
             ref_str: r_ref,
             date: r_date,
             plan: r_plan,
+            tags: r_tags,
             blame,
             ..
         } = a
         {
             if r_ref == ref_str
                 && r_plan.as_deref() == plan_norm
+                && r_tags.is_empty()
                 && blame.by == actor
                 && blame.via.is_none()
                 && blame.status == "verified"
@@ -3229,15 +3244,6 @@ pub fn apply_diagnostic_fix_dated(
                 let trimmed = lines[idx].trim();
                 if trimmed.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"v11n")) {
                     lines[idx] = "v11n eng".to_string();
-                    return lines.join("\n");
-                }
-            }
-            source.to_string()
-        }
-        "E019" => {
-            if idx < lines.len() {
-                if let Some(rebuilt) = fix_read_line_trailing_tags(&lines[idx]) {
-                    lines[idx] = rebuilt;
                     return lines.join("\n");
                 }
             }
@@ -5263,6 +5269,10 @@ fn is_taggable_stmt_line(trimmed: &str) -> bool {
             && trimmed.is_char_boundary(4)
             && trimmed[..4].eq_ignore_ascii_case("mark")
             && trimmed.as_bytes()[4].is_ascii_whitespace())
+        || (trimmed.len() >= 5
+            && trimmed.is_char_boundary(4)
+            && trimmed[..4].eq_ignore_ascii_case("read")
+            && trimmed.as_bytes()[4].is_ascii_whitespace())
 }
 
 fn is_dateable_stmt_line(trimmed: &str) -> bool {
@@ -5472,6 +5482,7 @@ pub fn batch_apply_lines(
             if targets.is_empty() {
                 return source.to_string();
             }
+            let mut lines_to_delete: Vec<usize> = Vec::new();
             for idx in targets {
                 let raw_line = lines[idx].clone();
                 let (indent, body, meta, comment_suffix) = split_statement_parts(&raw_line);
@@ -5487,6 +5498,10 @@ pub fn batch_apply_lines(
                     }
                 } else {
                     next_tags.retain(|e| !wanted.iter().any(|w| e.eq_ignore_ascii_case(w)));
+                    if prefix.eq_ignore_ascii_case("mark") && next_tags.is_empty() {
+                        lines_to_delete.push(idx + 1);
+                        continue;
+                    }
                 }
 
                 let mut rebuilt = String::with_capacity(raw_line.len() + 24);
@@ -5505,7 +5520,11 @@ pub fn batch_apply_lines(
                 }
                 lines[idx] = rebuilt;
             }
-            lines.join("\n")
+            let mut out = lines.join("\n");
+            for ln in lines_to_delete.into_iter().rev() {
+                out = delete_lines(&out, ln, ln);
+            }
+            out
         }
         "addMark" => {
             let mut parts = value.split_whitespace();

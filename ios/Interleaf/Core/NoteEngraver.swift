@@ -180,6 +180,7 @@ struct WashiCardPalette: Sendable {
             case .purple: return UIColor(hex: 0xB092F5, alpha: 0.28)
             case .orange: return UIColor(hex: 0xF8A662, alpha: 0.26)
             case .underline: return UIColor(hex: 0xF2EDE2, alpha: 0.82)
+            case .none: return .clear
             }
         } else {
             switch style {
@@ -190,6 +191,7 @@ struct WashiCardPalette: Sendable {
             case .purple: return UIColor(hex: 0xA484EE, alpha: 0.25)
             case .orange: return UIColor(hex: 0xF29C56, alpha: 0.27)
             case .underline: return UIColor(hex: 0x1A1A1A, alpha: 0.82)
+            case .none: return .clear
             }
         }
     }
@@ -517,6 +519,7 @@ enum EngraveDataBuilder {
                 var whole: MarkStyle? = nil
                 var spans: [EngraveHighlightSpan] = []
                 for m in marks {
+                    if m.style == .none { continue }
                     if m.blame.isUnverifiedAi && !options.includeAi { continue }
                     if let quote = m.quote, !quote.isEmpty {
                         if let sp = InterleafFFI.findPhraseSpan(in: text, quote: quote) {

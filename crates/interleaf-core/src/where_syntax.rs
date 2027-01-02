@@ -57,7 +57,7 @@ pub(crate) const HAS_VALUES: &[&str] = &[
     "date",
     "tr",
 ];
-pub(crate) const STYLE_VALUES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline"];
+pub(crate) const STYLE_VALUES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline", "none"];
 pub(crate) const REL_VALUES: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see", "none"];
 pub(crate) const KIND_VALUES: &[&str] = &["mark", "note", "xref", "read", "chain", "draft"];
 const SCOPE_VALUES: &[&str] = &["book", "chapter", "verse", "range"];

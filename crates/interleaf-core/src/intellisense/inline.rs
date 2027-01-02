@@ -134,10 +134,9 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
         };
     }
 
-    // 2. `#tag` anywhere in taggable inline statements (never on `read`, `xref`, or `chain`)
+    // 2. `#tag` anywhere in taggable inline statements (never on `xref` or `chain`)
     let inline_first_tok = before.trim_start().split_whitespace().next().unwrap_or("");
-    let inline_blocks_tags = inline_first_tok.eq_ignore_ascii_case("read")
-        || inline_first_tok.eq_ignore_ascii_case("xref")
+    let inline_blocks_tags = inline_first_tok.eq_ignore_ascii_case("xref")
         || inline_first_tok.eq_ignore_ascii_case("chain")
         || inline_first_tok.starts_with("->")
         || inline_first_tok.starts_with("<->");

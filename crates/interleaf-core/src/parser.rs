@@ -77,6 +77,8 @@ pub enum Artifact {
         date: String,
         plan: Option<String>,
         tr: Option<String>,
+        tags: Vec<String>,
+        computed_tags: Vec<String>,
         blame: Blame,
         source_file: Option<String>,
     },
@@ -571,6 +573,9 @@ pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
                     Some(i) => (&rest[..i], rest[i..].trim()),
                     None => (rest, ""),
                 };
+                if st.eq_ignore_ascii_case("none") && !after_style.is_empty() && !after_style.starts_with('"') {
+                    return Cow::Owned(format!("mark {after_style}"));
+                }
                 let resolved = canonical_mark_style(st).unwrap_or(st);
                 if raw_body.starts_with("mark ") && resolved == st {
                     return Cow::Borrowed(raw_body);
@@ -635,6 +640,9 @@ pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
                     Some(i) => (&rest[..i], rest[i..].trim()),
                     None => (rest, ""),
                 };
+                if st.eq_ignore_ascii_case("none") && !after_style.is_empty() && !after_style.starts_with('"') {
+                    return Cow::Owned(format!("mark {after_style}"));
+                }
                 let resolved = canonical_mark_style(st).unwrap_or(st);
                 return Cow::Owned(if after_style.is_empty() {
                     format!("mark {resolved}")
@@ -1120,15 +1128,46 @@ fn push_sorted_tags_into(out: &mut String, prefix_if_nonempty: &str, raw: &str) 
     Ok(true)
 }
 
+/// Splits a `read` statement body (after `read `, before `[...]`) into `(dates_part, tags_part)`
+/// at the first `#` at start-of-string or preceded by ASCII whitespace.
+#[inline]
+fn split_read_dates_and_tags(rest: &str) -> (&str, &str) {
+    let bytes = rest.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return (rest[..i].trim(), rest[i..].trim());
+        }
+    }
+    (rest.trim(), "")
+}
+
 fn push_canonical_statement_tags(out: &mut String, body: &str) {
     match body.as_bytes().first() {
         Some(b'm') => {
             if let Some(rest) = body.strip_prefix("mark ") {
                 let rest = rest.trim();
+                if rest.starts_with('#') {
+                    let saved = out.len();
+                    if push_sorted_tags_into(out, "mark ", rest).is_ok() {
+                        return;
+                    }
+                    out.truncate(saved);
+                    out.push_str(body);
+                    return;
+                }
                 let (st, after_style) = match rest.find(char::is_whitespace) {
                     Some(i) => (&rest[..i], rest[i..].trim()),
                     None => (rest, ""),
                 };
+                if st.eq_ignore_ascii_case("none") && !after_style.is_empty() && !after_style.starts_with('"') {
+                    let saved = out.len();
+                    if push_sorted_tags_into(out, "mark ", after_style).is_ok() {
+                        return;
+                    }
+                    out.truncate(saved);
+                    out.push_str(body);
+                    return;
+                }
                 if after_style.is_empty() {
                     out.push_str("mark ");
                     out.push_str(st);
@@ -1184,6 +1223,22 @@ fn push_canonical_statement_tags(out: &mut String, body: &str) {
                     out.push_str("note ");
                     out.push_str(quote_slice);
                     if push_sorted_tags_into(out, " ", tail).is_ok() {
+                        return;
+                    }
+                    out.truncate(saved);
+                }
+                out.push_str(body);
+                return;
+            }
+        }
+        Some(b'r') => {
+            if let Some(rest) = body.strip_prefix("read ") {
+                let (dates_part, tags_part) = split_read_dates_and_tags(rest);
+                if !dates_part.is_empty() && !tags_part.is_empty() {
+                    let saved = out.len();
+                    out.push_str("read ");
+                    out.push_str(dates_part);
+                    if push_sorted_tags_into(out, " ", tags_part).is_ok() {
                         return;
                     }
                     out.truncate(saved);
@@ -2138,10 +2193,36 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
                 if let Some(rest) = body.strip_prefix("mark ") {
                     let rest = rest.trim();
+                    if rest.starts_with('#') {
+                        let tags = parse_tags_strict(rest, line_num, &mut diags);
+                        if tags.is_empty() {
+                            continue;
+                        }
+                        let tr = meta.and_then(|m| m.tr).map(Cow::into_owned);
+                        artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: "none".into(), quote: None, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
+                        continue;
+                    }
                     let (st, after_style) = match rest.find(char::is_whitespace) {
                         Some(i) => (&rest[..i], rest[i..].trim()),
                         None => (rest, ""),
                     };
+                    if st.eq_ignore_ascii_case("none") {
+                        if after_style.is_empty() || after_style.starts_with('"') {
+                            diags.push(Diagnostic::new(line_num, "error", "E011", "Styleless mark requires at least one #tag (e.g. mark #bookmark)"));
+                            continue;
+                        }
+                        let prev_diags = diags.len();
+                        let tags = parse_tags_strict(after_style, line_num, &mut diags);
+                        if tags.is_empty() {
+                            if diags.len() == prev_diags {
+                                diags.push(Diagnostic::new(line_num, "error", "E011", "Styleless mark requires at least one #tag (e.g. mark #bookmark)"));
+                            }
+                            continue;
+                        }
+                        let tr = meta.and_then(|m| m.tr).map(Cow::into_owned);
+                        artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: "none".into(), quote: None, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
+                        continue;
+                    }
                     let Some(canon_st) = canonical_mark_style(st) else {
                         diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown mark style '{st}'")));
                         continue;
@@ -2248,43 +2329,61 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         Some(m) => (m.plan.map(Cow::into_owned), m.tr.map(Cow::into_owned)),
                         None => (None, None),
                     };
-                    if !rest.as_bytes().contains(&b',') {
-                        let dt = rest.trim();
-                        if dt.is_empty() {
+                    let (dates_part, tags_part) = split_read_dates_and_tags(rest);
+                    let tags = if tags_part.is_empty() {
+                        Vec::new()
+                    } else {
+                        parse_tags_strict(tags_part, line_num, &mut diags)
+                    };
+                    if !dates_part.as_bytes().contains(&b',') {
+                        if dates_part.is_empty() {
                             diags.push(Diagnostic::new(line_num, "error", "E019", "Expected ISO date after 'read'"));
                             continue;
                         }
-                        if !is_iso_date(dt) {
-                            diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
+                        if !is_iso_date(dates_part) {
+                            diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dates_part}'")));
                         } else {
                             let mut rb = blame;
-                            rb.date = Some(dt.to_string());
+                            rb.date = Some(dates_part.to_string());
                             artifacts.push(Artifact::Read {
                                 line: line_num,
                                 ref_str: anchor.clone(),
-                                date: dt.to_string(),
+                                date: dates_part.to_string(),
                                 plan,
                                 tr,
+                                tags,
+                                computed_tags: Vec::new(),
                                 blame: rb,
                                 source_file: None,
                             });
                         }
                     } else {
                         let mut any_date = false;
-                        let mut iter = rest.split(',').map(str::trim).filter(|s| !s.is_empty()).peekable();
+                        let mut iter = dates_part.split(',').map(str::trim).filter(|s| !s.is_empty()).peekable();
                         let mut blame_opt = Some(blame);
                         let mut plan_opt = plan;
                         let mut tr_opt = tr;
+                        let mut tags_opt = Some(tags);
                         while let Some(dt) = iter.next() {
                             any_date = true;
                             let is_last = iter.peek().is_none();
                             if !is_iso_date(dt) {
                                 diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
                             } else {
-                                let (mut rb, p, t) = if is_last {
-                                    (blame_opt.take().unwrap(), plan_opt.take(), tr_opt.take())
+                                let (mut rb, p, t, rtags) = if is_last {
+                                    (
+                                        blame_opt.take().unwrap(),
+                                        plan_opt.take(),
+                                        tr_opt.take(),
+                                        tags_opt.take().unwrap(),
+                                    )
                                 } else {
-                                    (blame_opt.as_ref().unwrap().clone(), plan_opt.clone(), tr_opt.clone())
+                                    (
+                                        blame_opt.as_ref().unwrap().clone(),
+                                        plan_opt.clone(),
+                                        tr_opt.clone(),
+                                        tags_opt.as_ref().unwrap().clone(),
+                                    )
                                 };
                                 rb.date = Some(dt.to_string());
                                 artifacts.push(Artifact::Read {
@@ -2293,6 +2392,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                     date: dt.to_string(),
                                     plan: p,
                                     tr: t,
+                                    tags: rtags,
+                                    computed_tags: Vec::new(),
                                     blame: rb,
                                     source_file: None,
                                 });
@@ -3310,6 +3411,8 @@ impl ParsedDocument {
                     date,
                     plan,
                     tr,
+                    tags,
+                    computed_tags,
                     blame,
                     source_file,
                 } => {
@@ -3336,6 +3439,12 @@ impl ParsedDocument {
                     push_json_opt_str(&mut out, plan.as_deref());
                     out.push_str(",\"tr\":");
                     push_json_opt_str(&mut out, tr.as_deref());
+                    out.push_str(",\"tags\":");
+                    push_json_str_array(&mut out, tags);
+                    if !computed_tags.is_empty() {
+                        out.push_str(",\"computedTags\":");
+                        push_json_str_array(&mut out, computed_tags);
+                    }
                     out.push_str(",\"blame\":");
                     push_json_blame(&mut out, blame);
                     if let Some(sf) = source_file {
@@ -3670,6 +3779,8 @@ pub fn parsed_document_from_json(val: &JsonVal) -> ParsedDocument {
                         .to_string(),
                     plan: json_opt_nonempty(item.get("plan")),
                     tr: json_opt_nonempty(item.get("tr")),
+                    tags: json_str_vec(item.get("tags")),
+                    computed_tags: json_str_vec(item.get("computedTags")),
                     blame,
                     source_file,
                 }),

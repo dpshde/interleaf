@@ -2099,12 +2099,14 @@ export const App = AppDef.make({
                   const vChains = chainsByVerse.get(vr) ?? [];
                   const vReads = readsByVerse.get(vr) ?? [];
                   const hasHumanArtifact =
+                    staticMarks.some((m) => m.style === "none" && !isUnverifiedAi(m.blame)) ||
                     vNotes.some((n) => !isUnverifiedAi(n.blame)) ||
                     vXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
                     vInXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
                     vChains.some((c) => !isUnverifiedAi(c.blame)) ||
                     vReads.some((r) => !isUnverifiedAi(r.blame));
                   const hasPendingAi =
+                    staticMarks.some((m) => m.style === "none" && isUnverifiedAi(m.blame)) ||
                     vNotes.some((n) => isUnverifiedAi(n.blame)) ||
                     vXrefs.some((x) => isUnverifiedAi(x.blame)) ||
                     vInXrefs.some((x) => isUnverifiedAi(x.blame)) ||

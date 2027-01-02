@@ -914,7 +914,7 @@
     const spans = [];
     const low = text.toLowerCase();
     for (const mk of marks) {
-      if (!mk.quote || !mk.quote.trim()) continue;
+      if (mk.style === "none" || !mk.quote || !mk.quote.trim()) continue;
       const q = mk.quote.trim().toLowerCase();
       let from = 0;
       while (from < low.length) {
@@ -1036,14 +1036,18 @@
       }
 
       if (g.reads.length > 0) {
-        const rText = g.reads.map((rd) => rd.date + (rd.plan ? " (" + rd.plan + ")" : "")).join(" · ");
+        const rText = g.reads.map((rd) => {
+          const tags = rd.tags && rd.tags.length ? " " + rd.tags.join(" ") : "";
+          const plan = rd.plan ? " (" + rd.plan + ")" : "";
+          return rd.date + tags + plan;
+        }).join(" · ");
         html += '<div class="artifact-row artifact-read">Read ' + esc(rText) + "</div>";
       }
 
       for (const mk of g.marks) {
         html += '<div class="artifact-row artifact-mark">';
-        html += '<span class="swatch-lbl">' + esc(mk.style) + "</span>";
-        if (mk.quote) html += '<mark class="hl hl-' + esc((mk.style || "gold").toLowerCase()) + '">' + esc(mk.quote) + "</mark>";
+        html += '<span class="swatch-lbl">' + esc(mk.style === "none" ? "tag" : mk.style) + "</span>";
+        if (mk.quote && mk.style !== "none") html += '<mark class="hl hl-' + esc((mk.style || "gold").toLowerCase()) + '">' + esc(mk.quote) + "</mark>";
         if (mk.tags && mk.tags.length) html += '<span class="tag">' + esc(mk.tags.join(" ")) + "</span>";
         html += renderBlame(mk.blame, headerBy, mk.id);
         html += "</div>";

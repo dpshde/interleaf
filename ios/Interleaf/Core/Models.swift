@@ -22,6 +22,7 @@ enum MarkStyle: String, CaseIterable, Codable, Sendable, Hashable {
     case purple
     case orange
     case underline
+    case none
 
     static let quickSwatches: [MarkStyle] = [.gold, .blue, .green, .pink, .underline]
 }
@@ -144,6 +145,8 @@ struct ReadArtifact: Codable, Sendable, Hashable, Identifiable {
     let date: String
     let plan: String?
     let tr: String?
+    let tags: [String]
+    var computedTags: [String]?
     let blame: Blame
     let sourceFile: String?
 }

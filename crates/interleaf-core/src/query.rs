@@ -779,28 +779,31 @@ pub fn computed_rule_marks_to_json(marks: &[ComputedRuleMark]) -> String {
     out
 }
 
-const HAS_ANY: u16 = 1 << 0;
-const HAS_MARK: u16 = 1 << 1;
-const HAS_NOTE: u16 = 1 << 2;
-const HAS_XREF: u16 = 1 << 3;
-const HAS_READ: u16 = 1 << 4;
-const HAS_AI: u16 = 1 << 5;
-const HAS_UNVERIFIED: u16 = 1 << 6;
-const HAS_BACKLINK: u16 = 1 << 7;
-const HAS_CHAIN: u16 = 1 << 8;
-const HAS_TAG: u16 = 1 << 9;
-const HAS_QUOTE: u16 = 1 << 10;
-const HAS_PLAN: u16 = 1 << 11;
-const HAS_DATE: u16 = 1 << 12;
-const HAS_TR: u16 = 1 << 13;
-const HAS_QUESTION: u16 = 1 << 14;
-const HAS_DRAFT: u16 = 1 << 15;
+const HAS_ANY: u32 = 1 << 0;
+const HAS_MARK: u32 = 1 << 1;
+const HAS_NOTE: u32 = 1 << 2;
+const HAS_XREF: u32 = 1 << 3;
+const HAS_READ: u32 = 1 << 4;
+const HAS_AI: u32 = 1 << 5;
+const HAS_UNVERIFIED: u32 = 1 << 6;
+const HAS_BACKLINK: u32 = 1 << 7;
+const HAS_CHAIN: u32 = 1 << 8;
+const HAS_TAG: u32 = 1 << 9;
+const HAS_QUOTE: u32 = 1 << 10;
+const HAS_PLAN: u32 = 1 << 11;
+const HAS_DATE: u32 = 1 << 12;
+const HAS_TR: u32 = 1 << 13;
+const HAS_QUESTION: u32 = 1 << 14;
+const HAS_DRAFT: u32 = 1 << 15;
+const HAS_HIGHLIGHT: u32 = 1 << 16;
 
-fn has_bit_for(want: &str) -> u16 {
+fn has_bit_for(want: &str) -> u32 {
     if want.eq_ignore_ascii_case("any") || want.eq_ignore_ascii_case("artifact") {
         HAS_ANY
-    } else if want.eq_ignore_ascii_case("mark") || want.eq_ignore_ascii_case("highlight") {
+    } else if want.eq_ignore_ascii_case("mark") {
         HAS_MARK
+    } else if want.eq_ignore_ascii_case("highlight") {
+        HAS_HIGHLIGHT
     } else if want.eq_ignore_ascii_case("note") {
         HAS_NOTE
     } else if want.eq_ignore_ascii_case("draft") {
@@ -856,10 +859,10 @@ struct ChapCounts {
 /// Pre-indexed per-query bitmask & chapter summary tables built in O(N_artifacts),
 /// turning `verses where has ...` and `chapters where ...` from O(31k * N) into O(1) lookups.
 struct DocRefIndex {
-    book_whole: Vec<u16>,
-    chap_whole: HashMap<u32, u16>,
-    chap_any: HashMap<u32, u16>,
-    verse_masks: HashMap<u32, u16>,
+    book_whole: Vec<u32>,
+    chap_whole: HashMap<u32, u32>,
+    chap_any: HashMap<u32, u32>,
+    verse_masks: HashMap<u32, u32>,
     book_counts: Vec<ChapCounts>,
     chap_counts: HashMap<u32, ChapCounts>,
 }
@@ -867,7 +870,7 @@ struct DocRefIndex {
 impl DocRefIndex {
     fn build(doc: &ParsedDocument, extra_marks: &[ComputedRuleMark], with_chapter_counts: bool) -> Self {
         let mut idx = Self {
-            book_whole: vec![0u16; BOOKS.len()],
+            book_whole: vec![0u32; BOOKS.len()],
             chap_whole: HashMap::new(),
             chap_any: HashMap::new(),
             verse_masks: HashMap::new(),
@@ -883,7 +886,12 @@ impl DocRefIndex {
             let b = artifact_blame(art);
             let mut mask = HAS_ANY;
             match art {
-                Artifact::Mark { .. } => mask |= HAS_MARK,
+                Artifact::Mark { style, .. } => {
+                    mask |= HAS_MARK;
+                    if style != "none" {
+                        mask |= HAS_HIGHLIGHT;
+                    }
+                }
                 Artifact::Note { .. } => mask |= HAS_NOTE,
                 Artifact::Xref { .. } => mask |= HAS_XREF,
                 Artifact::Read { .. } => mask |= HAS_READ,
@@ -949,6 +957,9 @@ impl DocRefIndex {
 
         for cm in extra_marks {
             let mut mask = HAS_ANY | HAS_MARK;
+            if cm.style != "none" {
+                mask |= HAS_HIGHLIGHT;
+            }
             if blame_involves_ai(&cm.blame) {
                 mask |= HAS_AI;
             }
@@ -1004,7 +1015,7 @@ impl DocRefIndex {
         idx
     }
 
-    fn add_mask_for_ref(&mut self, ref_str: &str, mask: u16) {
+    fn add_mask_for_ref(&mut self, ref_str: &str, mask: u32) {
         if mask == 0 {
             return;
         }
@@ -1113,7 +1124,7 @@ impl DocRefIndex {
     }
 
     #[inline]
-    fn mask_for_coord(&self, order: u8, ch: u16, verse: u16) -> u16 {
+    fn mask_for_coord(&self, order: u8, ch: u16, verse: u16) -> u32 {
         let bw = self.book_whole.get(order as usize).copied().unwrap_or(0);
         let ck = chap_key(order, ch);
         if verse == 0 {
@@ -1497,7 +1508,7 @@ pub(crate) fn text_has_question(text: &str) -> bool {
 
 fn artifact_has_metadata(art: &Artifact, field: &str) -> bool {
     match field {
-        "tag" => matches!(art, Artifact::Mark { tags, .. } | Artifact::Note { tags, .. } if !tags.is_empty()),
+        "tag" => matches!(art, Artifact::Mark { tags, .. } | Artifact::Note { tags, .. } | Artifact::Read { tags, .. } if !tags.is_empty()),
         "quote" => matches!(art, Artifact::Mark { quote: Some(q), .. } if !q.is_empty()),
         "plan" => matches!(art, Artifact::Read { plan: Some(p), .. } if !p.is_empty()),
         "date" => match art {
@@ -1652,7 +1663,8 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
         }
         match w.as_str() {
             "any" | "artifact" => true,
-            "mark" | "highlight" => matches!(art, Artifact::Mark { .. }),
+            "mark" => matches!(art, Artifact::Mark { .. }),
+            "highlight" => matches!(art, Artifact::Mark { style, .. } if style != "none"),
             "note" => matches!(art, Artifact::Note { .. }),
             "xref" => matches!(art, Artifact::Xref { .. }),
             "read" => matches!(art, Artifact::Read { .. }),
@@ -2102,7 +2114,9 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                         &d.tags
                     } else {
                         match ctx.artifact {
-                            Some(Artifact::Mark { tags, .. }) | Some(Artifact::Note { tags, .. }) => tags,
+                            Some(Artifact::Mark { tags, .. })
+                            | Some(Artifact::Note { tags, .. })
+                            | Some(Artifact::Read { tags, .. }) => tags,
                             _ => &[],
                         }
                     };
@@ -2545,7 +2559,8 @@ pub fn apply_tag_rules_with_corpus(
             let mut updated = a.clone();
             match &mut updated {
                 Artifact::Note { ref_str, tags, computed_tags, .. }
-                | Artifact::Mark { ref_str, tags, computed_tags, .. } => {
+                | Artifact::Mark { ref_str, tags, computed_tags, .. }
+                | Artifact::Read { ref_str, tags, computed_tags, .. } => {
                     let verse = corpus.and_then(|c| c.get(ref_str.as_str()));
                     let ctx = EvalCtx {
                         ref_str: ref_str.as_str(),
@@ -3193,7 +3208,7 @@ pub fn evaluate_query_with_index(
                         strongs: Vec::new(),
                     });
                 }
-                Artifact::Read { line, ref_str, date, plan, tr, blame, source_file } => {
+                Artifact::Read { line, ref_str, date, plan, tr, tags, blame, source_file, .. } => {
                     let group_key = group_key_for(
                         gb,
                         ref_str,
@@ -3203,10 +3218,15 @@ pub fn evaluate_query_with_index(
                         plan.as_deref(),
                         tr.as_deref(),
                         Some(date),
-                        None,
+                        tags.first().map(String::as_str),
                         "read",
                         source_file.as_deref(),
                     );
+                    let tag_suffix = if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", tags.join(" "))
+                    };
                     items.push(QueryResultItem {
                         kind: "read".into(),
                         id: format!("r:{line}:{idx}"),
@@ -3214,8 +3234,8 @@ pub fn evaluate_query_with_index(
                         to_ref: None,
                         title: ref_str.clone(),
                         snippet: match plan {
-                            Some(p) => format!("Read {date} · plan \"{p}\""),
-                            None => format!("Read {date}"),
+                            Some(p) => format!("Read {date} · plan \"{p}\"{tag_suffix}"),
+                            None => format!("Read {date}{tag_suffix}"),
                         },
                         style: None,
                         rel: None,

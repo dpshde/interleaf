@@ -15,7 +15,7 @@ It is designed around four durability rules:
 | --- | --- | --- |
 | Header | `by human:dylan` (+ optional `title "..."`, `v11n eng`, `date YYYY-MM-DD`) | File identity and default author (`E001` if `by` missing) |
 | Anchor | `@ROM.8.1-2` (or `@ROM`, `@ROM.8`, `@ISA.52.13-53.12`) | Canonical `v11n: eng` passage scope |
-| Highlight | `  mark gold ["phrase"] [#tag...] [meta]` | Verse or phrase mark (`gold\|blue\|green\|pink\|purple\|orange\|underline`) |
+| Highlight / Tag | `  mark gold ["phrase"] [#tag...] [meta]` or `  mark <#tag...> [meta]` | Verse/phrase highlight (`gold\|blue\|green\|pink\|purple\|orange\|underline`) or styleless passage tag (`style = "none"`) |
 | Cross-ref | `  xref (->\|<->) <REF>[, <REF>...] [meta]` | Directed or bidirectional link (`rel`: `quotes\|alludes\|fulfills\|parallel\|contrasts\|see`) |
 | Note | `  note: [#tag...] [meta]` + deeper-indented UTF-8 lines | Prose or `-` outlines with optional inline `[[REF]]` links |
 | Read log | `  read YYYY-MM-DD[, YYYY-MM-DD...] [plan "...", meta]` | Completed reading dates (never unread future schedule rows) |
@@ -74,17 +74,17 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
 ```
 
 ### Statements Inside `@REF`
-* **`mark <style> ["phrase"] [#tag...] [meta]`**
-  * `<style>`: `gold | blue | green | pink | purple | orange | underline`
+* **`mark <style> ["phrase"] [#tag...] [meta]`** or **`mark <#tag...> [meta]`**
+  * `<style>`: `gold | blue | green | pink | purple | orange | underline` (visual highlight/underline on a passage or phrase), or omitted when tagging/bookmarking a passage with one or more `#tags` and no visual highlight (`mark #bookmark #memory`, stored with `style = "none"`). Lenient `mark none #tag` normalizes to `mark #tag` on `fmt`; a styleless mark without at least one `#tag` fails with `E011`.
 * **`xref (->|<->) <REF>[, <REF>...] [meta]`**
   * `->` directed; `<->` bidirectional.
   * Optional `rel`: `quotes | alludes | fulfills | parallel | contrasts | see` (default `see`).
 * **`note: [#tag...] [meta]`** (canonical study note block)
   * Collects all lines indented deeper than `note:`, including single-line prose, multi-paragraph prose (blank lines followed by deeper-indented paragraphs), and `-` outlines. Supports inline `[[REF]]` links with zero quote escaping. Part I treats note bodies as verbatim plain UTF-8 text; clients may optionally style lightweight `*italic*` / `**bold**` inline emphasis (keeping `*` delimiters visible in Raw editors).
   * Inline shorthand `note "<text>" [#tag...] [meta]` (and bare `- ...` bullets) remains accepted by `interleaf-core` as forgiving human input and normalizes to canonical `note:` on `fmt` (`tier: "compat"` in `vectors/v0.1.json`). Canonical Part I examples, CLI/UI/agent outputs, and independent Part I-only parsers use `note:` exclusively.
-* **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** (reading touch log)
+* **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [#tag...] [plan "<name>", meta]`** (reading touch log)
   * Records **only dates the user actually read the passage**—never unread future schedule days.
-  * Optional `[plan "<name>"]` records which reading plan the completed read belonged to.
+  * Optional trailing `#tags` categorize informal reading contexts (such as `#mens-bible-study` or `#advent`) alongside optional `[plan "<name>"]` for formal reading plans.
 
 ### Auto-Converted Common Typos (Authoring Convenience)
 To keep plain-text editing forgiving without duplicating canonical syntax, `interleaf-core` and `fmt` automatically convert a small, fixed set of unambiguous typos into canonical `.leaf` (while keeping invalid statements, bogus styles, and broken references strict errors):
@@ -132,7 +132,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 ```
 
 * **`mark <style> [#tag...]`** compiles deterministically (for a given host corpus and `StudyProvider`) to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
-* **`tag <#tag...>`** evaluates deterministically (for a given host corpus and `StudyProvider`) against existing `note` and `mark` artifacts in rule declaration order, attaching computed `#tags` without mutating the source `.leaf` file or creating bare-verse tags.
+* **`tag <#tag...>`** evaluates deterministically (for a given host corpus and `StudyProvider`) against existing `note`, `mark`, and `read` artifacts in rule declaration order, attaching computed `#tags` without mutating the source `.leaf` file or creating bare-verse tags.
 * A `rule` block MUST include `where <expr>` plus at least one `mark` or `tag` line (`E006`).
 
 ## 7. Query Grammar (`where` Expressions)
@@ -157,7 +157,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Core fields:**
   * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book` (USFM code or book name), `testament` (`OT | NT | DC`), `section` (`Torah` / `Pentateuch`, `History`, `Wisdom` / `Poetry`, `Prophets` / `Major Prophets` / `Minor Prophets`, `Gospels`, `Acts`, `Epistles` / `Pauline Epistles` / `General Epistles`, `Apocalyptic`, `Deuterocanon` / `Apocrypha`).
   * Provenance & artifact: `by`, `actor`, `via`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
-  * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | draft | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`).
+  * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | draft | question | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`, where `has mark` matches all marks including styleless `mark #tag` and `has highlight` matches visual highlights/underlines only).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
   * `group by`: `book | chapter | testament | section | by | actor | via | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.

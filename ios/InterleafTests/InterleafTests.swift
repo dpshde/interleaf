@@ -233,9 +233,43 @@ No condemnation in Christ Jesus.
         let bibleRs = InterleafFFI.importToLeaf(content: bibleRsJson, filename: "bible-export.json", by: "human:dylan")
         XCTAssertEqual(bibleRs.format, "bible-rs")
         XCTAssertTrue(bibleRs.source.contains("mark gold [date 2026-11-01]"))
-        XCTAssertTrue(bibleRs.source.contains("mark underline #bookmark [date 2026-11-01]"))
+        XCTAssertTrue(bibleRs.source.contains("mark #bookmark [date 2026-11-01]"))
         XCTAssertTrue(bibleRs.source.contains("Memory verse"))
         XCTAssertFalse(bibleRs.source.contains("For God so loved the world"))
+
+        // Styleless mark round-trip + inline tag composer
+        let tagged = LeafMutations.applyInlineInput(
+            source: "by human:dylan\n",
+            ref: "ROM.8.28",
+            rawInput: "#memory #providence",
+            actor: "human:dylan"
+        )
+        XCTAssertTrue(tagged.contains("  mark #memory #providence"))
+        let parsedTagged = InterleafFFI.parseDocument(tagged)
+        XCTAssertTrue(parsedTagged.diagnostics.isEmpty)
+        if case .mark(let m) = parsedTagged.artifacts.first {
+            XCTAssertEqual(m.style, .none)
+            XCTAssertEqual(m.tags, ["#memory", "#providence"])
+        } else {
+            XCTFail("Expected styleless mark artifact")
+        }
+
+        // Tagged reading log round-trip + inline composer
+        let taggedRead = LeafMutations.applyInlineInput(
+            source: "by human:dylan\n",
+            ref: "HAG.2",
+            rawInput: "read 2027-01-01 #mens-bstudy",
+            actor: "human:dylan"
+        )
+        XCTAssertTrue(taggedRead.contains("  read 2027-01-01 #mens-bstudy"))
+        let parsedRead = InterleafFFI.parseDocument(taggedRead)
+        XCTAssertTrue(parsedRead.diagnostics.isEmpty)
+        if case .read(let r) = parsedRead.artifacts.first {
+            XCTAssertEqual(r.date, "2027-01-01")
+            XCTAssertEqual(r.tags, ["#mens-bstudy"])
+        } else {
+            XCTFail("Expected tagged read artifact")
+        }
     }
 
     func testCorePhraseSpanMatching() {

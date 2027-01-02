@@ -3,7 +3,7 @@ import { callWasm, isWasmReady } from "./wasm-bridge";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule" | "tool";
 export type BlameStatus = "verified" | "proposed";
-export type MarkStyle = "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline";
+export type MarkStyle = "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline" | "none";
 export type XrefRel = "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see";
 
 export const MARK_STYLES: readonly MarkStyle[] = [
@@ -91,6 +91,8 @@ export interface ReadArtifact {
   readonly date: string;
   readonly plan: string | null;
   readonly tr: string | null;
+  readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
   readonly blame: Blame;
   readonly sourceFile?: string;
 }

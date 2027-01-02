@@ -10,17 +10,18 @@ order: 18
 
 An `@REF` block anchors every 2-space indented statement beneath it.
 
-## Highlights (`mark`)
+## Highlights & Passage Tags (`mark`)
 
-`mark <style> ["phrase"] [#tag...] [meta]` — styles: `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`.
+`mark <style> ["phrase"] [#tag...] [meta]` — visual styles: `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`. Omit `<style>` with one or more `#tags` (`mark #bookmark #memory`) for a styleless passage tag or bookmark (`style: "none"`, zero highlight ink on the Scripture text).
 
 ```interleaf
 @ROM.8.1-2
   mark blue "no condemnation" #justification [tr BSB]
   mark gold #life-in-spirit
+  mark #memory #bookmark
 ```
 
-Omit `"phrase"` for a whole-verse/range mark. Phrase matching is case-insensitive, punctuation-tolerant, and word-boundary-first (quote an adjacent word like `"law of sin"` to disambiguate repeats).
+Omit `"phrase"` for a whole-verse/range mark. Phrase matching is case-insensitive, punctuation-tolerant, and word-boundary-first (quote an adjacent word like `"law of sin"` to disambiguate repeats). Styleless marks (`mark #tag`) match `has mark`, `has tag`, and `marks where style = none`, while `has highlight` matches visual highlights/underlines only.
 
 ## Margin Notes (`note:`)
 
@@ -61,11 +62,11 @@ Add a book or chapter hint alongside prose (`[[romans 8 no condemnation`) to nar
 
 ## Reading Logs (`read`)
 
-`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]` — log completed reading dates only (never future unread schedule rows; invalid dates emit `E019`):
+`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [#tag...] [plan "<name>", meta]` — log completed reading dates only (never future unread schedule rows; invalid dates emit `E019`). Use optional `#tags` for informal contexts (like a small group or study series) and `[plan "<name>"]` for formal reading plans:
 
 ```interleaf
 @ROM.8
-  read 2024-03-14, 2026-12-16 [plan "Church 2026", tr BSB]
+  read 2024-03-14, 2026-12-16 #mens-bible-study [plan "Church 2026", tr BSB]
 ```
 
 ## Trailing Metadata (`[...]`)

@@ -130,9 +130,10 @@ export function resolveWholeVerseMark(
   staticMarks: readonly MarkArtifact[],
 ): { readonly wrapMark: MarkArtifact | null; readonly translationFallbackMark: MarkArtifact | null } {
   const fullText = verse.text[translation];
-  const wholeVerseMark = staticMarks.find((m) => m.quote === null) ?? null;
+  const visualMarks = staticMarks.filter((m) => m.style !== "none");
+  const wholeVerseMark = visualMarks.find((m) => m.quote === null) ?? null;
   let translationFallbackMark: MarkArtifact | null = null;
-  for (const m of staticMarks) {
+  for (const m of visualMarks) {
     if (!m.quote) continue;
     if (findPhraseSpan(fullText, m.quote) === null && !quoteMatchesAnyVerseInRange(m, translation)) {
       translationFallbackMark = m;
@@ -157,11 +158,12 @@ export function renderInlineVerseText(
   wrapWholeVerse = true,
 ) {
   const fullText = verse.text[translation];
-  const wholeVerseMark = staticMarks.find((m) => m.quote === null);
+  const visualMarks = staticMarks.filter((m) => m.style !== "none");
+  const wholeVerseMark = visualMarks.find((m) => m.quote === null);
   const spans: TextSpan[] = [];
   let translationFallbackMark: MarkArtifact | null = null;
 
-  for (const m of staticMarks) {
+  for (const m of visualMarks) {
     if (!m.quote) continue;
     const sp = findPhraseSpan(fullText, m.quote);
     if (sp) {
