@@ -2120,11 +2120,16 @@ const yvHydrated = step(booted.model, {
   yvCallback: null,
   yvError: null,
 }).model;
-const yvControlsOpen = step(yvHydrated, { _tag: "TogglePanel", panel: "script" }).model;
+const yvControlsOpen = step(step(yvHydrated, { _tag: "TogglePanel", panel: "script" }).model, {
+  _tag: "SetScriptTab",
+  tab: "import",
+}).model;
 const yvControlsHtml = JSON.stringify(App.view(yvControlsOpen, {}));
 assert(
-  yvControlsHtml.includes('"YouVersion"') && yvControlsHtml.includes('"File"') && yvControlsHtml.includes('"Paste"'),
-  "Study Controls Import row must surface YouVersion alongside File and Paste when enabled",
+  yvControlsHtml.includes('"YouVersion"') &&
+    yvControlsHtml.includes('"From file"') &&
+    yvControlsHtml.includes('"Paste text"'),
+  "Study Controls Import subview must surface YouVersion alongside From file and Paste text when enabled",
 );
 const yvOmniOpen = step(step(yvHydrated, { _tag: "TogglePanel", panel: "omni" }).model, {
   _tag: "OmniInput",
@@ -2276,10 +2281,26 @@ assert(
     rootControlsHtml.includes("slip-popover") &&
       rootControlsHtml.includes("ctrl-pop-tabs") &&
       rootControlsHtml.includes('"File"') &&
+      rootControlsHtml.includes('"Sync & History"') &&
+      rootControlsHtml.includes('"Import"') &&
+      rootControlsHtml.includes('"Export"') &&
+      rootControlsHtml.includes('"Share link"') &&
+      !rootControlsHtml.includes('"/s#"') &&
+      !rootControlsHtml.includes('"Inspect"') &&
+      !rootControlsHtml.includes('"Landing"') &&
       !rootControlsHtml.includes("Quick capture") &&
       !rootControlsHtml.includes("is-wide") &&
       !rootControlsHtml.includes("washi-sheet"),
-    "Root File menu renders as compact slip-popover with unified Display|File tabs and without Quick capture",
+    "Root File menu renders as clean uniform slip-popover with unified Display|File tabs and without /s#, Inspect, or Landing clutter",
+  );
+  const exportSub = step(rootControls, { _tag: "SetScriptTab", tab: "export" }).model;
+  const exportSubHtml = JSON.stringify(App.view(exportSub, {}));
+  assert(
+    exportSubHtml.includes("slip-popover") &&
+      exportSubHtml.includes('"Interleaf study"') &&
+      exportSubHtml.includes('"View JSON"') &&
+      exportSubHtml.includes('"Agent Skill"'),
+    "Export drill-in lists export formats alongside View JSON and Agent Skill",
   );
   const displayControls = step(booted.model, { _tag: "TogglePanel", panel: "display" }).model;
   const displayControlsHtml = JSON.stringify(App.view(displayControls, {}));

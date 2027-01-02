@@ -131,7 +131,7 @@ export function clampDockPos(value: unknown): number {
   return Math.max(0, Math.min(1, value));
 }
 
-export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec", "merge"]);
+export const ScriptTab = Schema.Literals(["source", "import", "export", "history", "ir", "spec", "merge"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
 export const ScriptScope = Schema.Literals(["chapter", "book", "all", "view"]);

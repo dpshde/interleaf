@@ -3410,8 +3410,7 @@
 }
 
 .ctrl-pop-head {
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 6px 8px;
   flex-shrink: 0;
 }
 
@@ -5557,6 +5556,7 @@
 .slip-popover {
   width: min(312px, calc(100vw - 24px));
   max-height: min(72dvh, 580px);
+  padding: 12px 8px 8px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -5685,10 +5685,8 @@
 .slip-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px 8px 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--subtle);
+  gap: 6px;
+  padding: 0 4px 6px;
   flex-shrink: 0;
 }
 
@@ -5703,29 +5701,25 @@
   white-space: nowrap;
 }
 
-.controls-close-btn {
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-}
-
 .slip-list {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   overflow-y: auto;
 }
 
 .slip-row {
   width: 100%;
-  min-height: 41px;
-  padding: 0 13px;
+  min-height: 36px;
+  padding: 0 8px;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
+  text-decoration: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5734,36 +5728,17 @@
   transition: background var(--dur-fast) var(--ease);
 }
 
-.slip-row + .slip-row {
-  border-top: 1px solid var(--border);
-}
-
-.slip-row-stack {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 3px;
-  padding: 9px 13px 6px;
-}
-
-.slip-row-stack .slip-inline-group {
-  justify-content: flex-start;
-  gap: 6px;
-  row-gap: 2px;
-  padding-left: 18px;
-}
-
-.slip-row-stack .slip-inline-btn {
-  height: 24px;
-  padding: 0 5px;
-}
-
 .slip-row-btn {
   cursor: pointer;
 }
 
 .slip-row-btn:hover {
   background: var(--hover);
+}
+
+.slip-row-btn:hover .slip-left > .ico,
+.slip-row-btn:hover .slip-right {
+  color: var(--ink);
 }
 
 .slip-row-btn:focus-visible {
@@ -5784,6 +5759,7 @@
 .slip-left > .ico {
   color: var(--ink-soft);
   flex-shrink: 0;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .slip-right {
@@ -5793,15 +5769,12 @@
   color: var(--ink-faint);
   font-size: 12px;
   flex-shrink: 0;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .slip-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-weight: 500;
   color: var(--ink-soft);
 }
 
@@ -5809,80 +5782,23 @@
   color: var(--ok);
 }
 
-.slip-inline-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  flex-shrink: 1;
+.slip-status.is-warn {
+  color: var(--guide);
 }
 
-.slip-inline-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 26px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--ink-soft);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.slip-inline-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.slip-inline-btn:focus-visible,
-.slip-mono-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.slip-mono-tag,
-.slip-mono-btn {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: var(--subtle);
-  color: var(--ink-soft);
+.slip-ext {
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-faint);
   white-space: nowrap;
 }
 
-.slip-mono-btn {
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.slip-mono-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.slip-mono-tag.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent-ink, var(--accent));
-}
-
-.slip-row-links .slip-left {
-  color: var(--ink-soft);
-  font-size: 12.5px;
+.slip-sep {
+  height: 1px;
+  margin: 5px 8px;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 .slip-popover .drawer-panel-col {
@@ -6898,23 +6814,7 @@
   }
 
   .slip-row {
-    min-height: 44px;
-  }
-
-  .slip-inline-btn {
-    height: 32px;
-    padding: 0 7px;
-    font-size: 12.5px;
-  }
-
-  .slip-row-stack {
-    padding: 10px 13px 7px;
-  }
-
-  .slip-row-stack .slip-inline-btn {
-    height: 30px;
-    padding: 0 5px;
-    font-size: 12px;
+    min-height: 42px;
   }
 
   .seg-opt {

@@ -1100,12 +1100,9 @@ struct StudyControlsSheet: View {
                         HStack(spacing: 6) {
                             Image(systemName: "books.vertical")
                                 .font(.system(size: 13))
-                            Text("Open .leaf Library")
+                            Text("Open Library")
                                 .font(InterleafFonts.ui(13.5, weight: .semibold))
                             Spacer(minLength: 0)
-                            Text("Commentaries & Creeds")
-                                .font(InterleafFonts.ui(11.5))
-                                .foregroundStyle(p.inkFaint)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.inkFaint)
@@ -1150,9 +1147,6 @@ struct StudyControlsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("Supports .leaf, stamped .png & .pdf files, Logos, YouVersion, bible-rs, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
-                        .font(InterleafFonts.ui(12))
-                        .foregroundStyle(p.inkFaint)
                 }
 
                 // Share & Export (export menu + unified Engrave studio)

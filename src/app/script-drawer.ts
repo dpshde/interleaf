@@ -5606,10 +5606,6 @@ export function renderScriptDrawer(
 ) {
   if (model.openPanel !== "script") return null;
   const { doc, allTags } = ws;
-  const historyCount =
-    model.coldBackupConnected && model.coldBackupCommits.length > 0
-      ? model.coldBackupCommits.length
-      : model.commits.length;
   const hasImportOverlay = Boolean(
     model.pasteImportOpen || model.importError || model.pendingImport || model.yvImporting,
   );
@@ -5621,17 +5617,18 @@ export function renderScriptDrawer(
   const showYouVersionImport = model.yvOAuthEnabled || isLocalHost || model.yvImporting;
   const fullScreen = isFullScreenScriptPanel(model);
 
-  const drillTitle = hasImportOverlay
-    ? "Import"
-    : model.scriptTab === "merge"
-      ? "Merge .leaf files"
-      : model.scriptTab === "export"
-        ? "Export"
-        : model.scriptTab === "history"
-          ? "Sync & History"
-          : model.scriptTab === "ir"
-            ? "JSON"
-            : "Agent Skill";
+  const drillTitle =
+    hasImportOverlay || model.scriptTab === "import"
+      ? "Import"
+      : model.scriptTab === "merge"
+        ? "Merge .leaf files"
+        : model.scriptTab === "export"
+          ? "Export"
+          : model.scriptTab === "history"
+            ? "Sync & History"
+            : model.scriptTab === "ir"
+              ? "JSON"
+              : "Agent Skill";
 
   const backMsg = model.pasteImportOpen
     ? Msg.ClosePasteImport()
@@ -5643,14 +5640,13 @@ export function renderScriptDrawer(
           ? Msg.CloseMergePanel()
           : Msg.SetScriptTab({ tab: "source" });
 
-  const syncSummary = model.accountUserId
+  const syncStatus = model.accountUserId
     ? model.accountStatus === "connected"
-      ? historyCount > 0 ? `Live (${historyCount})` : "Live"
-      : "Syncing"
+      ? { label: "Live", tone: "live" as const }
+      : { label: "Syncing", tone: "warn" as const }
     : model.obsFolderName
-      ? `Folder (${historyCount})`
-      : `${historyCount}`;
-  const isSyncLive = Boolean(model.accountUserId && model.accountStatus === "connected");
+      ? { label: "Folder", tone: "muted" as const }
+      : null;
 
   if (fullScreen) {
     return h.div
@@ -5720,13 +5716,15 @@ export function renderScriptDrawer(
       );
   }
 
+  const isImportSub = model.scriptTab === "import";
   const isExportSub = model.scriptTab === "export";
+  const isSubView = isImportSub || isExportSub;
   return h.div
     .class("popover-card slip-popover")
     .attr("role", "dialog")
-    .attr("aria-label", isExportSub ? drillTitle : "Display and File settings")
+    .attr("aria-label", isSubView ? drillTitle : "Display and File settings")
     .children(
-      isExportSub
+      isSubView
         ? h.div.class("slip-head").children(
             h.button
               .class("nav-ico-btn nav-back-ico-btn")
@@ -5736,13 +5734,6 @@ export function renderScriptDrawer(
               .on("click", Msg.SetScriptTab({ tab: "source" }))
               .children(icon(h, I.arrowLeft, 14)),
             h.span.class("slip-head-title").children(drillTitle),
-            h.button
-              .class("nav-ico-btn controls-close-btn")
-              .attr("type", "button")
-              .attr("aria-label", "Close file settings")
-              .attr("title", "Close (Esc)")
-              .on("click", Msg.ClosePanels())
-              .children(icon(h, I.close, 15)),
           )
         : h.div.class("ctrl-pop-head").children(
             h.div
@@ -5765,118 +5756,134 @@ export function renderScriptDrawer(
                   .children("File"),
               ),
           ),
-      isExportSub
-        ? renderExportTab(h)
-        : h.div.class("slip-list").children(
+      isImportSub
+        ? h.div.class("slip-list").children(
+            h.button
+              .key("imp:file")
+              .class("slip-row slip-row-btn")
+              .attr("type", "button")
+              .attr("title", "Import .leaf, route.bible, Logos, YouVersion, Obsidian, CSV, HTML, TSK, or JSON")
+              .on("click", Msg.ImportLeaf())
+              .children(
+                h.span.class("slip-left").children(icon(h, I.upload, 14), "From file"),
+                h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+              ),
+            h.button
+              .key("imp:paste")
+              .class("slip-row slip-row-btn")
+              .attr("type", "button")
+              .attr("title", "Paste study text from clipboard")
+              .on("click", Msg.OpenPasteImport())
+              .children(
+                h.span.class("slip-left").children(icon(h, I.copy, 14), "Paste text"),
+                h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+              ),
+            h.button
+              .key("imp:email")
+              .class("slip-row slip-row-btn")
+              .attr("type", "button")
+              .attr("title", "Email notes, scans, voice memos, PDFs, or .leaf files straight to your study")
+              .on("click", Msg.OpenSyncPanel())
+              .children(
+                h.span.class("slip-left").children(icon(h, I.mail, 14), "From email"),
+                h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+              ),
+            h.button
+              .key("imp:library")
+              .class("slip-row slip-row-btn")
+              .attr("type", "button")
+              .attr("title", "Mount open-licensed commentaries, creeds, Church Fathers, and cross-references")
+              .on("click", Msg.OpenLibraryImport())
+              .children(
+                h.span.class("slip-left").children(icon(h, I.book, 14), "Open Library"),
+                h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+              ),
+            ...(showYouVersionImport
+              ? [
+                  h.button
+                    .key("imp:youversion")
+                    .class("slip-row slip-row-btn")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      "One-time OAuth import of your YouVersion notes and chapter highlights (token discarded immediately)",
+                    )
+                    .on("click", Msg.ImportYouVersion())
+                    .children(
+                      h.span.class("slip-left").children(icon(h, I.arrowUpRight, 14), "YouVersion"),
+                      h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+                    ),
+                ]
+              : []),
+          )
+        : isExportSub
+          ? renderExportTab(h)
+          : h.div.class("slip-list").children(
               h.button
+                .key("file:sync")
                 .class("slip-row slip-row-btn")
                 .attr("type", "button")
                 .on("click", Msg.SetScriptTab({ tab: "history" }))
                 .children(
                   h.span.class("slip-left").children(icon(h, I.refresh, 14), "Sync & History"),
                   h.span.class("slip-right").children(
-                    h.span
-                      .class("slip-status", isSyncLive && "is-live")
-                      .children(syncSummary),
+                    syncStatus
+                      ? h.span
+                          .class(
+                            "slip-status",
+                            syncStatus.tone === "live" && "is-live",
+                            syncStatus.tone === "warn" && "is-warn",
+                          )
+                          .children(syncStatus.label)
+                      : null,
                     icon(h, I.chevRight, 12),
                   ),
                 ),
               h.button
+                .key("file:import")
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.SetScriptTab({ tab: "import" }))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.upload, 14), "Import"),
+                  h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+                ),
+              h.button
+                .key("file:export")
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.SetScriptTab({ tab: "export" }))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.download, 14), "Export"),
+                  h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+                ),
+              h.button
+                .key("file:share")
                 .class("slip-row slip-row-btn")
                 .attr("type", "button")
                 .on("click", Msg.OpenShareModal({}))
                 .children(
                   h.span.class("slip-left").children(icon(h, I.link, 14), "Share link"),
-                  h.span.class("slip-right").children(
-                    h.span.class("slip-mono-tag is-accent").children("/s#"),
-                  ),
+                  h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
                 ),
-              h.div.class("slip-row slip-row-stack").children(
-                h.span.class("slip-left").children(icon(h, I.upload, 14), "Import"),
-                h.span.class("slip-inline-group").children(
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .attr("title", "Import .leaf, route.bible, Logos, YouVersion, Obsidian, CSV, HTML, TSK, or JSON")
-                    .on("click", Msg.ImportLeaf())
-                    .children("File"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .attr("title", "Paste study text from clipboard")
-                    .on("click", Msg.OpenPasteImport())
-                    .children("Paste"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .attr("title", "Email notes, scans, voice memos, PDFs, or .leaf files straight to your study")
-                    .on("click", Msg.OpenSyncPanel())
-                    .children("Email"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .attr("title", "Mount open-licensed commentaries, creeds, Church Fathers, and cross-references")
-                    .on("click", Msg.OpenLibraryImport())
-                    .children("Library"),
-                  ...(showYouVersionImport
-                    ? [
-                        h.button
-                          .class("slip-inline-btn")
-                          .attr("type", "button")
-                          .attr(
-                            "title",
-                            "One-time OAuth import of your YouVersion notes and chapter highlights (token discarded immediately)",
-                          )
-                          .on("click", Msg.ImportYouVersion())
-                          .children("YouVersion"),
-                      ]
-                    : []),
+              h.div.key("file:sep").class("slip-sep").attr("role", "separator"),
+              h.button
+                .key("file:graph")
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.OpenGraphView({ tab: "xrefs" }))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.graph, 14), "Graph"),
+                  h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
                 ),
-              ),
-              h.div.class("slip-row").children(
-                h.span.class("slip-left").children(icon(h, I.download, 14), "Export"),
-                h.span.class("slip-inline-group").children(
-                  h.button
-                    .class("slip-mono-btn")
-                    .attr("type", "button")
-                    .attr("title", "Download canonical .leaf study file")
-                    .on("click", Msg.ExportLeaf())
-                    .children(".leaf"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .attr("title", "More export formats (HTML, Markdown, Obsidian, CSV, JSON, Git)")
-                    .on("click", Msg.SetScriptTab({ tab: "export" }))
-                    .children("More", icon(h, I.chevRight, 11)),
+              h.a
+                .key("file:docs")
+                .class("slip-row slip-row-btn")
+                .attr("href", "/docs")
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.book, 14), "Docs"),
+                  h.span.class("slip-right").children(icon(h, I.arrowUpRight, 12)),
                 ),
-              ),
-              h.div.class("slip-row").children(
-                h.span.class("slip-left").children(icon(h, I.fileText, 14), "Inspect"),
-                h.span.class("slip-inline-group").children(
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .on("click", Msg.SetScriptTab({ tab: "ir" }))
-                    .children("JSON"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .on("click", Msg.SetScriptTab({ tab: "spec" }))
-                    .children("Skill"),
-                ),
-              ),
-              h.div.class("slip-row slip-row-links").children(
-                h.span.class("slip-left").children(icon(h, I.book, 14), "Interleaf"),
-                h.span.class("slip-inline-group").children(
-                  h.a.class("slip-inline-btn").attr("href", "/landing").children("Landing"),
-                  h.a.class("slip-inline-btn").attr("href", "/docs").children("Docs"),
-                  h.button
-                    .class("slip-inline-btn")
-                    .attr("type", "button")
-                    .on("click", Msg.OpenGraphView({ tab: "xrefs" }))
-                    .children("Graph"),
-                ),
-              ),
             ),
     );
 }

@@ -2603,9 +2603,28 @@ export function renderExportTab(h: Html.H<Msg>) {
         .on("click", item.msg())
         .children(
           h.span.class("slip-left").children(item.label),
-          h.span.class("slip-mono-tag").children(item.ext),
+          h.span.class("slip-ext").children(item.ext),
         ),
     ),
+    h.div.key("exp:sep").class("slip-sep").attr("role", "separator"),
+    h.button
+      .key("exp:json")
+      .class("slip-row slip-row-btn")
+      .attr("type", "button")
+      .on("click", Msg.SetScriptTab({ tab: "ir" }))
+      .children(
+        h.span.class("slip-left").children(icon(h, I.code, 14), "View JSON"),
+        h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+      ),
+    h.button
+      .key("exp:skill")
+      .class("slip-row slip-row-btn")
+      .attr("type", "button")
+      .on("click", Msg.SetScriptTab({ tab: "spec" }))
+      .children(
+        h.span.class("slip-left").children(icon(h, I.fileText, 14), "Agent Skill"),
+        h.span.class("slip-right").children(icon(h, I.chevRight, 12)),
+      ),
   );
 }
 
