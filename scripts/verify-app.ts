@@ -3100,6 +3100,29 @@ assert(
     `applyInlineInputToSource must preserve #tags on read statements (got ${inlineReadTagged})`,
   );
 
+  // E011 guidance on `mark <date> #tag` preserves the date into `[date ...]` (styleless mark) and offers `read`
+  const markDatedBadSrc = "by human:dylan\n\n@HEB.12\n  mark 2026-10-24 #favorite\n";
+  const markDatedBadDoc = parseDocument(markDatedBadSrc);
+  const markDatedGuided = guideDocumentDiagnostics(markDatedBadSrc, markDatedBadDoc.diagnostics, {
+    todayIso: "2027-01-01",
+  });
+  const markDatedE011 = markDatedGuided.find((g) => g.code === "E011");
+  assert(
+    Boolean(markDatedE011) &&
+      markDatedE011!.fixes.some((f) => f.replacement[0]?.trim() === "mark #favorite [date 2026-10-24]") &&
+      markDatedE011!.fixes.some((f) => f.replacement[0]?.trim() === "read 2026-10-24 #favorite"),
+    `E011 guidance for mark <date> #tag must preserve date into [date ...] and offer read (got ${JSON.stringify(markDatedE011)})`,
+  );
+  const markDatedGoodDoc = parseDocument("by human:dylan\n\n@HEB.12\n  mark #favorite [date 2026-10-24]\n");
+  assert(
+    markDatedGoodDoc.diagnostics.length === 0 &&
+      markDatedGoodDoc.artifacts.length === 1 &&
+      markDatedGoodDoc.artifacts[0]?.kind === "mark" &&
+      markDatedGoodDoc.artifacts[0].style === "none" &&
+      markDatedGoodDoc.artifacts[0].tags[0] === "#favorite",
+    `mark #favorite [date 2026-10-24] must parse cleanly as styleless mark (got ${JSON.stringify(markDatedGoodDoc)})`,
+  );
+
   // Spaced human actor header (`by human:"dylan shade"`) must NOT stamp redundant `[by human:"dylan shade"]` on notes/marks
   const spacedHeaderSrc = 'title "Personal"\nv11n eng\nby human:"dylan shade"\n';
   const spacedModalModel = step(

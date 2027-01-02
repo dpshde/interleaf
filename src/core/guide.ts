@@ -664,13 +664,16 @@ export function guideInlineInput(rawInput: string, todayIso = defaultTodayIso())
   if (!t || t.startsWith("/")) return null;
 
   if (/^mark$/i.test(t)) {
-    return { text: "Add a style: gold, blue, green, pink, purple, orange, or underline.", preview: 'mark gold "phrase"' };
+    return {
+      text: "Add a style (gold, blue, green, pink, purple, orange, underline) or a #tag.",
+      preview: 'mark #bookmark  or  mark gold "phrase"',
+    };
   }
   if (/^(xref|->|<->)$/i.test(t)) {
     return { text: "Add a reference to link.", preview: "xref -> ROM.5.1" };
   }
   if (/^read$/i.test(t)) {
-    return { text: `Add a date or type "today" (${todayIso}).`, preview: `read ${todayIso}` };
+    return { text: `Add a date, "today", or #tags (${todayIso}).`, preview: `read ${todayIso}` };
   }
   if (/^note$/i.test(t)) {
     return { text: "You can type your note directly — quotes and note keyword are added automatically." };
@@ -1305,10 +1308,99 @@ export function guideDocumentDiagnostics(
         const tokM = /^(\S+)([\s\S]*)$/.exec(core);
         const badStyle = tokM?.[1] ?? "";
         const rest = tokM?.[2] ?? "";
+        const restTrim = rest.trim();
+
+        // Bare date in mark style slot (e.g. `mark 2026-10-24 #favorite`): preserve the date!
+        const parsedDate = badStyle ? resolveNaturalDate(badStyle, todayIso) : null;
+        if (parsedDate && !restTrim.startsWith('"')) {
+          const innerMeta = bracket ? bracket.slice(1, -1).trim() : "";
+          const hasDateMeta = /(?:^|,)\s*date\s+/i.test(innerMeta);
+          const dateBracket = hasDateMeta
+            ? brStr
+            : innerMeta
+              ? ` [${innerMeta}, date ${parsedDate}]`
+              : ` [date ${parsedDate}]`;
+          if (tags.length > 0 && !restTrim) {
+            const stylelessLine = `${indent}mark${tagStr}${dateBracket}`;
+            fixes.push({
+              id: `fix:E011:date-styleless:${d.line}`,
+              label: `Use [date ${parsedDate}]`,
+              preview: stylelessLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [stylelessLine],
+            });
+          } else {
+            const goldDatedLine = `${indent}mark gold${restTrim ? ` ${restTrim}` : ""}${tagStr}${dateBracket}`;
+            fixes.push({
+              id: `fix:E011:date-gold:${d.line}`,
+              label: `Use gold [date ${parsedDate}]`,
+              preview: goldDatedLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [goldDatedLine],
+            });
+          }
+          if (!restTrim) {
+            const readLine = `${indent}read ${parsedDate}${tagStr}${brStr}`;
+            fixes.push({
+              id: `fix:E011:to-read:${d.line}`,
+              label: "Change to read",
+              preview: readLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [readLine],
+            });
+          }
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message:
+              tags.length > 0 && !restTrim
+                ? `Dates on 'mark' go in brackets: mark${tagStr} [date ${parsedDate}] — or use 'read' for a reading log.`
+                : `Dates on 'mark' go in [date ${parsedDate}] brackets, or use 'read ${parsedDate}' for a reading log.`,
+            fixes,
+          });
+          break;
+        }
+
+        // `mark none` without a #tag
+        if (/^none$/i.test(badStyle) && tags.length === 0 && !restTrim) {
+          const tagLine = `${indent}mark #bookmark${brStr}`;
+          const goldLine = `${indent}mark gold${brStr}`;
+          fixes.push(
+            {
+              id: `fix:E011:none-tag:${d.line}`,
+              label: "Add #bookmark",
+              preview: tagLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [tagLine],
+            },
+            {
+              id: `fix:E011:none-gold:${d.line}`,
+              label: "Use gold",
+              preview: goldLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [goldLine],
+            },
+          );
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message: "Styleless marks need at least one #tag (e.g. mark #bookmark), or choose a highlight color.",
+            fixes,
+          });
+          break;
+        }
+
         const mapped = resolveStyleAlias(badStyle) ?? "gold";
         const quoteCount = (rest.match(/(?<!\\)"/g) ?? []).length;
         const fixedRest =
-          rest.trim().startsWith('"') && quoteCount % 2 === 1 ? ` ${rest.trim()}"` : rest;
+          restTrim.startsWith('"') && quoteCount % 2 === 1 ? ` ${restTrim}"` : rest;
         const nextLine = `${indent}mark ${mapped}${fixedRest}${tagStr}${brStr}`;
         fixes.push({
           id: `fix:E011:map:${d.line}`,
@@ -1318,11 +1410,22 @@ export function guideDocumentDiagnostics(
           endLine: d.line,
           replacement: [nextLine],
         });
+        if (tags.length > 0 && !restTrim) {
+          const stylelessLine = `${indent}mark${tagStr}${brStr}`;
+          fixes.push({
+            id: `fix:E011:styleless:${d.line}`,
+            label: "Omit style",
+            preview: stylelessLine.trim(),
+            startLine: d.line,
+            endLine: d.line,
+            replacement: [stylelessLine],
+          });
+        }
         out.push({
           line: d.line,
           code: d.code,
           tone: "suggestion",
-          message: `Highlight styles are gold, blue, green, pink, purple, orange, and underline — try '${mapped}' instead of '${badStyle}'.`,
+          message: `Highlight styles are gold, blue, green, pink, purple, orange, and underline — or omit the style for a passage tag (mark #tag). Try '${mapped}' instead of '${badStyle}'.`,
           fixes,
         });
         break;
