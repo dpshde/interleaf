@@ -3025,7 +3025,7 @@ export function blamePill(
     : pending
       ? `${tipBase} (${blame.status})`
       : tipBase;
-  const blameByLow = blame.by.trim().toLowerCase();
+  const blameByWire = formatActor(blame.by).trim().toLowerCase();
   const isOwnHuman =
     !pending &&
     !blame.verifiedBy &&
@@ -3033,7 +3033,7 @@ export function blamePill(
     blame.actorKind === "human" &&
     Boolean(
       hideOwnHumanActors?.some(
-        (actor) => typeof actor === "string" && actor.trim().toLowerCase() === blameByLow,
+        (actor) => typeof actor === "string" && formatActor(actor).trim().toLowerCase() === blameByWire,
       ),
     );
 

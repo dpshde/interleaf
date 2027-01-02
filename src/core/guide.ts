@@ -687,16 +687,18 @@ export function applyInlineInputToSource(
   const trimmed = rawInput.trim();
   if (!trimmed) return source;
   const doc = parseDocument(source);
-  const needBy = doc.header.by !== actor;
+  const actorWire = formatActor(actor);
+  const headerWire = doc.header.by ? formatActor(doc.header.by) : null;
+  const needBy = headerWire !== actorWire;
 
   const norm = normalizeInlineInput(trimmed);
   if (!norm) return source;
 
   if (norm.kind === "chain" && norm.chainName) {
-    return appendRefToChainInSource(source, norm.chainName, ref, actor);
+    return appendRefToChainInSource(source, norm.chainName, ref, actorWire);
   }
   if (norm.kind === "read" && norm.readDates && norm.readDates.length === 1 && !norm.readHasBy) {
-    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actor);
+    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actorWire);
   }
 
   const lines = norm.statement.split("\n");
@@ -704,10 +706,10 @@ export function applyInlineInputToSource(
   if (needBy && !/\bby\s+\S+/.test(first)) {
     const bm = /\s*\[([^\]]+)\]\s*$/.exec(first);
     first = bm
-      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actor}]`
-      : `${first} [by ${actor}]`;
+      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actorWire}]`
+      : `${first} [by ${actorWire}]`;
   }
-  const probe = `by ${actor}\n\n@${ref}\n  ${first}${lines.length > 1 ? "\n    _" : ""}\n`;
+  const probe = `by ${actorWire}\n\n@${ref}\n  ${first}${lines.length > 1 ? "\n    _" : ""}\n`;
   const stampedProbe = stampStatementLineDateInSource(probe, 4, todayIsoDate());
   const stampedFirst = stampedProbe.split("\n")[3] ?? `  ${first}`;
   const indented = [stampedFirst, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");

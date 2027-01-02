@@ -1546,6 +1546,8 @@ pub fn apply_gui_mark_dated(
     actor: &str,
     date: Option<&str>,
 ) -> String {
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let doc = parse_document(source);
     for a in &doc.artifacts {
         if let Artifact::Mark {
@@ -1637,6 +1639,8 @@ pub fn apply_gui_phrase_mark_dated(
     if clean_phrase.is_empty() {
         return apply_gui_mark_dated(source, ref_str, style, actor, date);
     }
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let doc = parse_document(source);
     let mut meta_parts = Vec::new();
     if doc.header.by.as_deref() != Some(actor) {
@@ -1683,6 +1687,8 @@ pub fn apply_gui_xref_dated(
     rel: Option<&str>,
     date: Option<&str>,
 ) -> String {
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let doc = parse_document(source);
     let mut has_out = false;
     let mut has_in = false;
@@ -1995,7 +2001,7 @@ pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>)
     // Resolve authoritative `by` attribution: preserve original author/source, never silently
     // attributing an external commentary's artifact to the target file's personal human author
     // and never emitting non-authorable `rule:*` actors.
-    let mut effective_by = req.by.unwrap_or("").trim().to_string();
+    let mut effective_by = decode_actor_wire_full(req.by.unwrap_or("").trim()).into_owned();
     if effective_by.to_ascii_lowercase().starts_with("rule:") {
         effective_by.clear();
     }
@@ -2311,6 +2317,8 @@ pub fn apply_gui_read(
     plan: Option<&str>,
     actor: &str,
 ) -> String {
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let plan_norm = plan.map(str::trim).filter(|s| !s.is_empty());
     let doc = parse_document(source);
     let mut matching_lines = Vec::new();
@@ -2561,6 +2569,8 @@ pub fn apply_rule(
     if clean_where.is_empty() {
         return source.to_string();
     }
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let doc = parse_document(source);
     let norm_where = normalize_ws_lower(clean_where);
 
@@ -2679,6 +2689,8 @@ pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor:
             return lines.join("\n");
         }
     }
+    let actor_decoded = decode_actor_wire_full(actor.trim());
+    let actor = actor_decoded.as_ref();
     let doc = parse_document(source);
     let meta = if doc.header.by.as_deref() != Some(actor) {
         format!(" [by {}]", format_actor(actor))
@@ -5483,10 +5495,11 @@ pub fn apply_structured_ops(
     actor: &str,
     today_iso: &str,
 ) -> StructuredOpsResult {
-    let safe_actor = if actor.trim().is_empty() {
+    let safe_actor_decoded = decode_actor_wire_full(actor.trim());
+    let safe_actor = if safe_actor_decoded.is_empty() {
         "human:reader"
     } else {
-        actor.trim()
+        safe_actor_decoded.as_ref()
     };
     let safe_today = if is_valid_iso_date(today_iso.trim()) {
         today_iso.trim()

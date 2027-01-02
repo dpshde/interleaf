@@ -3566,5 +3566,50 @@ chain "Creation to New Creation" [rel parallel]
             "explicit statement date must remain visible:\n{}",
             res.source
         );
+
+        // 4. Wire-quoted spaced actor matching header `by human:"dylan shade"` must NEVER stamp redundant `[by ...]`
+        //    and must match existing marks/reads/rules for toggle/dedupe/upsert.
+        let spaced_base = "by human:\"dylan shade\"\n";
+        let wire_actor = "human:\"dylan shade\"";
+        let with_mark = apply_gui_mark_dated(spaced_base, "HAG.2.9", "gold", wire_actor, Some("2027-01-01"));
+        assert!(
+            with_mark.contains("mark gold [date 2027-01-01]") && !with_mark.contains("[by "),
+            "apply_gui_mark_dated must not stamp redundant [by ...] for matching spaced actor:\n{with_mark}"
+        );
+        let toggled_off = apply_gui_mark_dated(&with_mark, "HAG.2.9", "gold", wire_actor, Some("2027-01-01"));
+        assert!(
+            !toggled_off.contains("mark gold"),
+            "apply_gui_mark_dated must toggle off existing mark for wire-quoted spaced actor:\n{toggled_off}"
+        );
+        let with_phrase = apply_gui_phrase_mark_dated(spaced_base, "HAG.2.9", "gold", "future promise", wire_actor, Some("BSB"), Some("2027-01-01"));
+        assert!(
+            !with_phrase.contains("[by "),
+            "apply_gui_phrase_mark_dated must not stamp redundant [by ...]:\n{with_phrase}"
+        );
+        let with_xref = apply_gui_xref_dated(spaced_base, "HAG.2.9", "MAT.6.34", wire_actor, false, None, Some("2027-01-01"));
+        assert!(
+            !with_xref.contains("[by "),
+            "apply_gui_xref_dated must not stamp redundant [by ...]:\n{with_xref}"
+        );
+        let with_read = apply_gui_read(spaced_base, "HAG.2", "2027-01-01", None, wire_actor);
+        assert!(
+            !with_read.contains("[by "),
+            "apply_gui_read must not stamp redundant [by ...]:\n{with_read}"
+        );
+        assert_eq!(
+            apply_gui_read(&with_read, "HAG.2", "2027-01-01", None, wire_actor),
+            with_read,
+            "apply_gui_read must dedupe identical date for wire-quoted spaced actor"
+        );
+        let with_rule = apply_rule(spaced_base, "Promise", "ref in HAG.2", "gold", wire_actor, &["#promise".into()]);
+        assert!(
+            !with_rule.contains("[by "),
+            "apply_rule must not stamp redundant [by ...]:\n{with_rule}"
+        );
+        let with_chain = append_ref_to_chain(spaced_base, "Temple", "HAG.2.9", wire_actor);
+        assert!(
+            !with_chain.contains("[by "),
+            "append_ref_to_chain must not stamp redundant [by ...]:\n{with_chain}"
+        );
     }
 }

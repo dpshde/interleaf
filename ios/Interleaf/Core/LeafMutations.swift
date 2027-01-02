@@ -313,9 +313,11 @@ enum LeafMutations {
                     let remainder = String(parts[1]).trimmingCharacters(in: .whitespaces)
                     if remainder.hasPrefix("\"") {
                         let doc = InterleafFFI.parseDocument(source)
-                        let meta = doc.header.by != actor && !remainder.contains("[") ? " [by \(actor)]" : ""
+                        let actorWire = formatActor(actor)
+                        let headerWire = doc.header.by.map { formatActor($0) }
+                        let meta = headerWire != actorWire && !remainder.contains("[") ? " [by \(actorWire)]" : ""
                         let rawStmt = "  mark \(style.rawValue) \(remainder)\(meta)"
-                        let probe = "by \(actor)\n\n@\(ref)\n\(rawStmt)\n"
+                        let probe = "by \(actorWire)\n\n@\(ref)\n\(rawStmt)\n"
                         let probeLines = stampStatementLineDate(source: probe, lineNum: 4).components(separatedBy: "\n")
                         let stampedLine = probeLines.count > 3 ? probeLines[3] : rawStmt
                         return insertIntoRefBlock(source: source, ref: ref, stmt: stampedLine)
@@ -359,7 +361,9 @@ enum LeafMutations {
 
         let doc = InterleafFFI.parseDocument(source)
         let today = todayISO()
-        let meta = doc.header.by != actor ? " [by \(actor), date \(today)]" : " [date \(today)]"
+        let actorWire = formatActor(actor)
+        let headerWire = doc.header.by.map { formatActor($0) }
+        let meta = headerWire != actorWire ? " [by \(actorWire), date \(today)]" : " [date \(today)]"
         var textBody = trimmed
         if lower.hasPrefix("note ") {
             textBody = String(input.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: " \""))

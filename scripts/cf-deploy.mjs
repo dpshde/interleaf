@@ -177,16 +177,20 @@ async function main() {
     return;
   }
 
-  runInherited("docker", [
+  const dockerBuildArgs = [
     "build",
+    "--load",
     "--platform",
     "linux/amd64",
+    "--provenance=false",
+    ...(process.env.WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST ? ["--network", "host"] : []),
     "-f",
     DOCKERFILE_REL,
     "-t",
     localTag,
     ".",
-  ]);
+  ];
+  runInherited("docker", dockerBuildArgs);
   runInherited(cmd, [...prefix, "containers", "push", "--tag", localTag]);
   runInherited(cmd, deployArgs, cacheHitEnv);
 }

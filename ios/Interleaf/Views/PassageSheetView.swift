@@ -3225,11 +3225,12 @@ struct BlamePillView: View {
     var body: some View {
         let isFromExternalSpace = sourceFile != nil && sourceFile != "study.leaf" && sourceFile != "primary.leaf"
         let effectiveCanMutate = canMutate ?? !isFromExternalSpace
+        let blameByWire = LeafMutations.formatActor(blame.by)
         let isOwnHuman = !isFromExternalSpace
             && !blame.isUnverifiedAi
             && !blame.isVerifiedAi
             && blame.actorKind == .human
-            && hideOwnHumanActors.contains(where: { $0.caseInsensitiveCompare(blame.by) == .orderedSame })
+            && hideOwnHumanActors.contains(where: { LeafMutations.formatActor($0).caseInsensitiveCompare(blameByWire) == .orderedSame })
         HStack(spacing: 6) {
             if isFromExternalSpace, let sourceFile {
                 Text(sourceFile)

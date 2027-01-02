@@ -3073,6 +3073,32 @@ assert(
     `E019 guidance for read #tag must offer plan and strip fixes (got ${JSON.stringify(readTagE019)})`,
   );
 
+  // Spaced human actor header (`by human:"dylan shade"`) must NOT stamp redundant `[by human:"dylan shade"]` on notes/marks
+  const spacedHeaderSrc = 'title "Personal"\nv11n eng\nby human:"dylan shade"\n';
+  const spacedModalModel = step(
+    {
+      ...booted.model,
+      source: spacedHeaderSrc,
+      authorId: "dylan shade",
+      currentChapter: "ROM.8",
+    },
+    { _tag: "OpenVerseDock", ref: "ROM.8.1" },
+  ).model;
+  const spacedNoteModel = step(
+    step(spacedModalModel, { _tag: "InlineInput", value: "Future promise today.", cursor: 21 }).model,
+    { _tag: "SubmitInline" },
+  ).model;
+  assert(
+    spacedNoteModel.source.includes("Future promise today.") &&
+      !spacedNoteModel.source.includes('[by human:"dylan shade"'),
+    `Submitting a note under matching spaced header must not emit redundant [by ...] (got ${JSON.stringify(spacedNoteModel.source)})`,
+  );
+  const spacedModalJson = JSON.stringify(App.view(spacedNoteModel, {}));
+  assert(
+    !spacedModalJson.includes('"dylan shade"'),
+    "Passage Modal must hide redundant self-author label for matching spaced human actor",
+  );
+
   // EditorSelectAll clears active multi-cursors cleanly
   const mcBeforeSelectAll = step(rawShortBase, {
     _tag: "ToggleMultiCursorAt",

@@ -1617,6 +1617,65 @@ assert(
   `wasm_convert_draft_blocks hint override failed (got ${JSON.stringify(hintedDraft)})`,
 );
 
+// 5f-9. Mechanical regression guards (post-mortem invariants: local dates, wire-normalized actors, CF Workers Builds Docker network)
+{
+  const walkFiles = (dir: string, ext: string, out: string[] = []): string[] => {
+    if (!fs.existsSync(dir)) return out;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === "node_modules" || ent.name === "dist" || ent.name === "target") continue;
+        walkFiles(full, ext, out);
+      } else if (ent.isFile() && ent.name.endsWith(ext)) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+
+  // (a) Browser code in `src/` must use local-time `todayIsoDate()`, never UTC `.toISOString().slice(0, 10)`
+  const srcTsFiles = walkFiles(path.join(ROOT, "src"), ".ts");
+  for (const file of srcTsFiles) {
+    const rel = path.relative(ROOT, file);
+    const content = fs.readFileSync(file, "utf8");
+    assert(
+      !/\.toISOString\(\)\.slice\(\s*0\s*,\s*10\s*\)/.test(content),
+      `${rel} must use local-time todayIsoDate() instead of UTC .toISOString().slice(0, 10)`,
+    );
+    // (b) Never compare decoded `header.by` directly against an actor variable without `formatActor(...)` normalization
+    assert(
+      !/\.header\.by\s*[!=]==?\s*(?!null\b|undefined\b|""|''|\s*$)/.test(content),
+      `${rel} must normalize both sides via formatActor(...) instead of raw .header.by ===/!== comparison`,
+    );
+  }
+
+  // (c) Native iOS code must never compare decoded `header.by` directly against a wire-quoted actor
+  const iosSwiftFiles = walkFiles(path.join(ROOT, "ios/Interleaf"), ".swift");
+  for (const file of iosSwiftFiles) {
+    const rel = path.relative(ROOT, file);
+    const content = fs.readFileSync(file, "utf8");
+    assert(
+      !/\.header\.by\s*[!=]=\s*(?!nil\b|"")/.test(content),
+      `${rel} must normalize both sides via formatActor(...) instead of raw .header.by ==/!= comparison`,
+    );
+  }
+
+  // (d) Cloudflare Workers Builds container deploy script must honor WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST (--network host)
+  const cfDeployPath = path.join(ROOT, "scripts/cf-deploy.mjs");
+  if (fs.existsSync(cfDeployPath)) {
+    const cfDeploySrc = fs.readFileSync(cfDeployPath, "utf8");
+    if (cfDeploySrc.includes('"docker"')) {
+      assert(
+        cfDeploySrc.includes("WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST") &&
+          cfDeploySrc.includes('"--network"') &&
+          cfDeploySrc.includes('"host"') &&
+          cfDeploySrc.includes('"--provenance=false"'),
+        "scripts/cf-deploy.mjs docker build must pass --provenance=false and honor WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST (--network host) for Cloudflare Workers Builds",
+      );
+    }
+  }
+}
+
 // Curated Study Lenses single-source-of-truth parity (`library/lenses/*.leaf` <-> Web TS <-> iOS Swift)
 {
   const lensCheck = Bun.spawnSync(["bun", "run", "scripts/sync-lenses.ts", "--check"], {
