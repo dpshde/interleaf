@@ -10,7 +10,6 @@ import UIKit
 struct RawEditorPaneView: View {
     @Bindable var store: RawStore
     let palette: RawPalette
-    @FocusState private var findFocused: Bool
 
     private var isDark: Bool { palette.isDark }
     private var editorBg: Color { isDark ? RawPalette.sumiBg : palette.subtle }
@@ -33,15 +32,9 @@ struct RawEditorPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            rawControlBar
-
-            if store.findOpen {
-                findBar
+            if store.findOpen && !store.findQuery.isEmpty {
+                nativeFindMatchBar
             }
-
-            Rectangle()
-                .fill(chromeBorder)
-                .frame(height: 1)
 
             RawSyntaxTextView(
                 text: store.editorText,
@@ -79,182 +72,40 @@ struct RawEditorPaneView: View {
         .background(editorBg)
     }
 
-    // MARK: - Basic Web RAW Control Bar (Chapter/All, Order, Find, Stamp, Format)
+    // MARK: - Native Find Match Stepper (Only While Actively Searching)
 
-    private var rawControlBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                scopePill(.chapter)
-                scopePill(.all)
-            }
-            .padding(2)
-            .background(editorBg, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(chromeBorder, lineWidth: 1))
+    private var nativeFindMatchBar: some View {
+        HStack(spacing: 8) {
+            Text(store.findMatches.isEmpty ? "No matches" : "\(store.activeFindIndex + 1) of \(store.findMatches.count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(store.findMatches.isEmpty ? chromeErr : chromeMuted)
 
             Spacer(minLength: 4)
 
-            Menu {
-                ForEach(RawOrderMode.allCases, id: \.self) { mode in
-                    Button {
-                        store.applyOrder(mode)
-                    } label: {
-                        if store.orderMode == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(store.isActiveReadOnly ? chromeFaint : chromeMuted)
-                    .frame(width: 28, height: 26)
-            }
-            .disabled(store.isActiveReadOnly)
-            .accessibilityLabel("Order .leaf blocks")
-
-            Button {
-                store.toggleFind()
-                if store.findOpen { findFocused = true }
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(store.findOpen ? chromeErr : chromeMuted)
-                    .frame(width: 28, height: 26)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Find in RAW")
-
-            if !store.isActiveReadOnly {
+            ControlGroup {
                 Button {
-                    store.stampTodayAtCaret()
+                    store.stepFindMatch(-1)
                 } label: {
-                    Image(systemName: "calendar.badge.plus")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(chromeMuted)
-                        .frame(width: 28, height: 26)
+                    Image(systemName: "chevron.up")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Stamp today's date")
+                .disabled(store.findMatches.isEmpty)
+                .accessibilityLabel("Previous match")
 
                 Button {
-                    store.formatDocument()
+                    store.stepFindMatch(1)
                 } label: {
-                    Image(systemName: "text.alignleft")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(chromeMuted)
-                        .frame(width: 28, height: 26)
+                    Image(systemName: "chevron.down")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Format .leaf")
-            } else {
-                Button {
-                    store.duplicateActiveLeaf()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("Duplicate")
-                            .font(RawFonts.mono(11, bold: true))
-                    }
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Duplicate read-only leaf to edit locally")
+                .disabled(store.findMatches.isEmpty)
+                .accessibilityLabel("Next match")
             }
+            .controlSize(.small)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 36)
-        .background(chromeBg)
-    }
-
-    private func scopePill(_ scope: RawScriptScope) -> some View {
-        let active = store.scriptScope == scope
-        return Button {
-            store.scriptScope = scope
-            RawHaptics.selection()
-        } label: {
-            Text(scope.label)
-                .font(RawFonts.mono(11, bold: active))
-                .foregroundStyle(active ? chromeText : chromeFaint)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(active ? chromeBg : Color.clear, in: RoundedRectangle(cornerRadius: 3))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Compact Inline Find Bar
-
-    private var findBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5))
-                .foregroundStyle(chromeFaint)
-
-            TextField(
-                "",
-                text: $store.findQuery,
-                prompt: Text("Find in .leaf").foregroundStyle(chromeFaint)
-            )
-            .font(RawFonts.mono(12.5))
-            .foregroundStyle(chromeText)
-            .tint(chromeErr)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled(true)
-            .focused($findFocused)
-            .onSubmit { store.stepFindMatch(1) }
-
-            if !store.findQuery.isEmpty {
-                Text(store.findMatches.isEmpty ? "0" : "\(store.activeFindIndex + 1)/\(store.findMatches.count)")
-                    .font(RawFonts.mono(11))
-                    .foregroundStyle(store.findMatches.isEmpty ? chromeErr : chromeMuted)
-                    .monospacedDigit()
-            }
-
-            Button {
-                store.stepFindMatch(-1)
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(store.findMatches.isEmpty ? chromeFaint : chromeText)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .disabled(store.findMatches.isEmpty)
-
-            Button {
-                store.stepFindMatch(1)
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(store.findMatches.isEmpty ? chromeFaint : chromeText)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .disabled(store.findMatches.isEmpty)
-
-            Button {
-                store.findOpen = false
-                findFocused = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(chromeMuted)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close find")
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(editorBg)
-        .overlay(alignment: .top) {
-            Rectangle().fill(chromeBorder).frame(height: 1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(chromeBorder).frame(height: 0.5)
         }
     }
 
@@ -263,13 +114,17 @@ struct RawEditorPaneView: View {
     private var bottomStatusStrip: some View {
         HStack(spacing: 10) {
             if store.isActiveReadOnly {
-                HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10))
-                    Text("Read-only")
-                        .font(RawFonts.mono(11, bold: true))
+                Label("Read-only", systemImage: "lock.fill")
+                    .font(RawFonts.mono(11, bold: true))
+                    .foregroundStyle(chromeGuide)
+
+                Button("Duplicate") {
+                    store.duplicateActiveLeaf()
                 }
-                .foregroundStyle(chromeGuide)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .tint(palette.accent)
+                .accessibilityLabel("Duplicate read-only leaf to edit locally")
             }
 
             if store.doc.diagnostics.isEmpty {

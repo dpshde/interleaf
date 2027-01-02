@@ -13,11 +13,11 @@ struct RawRootView: View {
     @Bindable var store: RawStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var dragStartRatio: Double?
-    @State private var stageCanSplit: Bool = false
 
     private var palette: RawPalette { store.theme.palette }
     private var isRegularHorizontal: Bool { horizontalSizeClass == .regular }
     private var rawBackdrop: Color { palette.isDark ? RawPalette.sumiBg : palette.subtle }
+    private var wideShowsRaw: Bool { store.viewMode != .reader }
 
     var body: some View {
         Group {
@@ -59,8 +59,18 @@ struct RawRootView: View {
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar {
                     leadingChapterToolbar
+                    if wideShowsRaw {
+                        rawScopePrincipalToolbar
+                    }
                     wideTrailingToolbar
                 }
+                .searchable(
+                    text: $store.findQuery,
+                    isPresented: $store.findOpen,
+                    placement: .toolbar,
+                    prompt: "Find in .leaf"
+                )
+                .onSubmit(of: .search) { store.stepFindMatch(1) }
                 .duoVerticalToolbarSupport()
         }
     }
@@ -76,7 +86,7 @@ struct RawRootView: View {
                         .toolbarBackground(.hidden, for: .navigationBar)
                         .toolbar {
                             leadingChapterToolbar
-                            compactTrailingToolbar
+                            compactReaderTrailingToolbar
                         }
                         .duoCompactTabVerticalToolbarSupport()
                 }
@@ -91,8 +101,14 @@ struct RawRootView: View {
                         .toolbarBackground(.hidden, for: .navigationBar)
                         .toolbar {
                             leadingChapterToolbar
-                            compactTrailingToolbar
+                            rawScopePrincipalToolbar
+                            compactRawTrailingToolbar
                         }
+                        .rawCompactSearchable(
+                            text: $store.findQuery,
+                            isPresented: $store.findOpen,
+                            onSubmit: { store.stepFindMatch(1) }
+                        )
                         .duoCompactTabVerticalToolbarSupport()
                 }
             }
@@ -148,12 +164,6 @@ struct RawRootView: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-            .onAppear {
-                if stageCanSplit != layout.canSplit { stageCanSplit = layout.canSplit }
-            }
-            .onChange(of: layout.canSplit) { _, next in
-                if stageCanSplit != next { stageCanSplit = next }
-            }
         }
     }
 
@@ -243,8 +253,83 @@ struct RawRootView: View {
     }
 
     @ToolbarContentBuilder
+    private var rawScopePrincipalToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("Scope", selection: $store.scriptScope) {
+                ForEach(RawScriptScope.allCases, id: \.self) { scope in
+                    Text(scope.label).tag(scope)
+                }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityLabel("RAW script scope")
+        }
+    }
+
+    @ViewBuilder
+    private var rawToolsMenuItems: some View {
+        Picker("Scope", selection: $store.scriptScope) {
+            ForEach(RawScriptScope.allCases, id: \.self) { scope in
+                Text(scope.label).tag(scope)
+            }
+        }
+
+        Button {
+            store.findOpen = true
+        } label: {
+            Label("Find in .leaf", systemImage: "magnifyingglass")
+        }
+
+        if store.isActiveReadOnly {
+            Button {
+                store.duplicateActiveLeaf()
+            } label: {
+                Label("Duplicate Leaf to Edit", systemImage: "doc.on.doc")
+            }
+        } else {
+            Button {
+                store.formatDocument()
+            } label: {
+                Label("Format .leaf", systemImage: "text.alignleft")
+            }
+
+            Menu {
+                ForEach(RawOrderMode.allCases, id: \.self) { mode in
+                    Button {
+                        store.applyOrder(mode)
+                    } label: {
+                        if store.orderMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            } label: {
+                Label("Order Blocks", systemImage: "arrow.up.arrow.down")
+            }
+
+            Button {
+                store.stampTodayAtCaret()
+            } label: {
+                Label("Stamp Today", systemImage: "calendar.badge.plus")
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
     private var wideTrailingToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if wideShowsRaw {
+                Menu {
+                    rawToolsMenuItems
+                } label: {
+                    Image(systemName: "text.alignleft")
+                        .foregroundStyle(palette.ink)
+                }
+                .accessibilityLabel("RAW tools")
+            }
+
             Button {
                 store.leavesSheetPresented = true
                 RawHaptics.selection()
@@ -271,6 +356,7 @@ struct RawRootView: View {
                 }
             } label: {
                 Image(systemName: wideModeIcon)
+                    .foregroundStyle(palette.ink)
             }
             .accessibilityLabel("Layout mode")
 
@@ -298,13 +384,14 @@ struct RawRootView: View {
                 RawHaptics.selection()
             } label: {
                 Image(systemName: store.theme == .paper ? "moon" : "sun.max")
+                    .foregroundStyle(palette.ink)
             }
             .accessibilityLabel(store.theme == .paper ? "Ink theme" : "Paper theme")
         }
     }
 
     @ToolbarContentBuilder
-    private var compactTrailingToolbar: some ToolbarContent {
+    private var compactReaderTrailingToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button {
                 store.leavesSheetPresented = true
@@ -316,42 +403,78 @@ struct RawRootView: View {
             .accessibilityLabel("Switch or duplicate leaves")
 
             Menu {
-                Button {
-                    store.apiSheetPresented = true
-                } label: {
-                    Label("Interleaf API", systemImage: syncIconName)
+                compactCommonMenuItems
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.ink)
+            }
+            .accessibilityLabel("More options")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var compactRawTrailingToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                store.findOpen.toggle()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(store.findOpen ? palette.accent : palette.ink)
+            }
+            .accessibilityLabel("Find in .leaf")
+
+            Menu {
+                Section("RAW") {
+                    rawToolsMenuItems
                 }
-                Button {
-                    store.showAST.toggle()
-                    if store.showAST { store.compactPane = .reader }
-                } label: {
-                    Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
-                }
-                Button {
-                    store.theme = (store.theme == .paper) ? .ink : .paper
-                } label: {
-                    Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
-                }
-                if store.hasAPIKey {
-                    Divider()
+                Section {
                     Button {
-                        Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
+                        store.leavesSheetPresented = true
                     } label: {
-                        Label("Pull from Interleaf", systemImage: "arrow.down")
+                        Label("Leaves", systemImage: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
                     }
-                    if !store.isActiveReadOnly {
-                        Button {
-                            Task { await store.pushToInterleaf(allowShrink: false) }
-                        } label: {
-                            Label("Push to Interleaf", systemImage: "arrow.up")
-                        }
-                    }
+                    compactCommonMenuItems
                 }
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(palette.ink)
             }
             .accessibilityLabel("More options")
+        }
+    }
+
+    @ViewBuilder
+    private var compactCommonMenuItems: some View {
+        Button {
+            store.apiSheetPresented = true
+        } label: {
+            Label("Interleaf API", systemImage: syncIconName)
+        }
+        Button {
+            store.showAST.toggle()
+            if store.showAST { store.compactPane = .reader }
+        } label: {
+            Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
+        }
+        Button {
+            store.theme = (store.theme == .paper) ? .ink : .paper
+        } label: {
+            Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
+        }
+        if store.hasAPIKey {
+            Divider()
+            Button {
+                Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
+            } label: {
+                Label("Pull from Interleaf", systemImage: "arrow.down")
+            }
+            if !store.isActiveReadOnly {
+                Button {
+                    Task { await store.pushToInterleaf(allowShrink: false) }
+                } label: {
+                    Label("Push to Interleaf", systemImage: "arrow.up")
+                }
+            }
         }
     }
 
@@ -457,5 +580,25 @@ private extension View {
         #else
         self
         #endif
+    }
+
+    @ViewBuilder
+    func rawCompactSearchable(
+        text: Binding<String>,
+        isPresented: Binding<Bool>,
+        onSubmit: @escaping () -> Void
+    ) -> some View {
+        if isPresented.wrappedValue {
+            self
+                .searchable(
+                    text: text,
+                    isPresented: isPresented,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Find in .leaf"
+                )
+                .onSubmit(of: .search, onSubmit)
+        } else {
+            self
+        }
     }
 }
