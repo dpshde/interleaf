@@ -1,0 +1,484 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F34CCF4C1C6381A944D515C9 /* InterleafRawApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E752CA170670352597E45F42 /* InterleafRawApp.swift */; };
+		09306444F55363FDCB672061 /* RawTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70D9511359FBE4DB7B360396 /* RawTheme.swift */; };
+		57BD6D2D48AFD0DC1C88F2A6 /* RawFFI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3158B0DD71D93F3C96397DE7 /* RawFFI.swift */; };
+		6C3133BEA66CFB7545A8C289 /* OfflineBSB.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2FF871189FED44402D0CBC /* OfflineBSB.swift */; };
+		87F1E28D1BDE083D85045872 /* LeafAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */; };
+		DFE52324C5E982008BBF7F11 /* DuoSplitLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */; };
+		148D7010DCCE82C24EA9FBB1 /* RawStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77B5E687CADE537496480BA3 /* RawStore.swift */; };
+		DDEBF830E164497AA46D1141 /* RawEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */; };
+		269D62E2F9B25BE8F8797618 /* SimpleReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */; };
+		82227280F36DF70EA084692F /* BookChapterPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */; };
+		7CE2096166DE03C904A56F8F /* APIKeySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C658E6659DA97938031F091 /* APIKeySheet.swift */; };
+		69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17847617B752780E887A931C /* RawRootView.swift */; };
+		A4DBB39F9047B3521B9C2D22 /* InterleafRawTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCB7388125B0E174AE834702 /* InterleafRawTests.swift */; };
+		BD32AC6D1EF58148C88D833F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4F0F08CB59E158F725037D65 /* Assets.xcassets */; };
+		FBDEFA424A44800AABEA94E1 /* HelixMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 00027ABFCD7F6B814807AD10 /* HelixMono-Bold.ttf */; };
+		ED16A78BE6A6680C6FACA2AA /* HelixMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9090830786B1BED218C18A3D /* HelixMono-Medium.ttf */; };
+		E16B4A352914788722096716 /* HelixMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 97B73DA22EA10BAB22CB4F7E /* HelixMono-Regular.ttf */; };
+		ECB33B7B31162DE6F41DEBE0 /* HelixMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 35204429E03BEED45A95D091 /* HelixMono-SemiBold.ttf */; };
+		86820125C2413DD788282854 /* Newsreader-Italic-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 0B432C8048EF1DA223DCD3A0 /* Newsreader-Italic-Variable.ttf */; };
+		9BB1AD1EDB8467BBA7686F3B /* Newsreader-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E6DC4F64FEA0F34AEA9C7A33 /* Newsreader-Variable.ttf */; };
+		AA026ACFC77E50FE1F2E93BB /* SourceSans3-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 85CF6507558D16A0901CAFE6 /* SourceSans3-Variable.ttf */; };
+		843F4CD89B9391B7479D645D /* bsb.dat.gz in Resources */ = {isa = PBXBuildFile; fileRef = 189E9A9E4FE3AAEAFF1F851F /* bsb.dat.gz */; };
+		944E7A7D2999987A9173B279 /* InterleafCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6ECDCA698D1D197D97989C64 /* InterleafCore.xcframework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		66ECE4CBD9BCB09124F1444C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = ABF08F7A417757CF02B4F567 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2350582EE7348FD534193FAA;
+			remoteInfo = InterleafRaw;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		E752CA170670352597E45F42 /* InterleafRawApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafRawApp.swift"; path = "InterleafRaw/InterleafRawApp.swift"; sourceTree = "<group>"; };
+		70D9511359FBE4DB7B360396 /* RawTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawTheme.swift"; path = "InterleafRaw/Theme/RawTheme.swift"; sourceTree = "<group>"; };
+		3158B0DD71D93F3C96397DE7 /* RawFFI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawFFI.swift"; path = "InterleafRaw/Core/RawFFI.swift"; sourceTree = "<group>"; };
+		AC2FF871189FED44402D0CBC /* OfflineBSB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OfflineBSB.swift"; path = "InterleafRaw/Core/OfflineBSB.swift"; sourceTree = "<group>"; };
+		C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafAPIClient.swift"; path = "InterleafRaw/Core/LeafAPIClient.swift"; sourceTree = "<group>"; };
+		3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DuoSplitLayout.swift"; path = "InterleafRaw/Core/DuoSplitLayout.swift"; sourceTree = "<group>"; };
+		77B5E687CADE537496480BA3 /* RawStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawStore.swift"; path = "InterleafRaw/Core/RawStore.swift"; sourceTree = "<group>"; };
+		528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawEditorView.swift"; path = "InterleafRaw/Views/RawEditorView.swift"; sourceTree = "<group>"; };
+		4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimpleReaderView.swift"; path = "InterleafRaw/Views/SimpleReaderView.swift"; sourceTree = "<group>"; };
+		BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookChapterPickerSheet.swift"; path = "InterleafRaw/Views/BookChapterPickerSheet.swift"; sourceTree = "<group>"; };
+		6C658E6659DA97938031F091 /* APIKeySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "APIKeySheet.swift"; path = "InterleafRaw/Views/APIKeySheet.swift"; sourceTree = "<group>"; };
+		17847617B752780E887A931C /* RawRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawRootView.swift"; path = "InterleafRaw/Views/RawRootView.swift"; sourceTree = "<group>"; };
+		DCB7388125B0E174AE834702 /* InterleafRawTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafRawTests.swift"; path = "InterleafRawTests/InterleafRawTests.swift"; sourceTree = "<group>"; };
+		4F0F08CB59E158F725037D65 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = InterleafRaw/Resources/Assets.xcassets; sourceTree = "<group>"; };
+		FFD687B4BBDB68D18C414E5E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = InterleafRaw/Info.plist; sourceTree = "<group>"; };
+		00027ABFCD7F6B814807AD10 /* HelixMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Bold.ttf"; path = "../ios/Interleaf/Resources/Fonts/HelixMono-Bold.ttf"; sourceTree = "<group>"; };
+		9090830786B1BED218C18A3D /* HelixMono-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Medium.ttf"; path = "../ios/Interleaf/Resources/Fonts/HelixMono-Medium.ttf"; sourceTree = "<group>"; };
+		97B73DA22EA10BAB22CB4F7E /* HelixMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Regular.ttf"; path = "../ios/Interleaf/Resources/Fonts/HelixMono-Regular.ttf"; sourceTree = "<group>"; };
+		35204429E03BEED45A95D091 /* HelixMono-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-SemiBold.ttf"; path = "../ios/Interleaf/Resources/Fonts/HelixMono-SemiBold.ttf"; sourceTree = "<group>"; };
+		0B432C8048EF1DA223DCD3A0 /* Newsreader-Italic-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Italic-Variable.ttf"; path = "../ios/Interleaf/Resources/Fonts/Newsreader-Italic-Variable.ttf"; sourceTree = "<group>"; };
+		E6DC4F64FEA0F34AEA9C7A33 /* Newsreader-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Variable.ttf"; path = "../ios/Interleaf/Resources/Fonts/Newsreader-Variable.ttf"; sourceTree = "<group>"; };
+		85CF6507558D16A0901CAFE6 /* SourceSans3-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Variable.ttf"; path = "../ios/Interleaf/Resources/Fonts/SourceSans3-Variable.ttf"; sourceTree = "<group>"; };
+		189E9A9E4FE3AAEAFF1F851F /* bsb.dat.gz */ = {isa = PBXFileReference; lastKnownFileType = file; name = "bsb.dat.gz"; path = "../cli/internal/bible/bsb.dat.gz"; sourceTree = "<group>"; };
+		6ECDCA698D1D197D97989C64 /* InterleafCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = InterleafCore.xcframework; path = ../ios/Frameworks/InterleafCore.xcframework; sourceTree = "<group>"; };
+		C73F0244F3605221A6990C7B /* InterleafRaw.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = InterleafRaw.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AFC6D0A6A4ECCC3FBF7FE5E9 /* InterleafRawTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InterleafRawTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0FC9A6A85EA649213C18C940 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				944E7A7D2999987A9173B279 /* InterleafCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E895A42FC1D5F33D60AAECC0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		7843BD3288C540F76EE713FE = {
+			isa = PBXGroup;
+			children = (
+				679CDD54486C5C067156A502 /* InterleafRaw */,
+				2E060210C60D633DD9395F19 /* InterleafRawTests */,
+				83E15E9B2DF9D5C3C2994331 /* Frameworks */,
+				C63847FDF9963BD77BC4B7C1 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		679CDD54486C5C067156A502 /* InterleafRaw */ = {
+			isa = PBXGroup;
+			children = (
+				E752CA170670352597E45F42 /* InterleafRawApp.swift */,
+				70D9511359FBE4DB7B360396 /* RawTheme.swift */,
+				3158B0DD71D93F3C96397DE7 /* RawFFI.swift */,
+				AC2FF871189FED44402D0CBC /* OfflineBSB.swift */,
+				C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */,
+				3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */,
+				77B5E687CADE537496480BA3 /* RawStore.swift */,
+				528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */,
+				4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */,
+				BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */,
+				6C658E6659DA97938031F091 /* APIKeySheet.swift */,
+				17847617B752780E887A931C /* RawRootView.swift */,
+				4F0F08CB59E158F725037D65 /* Assets.xcassets */,
+				FFD687B4BBDB68D18C414E5E /* Info.plist */,
+				F72B4878FD2AA6BB3200C3A0 /* Fonts */,
+				1902D1554C0FE0CD3401E346 /* Data */,
+			);
+			name = InterleafRaw;
+			sourceTree = "<group>";
+		};
+		F72B4878FD2AA6BB3200C3A0 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				00027ABFCD7F6B814807AD10 /* HelixMono-Bold.ttf */,
+				9090830786B1BED218C18A3D /* HelixMono-Medium.ttf */,
+				97B73DA22EA10BAB22CB4F7E /* HelixMono-Regular.ttf */,
+				35204429E03BEED45A95D091 /* HelixMono-SemiBold.ttf */,
+				0B432C8048EF1DA223DCD3A0 /* Newsreader-Italic-Variable.ttf */,
+				E6DC4F64FEA0F34AEA9C7A33 /* Newsreader-Variable.ttf */,
+				85CF6507558D16A0901CAFE6 /* SourceSans3-Variable.ttf */,
+			);
+			name = Fonts;
+			sourceTree = "<group>";
+		};
+		1902D1554C0FE0CD3401E346 /* Data */ = {
+			isa = PBXGroup;
+			children = (
+				189E9A9E4FE3AAEAFF1F851F /* bsb.dat.gz */,
+			);
+			name = Data;
+			sourceTree = "<group>";
+		};
+		2E060210C60D633DD9395F19 /* InterleafRawTests */ = {
+			isa = PBXGroup;
+			children = (
+				DCB7388125B0E174AE834702 /* InterleafRawTests.swift */,
+			);
+			name = InterleafRawTests;
+			sourceTree = "<group>";
+		};
+		83E15E9B2DF9D5C3C2994331 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				6ECDCA698D1D197D97989C64 /* InterleafCore.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C63847FDF9963BD77BC4B7C1 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C73F0244F3605221A6990C7B /* InterleafRaw.app */,
+				AFC6D0A6A4ECCC3FBF7FE5E9 /* InterleafRawTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		2350582EE7348FD534193FAA /* InterleafRaw */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 55A15DFC0E1C808348DC3A2E /* Build configuration list for PBXNativeTarget "InterleafRaw" */;
+			buildPhases = (
+				303C493A0E201249B80B2141 /* Sources */,
+				0FC9A6A85EA649213C18C940 /* Frameworks */,
+				1787F48AB0C1010A3604A486 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = InterleafRaw;
+			productName = InterleafRaw;
+			productReference = C73F0244F3605221A6990C7B /* InterleafRaw.app */;
+			productType = "com.apple.product-type.application";
+		};
+		616059F1EC9B01F22D77EFFA /* InterleafRawTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD98A1F15C7C47167A3FB090 /* Build configuration list for PBXNativeTarget "InterleafRawTests" */;
+			buildPhases = (
+				8AFC89777E1969559959FE13 /* Sources */,
+				E895A42FC1D5F33D60AAECC0 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C58D5035EA54E61B794EE566 /* PBXTargetDependency */,
+			);
+			name = InterleafRawTests;
+			productName = InterleafRawTests;
+			productReference = AFC6D0A6A4ECCC3FBF7FE5E9 /* InterleafRawTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		ABF08F7A417757CF02B4F567 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					2350582EE7348FD534193FAA = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					616059F1EC9B01F22D77EFFA = {
+						CreatedOnToolsVersion = 26.0;
+						TestTargetID = 2350582EE7348FD534193FAA;
+					};
+				};
+			};
+			buildConfigurationList = 8B2E92213A9ADFBDAE054BA8 /* Build configuration list for PBXProject "InterleafRaw" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 7843BD3288C540F76EE713FE;
+			productRefGroup = C63847FDF9963BD77BC4B7C1 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2350582EE7348FD534193FAA /* InterleafRaw */,
+				616059F1EC9B01F22D77EFFA /* InterleafRawTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1787F48AB0C1010A3604A486 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BD32AC6D1EF58148C88D833F /* Assets.xcassets */,
+				FBDEFA424A44800AABEA94E1 /* HelixMono-Bold.ttf */,
+				ED16A78BE6A6680C6FACA2AA /* HelixMono-Medium.ttf */,
+				E16B4A352914788722096716 /* HelixMono-Regular.ttf */,
+				ECB33B7B31162DE6F41DEBE0 /* HelixMono-SemiBold.ttf */,
+				86820125C2413DD788282854 /* Newsreader-Italic-Variable.ttf */,
+				9BB1AD1EDB8467BBA7686F3B /* Newsreader-Variable.ttf */,
+				AA026ACFC77E50FE1F2E93BB /* SourceSans3-Variable.ttf */,
+				843F4CD89B9391B7479D645D /* bsb.dat.gz */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		303C493A0E201249B80B2141 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F34CCF4C1C6381A944D515C9 /* InterleafRawApp.swift */,
+				09306444F55363FDCB672061 /* RawTheme.swift */,
+				57BD6D2D48AFD0DC1C88F2A6 /* RawFFI.swift */,
+				6C3133BEA66CFB7545A8C289 /* OfflineBSB.swift */,
+				87F1E28D1BDE083D85045872 /* LeafAPIClient.swift */,
+				DFE52324C5E982008BBF7F11 /* DuoSplitLayout.swift */,
+				148D7010DCCE82C24EA9FBB1 /* RawStore.swift */,
+				DDEBF830E164497AA46D1141 /* RawEditorView.swift */,
+				269D62E2F9B25BE8F8797618 /* SimpleReaderView.swift */,
+				82227280F36DF70EA084692F /* BookChapterPickerSheet.swift */,
+				7CE2096166DE03C904A56F8F /* APIKeySheet.swift */,
+				69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8AFC89777E1969559959FE13 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A4DBB39F9047B3521B9C2D22 /* InterleafRawTests.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C58D5035EA54E61B794EE566 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2350582EE7348FD534193FAA /* InterleafRaw */;
+			targetProxy = 66ECE4CBD9BCB09124F1444C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		69957DD545FCDD7DD43F3CB3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lz",
+				);
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		313D44CD5D78BD50C99C85F3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_OPTIMIZATION_LEVEL = z;
+				GCC_SYMBOLS_PRIVATE_EXTERN = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_EXPORT_SYMBOLS = NO;
+				LLVM_LTO = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lz",
+					"-Wl,-dead_strip",
+					"-Wl,-dead_strip_dylibs",
+					"-Wl,-x",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-num-threads",
+					"1",
+					"-Xfrontend",
+					"-internalize-at-link",
+					"-Xllvm",
+					"-enable-machine-outliner=always",
+				);
+				SDKROOT = iphoneos;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
+				STRIP_SWIFT_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5076033DC68C919FE0E19FBC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../ios/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = InterleafRaw/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.21.1;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.raw;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		C54A9C6217BB086729873765 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../ios/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = InterleafRaw/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.21.1;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.raw;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Release;
+		};
+		0DE1CADC30F835C830812A9B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.raw.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/InterleafRaw.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/InterleafRaw";
+			};
+			name = Debug;
+		};
+		3B528A0DD1F1D911068CE088 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = bible.interleaf.raw.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/InterleafRaw.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/InterleafRaw";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		8B2E92213A9ADFBDAE054BA8 /* Build configuration list for PBXProject "InterleafRaw" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				69957DD545FCDD7DD43F3CB3 /* Debug */,
+				313D44CD5D78BD50C99C85F3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		55A15DFC0E1C808348DC3A2E /* Build configuration list for PBXNativeTarget "InterleafRaw" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5076033DC68C919FE0E19FBC /* Debug */,
+				C54A9C6217BB086729873765 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DD98A1F15C7C47167A3FB090 /* Build configuration list for PBXNativeTarget "InterleafRawTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0DE1CADC30F835C830812A9B /* Debug */,
+				3B528A0DD1F1D911068CE088 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = ABF08F7A417757CF02B4F567 /* Project object */;
+}

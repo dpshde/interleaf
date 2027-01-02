@@ -475,6 +475,35 @@ description = "Archive, App-Store sign Interleaf.ipa via asc, and upload to Test
 depends = ["ios:core", "ios:proj"]
 run = "./scripts/ios-ship.sh testflight"
 
+[tasks."ios-raw:proj"]
+description = "Regenerate ios-raw/InterleafRaw.xcodeproj cleanly from ios-raw/ source files & bundled assets"
+run = "python3 scripts/generate-ios-raw-xcodeproj.py"
+
+[tasks."ios-raw:test"]
+description = "Build and run native Swift InterleafRawTests on the iOS 26 Simulator"
+depends = ["ios:core:sim", "ios-raw:proj"]
+run = "./scripts/ios-raw-test.sh"
+
+[tasks."ios-raw:sim"]
+description = "Build, install, and launch Interleaf RAW on the booted iOS 26 Simulator"
+depends = ["ios:core:sim", "ios-raw:proj"]
+shell = "bash -c"
+run = """
+SIM_ID=$(xcrun simctl list devices booted -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; devs=[x["udid"] for v in d.values() for x in v if x.get("state")=="Booted"]; print(devs[0] if devs else "")')
+if [ -z "$SIM_ID" ]; then
+  SIM_ID=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; devs=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if "iPhone" in x["name"]]; print(devs[0])')
+  xcrun simctl boot "$SIM_ID"
+fi
+xcodebuild -project ios-raw/InterleafRaw.xcodeproj -scheme InterleafRaw -destination "platform=iOS Simulator,id=$SIM_ID" -derivedDataPath ios-raw/build build
+xcrun simctl install "$SIM_ID" ios-raw/build/Build/Products/Debug-iphonesimulator/InterleafRaw.app
+xcrun simctl launch "$SIM_ID" bible.interleaf.raw
+"""
+
+[tasks."ios-raw:ota"]
+description = "Archive, Ad-Hoc sign InterleafRaw.ipa via asc, and upload alternative OTA bundle to Cloudflare R2 under raw/*"
+depends = ["ios:core", "ios-raw:proj"]
+run = "./scripts/ios-raw-ship.sh ota"
+
 # --- Blood Lang Sideline Canary & Upstream Learning Radar (ADR 0014 / 0015) ---
 
 [tasks."blood:watch"]

@@ -40,6 +40,9 @@ ios/Frameworks/InterleafCore.xcframework/
 ios/build/
 ios/**/xcuserdata/
 ios/**/DerivedData/
+ios-raw/build/
+ios-raw/**/xcuserdata/
+ios-raw/**/DerivedData/
 ExportOptions.plist
 *.ipa
 *.xcarchive

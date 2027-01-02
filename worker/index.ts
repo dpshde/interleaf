@@ -1293,13 +1293,16 @@ export default {
       return new Response(obj.body, { status: 200, headers, encodeBody: "manual" } as ResponseInit);
     }
 
-    // Ad-Hoc signed iOS OTA distribution (`/ios/`, `/ios/manifest.plist`, `/ios/Interleaf.ipa`)
+    // Ad-Hoc signed iOS OTA distribution (`/ios/` and alternative `/ios/raw/`)
     if (url.pathname === "/ios" || url.pathname.startsWith("/ios/")) {
       if (!isRead) {
         return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
       }
       if (url.pathname === "/ios") {
         return Response.redirect(new URL("/ios/", url.origin).toString(), 302);
+      }
+      if (url.pathname === "/ios/raw") {
+        return Response.redirect(new URL("/ios/raw/", url.origin).toString(), 302);
       }
       if (!env.OTA_BUCKET) {
         return new Response("iOS OTA hosting is not configured on this server.", { status: 404 });
@@ -1324,6 +1327,37 @@ export default {
         },
         "/ios/icon-512.png": { key: "icon-512.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
         "/ios/icon-57.png": { key: "icon-57.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
+        "/ios/raw/": { key: "raw/index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-cache" },
+        "/ios/raw/index.html": {
+          key: "raw/index.html",
+          contentType: "text/html; charset=utf-8",
+          cacheControl: "no-cache",
+        },
+        "/ios/raw/manifest.plist": {
+          key: "raw/manifest.plist",
+          contentType: "application/xml; charset=utf-8",
+          cacheControl: "no-cache",
+        },
+        "/ios/raw/InterleafRaw.ipa": {
+          key: "raw/InterleafRaw.ipa",
+          contentType: "application/octet-stream",
+          cacheControl: "no-cache",
+        },
+        "/ios/raw/version.json": {
+          key: "raw/version.json",
+          contentType: "application/json; charset=utf-8",
+          cacheControl: "no-cache",
+        },
+        "/ios/raw/icon-512.png": {
+          key: "raw/icon-512.png",
+          contentType: "image/png",
+          cacheControl: "public, max-age=3600",
+        },
+        "/ios/raw/icon-57.png": {
+          key: "raw/icon-57.png",
+          contentType: "image/png",
+          cacheControl: "public, max-age=3600",
+        },
       };
       const entry = OTA_FILES[url.pathname];
       if (!entry) {

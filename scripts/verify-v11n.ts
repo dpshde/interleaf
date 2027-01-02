@@ -1145,6 +1145,9 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     "ios/Interleaf.xcodeproj/project.pbxproj",
     "scripts/generate-ios-xcodeproj.py",
     "scripts/ios-ship.sh",
+    "ios-raw/InterleafRaw.xcodeproj/project.pbxproj",
+    "scripts/generate-ios-raw-xcodeproj.py",
+    "scripts/ios-raw-ship.sh",
   ]) {
     const iosSrc = readRepoFile(iosRel);
     assert(

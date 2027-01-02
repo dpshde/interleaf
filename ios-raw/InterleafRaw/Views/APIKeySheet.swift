@@ -1,0 +1,203 @@
+import SwiftUI
+
+/// Simple Interleaf `/v1/leaf` API Key configuration & manual Pull/Push sync sheet.
+struct APIKeySheet: View {
+    @Bindable var store: RawStore
+    let palette: RawPalette
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var apiKeyInput: String = ""
+    @State private var originInput: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Interleaf API")
+                    .font(RawFonts.ui(15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.inkSoft)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    statusRow
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("API key")
+                            .font(RawFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(palette.inkSoft)
+                        SecureField("ilf_...", text: $apiKeyInput)
+                            .font(RawFonts.mono(13.5))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .padding(.horizontal, 10)
+                            .frame(height: 40)
+                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.borderStrong, lineWidth: 1))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Server")
+                            .font(RawFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(palette.inkSoft)
+                        TextField(LeafAPIClient.defaultOrigin, text: $originInput)
+                            .font(RawFonts.mono(13))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .keyboardType(.URL)
+                            .padding(.horizontal, 10)
+                            .frame(height: 40)
+                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                    }
+
+                    Button {
+                        Task {
+                            await store.connectAPIKey(apiKeyInput, origin: originInput)
+                            if case .synced = store.syncStatus {
+                                RawHaptics.light()
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.syncStatus.isBusy {
+                                ProgressView().tint(palette.onAccent).scaleEffect(0.8)
+                            }
+                            Text(store.hasAPIKey ? "Update & Pull" : "Connect & Pull")
+                                .font(RawFonts.ui(14, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.onAccent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.syncStatus.isBusy)
+
+                    if store.hasAPIKey {
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await store.pullFromInterleaf(silent: false) }
+                            } label: {
+                                Label("Pull", systemImage: "arrow.down")
+                                    .font(RawFonts.ui(13, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                Task { await store.pushToInterleaf(allowShrink: false) }
+                            } label: {
+                                Label("Push", systemImage: "arrow.up")
+                                    .font(RawFonts.ui(13, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if case .confirmShrink(let msg) = store.syncStatus {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(msg)
+                                    .font(RawFonts.ui(12.5))
+                                    .foregroundStyle(palette.accentInk)
+                                Button {
+                                    Task { await store.pushToInterleaf(allowShrink: true) }
+                                } label: {
+                                    Text("Confirm large delete")
+                                        .font(RawFonts.ui(13, weight: .semibold))
+                                        .foregroundStyle(palette.onAccent)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(10)
+                            .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 4))
+                        }
+
+                        Button(role: .destructive) {
+                            store.disconnectAPIKey()
+                            apiKeyInput = ""
+                        } label: {
+                            Text("Disconnect key")
+                                .font(RawFonts.ui(13, weight: .semibold))
+                                .foregroundStyle(palette.accentInk)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .background(palette.bg)
+        .onAppear {
+            apiKeyInput = LeafKeychain.load() ?? ""
+            originInput = store.apiOrigin
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
+        HStack(spacing: 8) {
+            switch store.syncStatus {
+            case .local:
+                Text("Local only")
+                    .font(RawFonts.mono(12))
+                    .foregroundStyle(palette.inkFaint)
+            case .syncing:
+                Text("Syncing")
+                    .font(RawFonts.mono(12, bold: true))
+                    .foregroundStyle(palette.guide)
+            case .synced(let rev):
+                Text(rev.map { "Connected  rev \($0)" } ?? "Connected")
+                    .font(RawFonts.mono(12, bold: true))
+                    .foregroundStyle(palette.ok)
+            case .dirty:
+                Text("Local changes pending push")
+                    .font(RawFonts.mono(12))
+                    .foregroundStyle(palette.inkSoft)
+            case .confirmShrink:
+                Text("Confirmation required")
+                    .font(RawFonts.mono(12, bold: true))
+                    .foregroundStyle(palette.accentInk)
+            case .error(let msg):
+                Text(msg)
+                    .font(RawFonts.ui(12.5))
+                    .foregroundStyle(palette.accentInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+    }
+}
