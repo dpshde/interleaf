@@ -4,8 +4,8 @@ import SwiftUI
 /// - Adaptive full-bleed Folded Crease Spread: Fold White (`#FDFCF9`) Reader beside warm paper
 ///   stone (`#F4F2EC`) RAW in Paper mode, or Matte Sumi Ink (`#1B1A18`) in Ink mode — extending
 ///   seamlessly under top/bottom/side safe areas with zero awkward margins or status-bar clash.
-/// - Unified `< Chapter >` pill stays together in `.topBarLeading` while trailing tools pivot cleanly
-///   into iPhone Duo's native vertical edge bar.
+/// - Individual toolbar buttons let iOS 27.1 on iPhone Duo pivot `<` / `>` and trailing tools
+///   natively into the right-hand vertical edge rail while keeping the chapter pill top-leading.
 /// - Drives split layout from `@Environment(\.horizontalSizeClass)` + iOS 27.1 physical `.division` fold.
 struct RawRootView: View {
     @Bindable var store: RawStore
@@ -158,49 +158,39 @@ struct RawRootView: View {
         return nil
     }
 
-    // MARK: - Native SwiftUI Toolbar (Unified Chapter Pill + Duo Vertical Edge Tools)
+    // MARK: - Native SwiftUI Toolbar (Chapter Pill + Duo Vertical Side Rail)
 
     @ToolbarContentBuilder
     private var leadingChapterToolbar: some ToolbarContent {
-        // Single unified `ToolbarItem` keeps `< Chapter >` together as one compact pill
-        // so iOS 27.1 never splits `<` and `>` away onto the opposite right-hand vertical bar.
-        ToolbarItem(placement: .topBarLeading) {
-            HStack(spacing: 2) {
-                Button {
-                    store.stepChapter(-1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 24, height: 28)
-                }
-                .accessibilityLabel("Previous chapter")
-
-                Button {
-                    store.pickerPresented = true
-                    RawHaptics.selection()
-                } label: {
-                    Text(RawFFI.humanRefLabel(store.currentChapter))
-                        .font(RawFonts.ui(14.5, weight: .semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 4)
-                }
-                .accessibilityLabel("Choose book and chapter")
-
-                Button {
-                    store.stepChapter(1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 24, height: 28)
-                }
-                .accessibilityLabel("Next chapter")
+        // Individual buttons inside `ToolbarItemGroup` let iOS 27.1 on iPhone Duo pivot `<` and `>`
+        // into their own vertical capsule on the right-hand side rail while keeping the chapter
+        // title pill clean at top-leading.
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Button {
+                store.stepChapter(-1)
+            } label: {
+                Image(systemName: "chevron.left")
             }
-            .foregroundStyle(toolbarPrimaryTint)
-        }
-    }
+            .accessibilityLabel("Previous chapter")
 
-    private var toolbarPrimaryTint: Color {
-        palette.ink
+            Button {
+                store.pickerPresented = true
+                RawHaptics.selection()
+            } label: {
+                Text(RawFFI.humanRefLabel(store.currentChapter))
+                    .font(RawFonts.ui(15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+            }
+            .accessibilityLabel("Choose book and chapter")
+
+            Button {
+                store.stepChapter(1)
+            } label: {
+                Image(systemName: "chevron.right")
+            }
+            .accessibilityLabel("Next chapter")
+        }
     }
 
     @ToolbarContentBuilder
