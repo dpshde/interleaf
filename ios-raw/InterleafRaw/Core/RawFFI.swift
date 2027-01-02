@@ -275,6 +275,38 @@ struct RawSyncMergeResult: Codable, Sendable {
     let strategy: String
 }
 
+enum RawOrderMode: String, CaseIterable, Codable, Sendable {
+    case recent
+    case canonical
+    case chronological
+
+    var label: String {
+        switch self {
+        case .recent: return "Recent"
+        case .canonical: return "Canonical"
+        case .chronological: return "Oldest"
+        }
+    }
+}
+
+enum RawScriptScope: String, CaseIterable, Codable, Sendable {
+    case chapter
+    case all
+
+    var label: String {
+        switch self {
+        case .chapter: return "Chapter"
+        case .all: return "All"
+        }
+    }
+}
+
+struct RawScopedSlice: Codable, Sendable, Equatable {
+    let text: String
+    let lineMap: [Int?]
+    let blockCount: Int
+}
+
 // MARK: - Thin Thread-Safe C-FFI Bridge (Single Source of Truth: interleaf-core)
 
 enum RawFFI {
@@ -399,5 +431,57 @@ enum RawFFI {
             return RawSyncMergeResult(merged: remote, changed: remote != local, strategy: "fast-forward-remote")
         }
         return decoded
+    }
+
+    static func orderDocument(_ source: String, mode: RawOrderMode) -> String {
+        guard let str = encodeJSON(["source": source, "mode": mode.rawValue]) else { return source }
+        let out = str.withCString { take(interleaf_order_document($0)) }
+        return out.isEmpty ? source : out
+    }
+
+    static func extractChapterScript(source: String, chapterRef: String) -> RawScopedSlice {
+        let payload: [String: Any] = [
+            "op": "extractScopedScript",
+            "source": source,
+            "scopeKind": "chapter",
+            "scopeRef": chapterRef,
+            "activeTranslation": "BSB",
+        ]
+        guard let str = encodeJSON(payload) else {
+            return RawScopedSlice(text: "", lineMap: [], blockCount: 0)
+        }
+        let out = str.withCString { take(interleaf_apply_mutation($0)) }
+        guard let data = out.data(using: .utf8),
+              let slice = try? decoder.decode(RawScopedSlice.self, from: data)
+        else {
+            return RawScopedSlice(text: "", lineMap: [], blockCount: 0)
+        }
+        return slice
+    }
+
+    static func spliceChapterScript(source: String, chapterRef: String, editedText: String) -> String {
+        let payload: [String: Any] = [
+            "op": "spliceScopedScript",
+            "source": source,
+            "scopeKind": "chapter",
+            "scopeRef": chapterRef,
+            "editedText": editedText,
+            "activeTranslation": "BSB",
+        ]
+        guard let str = encodeJSON(payload) else { return source }
+        let out = str.withCString { take(interleaf_apply_mutation($0)) }
+        return out.isEmpty && !source.isEmpty ? source : out
+    }
+
+    static func stampStatementLineDate(source: String, lineNum: Int, date: String) -> String {
+        let payload: [String: Any] = [
+            "op": "stampStatementLineDate",
+            "source": source,
+            "lineNum": max(1, lineNum),
+            "date": date,
+        ]
+        guard let str = encodeJSON(payload) else { return source }
+        let out = str.withCString { take(interleaf_apply_mutation($0)) }
+        return out.isEmpty ? source : out
     }
 }

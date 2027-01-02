@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Simple Interleaf `/v1/leaf` API Key configuration & manual Pull/Push sync sheet.
+/// Simple Interleaf `/v1/leaf` API Key configuration & Pull/Push sync sheet.
+/// Enforces read-only scopes cleanly: hides Push on read-only keys and offers 1-tap Duplicate to a local leaf.
 struct APIKeySheet: View {
     @Bindable var store: RawStore
     let palette: RawPalette
@@ -8,6 +9,14 @@ struct APIKeySheet: View {
 
     @State private var apiKeyInput: String = ""
     @State private var originInput: String = ""
+
+    private var remoteEntry: LeafEntry? {
+        store.leaves.first(where: { $0.id == LeafLibrary.remoteLeafID })
+    }
+
+    private var remoteIsReadOnly: Bool {
+        remoteEntry?.isReadOnly == true
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,9 +77,12 @@ struct APIKeySheet: View {
                     Button {
                         Task {
                             await store.connectAPIKey(apiKeyInput, origin: originInput)
-                            if case .synced = store.syncStatus {
+                            switch store.syncStatus {
+                            case .synced, .readOnly:
                                 RawHaptics.light()
                                 dismiss()
+                            default:
+                                break
                             }
                         }
                     } label: {
@@ -92,7 +104,7 @@ struct APIKeySheet: View {
                     if store.hasAPIKey {
                         HStack(spacing: 8) {
                             Button {
-                                Task { await store.pullFromInterleaf(silent: false) }
+                                Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
                             } label: {
                                 Label("Pull", systemImage: "arrow.down")
                                     .font(RawFonts.ui(13, weight: .semibold))
@@ -104,18 +116,35 @@ struct APIKeySheet: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                Task { await store.pushToInterleaf(allowShrink: false) }
-                            } label: {
-                                Label("Push", systemImage: "arrow.up")
-                                    .font(RawFonts.ui(13, weight: .semibold))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                            if remoteIsReadOnly {
+                                Button {
+                                    if let r = remoteEntry { store.selectLeaf(r.id) }
+                                    store.duplicateActiveLeaf()
+                                    dismiss()
+                                } label: {
+                                    Label("Duplicate Local", systemImage: "doc.on.doc")
+                                        .font(RawFonts.ui(13, weight: .semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.accent, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Button {
+                                    Task { await store.pushToInterleaf(allowShrink: false) }
+                                } label: {
+                                    Label("Push", systemImage: "arrow.up")
+                                        .font(RawFonts.ui(13, weight: .semibold))
+                                        .foregroundStyle(palette.ink)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
 
                         if case .confirmShrink(let msg) = store.syncStatus {
@@ -161,43 +190,27 @@ struct APIKeySheet: View {
             originInput = store.apiOrigin
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 
     @ViewBuilder
     private var statusRow: some View {
-        HStack(spacing: 8) {
+        let (label, color): (String, Color) = {
             switch store.syncStatus {
-            case .local:
-                Text("Local only")
-                    .font(RawFonts.mono(12))
-                    .foregroundStyle(palette.inkFaint)
-            case .syncing:
-                Text("Syncing")
-                    .font(RawFonts.mono(12, bold: true))
-                    .foregroundStyle(palette.guide)
-            case .synced(let rev):
-                Text(rev.map { "Connected  rev \($0)" } ?? "Connected")
-                    .font(RawFonts.mono(12, bold: true))
-                    .foregroundStyle(palette.ok)
-            case .dirty:
-                Text("Local changes pending push")
-                    .font(RawFonts.mono(12))
-                    .foregroundStyle(palette.inkSoft)
-            case .confirmShrink:
-                Text("Confirmation required")
-                    .font(RawFonts.mono(12, bold: true))
-                    .foregroundStyle(palette.accentInk)
-            case .error(let msg):
-                Text(msg)
-                    .font(RawFonts.ui(12.5))
-                    .foregroundStyle(palette.accentInk)
-                    .fixedSize(horizontal: false, vertical: true)
+            case .local: return ("Local leaf", palette.inkSoft)
+            case .syncing: return ("Syncing with /v1/leaf…", palette.guide)
+            case .synced(let rev): return (rev.map { "Connected (Read & Write, rev \($0))" } ?? "Connected (Read & Write)", palette.ok)
+            case .readOnly(let rev): return (rev.map { "Connected (Read-only, rev \($0)) — duplicate to edit" } ?? "Connected (Read-only) — duplicate to edit", palette.guide)
+            case .dirty: return ("Local edits pending push", palette.guide)
+            case .confirmShrink: return ("Large deletion awaits confirmation", palette.accentInk)
+            case .error(let msg): return (msg, palette.accentInk)
             }
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
+        }()
+        Text(label)
+            .font(RawFonts.mono(12))
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
     }
 }

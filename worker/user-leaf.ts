@@ -2499,12 +2499,14 @@ export class UserLeafEngine {
       if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
       const { rev: leafRev, source } = this.ensureCurrentRevCached(userId);
       const etag = formatLeafEtag(leafRev);
+      const scopesHdr = token.scopes.join(" ");
       if (ifNoneMatchMatches(request.headers.get("if-none-match"), leafRev)) {
         return new Response(null, {
           status: 304,
           headers: {
             ...CORS_HEADERS,
             etag,
+            "x-leaf-scopes": scopesHdr,
             vary: "Accept",
             "cache-control": "no-store",
             "referrer-policy": "no-referrer",
@@ -2545,6 +2547,7 @@ export class UserLeafEngine {
             "content-type": "application/json; charset=utf-8",
             "content-length": String(byteLen),
             etag,
+            "x-leaf-scopes": scopesHdr,
             vary: "Accept",
             "cache-control": "no-store",
             "referrer-policy": "no-referrer",
@@ -2563,6 +2566,7 @@ export class UserLeafEngine {
             "content-type": "text/markdown; charset=utf-8",
             "content-length": String(byteLen),
             etag,
+            "x-leaf-scopes": scopesHdr,
             vary: "Accept",
             "cache-control": "no-store",
             "referrer-policy": "no-referrer",
@@ -2580,6 +2584,7 @@ export class UserLeafEngine {
           "content-type": "text/plain; charset=utf-8",
           "content-length": String(byteLen),
           etag,
+          "x-leaf-scopes": scopesHdr,
           vary: "Accept",
           "cache-control": "no-store",
           "referrer-policy": "no-referrer",

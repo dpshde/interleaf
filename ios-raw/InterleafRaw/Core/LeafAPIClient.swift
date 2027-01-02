@@ -5,6 +5,7 @@ enum LeafAPIError: LocalizedError, Sendable {
     case invalidOrigin
     case missingAPIKey
     case unauthorized(String)
+    case readOnlyScope(String)
     case preconditionFailed(etag: String?, remoteSource: String)
     case shrinkGuardRequired(String)
     case httpStatus(Int, String)
@@ -14,7 +15,8 @@ enum LeafAPIError: LocalizedError, Sendable {
         switch self {
         case .invalidOrigin: return "Invalid server URL."
         case .missingAPIKey: return "Enter an Interleaf API key."
-        case .unauthorized(let detail): return detail.isEmpty ? "Unauthorized — check API key scopes (leaf:read / leaf:write)." : detail
+        case .unauthorized(let detail): return detail.isEmpty ? "Unauthorized — check API key." : detail
+        case .readOnlyScope(let detail): return detail.isEmpty ? "Read-only API key — duplicate leaf to edit locally." : detail
         case .preconditionFailed: return "Remote study changed concurrently."
         case .shrinkGuardRequired(let msg): return msg.isEmpty ? "Large deletion requires confirmation." : msg
         case .httpStatus(let code, let msg): return msg.isEmpty ? "HTTP \(code)" : "HTTP \(code): \(msg)"
@@ -27,6 +29,17 @@ struct LeafPullResponse: Sendable {
     let text: String?
     let etag: String?
     let modified: Bool
+    /// Parsed from `X-Leaf-Scopes` header or `/auth/me` fallback; `nil` only if server omits both.
+    let scopes: [String]?
+
+    var canWrite: Bool? {
+        guard let scopes else { return nil }
+        return Self.scopesAllowWrite(scopes)
+    }
+
+    static func scopesAllowWrite(_ scopes: [String]) -> Bool {
+        scopes.contains("*") || scopes.contains("leaf:write")
+    }
 }
 
 struct LeafPutResponse: Sendable {
@@ -36,7 +49,7 @@ struct LeafPutResponse: Sendable {
     let source: String?
 }
 
-/// Minimal Keychain-backed `/v1/leaf` API-key client (read & write, ETag concurrency, 409 shrink confirmation).
+/// Minimal Keychain-backed `/v1/leaf` API-key client (read & write, scope detection, ETag concurrency, 409 shrink confirmation).
 enum LeafKeychain {
     private static let service = "interleaf.raw.apikey"
     private static let account = "default"
@@ -107,10 +120,31 @@ struct LeafAPIClient: Sendable {
 
     private static func extractErrorMessage(_ data: Data) -> String {
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let msg = (json["error"] as? String) ?? (json["message"] as? String) {
+           let msg = (json["detail"] as? String) ?? (json["error"] as? String) ?? (json["message"] as? String) {
             return msg
         }
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func parseScopesHeader(_ raw: String?) -> [String]? {
+        guard let raw else { return nil }
+        let parts = raw
+            .split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts
+    }
+
+    func fetchScopesFallback() async -> [String]? {
+        guard let req = try? makeRequest(method: "GET", path: "/auth/me"),
+              let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let scopes = json["scopes"] as? [String],
+              !scopes.isEmpty
+        else { return nil }
+        return scopes
     }
 
     func pullText(ifNoneMatch: String? = nil) async throws -> LeafPullResponse {
@@ -122,15 +156,20 @@ struct LeafAPIClient: Sendable {
         let (data, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw LeafAPIError.invalidResponse }
         let etag = http.value(forHTTPHeaderField: "ETag") ?? ifNoneMatch
+        let headerScopes = Self.parseScopesHeader(http.value(forHTTPHeaderField: "X-Leaf-Scopes"))
 
         switch http.statusCode {
         case 304:
-            return LeafPullResponse(text: nil, etag: etag, modified: false)
+            let scopes = if let headerScopes { headerScopes } else { await fetchScopesFallback() }
+            return LeafPullResponse(text: nil, etag: etag, modified: false, scopes: scopes)
         case 200:
             guard let text = String(data: data, encoding: .utf8) else { throw LeafAPIError.invalidResponse }
-            return LeafPullResponse(text: text, etag: etag, modified: true)
-        case 401, 403:
+            let scopes = if let headerScopes { headerScopes } else { await fetchScopesFallback() }
+            return LeafPullResponse(text: text, etag: etag, modified: true, scopes: scopes)
+        case 401:
             throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
         default:
             throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
         }
@@ -163,8 +202,10 @@ struct LeafAPIClient: Sendable {
             throw LeafAPIError.preconditionFailed(etag: http.value(forHTTPHeaderField: "ETag"), remoteSource: remote)
         case 409:
             throw LeafAPIError.shrinkGuardRequired(Self.extractErrorMessage(data))
-        case 401, 403:
+        case 401:
             throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
         default:
             throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
         }

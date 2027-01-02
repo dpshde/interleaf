@@ -1546,6 +1546,10 @@ async function run() {
     workerEnv,
   );
   assert(fpKeyCheck1.status === 200, "PAT minted by first-party Interleaf grant must read /v1/leaf JSON");
+  assert(
+    fpKeyCheck1.headers.get("x-leaf-scopes") === "leaf:read",
+    `GET /v1/leaf must expose granted scopes via x-leaf-scopes (got ${fpKeyCheck1.headers.get("x-leaf-scopes")})`,
+  );
   const postUseGrantsRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/grants", {
       headers: { authorization: `Bearer ${fpToken}` },

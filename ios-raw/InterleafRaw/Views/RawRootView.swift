@@ -50,6 +50,9 @@ struct RawRootView: View {
         .sheet(isPresented: $store.apiSheetPresented) {
             APIKeySheet(store: store, palette: palette)
         }
+        .sheet(isPresented: $store.leavesSheetPresented) {
+            LeavesSheet(store: store, palette: palette)
+        }
     }
 
     // MARK: - Native Adaptive Stage (Respects Asymmetric Safe Areas & Physical Fold Division)
@@ -144,6 +147,15 @@ struct RawRootView: View {
     private var trailingControlsToolbar: some ToolbarContent {
         if showWideToolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    store.leavesSheetPresented = true
+                    RawHaptics.selection()
+                } label: {
+                    Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                        .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
+                }
+                .accessibilityLabel("Switch or duplicate leaves")
+
                 Menu {
                     Picker("View", selection: $store.viewMode) {
                         Label("Reader", systemImage: "book.closed").tag(RawViewMode.reader)
@@ -163,13 +175,6 @@ struct RawRootView: View {
                     Image(systemName: wideModeIcon)
                 }
                 .accessibilityLabel("Layout mode")
-
-                Button {
-                    store.formatDocument()
-                } label: {
-                    Image(systemName: "text.alignleft")
-                }
-                .accessibilityLabel("Format .leaf")
 
                 Button {
                     store.showAST.toggle()
@@ -210,19 +215,24 @@ struct RawRootView: View {
                 .accessibilityLabel(store.compactPane == .raw ? "Switch to Reader" : "Switch to Raw editor")
 
                 Button {
-                    store.apiSheetPresented = true
+                    store.leavesSheetPresented = true
                     RawHaptics.selection()
                 } label: {
-                    Image(systemName: syncIconName)
-                        .foregroundStyle(syncIconColor)
+                    Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                        .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
                 }
-                .accessibilityLabel("Interleaf API sync")
+                .accessibilityLabel("Switch or duplicate leaves")
 
                 Menu {
                     Button {
-                        store.formatDocument()
+                        store.leavesSheetPresented = true
                     } label: {
-                        Label("Format .leaf", systemImage: "text.alignleft")
+                        Label("Leaves", systemImage: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
+                    }
+                    Button {
+                        store.apiSheetPresented = true
+                    } label: {
+                        Label("Interleaf API", systemImage: syncIconName)
                     }
                     Button {
                         store.showAST.toggle()
@@ -238,14 +248,16 @@ struct RawRootView: View {
                     if store.hasAPIKey {
                         Divider()
                         Button {
-                            Task { await store.pullFromInterleaf(silent: false) }
+                            Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
                         } label: {
                             Label("Pull from Interleaf", systemImage: "arrow.down")
                         }
-                        Button {
-                            Task { await store.pushToInterleaf(allowShrink: false) }
-                        } label: {
-                            Label("Push to Interleaf", systemImage: "arrow.up")
+                        if !store.isActiveReadOnly {
+                            Button {
+                                Task { await store.pushToInterleaf(allowShrink: false) }
+                            } label: {
+                                Label("Push to Interleaf", systemImage: "arrow.up")
+                            }
                         }
                     }
                 } label: {
@@ -269,6 +281,7 @@ struct RawRootView: View {
         case .local: return "key"
         case .syncing: return "arrow.triangle.2.circlepath"
         case .synced: return "checkmark.icloud"
+        case .readOnly: return "lock.icloud"
         case .dirty: return "icloud.and.arrow.up"
         case .confirmShrink, .error: return "exclamationmark.icloud"
         }
@@ -277,7 +290,7 @@ struct RawRootView: View {
     private var syncIconColor: Color {
         switch store.syncStatus {
         case .local, .dirty: return palette.inkSoft
-        case .syncing: return palette.guide
+        case .syncing, .readOnly: return palette.guide
         case .synced: return palette.ok
         case .confirmShrink, .error: return palette.accentInk
         }

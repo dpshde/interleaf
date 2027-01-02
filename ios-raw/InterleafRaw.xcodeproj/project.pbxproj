@@ -12,12 +12,14 @@
 		57BD6D2D48AFD0DC1C88F2A6 /* RawFFI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3158B0DD71D93F3C96397DE7 /* RawFFI.swift */; };
 		6C3133BEA66CFB7545A8C289 /* OfflineBSB.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2FF871189FED44402D0CBC /* OfflineBSB.swift */; };
 		87F1E28D1BDE083D85045872 /* LeafAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */; };
+		DB4CFA8AA6F9251FDE24936F /* LeafLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE53924E62E6FA5970F553D0 /* LeafLibrary.swift */; };
 		DFE52324C5E982008BBF7F11 /* DuoSplitLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */; };
 		148D7010DCCE82C24EA9FBB1 /* RawStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77B5E687CADE537496480BA3 /* RawStore.swift */; };
 		DDEBF830E164497AA46D1141 /* RawEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */; };
 		269D62E2F9B25BE8F8797618 /* SimpleReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */; };
 		82227280F36DF70EA084692F /* BookChapterPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */; };
 		7CE2096166DE03C904A56F8F /* APIKeySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C658E6659DA97938031F091 /* APIKeySheet.swift */; };
+		5DD541FF37DC6EF4B3704147 /* LeavesSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */; };
 		69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17847617B752780E887A931C /* RawRootView.swift */; };
 		A4DBB39F9047B3521B9C2D22 /* InterleafRawTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCB7388125B0E174AE834702 /* InterleafRawTests.swift */; };
 		BD32AC6D1EF58148C88D833F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4F0F08CB59E158F725037D65 /* Assets.xcassets */; };
@@ -48,12 +50,14 @@
 		3158B0DD71D93F3C96397DE7 /* RawFFI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawFFI.swift"; path = "InterleafRaw/Core/RawFFI.swift"; sourceTree = "<group>"; };
 		AC2FF871189FED44402D0CBC /* OfflineBSB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OfflineBSB.swift"; path = "InterleafRaw/Core/OfflineBSB.swift"; sourceTree = "<group>"; };
 		C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafAPIClient.swift"; path = "InterleafRaw/Core/LeafAPIClient.swift"; sourceTree = "<group>"; };
+		EE53924E62E6FA5970F553D0 /* LeafLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafLibrary.swift"; path = "InterleafRaw/Core/LeafLibrary.swift"; sourceTree = "<group>"; };
 		3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DuoSplitLayout.swift"; path = "InterleafRaw/Core/DuoSplitLayout.swift"; sourceTree = "<group>"; };
 		77B5E687CADE537496480BA3 /* RawStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawStore.swift"; path = "InterleafRaw/Core/RawStore.swift"; sourceTree = "<group>"; };
 		528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawEditorView.swift"; path = "InterleafRaw/Views/RawEditorView.swift"; sourceTree = "<group>"; };
 		4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SimpleReaderView.swift"; path = "InterleafRaw/Views/SimpleReaderView.swift"; sourceTree = "<group>"; };
 		BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookChapterPickerSheet.swift"; path = "InterleafRaw/Views/BookChapterPickerSheet.swift"; sourceTree = "<group>"; };
 		6C658E6659DA97938031F091 /* APIKeySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "APIKeySheet.swift"; path = "InterleafRaw/Views/APIKeySheet.swift"; sourceTree = "<group>"; };
+		A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeavesSheet.swift"; path = "InterleafRaw/Views/LeavesSheet.swift"; sourceTree = "<group>"; };
 		17847617B752780E887A931C /* RawRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawRootView.swift"; path = "InterleafRaw/Views/RawRootView.swift"; sourceTree = "<group>"; };
 		DCB7388125B0E174AE834702 /* InterleafRawTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafRawTests.swift"; path = "InterleafRawTests/InterleafRawTests.swift"; sourceTree = "<group>"; };
 		4F0F08CB59E158F725037D65 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = InterleafRaw/Resources/Assets.xcassets; sourceTree = "<group>"; };
@@ -108,12 +112,14 @@
 				3158B0DD71D93F3C96397DE7 /* RawFFI.swift */,
 				AC2FF871189FED44402D0CBC /* OfflineBSB.swift */,
 				C2D85B04F5BD768400D93470 /* LeafAPIClient.swift */,
+				EE53924E62E6FA5970F553D0 /* LeafLibrary.swift */,
 				3A57138B26E8A9381D3A0590 /* DuoSplitLayout.swift */,
 				77B5E687CADE537496480BA3 /* RawStore.swift */,
 				528E756B39D3D8E95CDA9B33 /* RawEditorView.swift */,
 				4A941FAFBD0A50B0F3DB4B9B /* SimpleReaderView.swift */,
 				BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */,
 				6C658E6659DA97938031F091 /* APIKeySheet.swift */,
+				A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */,
 				17847617B752780E887A931C /* RawRootView.swift */,
 				4F0F08CB59E158F725037D65 /* Assets.xcassets */,
 				FFD687B4BBDB68D18C414E5E /* Info.plist */,
@@ -274,12 +280,14 @@
 				57BD6D2D48AFD0DC1C88F2A6 /* RawFFI.swift */,
 				6C3133BEA66CFB7545A8C289 /* OfflineBSB.swift */,
 				87F1E28D1BDE083D85045872 /* LeafAPIClient.swift */,
+				DB4CFA8AA6F9251FDE24936F /* LeafLibrary.swift */,
 				DFE52324C5E982008BBF7F11 /* DuoSplitLayout.swift */,
 				148D7010DCCE82C24EA9FBB1 /* RawStore.swift */,
 				DDEBF830E164497AA46D1141 /* RawEditorView.swift */,
 				269D62E2F9B25BE8F8797618 /* SimpleReaderView.swift */,
 				82227280F36DF70EA084692F /* BookChapterPickerSheet.swift */,
 				7CE2096166DE03C904A56F8F /* APIKeySheet.swift */,
+				5DD541FF37DC6EF4B3704147 /* LeavesSheet.swift */,
 				69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

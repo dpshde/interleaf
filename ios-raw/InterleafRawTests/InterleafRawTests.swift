@@ -4,6 +4,13 @@ import XCTest
 @MainActor
 final class InterleafRawTests: XCTestCase {
 
+    private func makeTempLibraryRoot() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interleaf-raw-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     func testOfflineBSBLoadsAll66BooksAndRomans8() {
         let bsb = OfflineBSB.shared
         XCTAssertTrue(bsb.isLoaded, "Bundled bsb.dat.gz must decompress cleanly")
@@ -64,7 +71,8 @@ final class InterleafRawTests: XCTestCase {
             compactPane: .reader,
             rawLeading: false,
             readerRatio: 0.5,
-            size: CGSize(width: 780, height: 844)
+            size: CGSize(width: 780, height: 844),
+            isRegularHorizontal: true
         )
         XCTAssertTrue(unfolded.canSplit)
         XCTAssertTrue(unfolded.isSplitActive)
@@ -96,7 +104,112 @@ final class InterleafRawTests: XCTestCase {
         XCTAssertFalse(hinged.rawFrame.intersects(hinge.frame))
     }
 
-    @MainActor
+    func testZeroJoltTypingBasicRawToolsAndScopedSplice() {
+        let root = makeTempLibraryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = RawStore(initialSource: RawStore.starterLeaf, libraryRoot: root)
+        store.scriptScope = .all
+        let revBeforeType = store.editorRevision
+
+        // Typing in RAW must NOT bump editorRevision (guarantees zero UITextView buffer replacement / scroll jolt)
+        let edited = store.editorText + "\n@ROM.8.28\n  mark gold \"work together for good\"\n"
+        store.handleUserEditorEdit(edited)
+        XCTAssertEqual(store.editorRevision, revBeforeType, "User typing must never trigger buffer replacement")
+        XCTAssertTrue(store.source.contains("@ROM.8.28"))
+
+        // Find in RAW (case-insensitive + cycling)
+        store.findOpen = true
+        store.findQuery = "condemnation"
+        XCTAssertGreaterThanOrEqual(store.findMatches.count, 3)
+        let firstIdx = store.activeFindIndex
+        store.stepFindMatch(1)
+        XCTAssertNotEqual(store.activeFindIndex, firstIdx)
+
+        // Chapter scope extraction & splicing preserves outside-chapter blocks (e.g. @ROM book note)
+        store.selectChapter("ROM.8")
+        store.scriptScope = .chapter
+        XCTAssertTrue(store.editorText.contains("@ROM.8.1-2"))
+        XCTAssertFalse(store.editorText.contains("Written from Corinth"), "Chapter scope must omit book-level @ROM note")
+
+        let chapterEdit = store.editorText + "\n@ROM.8.39\n  mark blue \"separate us\"\n"
+        store.handleUserEditorEdit(chapterEdit)
+        XCTAssertTrue(store.source.contains("@ROM.8.39"))
+        XCTAssertTrue(store.source.contains("Written from Corinth"), "Splicing chapter scope must preserve book-level @ROM note")
+
+        // Stamp today's date on an undated statement line via single-source Rust FFI
+        store.scriptScope = .all
+        if let range = store.editorText.range(of: "mark blue \"separate us\"") {
+            let utf16Loc = store.editorText.utf16.distance(from: store.editorText.startIndex, to: range.lowerBound)
+            store.handleCaretMoved(utf16Offset: utf16Loc)
+            store.stampTodayAtCaret()
+            XCTAssertTrue(store.source.contains("date \(RawStore.todayIsoDate())"))
+        } else {
+            XCTFail("Expected @ROM.8.39 mark line")
+        }
+
+        // Order document via single-source Rust FFI
+        store.applyOrder(.canonical)
+        XCTAssertEqual(store.orderMode, .canonical)
+    }
+
+    func testReadOnlyAPIKeyBlocksWritesUntilDuplicatedToLocalLeaf() {
+        let root = makeTempLibraryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = RawStore(initialSource: RawStore.starterLeaf, libraryRoot: root)
+        let remoteSource = """
+        title "Shared Church Study"
+        v11n eng
+        by human:pastor
+
+        @ROM.8.1
+          mark gold "no condemnation"
+        """
+
+        // Connect read-only key (`leaf:read` only, no `leaf:write`)
+        XCTAssertFalse(LeafPullResponse.scopesAllowWrite(["leaf:read"]))
+        XCTAssertFalse(LeafPullResponse.scopesAllowWrite(["leaf:read", "leaf:propose"]))
+        XCTAssertTrue(LeafPullResponse.scopesAllowWrite(["leaf:read", "leaf:write"]))
+        XCTAssertTrue(LeafPullResponse.scopesAllowWrite(["*"]))
+
+        store.applyRemotePullResult(
+            text: remoteSource,
+            etag: "\"12\"",
+            scopes: ["leaf:read"],
+            origin: LeafAPIClient.defaultOrigin,
+            activateRemote: true
+        )
+        XCTAssertTrue(store.isActiveReadOnly)
+        XCTAssertEqual(store.syncStatus, .readOnly(rev: 12))
+        XCTAssertEqual(store.leaves.count, 2, "Should keep existing local leaf alongside remote leaf")
+
+        // All write paths must be strictly blocked on the read-only remote leaf
+        let snapshot = store.source
+        store.handleUserEditorEdit(snapshot + "\n@ROM.8.2\n  mark blue \"free\"\n")
+        store.formatDocument()
+        store.applyOrder(.canonical)
+        store.stampTodayAtCaret()
+        XCTAssertEqual(store.source, snapshot, "Read-only leaf must reject all edits")
+
+        // Duplicating creates an independent writable local leaf without touching the read-only remote leaf
+        let copy = store.duplicateActiveLeaf()
+        XCTAssertEqual(copy.kind, .local)
+        XCTAssertFalse(copy.isReadOnly)
+        XCTAssertFalse(store.isActiveReadOnly)
+        XCTAssertEqual(store.activeLeafID, copy.id)
+        XCTAssertEqual(store.leaves.count, 3)
+
+        let forkedEdit = store.editorText + "\n@ROM.8.28\n  mark green \"all things\"\n"
+        store.handleUserEditorEdit(forkedEdit)
+        XCTAssertTrue(store.source.contains("@ROM.8.28"), "Duplicated local leaf must allow edits")
+
+        // Switching back to the read-only remote leaf confirms it stayed untouched & still read-only
+        store.selectLeaf(LeafLibrary.remoteLeafID)
+        XCTAssertTrue(store.isActiveReadOnly)
+        XCTAssertFalse(store.source.contains("@ROM.8.28"))
+    }
+
     func testFirstChapterPrefersExplicitChapterOverBookNote() {
         let doc = RawFFI.parseDocument(RawStore.starterLeaf)
         XCTAssertEqual(RawStore.firstChapter(in: doc), "ROM.8")

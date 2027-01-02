@@ -6,6 +6,7 @@ enum RawSyncStatus: Equatable, Sendable {
     case local
     case syncing
     case synced(rev: Int?)
+    case readOnly(rev: Int?)
     case dirty
     case confirmShrink(String)
     case error(String)
@@ -21,19 +22,67 @@ struct RawLineJump: Equatable, Sendable {
     let line: Int
 }
 
+struct RawRangeJump: Equatable, Sendable {
+    let id: UUID
+    let range: NSRange
+}
+
 @MainActor
 @Observable
 final class RawStore {
-    var source: String {
-        didSet {
-            guard source != oldValue else { return }
-            handleSourceEdited()
-        }
+    // Multi-leaf library
+    private let libraryRoot: URL
+    private(set) var leaves: [LeafEntry] = []
+    private(set) var activeLeafID: String = ""
+
+    var activeLeaf: LeafEntry? {
+        leaves.first(where: { $0.id == activeLeafID })
     }
+
+    var isActiveReadOnly: Bool {
+        activeLeaf?.isReadOnly == true
+    }
+
+    /// Full `.leaf` source of the active leaf.
+    private(set) var source: String
+    /// Text currently displayed in the RAW editor (`source` in `.all`, chapter slice in `.chapter`).
+    private(set) var editorText: String
+    /// Incremented ONLY on external buffer replacements (leaf/scope/chapter switch, Format, Order, Pull)
+    /// so `RawSyntaxTextView` never replaces `NSTextStorage` characters during user typing (zero scroll jolt).
+    private(set) var editorRevision: Int = 0
+    /// Whether the latest `editorRevision` should reset scroll to top (true on leaf/scope switch, false on Format/Order/Stamp).
+    private(set) var resetScrollOnNextRevision: Bool = false
 
     private(set) var doc: RawParsedDocument
     private(set) var prettyJSON: String = ""
     var currentChapter: String
+
+    // Basic web RAW tools (Old Growth floor)
+    var scriptScope: RawScriptScope {
+        didSet {
+            guard scriptScope != oldValue else { return }
+            UserDefaults.standard.set(scriptScope.rawValue, forKey: Keys.scriptScope)
+            refreshEditorSlice(resetScroll: true)
+        }
+    }
+    var orderMode: RawOrderMode {
+        didSet { UserDefaults.standard.set(orderMode.rawValue, forKey: Keys.orderMode) }
+    }
+    var findOpen: Bool = false {
+        didSet {
+            if !findOpen {
+                findQuery = ""
+                findMatches = []
+                activeFindIndex = 0
+            }
+        }
+    }
+    var findQuery: String = "" {
+        didSet { recomputeFindMatches(scrollToFirst: true) }
+    }
+    private(set) var findMatches: [NSRange] = []
+    private(set) var activeFindIndex: Int = 0
+    private(set) var lastCaretUTF16Offset: Int = 0
 
     // Layout & iPhone Duo Split state (persisted cleanly)
     var viewMode: RawViewMode {
@@ -60,9 +109,11 @@ final class RawStore {
     // Active sheets
     var pickerPresented: Bool = false
     var apiSheetPresented: Bool = false
+    var leavesSheetPresented: Bool = false
 
     // Editor / Reader sync
     var pendingJump: RawLineJump?
+    var pendingRangeJump: RawRangeJump?
     var activeDiagIndex: Int = 0
     var statusToast: String?
 
@@ -71,6 +122,7 @@ final class RawStore {
         didSet { UserDefaults.standard.set(apiOrigin, forKey: Keys.apiOrigin) }
     }
     private(set) var hasAPIKey: Bool
+    private(set) var remoteScopes: [String] = []
     private(set) var syncStatus: RawSyncStatus = .local
     private(set) var etag: String?
     private(set) var lastSyncedSource: String?
@@ -78,7 +130,6 @@ final class RawStore {
     private var saveTask: Task<Void, Never>?
     private var autoPushTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
-    private var suppressSyncPush = false
 
     private enum Keys {
         static let viewMode = "interleaf.raw.viewMode"
@@ -89,6 +140,8 @@ final class RawStore {
         static let apiOrigin = "interleaf.raw.apiOrigin"
         static let chapter = "interleaf.raw.chapter"
         static let etag = "interleaf.raw.etag"
+        static let scriptScope = "interleaf.raw.scriptScope"
+        static let orderMode = "interleaf.raw.orderMode"
     }
 
     static let starterLeaf = """
@@ -130,33 +183,84 @@ final class RawStore {
       mark gold #pneuma
     """
 
-    init(initialSource: String? = nil) {
+    init(initialSource: String? = nil, libraryRoot: URL? = nil) {
         let ud = UserDefaults.standard
-        let diskSource = initialSource ?? Self.loadLocalDraft() ?? Self.starterLeaf
-        let parsed = RawFFI.parseDocument(diskSource)
+        let root = LeafLibrary.baseDirectory(customRoot: libraryRoot)
+        self.libraryRoot = root
 
-        self.source = diskSource
+        let manifest: LeafManifest
+        let loadedSource: String
+        if let initialSource {
+            let entry = LeafEntry(
+                id: "test-1",
+                name: LeafLibrary.deriveName(from: initialSource, fallback: "study.leaf"),
+                kind: .local,
+                origin: nil,
+                etag: nil,
+                scopes: [],
+                readOnly: false,
+                updatedAt: Date()
+            )
+            LeafLibrary.saveText(initialSource, for: entry.id, in: root)
+            manifest = LeafManifest(activeId: entry.id, entries: [entry])
+            LeafLibrary.saveManifest(manifest, in: root)
+            loadedSource = initialSource
+        } else {
+            manifest = LeafLibrary.loadManifest(in: root, defaultSource: Self.starterLeaf)
+            loadedSource = LeafLibrary.loadText(for: manifest.activeId, in: root) ?? Self.starterLeaf
+        }
+
+        self.leaves = manifest.entries
+        self.activeLeafID = manifest.activeId
+        let parsed = RawFFI.parseDocument(loadedSource)
+
+        self.source = loadedSource
         self.doc = parsed
+        let initialScope = RawScriptScope(rawValue: ud.string(forKey: Keys.scriptScope) ?? "") ?? .all
+        self.scriptScope = initialScope
+        self.orderMode = RawOrderMode(rawValue: ud.string(forKey: Keys.orderMode) ?? "") ?? .recent
         self.viewMode = RawViewMode(rawValue: ud.string(forKey: Keys.viewMode) ?? "") ?? .split
         self.compactPane = CompactPane(rawValue: ud.string(forKey: Keys.compactPane) ?? "") ?? .reader
         self.rawLeading = ud.bool(forKey: Keys.rawLeading)
         let savedRatio = ud.double(forKey: Keys.splitRatio)
         self.splitRatio = savedRatio > 0 ? savedRatio : DuoSplitLayout.defaultRatio
         self.theme = RawAppTheme(rawValue: ud.string(forKey: Keys.theme) ?? "") ?? .paper
-        let loadedETag = ud.string(forKey: Keys.etag)
-        let loadedHasKey = LeafKeychain.load() != nil
-        self.apiOrigin = ud.string(forKey: Keys.apiOrigin) ?? LeafAPIClient.defaultOrigin
+
+        let activeEntry = manifest.entries.first(where: { $0.id == manifest.activeId })
+        let loadedETag = activeEntry?.etag ?? ud.string(forKey: Keys.etag)
+        let loadedHasKey = (initialSource == nil) && (LeafKeychain.load() != nil)
+        self.apiOrigin = activeEntry?.origin ?? ud.string(forKey: Keys.apiOrigin) ?? LeafAPIClient.defaultOrigin
         self.etag = loadedETag
         self.hasAPIKey = loadedHasKey
-        self.syncStatus = loadedHasKey ? .synced(rev: Self.parseETagRev(loadedETag)) : .local
+        self.remoteScopes = activeEntry?.scopes ?? []
 
-        if let savedCh = ud.string(forKey: Keys.chapter), OfflineBSB.shared.chapter(savedCh) != nil {
-            self.currentChapter = savedCh
+        if let activeEntry, activeEntry.isRemote {
+            if activeEntry.isReadOnly {
+                self.syncStatus = .readOnly(rev: Self.parseETagRev(activeEntry.etag))
+            } else if loadedHasKey {
+                self.syncStatus = .synced(rev: Self.parseETagRev(activeEntry.etag))
+            } else {
+                self.syncStatus = .local
+            }
         } else {
-            self.currentChapter = Self.firstChapter(in: parsed)
+            self.syncStatus = .local
         }
 
-        // Support deterministic UI screenshot flags in Simulator tests
+        let resolvedChapter: String
+        if let savedCh = ud.string(forKey: Keys.chapter), OfflineBSB.shared.chapter(savedCh) != nil {
+            resolvedChapter = savedCh
+        } else {
+            resolvedChapter = Self.firstChapter(in: parsed)
+        }
+        self.currentChapter = resolvedChapter
+
+        if initialScope == .chapter {
+            self.editorText = RawFFI.extractChapterScript(source: loadedSource, chapterRef: resolvedChapter).text
+        } else {
+            self.editorText = loadedSource
+        }
+
+        // Deterministic launch flags for Simulator verification
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--raw-ink") { self.theme = .ink }
         if args.contains("--raw-paper") { self.theme = .paper }
@@ -165,59 +269,230 @@ final class RawStore {
         if args.contains("--raw-split") { self.viewMode = .split }
         if args.contains("--raw-ast") {
             self.showAST = true
-            self.prettyJSON = RawFFI.prettyDocumentJSON(diskSource)
+            self.prettyJSON = RawFFI.prettyDocumentJSON(loadedSource)
         }
         if args.contains("--raw-api-sheet") { self.apiSheetPresented = true }
+        if args.contains("--raw-leaves-sheet") { self.leavesSheetPresented = true }
+        if args.contains("--raw-find") { self.findOpen = true }
+        if args.contains("--raw-chapter-scope") {
+            self.scriptScope = .chapter
+            self.editorText = RawFFI.extractChapterScript(source: loadedSource, chapterRef: resolvedChapter).text
+        }
 
-        if hasAPIKey && initialSource == nil {
+        if loadedHasKey && initialSource == nil {
             Task { await pullFromInterleaf(silent: true) }
         }
     }
 
-    // MARK: - Local Persistence
+    // MARK: - Persistence Helpers
 
-    private static var localDraftURL: URL? {
-        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
+    private func persistManifest() {
+        LeafLibrary.saveManifest(LeafManifest(activeId: activeLeafID, entries: leaves), in: libraryRoot)
+    }
+
+    private func scheduleDiskSave(leafID: String, text: String) {
+        saveTask?.cancel()
+        let root = libraryRoot
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            LeafLibrary.saveText(text, for: leafID, in: root)
         }
-        let folder = dir.appendingPathComponent("InterleafRaw", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("study.leaf")
     }
 
-    private static func loadLocalDraft() -> String? {
-        guard let url = localDraftURL,
-              let text = try? String(contentsOf: url, encoding: .utf8),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return text
+    private func touchActiveEntryMetadata(newSource: String) {
+        guard let idx = leaves.firstIndex(where: { $0.id == activeLeafID }) else { return }
+        leaves[idx].updatedAt = Date()
+        if leaves[idx].kind == .local && leaves[idx].name == "Untitled.leaf" {
+            let derived = LeafLibrary.deriveName(from: newSource, fallback: "Untitled.leaf")
+            if derived != "Untitled.leaf" {
+                leaves[idx].name = derived
+            }
+        }
+        persistManifest()
     }
 
-    private static func saveLocalDraft(_ text: String) {
-        guard let url = localDraftURL else { return }
-        try? Data(text.utf8).write(to: url, options: .atomic)
+    // MARK: - Multi-Leaf Operations
+
+    func selectLeaf(_ id: String) {
+        guard id != activeLeafID, let target = leaves.first(where: { $0.id == id }) else { return }
+        saveTask?.cancel()
+        LeafLibrary.saveText(source, for: activeLeafID, in: libraryRoot)
+        autoPushTask?.cancel()
+
+        activeLeafID = id
+        let text = LeafLibrary.loadText(for: id, in: libraryRoot) ?? ""
+        applyReplacedSource(text, resetScroll: true)
+        if OfflineBSB.shared.chapter(currentChapter) == nil {
+            currentChapter = Self.firstChapter(in: doc)
+        }
+        updateSyncStatusForActiveLeaf(target)
+        persistManifest()
+        RawHaptics.selection()
     }
 
-    // MARK: - Editing, Parsing & Formatting
+    @discardableResult
+    func duplicateActiveLeaf(named customName: String? = nil) -> LeafEntry {
+        let baseName = activeLeaf?.name ?? LeafLibrary.deriveName(from: source, fallback: "study.leaf")
+        let name = customName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? customName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : LeafLibrary.uniqueCopyName(base: baseName, existing: leaves)
+        let newID = "local-\(UUID().uuidString.prefix(8).lowercased())"
+        let entry = LeafEntry(
+            id: newID,
+            name: name,
+            kind: .local,
+            origin: nil,
+            etag: nil,
+            scopes: [],
+            readOnly: false,
+            updatedAt: Date()
+        )
+        LeafLibrary.saveText(source, for: newID, in: libraryRoot)
+        leaves.append(entry)
+        activeLeafID = newID
+        autoPushTask?.cancel()
+        syncStatus = .local
+        persistManifest()
+        // Keep exact same editor text & scroll position while unlocking editability cleanly
+        flashToast("Duplicated as \(name)")
+        RawHaptics.light()
+        return entry
+    }
 
-    private func handleSourceEdited() {
-        doc = RawFFI.parseDocument(source)
+    @discardableResult
+    func createLocalLeaf(name rawName: String? = nil, initialContent: String? = nil) -> LeafEntry {
+        saveTask?.cancel()
+        LeafLibrary.saveText(source, for: activeLeafID, in: libraryRoot)
+        autoPushTask?.cancel()
+
+        let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmed.isEmpty ? nextUntitledName() : trimmed
+        let newID = "local-\(UUID().uuidString.prefix(8).lowercased())"
+        let today = Self.todayIsoDate()
+        let content = initialContent ?? """
+        title "\(name)"
+        v11n eng
+        by human:reader
+        date \(today)
+
+        @\(currentChapter)
+          note:
+            
+        """
+        let entry = LeafEntry(
+            id: newID,
+            name: name,
+            kind: .local,
+            origin: nil,
+            etag: nil,
+            scopes: [],
+            readOnly: false,
+            updatedAt: Date()
+        )
+        LeafLibrary.saveText(content, for: newID, in: libraryRoot)
+        leaves.append(entry)
+        activeLeafID = newID
+        syncStatus = .local
+        applyReplacedSource(content, resetScroll: true)
+        persistManifest()
+        flashToast("Created \(name)")
+        RawHaptics.light()
+        return entry
+    }
+
+    func renameLeaf(_ id: String, to rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let idx = leaves.firstIndex(where: { $0.id == id }) else { return }
+        leaves[idx].name = name
+        leaves[idx].updatedAt = Date()
+        persistManifest()
+    }
+
+    func deleteLocalLeaf(_ id: String) {
+        guard let idx = leaves.firstIndex(where: { $0.id == id }),
+              leaves[idx].kind == .local,
+              leaves.count > 1
+        else { return }
+        leaves.remove(at: idx)
+        LeafLibrary.deleteFile(for: id, in: libraryRoot)
+        if activeLeafID == id, let fallback = leaves.first {
+            activeLeafID = fallback.id
+            let text = LeafLibrary.loadText(for: fallback.id, in: libraryRoot) ?? ""
+            applyReplacedSource(text, resetScroll: true)
+            updateSyncStatusForActiveLeaf(fallback)
+        }
+        persistManifest()
+        RawHaptics.light()
+    }
+
+    private func nextUntitledName() -> String {
+        let existing = Set(leaves.map { $0.name.lowercased() })
+        if !existing.contains("untitled") { return "Untitled" }
+        var n = 2
+        while existing.contains("untitled \(n)") { n += 1 }
+        return "Untitled \(n)"
+    }
+
+    private func updateSyncStatusForActiveLeaf(_ entry: LeafEntry) {
+        guard entry.isRemote else {
+            syncStatus = .local
+            return
+        }
+        if entry.isReadOnly {
+            syncStatus = .readOnly(rev: Self.parseETagRev(entry.etag))
+        } else if hasAPIKey {
+            syncStatus = .synced(rev: Self.parseETagRev(entry.etag))
+        } else {
+            syncStatus = .local
+        }
+    }
+
+    // MARK: - Editing, Scoping, Ordering, Stamping & Formatting (Zero-Jolt)
+
+    /// Called strictly from `UITextView` user typing — never bumps `editorRevision` so scroll never jolts.
+    func handleUserEditorEdit(_ nextEditorText: String) {
+        guard !isActiveReadOnly else {
+            // Defend at store boundary: revert any programmatic write attempt on read-only leaf
+            bumpEditorRevision(resetScroll: false)
+            flashToast("Read-only — duplicate to edit")
+            return
+        }
+        guard nextEditorText != editorText else { return }
+        editorText = nextEditorText
+
+        let nextFullSource: String
+        if scriptScope == .chapter {
+            nextFullSource = RawFFI.spliceChapterScript(source: source, chapterRef: currentChapter, editedText: nextEditorText)
+        } else {
+            nextFullSource = nextEditorText
+        }
+
+        commitFullSourceMutation(nextFullSource, fromUserTyping: true)
+    }
+
+    private func commitFullSourceMutation(_ nextFullSource: String, fromUserTyping: Bool) {
+        source = nextFullSource
+        doc = RawFFI.parseDocument(nextFullSource)
         if showAST {
-            prettyJSON = RawFFI.prettyDocumentJSON(source)
+            prettyJSON = RawFFI.prettyDocumentJSON(nextFullSource)
         }
         if activeDiagIndex >= doc.diagnostics.count {
             activeDiagIndex = 0
         }
-
-        let snapshot = source
-        saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            Self.saveLocalDraft(snapshot)
+        if findOpen && !findQuery.isEmpty {
+            recomputeFindMatches(scrollToFirst: false)
         }
 
-        if hasAPIKey && !suppressSyncPush {
+        scheduleDiskSave(leafID: activeLeafID, text: nextFullSource)
+        touchActiveEntryMetadata(newSource: nextFullSource)
+
+        if !fromUserTyping {
+            refreshEditorSlice(resetScroll: false)
+        }
+
+        // Only push automatically if active leaf is a WRITABLE remote leaf with an API key
+        if let active = activeLeaf, active.isRemote, !active.isReadOnly, hasAPIKey {
             syncStatus = .dirty
             autoPushTask?.cancel()
             autoPushTask = Task {
@@ -228,17 +503,44 @@ final class RawStore {
         }
     }
 
-    func applyExternalSource(_ next: String) {
-        suppressSyncPush = true
+    private func applyReplacedSource(_ next: String, resetScroll: Bool) {
         source = next
-        suppressSyncPush = false
-        Self.saveLocalDraft(next)
+        doc = RawFFI.parseDocument(next)
+        if showAST {
+            prettyJSON = RawFFI.prettyDocumentJSON(next)
+        }
+        if activeDiagIndex >= doc.diagnostics.count {
+            activeDiagIndex = 0
+        }
+        LeafLibrary.saveText(next, for: activeLeafID, in: libraryRoot)
+        refreshEditorSlice(resetScroll: resetScroll)
+    }
+
+    private func refreshEditorSlice(resetScroll: Bool) {
+        if scriptScope == .chapter {
+            editorText = RawFFI.extractChapterScript(source: source, chapterRef: currentChapter).text
+        } else {
+            editorText = source
+        }
+        bumpEditorRevision(resetScroll: resetScroll)
+        if findOpen && !findQuery.isEmpty {
+            recomputeFindMatches(scrollToFirst: false)
+        }
+    }
+
+    private func bumpEditorRevision(resetScroll: Bool) {
+        resetScrollOnNextRevision = resetScroll
+        editorRevision &+= 1
     }
 
     func formatDocument() {
+        guard !isActiveReadOnly else {
+            flashToast("Read-only — duplicate to format")
+            return
+        }
         let formatted = RawFFI.formatDocument(source)
         if formatted != source {
-            source = formatted
+            commitFullSourceMutation(formatted, fromUserTyping: false)
             flashToast("Formatted")
             RawHaptics.light()
         } else {
@@ -246,12 +548,116 @@ final class RawStore {
         }
     }
 
+    func applyOrder(_ mode: RawOrderMode) {
+        orderMode = mode
+        guard !isActiveReadOnly else {
+            flashToast("Read-only — duplicate to reorder")
+            return
+        }
+        let ordered = RawFFI.orderDocument(source, mode: mode)
+        if ordered != source {
+            commitFullSourceMutation(ordered, fromUserTyping: false)
+            flashToast("Ordered: \(mode.label)")
+            RawHaptics.light()
+        } else {
+            flashToast("Already \(mode.label.lowercased())")
+        }
+    }
+
+    func stampTodayAtCaret() {
+        guard !isActiveReadOnly else {
+            flashToast("Read-only — duplicate to edit")
+            return
+        }
+        let lineNum = lineNumber(atUTF16Offset: lastCaretUTF16Offset, in: editorText)
+        let today = Self.todayIsoDate()
+        if scriptScope == .chapter {
+            let stampedSlice = RawFFI.stampStatementLineDate(source: editorText, lineNum: lineNum, date: today)
+            if stampedSlice != editorText {
+                let spliced = RawFFI.spliceChapterScript(source: source, chapterRef: currentChapter, editedText: stampedSlice)
+                commitFullSourceMutation(spliced, fromUserTyping: false)
+                flashToast("Stamped \(today)")
+                RawHaptics.light()
+            } else {
+                flashToast("Line already dated")
+            }
+        } else {
+            let stamped = RawFFI.stampStatementLineDate(source: source, lineNum: lineNum, date: today)
+            if stamped != source {
+                commitFullSourceMutation(stamped, fromUserTyping: false)
+                flashToast("Stamped \(today)")
+                RawHaptics.light()
+            } else {
+                flashToast("Line already dated")
+            }
+        }
+    }
+
+    // MARK: - Find in RAW
+
+    func toggleFind() {
+        findOpen.toggle()
+        if findOpen {
+            if viewMode == .reader { viewMode = .split }
+            compactPane = .raw
+        }
+        RawHaptics.selection()
+    }
+
+    func recomputeFindMatches(scrollToFirst: Bool) {
+        let q = findQuery.trimmingCharacters(in: .newlines)
+        guard !q.isEmpty else {
+            findMatches = []
+            activeFindIndex = 0
+            return
+        }
+        let ns = editorText as NSString
+        var matches: [NSRange] = []
+        var searchStart = 0
+        while searchStart < ns.length && matches.count < 500 {
+            let r = ns.range(
+                of: q,
+                options: [.caseInsensitive],
+                range: NSRange(location: searchStart, length: ns.length - searchStart)
+            )
+            if r.location == NSNotFound || r.length == 0 { break }
+            matches.append(r)
+            searchStart = NSMaxRange(r)
+        }
+        findMatches = matches
+        if matches.isEmpty {
+            activeFindIndex = 0
+        } else {
+            activeFindIndex = min(activeFindIndex, matches.count - 1)
+            if scrollToFirst {
+                pendingRangeJump = RawRangeJump(id: UUID(), range: matches[activeFindIndex])
+            }
+        }
+    }
+
+    func stepFindMatch(_ delta: Int) {
+        guard !findMatches.isEmpty else { return }
+        let count = findMatches.count
+        activeFindIndex = ((activeFindIndex + delta) % count + count) % count
+        pendingRangeJump = RawRangeJump(id: UUID(), range: findMatches[activeFindIndex])
+        RawHaptics.selection()
+    }
+
+    // MARK: - Navigation & Sync
+
     func jumpToLine(_ line: Int, openRawIfCompact: Bool = true) {
         if openRawIfCompact {
-            if viewMode == .reader {
-                viewMode = .split
-            }
+            if viewMode == .reader { viewMode = .split }
             compactPane = .raw
+        }
+        if scriptScope == .chapter {
+            // Switch cleanly to full file if jumping to a line outside the current chapter slice
+            let slice = RawFFI.extractChapterScript(source: source, chapterRef: currentChapter)
+            if let sliceIdx = slice.lineMap.firstIndex(where: { $0 == line }) {
+                pendingJump = RawLineJump(id: UUID(), line: sliceIdx + 1)
+                return
+            }
+            scriptScope = .all
         }
         pendingJump = RawLineJump(id: UUID(), line: max(1, line))
     }
@@ -266,9 +672,13 @@ final class RawStore {
 
     func selectChapter(_ chKey: String) {
         guard OfflineBSB.shared.chapter(chKey) != nil else { return }
+        let changed = (currentChapter != chKey)
         currentChapter = chKey
         UserDefaults.standard.set(chKey, forKey: Keys.chapter)
         showAST = false
+        if changed && scriptScope == .chapter {
+            refreshEditorSlice(resetScroll: true)
+        }
     }
 
     func jumpToRef(_ rawRef: String) {
@@ -284,16 +694,17 @@ final class RawStore {
         RawHaptics.selection()
     }
 
-    func syncReaderToAnchorAtOffset(_ utf16Offset: Int) {
-        let ns = source as NSString
+    func handleCaretMoved(utf16Offset: Int) {
+        lastCaretUTF16Offset = utf16Offset
+        guard scriptScope == .all else { return }
+        let ns = editorText as NSString
         let clamped = max(0, min(utf16Offset, ns.length))
         let prefix = ns.substring(to: clamped)
         let lines = prefix.components(separatedBy: "\n")
         for rawLine in lines.reversed() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("@") else { continue }
-            let afterAt = trimmed.dropFirst()
-            let token = afterAt.prefix { !$0.isWhitespace }
+            let token = trimmed.dropFirst().prefix { !$0.isWhitespace }
             guard !token.isEmpty else { continue }
             if let parsed = RawFFI.parseRef(String(token)), let ch = parsed.chapter {
                 let key = "\(parsed.book).\(ch)"
@@ -330,7 +741,7 @@ final class RawStore {
         }
     }
 
-    // MARK: - Interleaf `/v1/leaf` API Key Sync
+    // MARK: - Interleaf `/v1/leaf` API Key Sync (With Strict Read-Only Enforcement)
 
     func connectAPIKey(_ rawKey: String, origin rawOrigin: String) async {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -344,7 +755,7 @@ final class RawStore {
         hasAPIKey = true
         etag = nil
         UserDefaults.standard.removeObject(forKey: Keys.etag)
-        await pullFromInterleaf(silent: false)
+        await pullFromInterleaf(silent: false, activateRemote: true)
     }
 
     func disconnectAPIKey() {
@@ -353,12 +764,97 @@ final class RawStore {
         hasAPIKey = false
         etag = nil
         lastSyncedSource = nil
+        remoteScopes = []
         UserDefaults.standard.removeObject(forKey: Keys.etag)
+        // Convert remote entry into a disconnected local snapshot only if user had no other leaves,
+        // otherwise remove the remote entry and switch to a local leaf.
+        if let rIdx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID }) {
+            if leaves.count > 1 {
+                leaves.remove(at: rIdx)
+                LeafLibrary.deleteFile(for: LeafLibrary.remoteLeafID, in: libraryRoot)
+                if activeLeafID == LeafLibrary.remoteLeafID, let first = leaves.first {
+                    activeLeafID = first.id
+                    let text = LeafLibrary.loadText(for: first.id, in: libraryRoot) ?? Self.starterLeaf
+                    applyReplacedSource(text, resetScroll: true)
+                }
+            } else {
+                leaves[rIdx].kind = .local
+                leaves[rIdx].readOnly = false
+                leaves[rIdx].etag = nil
+                leaves[rIdx].scopes = []
+            }
+            persistManifest()
+        }
         syncStatus = .local
         flashToast("Disconnected")
     }
 
-    func pullFromInterleaf(silent: Bool = false) async {
+    /// Configures a remote leaf entry directly (used by live sync and deterministic unit tests).
+    func applyRemotePullResult(
+        text: String?,
+        etag newETag: String?,
+        scopes: [String]?,
+        origin: String,
+        activateRemote: Bool
+    ) {
+        let detectedReadOnly: Bool = {
+            if let scopes {
+                return !LeafPullResponse.scopesAllowWrite(scopes)
+            }
+            return leaves.first(where: { $0.id == LeafLibrary.remoteLeafID })?.readOnly ?? false
+        }()
+        if let scopes { remoteScopes = scopes }
+
+        let existingIdx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID })
+        let prevRemoteText = existingIdx != nil ? LeafLibrary.loadText(for: LeafLibrary.remoteLeafID, in: libraryRoot) : nil
+
+        let finalRemoteText: String
+        if let remoteText = text {
+            if detectedReadOnly || prevRemoteText == nil || prevRemoteText == lastSyncedSource || prevRemoteText == remoteText {
+                finalRemoteText = remoteText
+            } else {
+                let merged = RawFFI.mergeLeafForSync(local: prevRemoteText ?? remoteText, remote: remoteText, base: lastSyncedSource)
+                finalRemoteText = merged.merged
+            }
+            lastSyncedSource = remoteText
+        } else {
+            finalRemoteText = prevRemoteText ?? source
+        }
+
+        let name = LeafLibrary.deriveName(from: finalRemoteText, fallback: "Interleaf")
+        let entry = LeafEntry(
+            id: LeafLibrary.remoteLeafID,
+            name: name,
+            kind: .remote,
+            origin: origin,
+            etag: newETag,
+            scopes: scopes ?? remoteScopes,
+            readOnly: detectedReadOnly,
+            updatedAt: Date()
+        )
+        LeafLibrary.saveText(finalRemoteText, for: entry.id, in: libraryRoot)
+        if let idx = existingIdx {
+            leaves[idx] = entry
+        } else {
+            leaves.insert(entry, at: 0)
+        }
+
+        etag = newETag
+        if let e = newETag { UserDefaults.standard.set(e, forKey: Keys.etag) }
+
+        if activateRemote || activeLeafID == LeafLibrary.remoteLeafID {
+            activeLeafID = entry.id
+            applyReplacedSource(finalRemoteText, resetScroll: existingIdx == nil)
+            if existingIdx == nil || OfflineBSB.shared.chapter(currentChapter) == nil {
+                currentChapter = Self.firstChapter(in: doc)
+            }
+            let rev = Self.parseETagRev(newETag)
+            syncStatus = detectedReadOnly ? .readOnly(rev: rev) : .synced(rev: rev)
+        }
+        persistManifest()
+    }
+
+    func pullFromInterleaf(silent: Bool = false, activateRemote: Bool = false) async {
         guard let key = LeafKeychain.load() else {
             hasAPIKey = false
             syncStatus = .local
@@ -367,28 +863,21 @@ final class RawStore {
         syncStatus = .syncing
         let client = LeafAPIClient(origin: apiOrigin, apiKey: key)
         do {
-            let res = try await client.pullText(ifNoneMatch: etag)
-            if res.modified, let remoteText = res.text {
-                let isStarterLocal = (source == Self.starterLeaf && lastSyncedSource == nil)
-                let finalText: String
-                if isStarterLocal || lastSyncedSource == source || remoteText == source {
-                    finalText = remoteText
+            let existingETag = leaves.first(where: { $0.id == LeafLibrary.remoteLeafID })?.etag
+            let res = try await client.pullText(ifNoneMatch: activateRemote ? nil : existingETag)
+            applyRemotePullResult(
+                text: res.modified ? res.text : nil,
+                etag: res.etag,
+                scopes: res.scopes,
+                origin: apiOrigin,
+                activateRemote: activateRemote
+            )
+            if !silent {
+                if let remote = leaves.first(where: { $0.id == LeafLibrary.remoteLeafID }), remote.isReadOnly {
+                    flashToast("Connected (Read-only)")
                 } else {
-                    let merged = RawFFI.mergeLeafForSync(local: source, remote: remoteText, base: lastSyncedSource)
-                    finalText = merged.merged
+                    flashToast(res.modified ? "Pulled from Interleaf" : "Up to date")
                 }
-                etag = res.etag
-                if let e = res.etag { UserDefaults.standard.set(e, forKey: Keys.etag) }
-                lastSyncedSource = remoteText
-                applyExternalSource(finalText)
-                if OfflineBSB.shared.chapter(currentChapter) == nil || isStarterLocal {
-                    currentChapter = Self.firstChapter(in: doc)
-                }
-                syncStatus = .synced(rev: Self.parseETagRev(res.etag))
-                if !silent { flashToast("Pulled from Interleaf") }
-            } else {
-                syncStatus = .synced(rev: Self.parseETagRev(res.etag))
-                if !silent { flashToast("Up to date") }
             }
         } catch {
             syncStatus = .error(error.localizedDescription)
@@ -396,6 +885,15 @@ final class RawStore {
     }
 
     func pushToInterleaf(allowShrink: Bool = false) async {
+        guard let active = activeLeaf, active.isRemote else {
+            flashToast("Local leaf — not linked to API")
+            return
+        }
+        guard !active.isReadOnly else {
+            syncStatus = .readOnly(rev: Self.parseETagRev(active.etag))
+            flashToast("Read-only key — duplicate leaf to edit")
+            return
+        }
         guard let key = LeafKeychain.load() else {
             hasAPIKey = false
             syncStatus = .local
@@ -406,9 +904,14 @@ final class RawStore {
         let localSnapshot = source
 
         do {
-            var currentETag = etag
+            var currentETag = active.etag ?? etag
             if currentETag == nil || currentETag?.isEmpty == true {
                 let head = try await client.pullText(ifNoneMatch: nil)
+                if head.canWrite == false {
+                    markRemoteReadOnly(scopes: head.scopes ?? ["leaf:read"], etag: head.etag)
+                    flashToast("Read-only key — duplicate leaf to edit")
+                    return
+                }
                 currentETag = head.etag ?? "\"0\""
                 if let remote = head.text, lastSyncedSource == nil {
                     lastSyncedSource = remote
@@ -417,29 +920,45 @@ final class RawStore {
             let res = try await client.putText(localSnapshot, ifMatch: currentETag ?? "\"0\"", allowShrink: allowShrink)
             etag = res.etag
             UserDefaults.standard.set(res.etag, forKey: Keys.etag)
+            if let idx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID }) {
+                leaves[idx].etag = res.etag
+                leaves[idx].updatedAt = Date()
+                persistManifest()
+            }
             if res.merged, let mergedRemote = res.source {
                 lastSyncedSource = mergedRemote
-                if source == localSnapshot {
-                    applyExternalSource(mergedRemote)
+                if source == localSnapshot && activeLeafID == LeafLibrary.remoteLeafID {
+                    applyReplacedSource(mergedRemote, resetScroll: false)
                 }
             } else {
                 lastSyncedSource = localSnapshot
             }
             syncStatus = .synced(rev: res.rev > 0 ? res.rev : Self.parseETagRev(res.etag))
             if allowShrink { flashToast("Pushed") }
+        } catch LeafAPIError.readOnlyScope {
+            markRemoteReadOnly(scopes: ["leaf:read"], etag: active.etag)
+            flashToast("Read-only key — duplicate leaf to edit")
         } catch LeafAPIError.preconditionFailed(let remoteETag, let remoteSource) {
-            // Automatic 3-way semantic merge via single-source Rust FFI and single clean retry
             let merged = RawFFI.mergeLeafForSync(local: localSnapshot, remote: remoteSource, base: lastSyncedSource)
             let retryETag = remoteETag ?? "\"0\""
             do {
                 let retryRes = try await client.putText(merged.merged, ifMatch: retryETag, allowShrink: allowShrink)
                 etag = retryRes.etag
                 UserDefaults.standard.set(retryRes.etag, forKey: Keys.etag)
+                if let idx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID }) {
+                    leaves[idx].etag = retryRes.etag
+                    persistManifest()
+                }
                 let finalText = (retryRes.merged ? retryRes.source : nil) ?? merged.merged
                 lastSyncedSource = finalText
-                applyExternalSource(finalText)
+                if activeLeafID == LeafLibrary.remoteLeafID {
+                    applyReplacedSource(finalText, resetScroll: false)
+                }
                 syncStatus = .synced(rev: retryRes.rev > 0 ? retryRes.rev : Self.parseETagRev(retryRes.etag))
                 flashToast("Merged & synced")
+            } catch LeafAPIError.readOnlyScope {
+                markRemoteReadOnly(scopes: ["leaf:read"], etag: remoteETag)
+                flashToast("Read-only key — duplicate leaf to edit")
             } catch {
                 syncStatus = .error(error.localizedDescription)
             }
@@ -448,6 +967,38 @@ final class RawStore {
         } catch {
             syncStatus = .error(error.localizedDescription)
         }
+    }
+
+    private func markRemoteReadOnly(scopes: [String], etag newETag: String?) {
+        autoPushTask?.cancel()
+        remoteScopes = scopes
+        if let idx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID }) {
+            leaves[idx].readOnly = true
+            leaves[idx].scopes = scopes
+            if let newETag { leaves[idx].etag = newETag }
+            persistManifest()
+        }
+        syncStatus = .readOnly(rev: Self.parseETagRev(newETag ?? etag))
+    }
+
+    // MARK: - Utilities
+
+    private func lineNumber(atUTF16Offset offset: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let clamped = max(0, min(offset, ns.length))
+        var line = 1
+        for i in 0..<clamped {
+            if ns.character(at: i) == 10 { line += 1 }
+        }
+        return line
+    }
+
+    static func todayIsoDate() -> String {
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Date())
     }
 
     static func firstChapter(in doc: RawParsedDocument) -> String {

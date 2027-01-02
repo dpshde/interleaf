@@ -33,12 +33,14 @@ APP_SOURCES = [
     ("InterleafRaw/Core/RawFFI.swift", "RawFFI.swift"),
     ("InterleafRaw/Core/OfflineBSB.swift", "OfflineBSB.swift"),
     ("InterleafRaw/Core/LeafAPIClient.swift", "LeafAPIClient.swift"),
+    ("InterleafRaw/Core/LeafLibrary.swift", "LeafLibrary.swift"),
     ("InterleafRaw/Core/DuoSplitLayout.swift", "DuoSplitLayout.swift"),
     ("InterleafRaw/Core/RawStore.swift", "RawStore.swift"),
     ("InterleafRaw/Views/RawEditorView.swift", "RawEditorView.swift"),
     ("InterleafRaw/Views/SimpleReaderView.swift", "SimpleReaderView.swift"),
     ("InterleafRaw/Views/BookChapterPickerSheet.swift", "BookChapterPickerSheet.swift"),
     ("InterleafRaw/Views/APIKeySheet.swift", "APIKeySheet.swift"),
+    ("InterleafRaw/Views/LeavesSheet.swift", "LeavesSheet.swift"),
     ("InterleafRaw/Views/RawRootView.swift", "RawRootView.swift"),
 ]
 
