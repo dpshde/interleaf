@@ -3,7 +3,7 @@
   "name": "io.github.dpshde/interleaf",
   "title": "Interleaf (.leaf) Bible Study",
   "description": "Query 54-pack .leaf Bible library, Greek/Hebrew lexicons, and personal .leaf study vaults.",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "websiteUrl": "https://interleaf.bible",
   "repository": {
     "url": "https://github.com/dpshde/interleaf",

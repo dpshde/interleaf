@@ -8,7 +8,7 @@
  * Pure zero-import ESM so it runs identically in Cloudflare Workers (`workerd`), Vite, Bun, and Node.
  */
 
-export const API_VERSION = "0.21.0";
+export const API_VERSION = "0.21.1";
 
 /**
  * Single-source pinned 40-char commit SHA for `dpshde/interleaf-library`.
