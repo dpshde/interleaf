@@ -331,4 +331,63 @@ final class InterleafRawTests: XCTestCase {
         store.startQuickCapture(.draft, verseRef: "ROM.8.28")
         XCTAssertTrue(store.source.contains("  :::\n    \n  :::"))
     }
+
+    @MainActor
+    func testGitHubGatingAndCommitRestorePaths() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interleaf-raw-gh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let store = RawStore(
+            initialSource: "title \"Live\"\nv11n eng\n\n@ROM.8.1\n  mark gold\n",
+            libraryRoot: tmpRoot
+        )
+        // Without GH connected, GitHub actions must remain disabled
+        XCTAssertFalse(store.isGitHubEnabled)
+
+        let disconnected = GitHubBackupStatus(
+            configured: true, connected: false, owner: nil, repo: nil,
+            branch: "main", path: "study.leaf", login: nil, dirty: false,
+            lastBackedUpAt: nil, lastCommitSha: nil, lastError: nil
+        )
+        store.applyGitHubStatus(disconnected, hasKeyOverride: true)
+        XCTAssertFalse(store.isGitHubEnabled)
+
+        let connected = GitHubBackupStatus(
+            configured: true, connected: true, owner: "dpshde", repo: "study-backup",
+            branch: "main", path: "study.leaf", login: "dpshde", dirty: true,
+            lastBackedUpAt: 1_798_880_000_000, lastCommitSha: "abc1234567890", lastError: nil
+        )
+        store.applyGitHubStatus(connected, hasKeyOverride: true)
+        XCTAssertTrue(store.isGitHubEnabled)
+        XCTAssertEqual(connected.repoDisplay, "dpshde/study-backup")
+
+        // Restore on writable remote leaf replaces remote source and updates ETag/rev
+        store.applyRemotePullResult(
+            text: "title \"Live\"\nv11n eng\n\n@ROM.8.2\n  mark blue\n",
+            etag: "\"10\"",
+            scopes: ["leaf:read", "leaf:write"],
+            origin: "https://interleaf.bible",
+            activateRemote: true
+        )
+        store.applyRestoredRemoteResult(
+            source: "title \"Restored\"\nv11n eng\n\n@ROM.8.1\n  mark green\n",
+            etag: "\"11\"",
+            rev: 11
+        )
+        XCTAssertEqual(store.etag, "\"11\"")
+        XCTAssertTrue(store.source.contains("mark green"))
+        XCTAssertEqual(store.syncStatus, .synced(rev: 11))
+
+        // Restore snapshot as local copy (used when API key is read-only) leaves remote intact
+        let leafCountBefore = store.leaves.count
+        store.applyRestoredLocalSnapshot(
+            "title \"Historical\"\nv11n eng\n\n@GEN.1.1\n  mark gold\n",
+            shortSha: "9f8e7d6"
+        )
+        XCTAssertEqual(store.leaves.count, leafCountBefore + 1)
+        XCTAssertFalse(store.isActiveReadOnly)
+        XCTAssertTrue(store.activeLeaf?.name.contains("9f8e7d6") == true)
+        XCTAssertTrue(store.source.contains("@GEN.1.1"))
+    }
 }

@@ -124,6 +124,7 @@ final class RawStore {
     var pickerPresented: Bool = false
     var apiSheetPresented: Bool = false
     var leavesSheetPresented: Bool = false
+    var githubSheetPresented: Bool = false
 
     // Editor / Reader sync
     var pendingJump: RawLineJump?
@@ -140,6 +141,20 @@ final class RawStore {
     private(set) var syncStatus: RawSyncStatus = .local
     private(set) var etag: String?
     private(set) var lastSyncedSource: String?
+
+    // Optional GitHub Backup state (populated only when `/api/me/backup/github` reports `connected: true`)
+    private(set) var githubBackup: GitHubBackupStatus?
+    private(set) var githubCommits: [GitHubCommit] = []
+    private(set) var githubBusy: Bool = false
+    private(set) var githubError: String?
+
+    var isGitHubEnabled: Bool {
+        hasAPIKey && (githubBackup?.connected == true)
+    }
+
+    var remoteLeafIsReadOnly: Bool {
+        leaves.first(where: { $0.id == LeafLibrary.remoteLeafID })?.isReadOnly == true
+    }
 
     private var saveTask: Task<Void, Never>?
     private var autoPushTask: Task<Void, Never>?
@@ -287,6 +302,27 @@ final class RawStore {
         }
         if args.contains("--raw-api-sheet") { self.apiSheetPresented = true }
         if args.contains("--raw-leaves-sheet") { self.leavesSheetPresented = true }
+        if args.contains("--raw-github-sheet") {
+            self.githubBackup = GitHubBackupStatus(
+                configured: true,
+                connected: true,
+                owner: "dpshde",
+                repo: "study-bible",
+                branch: "main",
+                path: "study.leaf",
+                login: "dpshde",
+                dirty: true,
+                lastBackedUpAt: Date().timeIntervalSince1970 * 1000,
+                lastCommitSha: "a1b2c3d4e5f60",
+                lastError: nil
+            )
+            self.githubCommits = [
+                GitHubCommit(sha: "a1b2c3d4e5f60", shortSha: "a1b2c3d", parentSha: "9f8e7d6c5b4a0", message: "ROM.8: add justification note & gold mark", author: "dylan shade", timestampSec: Date().timeIntervalSince1970 - 900, htmlUrl: "https://github.com/dpshde/study-bible/commit/a1b2c3d4e5f60"),
+                GitHubCommit(sha: "9f8e7d6c5b4a0", shortSha: "9f8e7d6", parentSha: nil, message: "Initial study.leaf backup", author: "dylan shade", timestampSec: Date().timeIntervalSince1970 - 86400, htmlUrl: "https://github.com/dpshde/study-bible/commit/9f8e7d6c5b4a0"),
+            ]
+            self.hasAPIKey = true
+            self.githubSheetPresented = true
+        }
         if args.contains("--raw-find") { self.findOpen = true }
         if args.contains("--raw-chapter-scope") {
             self.scriptScope = .chapter
@@ -912,6 +948,10 @@ final class RawStore {
         etag = nil
         lastSyncedSource = nil
         remoteScopes = []
+        githubBackup = nil
+        githubCommits = []
+        githubError = nil
+        githubSheetPresented = false
         UserDefaults.standard.removeObject(forKey: Keys.etag)
         // Convert remote entry into a disconnected local snapshot only if user had no other leaves,
         // otherwise remove the remote entry and switch to a local leaf.
@@ -1023,12 +1063,165 @@ final class RawStore {
                 if let remote = leaves.first(where: { $0.id == LeafLibrary.remoteLeafID }), remote.isReadOnly {
                     flashToast("Connected (Read-only)")
                 } else {
-                    flashToast(res.modified ? "Pulled from Interleaf" : "Up to date")
+                    flashToast(res.modified ? "Synced" : "Up to date")
                 }
             }
+            await refreshGitHubStatus()
         } catch {
             syncStatus = .error(error.localizedDescription)
         }
+    }
+
+    // MARK: - GitHub Backup (Only Active When Connected on Interleaf Account)
+
+    func applyGitHubStatus(_ status: GitHubBackupStatus?, hasKeyOverride: Bool? = nil) {
+        if let hasKeyOverride { hasAPIKey = hasKeyOverride }
+        githubBackup = status
+        if status?.connected != true {
+            githubCommits = []
+        }
+    }
+
+    func refreshGitHubStatus() async {
+        guard let key = LeafKeychain.load() else {
+            githubBackup = nil
+            githubCommits = []
+            return
+        }
+        let client = LeafAPIClient(origin: apiOrigin, apiKey: key)
+        let status = await client.fetchGitHubStatus()
+        githubBackup = status
+        if status?.connected != true {
+            githubCommits = []
+        }
+    }
+
+    func loadGitHubHistory() async {
+        guard let key = LeafKeychain.load() else { return }
+        githubBusy = true
+        githubError = nil
+        defer { githubBusy = false }
+        let client = LeafAPIClient(origin: apiOrigin, apiKey: key)
+        if let status = await client.fetchGitHubStatus() {
+            githubBackup = status
+        }
+        guard githubBackup?.connected == true else {
+            githubCommits = []
+            return
+        }
+        do {
+            githubCommits = try await client.fetchGitHubHistory(limit: 30)
+        } catch {
+            githubError = error.localizedDescription
+        }
+    }
+
+    func pushGitHubCommit(message: String? = nil) async {
+        guard isGitHubEnabled else {
+            flashToast("GitHub backup not enabled")
+            return
+        }
+        guard !remoteLeafIsReadOnly else {
+            flashToast("Read-only key cannot push commits")
+            return
+        }
+        guard let key = LeafKeychain.load() else { return }
+        githubBusy = true
+        githubError = nil
+        defer { githubBusy = false }
+
+        // Flush any dirty edits on the remote leaf to Interleaf first so GitHub receives the latest text.
+        if activeLeaf?.isRemote == true && syncStatus == .dirty {
+            await pushToInterleaf(allowShrink: false)
+            if case .error(let msg) = syncStatus {
+                githubError = msg
+                return
+            }
+            if case .confirmShrink(let msg) = syncStatus {
+                githubError = msg
+                return
+            }
+        }
+
+        let client = LeafAPIClient(origin: apiOrigin, apiKey: key)
+        do {
+            let res = try await client.pushGitHubCommit(message: message)
+            if let st = res.status { githubBackup = st }
+            if res.action == "unchanged" {
+                flashToast("GitHub already up to date")
+            } else {
+                let short = res.commitSha.map { String($0.prefix(7)) } ?? ""
+                flashToast(short.isEmpty ? "Pushed to GitHub" : "Committed \(short)")
+            }
+            githubCommits = (try? await client.fetchGitHubHistory(limit: 30)) ?? githubCommits
+            RawHaptics.light()
+        } catch {
+            githubError = error.localizedDescription
+        }
+    }
+
+    func restoreGitHubCommit(_ commit: GitHubCommit) async {
+        guard isGitHubEnabled else { return }
+        guard let key = LeafKeychain.load() else { return }
+        githubBusy = true
+        githubError = nil
+        defer { githubBusy = false }
+
+        let client = LeafAPIClient(origin: apiOrigin, apiKey: key)
+        do {
+            if remoteLeafIsReadOnly {
+                let snap = try await client.fetchGitHubCommitSource(sha: commit.sha)
+                applyRestoredLocalSnapshot(snap, shortSha: commit.shortSha)
+                flashToast("Restored \(commit.shortSha) as local copy")
+            } else {
+                let res = try await client.restoreGitHubCommit(sha: commit.sha)
+                applyRestoredRemoteResult(source: res.source, etag: res.etag, rev: res.rev)
+                flashToast("Restored \(commit.shortSha)")
+                if let status = await client.fetchGitHubStatus() {
+                    githubBackup = status
+                }
+            }
+            RawHaptics.light()
+        } catch {
+            githubError = error.localizedDescription
+        }
+    }
+
+    func applyRestoredRemoteResult(source restoredSource: String, etag newETag: String, rev: Int) {
+        autoPushTask?.cancel()
+        lastSyncedSource = restoredSource
+        etag = newETag
+        UserDefaults.standard.set(newETag, forKey: Keys.etag)
+        if let idx = leaves.firstIndex(where: { $0.id == LeafLibrary.remoteLeafID }) {
+            leaves[idx].etag = newETag
+            leaves[idx].name = LeafLibrary.deriveName(from: restoredSource, fallback: leaves[idx].name)
+            leaves[idx].updatedAt = Date()
+            LeafLibrary.saveText(restoredSource, for: leaves[idx].id, in: libraryRoot)
+            activeLeafID = leaves[idx].id
+            persistManifest()
+        }
+        applyReplacedSource(restoredSource, resetScroll: true)
+        syncStatus = .synced(rev: rev > 0 ? rev : Self.parseETagRev(newETag))
+    }
+
+    func applyRestoredLocalSnapshot(_ restoredSource: String, shortSha: String) {
+        let baseName = LeafLibrary.deriveName(from: restoredSource, fallback: "Study")
+        let entry = LeafEntry(
+            id: "local-\(UUID().uuidString.prefix(8).lowercased())",
+            name: "\(baseName) @ \(shortSha)",
+            kind: .local,
+            origin: nil,
+            etag: nil,
+            scopes: [],
+            readOnly: false,
+            updatedAt: Date()
+        )
+        LeafLibrary.saveText(restoredSource, for: entry.id, in: libraryRoot)
+        leaves.append(entry)
+        activeLeafID = entry.id
+        persistManifest()
+        applyReplacedSource(restoredSource, resetScroll: true)
+        syncStatus = .local
     }
 
     func pushToInterleaf(allowShrink: Bool = false) async {

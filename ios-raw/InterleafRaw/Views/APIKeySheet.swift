@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Simple Interleaf `/v1/leaf` API Key configuration & Pull/Push sync sheet.
-/// Enforces read-only scopes cleanly: hides Push on read-only keys and offers 1-tap Duplicate to a local leaf.
+/// Native Interleaf `/v1/leaf` API Key configuration sheet.
+/// Syncs automatically on connect and edit — manual Push / Commit Restore only appear when
+/// GitHub backup is enabled on the account.
 struct APIKeySheet: View {
     @Bindable var store: RawStore
     let palette: RawPalette
@@ -19,60 +20,23 @@ struct APIKeySheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Interleaf API")
-                    .font(RawFonts.ui(15, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                Spacer()
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.inkSoft)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 46)
-
-            Rectangle().fill(palette.border).frame(height: 1)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+        NavigationStack {
+            Form {
+                Section {
                     statusRow
+                }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("API key")
-                            .font(RawFonts.ui(12.5, weight: .semibold))
-                            .foregroundStyle(palette.inkSoft)
-                        SecureField("ilf_...", text: $apiKeyInput)
-                            .font(RawFonts.mono(13.5))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .padding(.horizontal, 10)
-                            .frame(height: 40)
-                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.borderStrong, lineWidth: 1))
-                    }
+                Section("Credentials") {
+                    SecureField("API key (ilf_...)", text: $apiKeyInput)
+                        .font(RawFonts.mono(13.5))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Server")
-                            .font(RawFonts.ui(12.5, weight: .semibold))
-                            .foregroundStyle(palette.inkSoft)
-                        TextField(LeafAPIClient.defaultOrigin, text: $originInput)
-                            .font(RawFonts.mono(13))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .keyboardType(.URL)
-                            .padding(.horizontal, 10)
-                            .frame(height: 40)
-                            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
-                    }
+                    TextField(LeafAPIClient.defaultOrigin, text: $originInput)
+                        .font(RawFonts.mono(13))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.URL)
 
                     Button {
                         Task {
@@ -88,103 +52,81 @@ struct APIKeySheet: View {
                     } label: {
                         HStack(spacing: 8) {
                             if store.syncStatus.isBusy {
-                                ProgressView().tint(palette.onAccent).scaleEffect(0.8)
+                                ProgressView().controlSize(.small)
                             }
-                            Text(store.hasAPIKey ? "Update & Pull" : "Connect & Pull")
+                            Text(store.hasAPIKey ? "Update Key" : "Connect")
                                 .font(RawFonts.ui(14, weight: .semibold))
                         }
-                        .foregroundStyle(palette.onAccent)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
                     .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.syncStatus.isBusy)
+                }
 
-                    if store.hasAPIKey {
-                        HStack(spacing: 8) {
-                            Button {
-                                Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
-                            } label: {
-                                Label("Pull", systemImage: "arrow.down")
-                                    .font(RawFonts.ui(13, weight: .semibold))
-                                    .foregroundStyle(palette.ink)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 36)
-                                    .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-
-                            if remoteIsReadOnly {
-                                Button {
-                                    if let r = remoteEntry { store.selectLeaf(r.id) }
-                                    store.duplicateActiveLeaf()
-                                    dismiss()
-                                } label: {
-                                    Label("Duplicate Local", systemImage: "doc.on.doc")
-                                        .font(RawFonts.ui(13, weight: .semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 36)
-                                        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.accent, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Button {
-                                    Task { await store.pushToInterleaf(allowShrink: false) }
-                                } label: {
-                                    Label("Push", systemImage: "arrow.up")
-                                        .font(RawFonts.ui(13, weight: .semibold))
-                                        .foregroundStyle(palette.ink)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 36)
-                                        .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
-                                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        if case .confirmShrink(let msg) = store.syncStatus {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(msg)
-                                    .font(RawFonts.ui(12.5))
-                                    .foregroundStyle(palette.accentInk)
-                                Button {
-                                    Task { await store.pushToInterleaf(allowShrink: true) }
-                                } label: {
-                                    Text("Confirm large delete")
-                                        .font(RawFonts.ui(13, weight: .semibold))
-                                        .foregroundStyle(palette.onAccent)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 36)
-                                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(10)
-                            .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 4))
-                        }
-
-                        Button(role: .destructive) {
-                            store.disconnectAPIKey()
-                            apiKeyInput = ""
+                if store.hasAPIKey && remoteIsReadOnly {
+                    Section {
+                        Button {
+                            if let r = remoteEntry { store.selectLeaf(r.id) }
+                            store.duplicateActiveLeaf()
+                            dismiss()
                         } label: {
-                            Text("Disconnect key")
-                                .font(RawFonts.ui(13, weight: .semibold))
-                                .foregroundStyle(palette.accentInk)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 36)
+                            Label("Duplicate to Editable Local Copy", systemImage: "plus.square.on.square")
+                                .foregroundStyle(palette.accent)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(16)
+
+                if store.isGitHubEnabled {
+                    Section("GitHub Backup") {
+                        Button {
+                            dismiss()
+                            store.githubSheetPresented = true
+                        } label: {
+                            HStack {
+                                Label(store.githubBackup?.repoDisplay ?? "Commits & Push", systemImage: "clock.arrow.circlepath")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.inkFaint)
+                            }
+                        }
+                    }
+                }
+
+                if case .confirmShrink(let msg) = store.syncStatus {
+                    Section("Large Deletion") {
+                        Text(msg)
+                            .font(RawFonts.ui(12.5))
+                            .foregroundStyle(palette.accentInk)
+                        Button("Confirm Large Delete", role: .destructive) {
+                            Task { await store.pushToInterleaf(allowShrink: true) }
+                        }
+                    }
+                }
+
+                if store.hasAPIKey {
+                    Section {
+                        Button("Disconnect Key", role: .destructive) {
+                            store.disconnectAPIKey()
+                            apiKeyInput = ""
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Interleaf API")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
+                }
             }
         }
-        .background(palette.bg)
         .onAppear {
             apiKeyInput = LeafKeychain.load() ?? ""
             originInput = store.apiOrigin
@@ -194,23 +136,19 @@ struct APIKeySheet: View {
 
     @ViewBuilder
     private var statusRow: some View {
-        let (label, color): (String, Color) = {
+        let (label, icon, color): (String, String, Color) = {
             switch store.syncStatus {
-            case .local: return ("Local leaf", palette.inkSoft)
-            case .syncing: return ("Syncing with /v1/leaf…", palette.guide)
-            case .synced(let rev): return (rev.map { "Connected (Read & Write, rev \($0))" } ?? "Connected (Read & Write)", palette.ok)
-            case .readOnly(let rev): return (rev.map { "Connected (Read-only, rev \($0)) — duplicate to edit" } ?? "Connected (Read-only) — duplicate to edit", palette.guide)
-            case .dirty: return ("Local edits pending push", palette.guide)
-            case .confirmShrink: return ("Large deletion awaits confirmation", palette.accentInk)
-            case .error(let msg): return (msg, palette.accentInk)
+            case .local: return ("Local leaf", "leaf", palette.inkSoft)
+            case .syncing: return ("Syncing…", "arrow.triangle.2.circlepath", palette.guide)
+            case .synced(let rev): return (rev.map { "Connected (Read & Write, r\($0))" } ?? "Connected (Read & Write)", "checkmark.icloud", palette.ok)
+            case .readOnly(let rev): return (rev.map { "Connected (Read-only, r\($0))" } ?? "Connected (Read-only)", "lock.icloud", palette.guide)
+            case .dirty: return ("Syncing edits…", "icloud.and.arrow.up", palette.guide)
+            case .confirmShrink: return ("Large deletion awaits confirmation", "exclamationmark.icloud", palette.accentInk)
+            case .error(let msg): return (msg, "exclamationmark.icloud", palette.accentInk)
             }
         }()
-        Text(label)
+        Label(label, systemImage: icon)
             .font(RawFonts.mono(12))
             .foregroundStyle(color)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(palette.subtle, in: RoundedRectangle(cornerRadius: 4))
     }
 }

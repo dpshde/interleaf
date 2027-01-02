@@ -68,6 +68,7 @@ import {
   encryptBackupSecret,
   executeColdBackupPush,
   fetchColdBackupCommitDiff,
+  fetchColdBackupCommitSource,
   fetchColdBackupHistory,
   parseStoredColdBackup,
   sanitizeBranch,
@@ -1020,6 +1021,7 @@ export class UserLeafEngine {
 
   public async runColdBackupNow(
     userId: string,
+    customMessage?: string | null,
   ): Promise<{ ok: boolean; result?: ColdBackupRunResult; snapshot?: UserLeafSnapshot; error?: string }> {
     this.ensureSchema();
     const rec = this.readColdBackupRecord();
@@ -1032,6 +1034,7 @@ export class UserLeafEngine {
       currentRev: this.currentRev(),
       env: this.coldBackupEnv,
       nowMs: this.now(),
+      customMessage,
       fetchImpl: this.fetchImpl,
     });
 
@@ -1127,6 +1130,129 @@ export class UserLeafEngine {
       sha: out.sha,
       ...(out.diff ? { diff: out.diff } : {}),
       ...(out.error ? { error: out.error } : {}),
+    };
+  }
+
+  public async getColdBackupCommitSource(
+    sha: string,
+  ): Promise<{ ok: boolean; sha: string; source?: string; error?: string }> {
+    this.ensureSchema();
+    const rec = this.readColdBackupRecord();
+    if (!rec) return { ok: false, sha, error: "GitHub backup is not connected." };
+
+    const cleanSha = sha.trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(cleanSha)) {
+      return { ok: false, sha: cleanSha, error: "Invalid commit SHA." };
+    }
+
+    const out = await fetchColdBackupCommitSource({
+      record: rec,
+      sha: cleanSha,
+      env: this.coldBackupEnv,
+      nowMs: this.now(),
+      fetchImpl: this.fetchImpl,
+    });
+    if (out.record.encryptedToken !== rec.encryptedToken || out.record.tokenExpiresAt !== rec.tokenExpiresAt) {
+      this.writeColdBackupRecord(out.record);
+    }
+    return {
+      ok: out.ok,
+      sha: out.sha,
+      ...(out.ok ? { source: out.source } : {}),
+      ...(out.error ? { error: out.error } : {}),
+    };
+  }
+
+  public async restoreColdBackupCommit(
+    userId: string,
+    sha: string,
+    originClientId?: string | null,
+  ): Promise<{
+    ok: boolean;
+    sha: string;
+    rev?: number;
+    etag?: string;
+    source?: string;
+    snapshot?: UserLeafSnapshot;
+    error?: string;
+  }> {
+    this.ensureSchema();
+    const fetched = await this.getColdBackupCommitSource(sha);
+    if (!fetched.ok || typeof fetched.source !== "string") {
+      return { ok: false, sha: fetched.sha, error: fetched.error ?? "Could not load commit snapshot." };
+    }
+    if (!fetched.source.trim()) {
+      return { ok: false, sha: fetched.sha, error: "Commit snapshot is empty." };
+    }
+
+    const currentSource = this.ensureInitializedLeaf(userId);
+    const currentLeafRev = this.currentLeafRev();
+    const prevDoc = this.getParsedDoc(currentSource);
+    const prevEntryCount = countParsedEntries(prevDoc);
+
+    const parsedNext = parseDocumentWasm(fetched.source);
+    const hardErr = parsedNext.diagnostics.find((d) => d.severity === "error");
+    if (hardErr) {
+      return {
+        ok: false,
+        sha: fetched.sha,
+        error: `Commit snapshot has .leaf syntax error on line ${hardErr.line}: ${hardErr.message}`,
+      };
+    }
+
+    const entryCount = countParsedEntries(parsedNext);
+    if (parsedNext.header.title?.trim()) {
+      this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
+    }
+    if (parsedNext.header.by?.trim()) {
+      this.setMeta("actor", parsedNext.header.by.trim());
+    }
+
+    const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+    this.maybePinPreShrinkBackup({
+      prevRev: currentLeafRev,
+      prevSource: currentSource,
+      prevEntryCount,
+      nextEntryCount: entryCount,
+      actor,
+      reason: "github-restore",
+    });
+
+    const nextRev = this.bumpRev();
+    const nextLeafRev = this.bumpLeafRev();
+    const opId = `gh-restore-${fetched.sha.slice(0, 7)}-${this.now()}`;
+
+    this.setMeta("source", fetched.source);
+    this.cacheParsedDoc(fetched.source, parsedNext);
+    this.recordLeafRev(nextLeafRev, fetched.source);
+    this.setMeta("last_direct_leaf_rev", String(nextRev));
+    this.markColdBackupDirty();
+    this.sql.exec(
+      "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      opId,
+      actor,
+      "github-restore",
+      JSON.stringify({ sha: fetched.sha, entryCount }),
+      this.now(),
+    );
+
+    const snapshot = this.buildSnapshot(userId, parsedNext);
+    this.broadcastFn({
+      rev: nextRev,
+      leafRev: nextLeafRev,
+      leafChanged: true,
+      actor,
+      snapshot,
+      originClientId: originClientId ?? null,
+    });
+
+    return {
+      ok: true,
+      sha: fetched.sha,
+      rev: nextLeafRev,
+      etag: formatLeafEtag(nextLeafRev),
+      source: fetched.source,
+      snapshot,
     };
   }
 
@@ -3460,6 +3586,21 @@ export class UserLeafEngine {
       return jsonResp(res, res.ok ? 200 : 400);
     }
 
+    if (path === "/api/me/backup/github/commit" && method === "GET") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const sha = url.searchParams.get("sha") ?? "";
+      const res = await this.getColdBackupCommitSource(sha);
+      return jsonResp(res, res.ok ? 200 : 400);
+    }
+
+    if (path === "/api/me/backup/github/restore" && method === "POST") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const body = (await request.json().catch(() => null)) as { sha?: unknown } | null;
+      const sha = typeof body?.sha === "string" ? body.sha : "";
+      const res = await this.restoreColdBackupCommit(userId, sha, token.clientId);
+      return jsonResp(res, res.ok ? 200 : 400, res.etag ? { etag: res.etag } : undefined);
+    }
+
     if (path === "/api/me/backup/github" && method === "PUT") {
       if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
       const body = (await request.json().catch(() => null)) as Partial<ColdBackupConnectInput> | null;
@@ -3481,11 +3622,12 @@ export class UserLeafEngine {
 
     if (path === "/api/me/backup/github/run" && method === "POST") {
       if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
-      const body = (await request.json().catch(() => ({}))) as { action?: string } | null;
+      const body = (await request.json().catch(() => ({}))) as { action?: string; message?: unknown } | null;
       if (body?.action === "pull") {
         return jsonResp({ ok: false, error: "GitHub integration is backup-only; pulling from GitHub is not supported." }, 400);
       }
-      const res = await this.runColdBackupNow(userId);
+      const customMessage = typeof body?.message === "string" ? body.message : null;
+      const res = await this.runColdBackupNow(userId, customMessage);
       return jsonResp(res, res.ok ? 200 : 400);
     }
 

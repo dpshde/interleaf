@@ -29,7 +29,7 @@ struct LeavesSheet: View {
                         store.duplicateActiveLeaf()
                         dismiss()
                     } label: {
-                        Label("Duplicate Current Leaf", systemImage: "doc.on.doc")
+                        Label("Duplicate Current Leaf", systemImage: "plus.square.on.square")
                             .font(RawFonts.ui(14, weight: .semibold))
                             .foregroundStyle(palette.accent)
                     }
@@ -84,8 +84,8 @@ struct LeavesSheet: View {
             dismiss()
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: entry.isReadOnly ? "lock.doc" : (entry.isRemote ? "icloud" : "doc.text"))
-                    .font(.system(size: 15))
+                Image(systemName: entry.isReadOnly ? "lock.fill" : (entry.isRemote ? "icloud" : "leaf"))
+                    .font(.system(size: 14))
                     .foregroundStyle(entry.isReadOnly ? palette.guide : (isActive ? palette.accent : palette.inkSoft))
                     .frame(width: 22)
 
@@ -132,7 +132,7 @@ struct LeavesSheet: View {
                 store.duplicateActiveLeaf()
                 dismiss()
             } label: {
-                Label("Duplicate", systemImage: "doc.on.doc")
+                Label("Duplicate", systemImage: "plus.square.on.square")
             }
             .tint(palette.accent)
         }

@@ -1250,6 +1250,72 @@ async function run() {
     "none of the formatting/no-op client writes may create a Git commit",
   );
 
+  // Explicit commit snapshot fetch, restore from any historical commit, and push with custom commit message
+  const firstCommit = historyJson.commits[1]!;
+  const commitSnapRes = await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/backup/github/commit?sha=${encodeURIComponent(firstCommit.sha)}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  assert(commitSnapRes.status === 200, "GET /api/me/backup/github/commit must return 200");
+  const commitSnapJson = (await commitSnapRes.json()) as { ok: boolean; sha: string; source?: string };
+  assert(
+    commitSnapJson.ok &&
+      commitSnapJson.sha === firstCommit.sha &&
+      Boolean(commitSnapJson.source?.includes("@EPH.2.8")) &&
+      !commitSnapJson.source?.includes('plan "Bible in a Year"'),
+    "GET /api/me/backup/github/commit must return exact historical .leaf source for requested commit",
+  );
+
+  const badCommitRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/commit?sha=not-a-sha!", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  assert(badCommitRes.status === 400, "GET /api/me/backup/github/commit must reject invalid SHA (400)");
+
+  const restoreRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/restore", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ sha: firstCommit.sha }),
+    }),
+    workerEnv,
+  );
+  assert(restoreRes.status === 200, "POST /api/me/backup/github/restore must succeed (200)");
+  const restoreJson = (await restoreRes.json()) as { ok: boolean; sha: string; rev?: number; etag?: string; source?: string };
+  assert(
+    restoreJson.ok &&
+      restoreJson.sha === firstCommit.sha &&
+      typeof restoreJson.rev === "number" &&
+      Boolean(restoreJson.etag) &&
+      Boolean(restoreJson.source?.includes("@EPH.2.8")) &&
+      !restoreJson.source?.includes('plan "Bible in a Year"'),
+    "POST /api/me/backup/github/restore must restore DO .leaf source to selected commit",
+  );
+
+  const customPushRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/run", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ message: "Restore initial study baseline" }),
+    }),
+    workerEnv,
+  );
+  assert(customPushRes.status === 200, "POST /api/me/backup/github/run with custom message must succeed");
+  assert(
+    mockGitHubRepo.lastMessage === "Restore initial study baseline",
+    `custom commit message must be forwarded to GitHub (got: ${mockGitHubRepo.lastMessage})`,
+  );
+
   const disconnectBackupRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/backup/github", {
       method: "DELETE",

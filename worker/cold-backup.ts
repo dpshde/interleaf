@@ -463,6 +463,7 @@ export async function executeColdBackupPush(input: {
   currentRev: number;
   env: ColdBackupEnv;
   nowMs: number;
+  customMessage?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<{
   record: StoredColdBackupRecord;
@@ -557,13 +558,17 @@ export async function executeColdBackupPush(input: {
       };
     }
 
+    const commitMessage = input.customMessage?.trim()
+      ? input.customMessage.trim().slice(0, 200)
+      : commitInfo.message;
+
     let putRes: Awaited<ReturnType<typeof putRemoteFile>>;
     try {
       putRes = await putRemoteFile(
         rec,
         token,
         canonical,
-        commitInfo.message,
+        commitMessage,
         remote.status === "ok" ? remote.sha : null,
         fetchImpl,
       );
@@ -770,6 +775,65 @@ export async function fetchColdBackupCommitDiff(input: {
       parentSource: "",
       record: rec,
       error: "Network error loading commit diff from GitHub.",
+    };
+  }
+}
+
+/**
+ * Fetches the full `.leaf` source text of a single historical backup commit by SHA
+ * so clients can inspect or explicitly restore from any commit.
+ */
+export async function fetchColdBackupCommitSource(input: {
+  record: StoredColdBackupRecord;
+  sha: string;
+  env: ColdBackupEnv;
+  nowMs: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  sha: string;
+  source: string;
+  record: StoredColdBackupRecord;
+  error?: string;
+}> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  let rec = { ...input.record };
+  const cleanSha = input.sha.trim();
+  if (!VALID_GIT_SHA_RE.test(cleanSha)) {
+    return { ok: false, sha: cleanSha, source: "", record: rec, error: "Invalid commit SHA." };
+  }
+
+  let token: string;
+  try {
+    const refreshed = await ensureFreshGitHubToken(rec, input.env, input.nowMs, fetchImpl);
+    token = refreshed.token;
+    rec = refreshed.updatedRecord;
+  } catch (err) {
+    return {
+      ok: false,
+      sha: cleanSha,
+      source: "",
+      record: rec,
+      error: err instanceof Error ? err.message : "Could not unlock backup credentials.",
+    };
+  }
+
+  try {
+    const res = await fetchRemoteFile(rec, token, fetchImpl, cleanSha);
+    if (res.status === "error") {
+      return { ok: false, sha: cleanSha, source: "", record: rec, error: res.message };
+    }
+    if (res.status === "missing") {
+      return { ok: false, sha: cleanSha, source: "", record: rec, error: "Backup file not found at that commit." };
+    }
+    return { ok: true, sha: cleanSha, source: res.content, record: rec };
+  } catch {
+    return {
+      ok: false,
+      sha: cleanSha,
+      source: "",
+      record: rec,
+      error: "Network error loading commit snapshot from GitHub.",
     };
   }
 }

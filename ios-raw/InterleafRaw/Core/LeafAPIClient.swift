@@ -49,6 +49,53 @@ struct LeafPutResponse: Sendable {
     let source: String?
 }
 
+struct GitHubBackupStatus: Codable, Equatable, Sendable {
+    let configured: Bool
+    let connected: Bool
+    let owner: String?
+    let repo: String?
+    let branch: String
+    let path: String
+    let login: String?
+    let dirty: Bool
+    let lastBackedUpAt: Double?
+    let lastCommitSha: String?
+    let lastError: String?
+
+    var repoDisplay: String {
+        if let owner, let repo, !owner.isEmpty, !repo.isEmpty {
+            return "\(owner)/\(repo)"
+        }
+        return "GitHub"
+    }
+}
+
+struct GitHubCommit: Codable, Equatable, Identifiable, Sendable {
+    let sha: String
+    let shortSha: String
+    let parentSha: String?
+    let message: String
+    let author: String
+    let timestampSec: Double
+    let htmlUrl: String
+
+    var id: String { sha }
+    var date: Date { Date(timeIntervalSince1970: timestampSec) }
+}
+
+struct GitHubPushResult: Sendable {
+    let action: String
+    let commitSha: String?
+    let status: GitHubBackupStatus?
+}
+
+struct GitHubRestoreResult: Sendable {
+    let sha: String
+    let rev: Int
+    let etag: String
+    let source: String
+}
+
 /// Minimal Keychain-backed `/v1/leaf` API-key client (read & write, scope detection, ETag concurrency, 409 shrink confirmation).
 enum LeafKeychain {
     private static let service = "interleaf.raw.apikey"
@@ -202,6 +249,145 @@ struct LeafAPIClient: Sendable {
             throw LeafAPIError.preconditionFailed(etag: http.value(forHTTPHeaderField: "ETag"), remoteSource: remote)
         case 409:
             throw LeafAPIError.shrinkGuardRequired(Self.extractErrorMessage(data))
+        case 401:
+            throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
+        default:
+            throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
+        }
+    }
+
+    // MARK: - GitHub Backup Status, Commit History, Restore, and Push (`/api/me/backup/github*`)
+
+    func fetchGitHubStatus() async -> GitHubBackupStatus? {
+        guard var req = try? makeRequest(method: "GET", path: "/api/me/backup/github") else { return nil }
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200
+        else { return nil }
+        return try? JSONDecoder().decode(GitHubBackupStatus.self, from: data)
+    }
+
+    func fetchGitHubHistory(limit: Int = 30) async throws -> [GitHubCommit] {
+        var req = try makeRequest(method: "GET", path: "/api/me/backup/github/history?limit=\(limit)")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw LeafAPIError.invalidResponse }
+        switch http.statusCode {
+        case 200:
+            struct HistoryResp: Decodable {
+                let ok: Bool
+                let commits: [GitHubCommit]?
+                let error: String?
+            }
+            let decoded = try JSONDecoder().decode(HistoryResp.self, from: data)
+            if !decoded.ok {
+                throw LeafAPIError.httpStatus(400, decoded.error ?? "Could not load GitHub history.")
+            }
+            return decoded.commits ?? []
+        case 401:
+            throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
+        default:
+            throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
+        }
+    }
+
+    func fetchGitHubCommitSource(sha: String) async throws -> String {
+        let encoded = sha.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sha
+        var req = try makeRequest(method: "GET", path: "/api/me/backup/github/commit?sha=\(encoded)")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw LeafAPIError.invalidResponse }
+        switch http.statusCode {
+        case 200:
+            struct CommitResp: Decodable {
+                let ok: Bool
+                let source: String?
+                let error: String?
+            }
+            let decoded = try JSONDecoder().decode(CommitResp.self, from: data)
+            guard decoded.ok, let source = decoded.source else {
+                throw LeafAPIError.httpStatus(400, decoded.error ?? "Could not load commit snapshot.")
+            }
+            return source
+        case 401:
+            throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
+        default:
+            throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
+        }
+    }
+
+    func restoreGitHubCommit(sha: String) async throws -> GitHubRestoreResult {
+        var req = try makeRequest(method: "POST", path: "/api/me/backup/github/restore")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["sha": sha])
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw LeafAPIError.invalidResponse }
+        switch http.statusCode {
+        case 200:
+            struct RestoreResp: Decodable {
+                let ok: Bool
+                let sha: String
+                let rev: Int?
+                let etag: String?
+                let source: String?
+                let error: String?
+            }
+            let decoded = try JSONDecoder().decode(RestoreResp.self, from: data)
+            guard decoded.ok, let source = decoded.source else {
+                throw LeafAPIError.httpStatus(400, decoded.error ?? "Could not restore commit.")
+            }
+            let rev = decoded.rev ?? 0
+            let etag = decoded.etag ?? http.value(forHTTPHeaderField: "ETag") ?? "\"\(rev)\""
+            return GitHubRestoreResult(sha: decoded.sha, rev: rev, etag: etag, source: source)
+        case 401:
+            throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
+        case 403:
+            throw LeafAPIError.readOnlyScope(Self.extractErrorMessage(data))
+        default:
+            throw LeafAPIError.httpStatus(http.statusCode, Self.extractErrorMessage(data))
+        }
+    }
+
+    func pushGitHubCommit(message: String? = nil) async throws -> GitHubPushResult {
+        var req = try makeRequest(method: "POST", path: "/api/me/backup/github/run")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        var payload: [String: Any] = [:]
+        if let msg = message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+            payload["message"] = msg
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw LeafAPIError.invalidResponse }
+        switch http.statusCode {
+        case 200:
+            struct PushResp: Decodable {
+                struct RunPayload: Decodable {
+                    let ok: Bool
+                    let action: String
+                    let commitSha: String?
+                    let status: GitHubBackupStatus?
+                    let error: String?
+                }
+                let ok: Bool
+                let result: RunPayload?
+                let error: String?
+            }
+            let decoded = try JSONDecoder().decode(PushResp.self, from: data)
+            guard decoded.ok, let res = decoded.result, res.ok else {
+                throw LeafAPIError.httpStatus(400, decoded.error ?? decoded.result?.error ?? "Could not push GitHub commit.")
+            }
+            return GitHubPushResult(action: res.action, commitSha: res.commitSha, status: res.status)
         case 401:
             throw LeafAPIError.unauthorized(Self.extractErrorMessage(data))
         case 403:

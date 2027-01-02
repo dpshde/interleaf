@@ -20,6 +20,7 @@
 		82227280F36DF70EA084692F /* BookChapterPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */; };
 		7CE2096166DE03C904A56F8F /* APIKeySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C658E6659DA97938031F091 /* APIKeySheet.swift */; };
 		5DD541FF37DC6EF4B3704147 /* LeavesSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */; };
+		E80D47E1D08CCE42C93F76DC /* GitHubHistorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A2F0D509173865A2D4DB02 /* GitHubHistorySheet.swift */; };
 		69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17847617B752780E887A931C /* RawRootView.swift */; };
 		A4DBB39F9047B3521B9C2D22 /* InterleafRawTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCB7388125B0E174AE834702 /* InterleafRawTests.swift */; };
 		BD32AC6D1EF58148C88D833F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4F0F08CB59E158F725037D65 /* Assets.xcassets */; };
@@ -58,6 +59,7 @@
 		BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookChapterPickerSheet.swift"; path = "InterleafRaw/Views/BookChapterPickerSheet.swift"; sourceTree = "<group>"; };
 		6C658E6659DA97938031F091 /* APIKeySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "APIKeySheet.swift"; path = "InterleafRaw/Views/APIKeySheet.swift"; sourceTree = "<group>"; };
 		A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeavesSheet.swift"; path = "InterleafRaw/Views/LeavesSheet.swift"; sourceTree = "<group>"; };
+		69A2F0D509173865A2D4DB02 /* GitHubHistorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GitHubHistorySheet.swift"; path = "InterleafRaw/Views/GitHubHistorySheet.swift"; sourceTree = "<group>"; };
 		17847617B752780E887A931C /* RawRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawRootView.swift"; path = "InterleafRaw/Views/RawRootView.swift"; sourceTree = "<group>"; };
 		DCB7388125B0E174AE834702 /* InterleafRawTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafRawTests.swift"; path = "InterleafRawTests/InterleafRawTests.swift"; sourceTree = "<group>"; };
 		4F0F08CB59E158F725037D65 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = InterleafRaw/Resources/Assets.xcassets; sourceTree = "<group>"; };
@@ -120,6 +122,7 @@
 				BCAD8B761440E4A5A6A22549 /* BookChapterPickerSheet.swift */,
 				6C658E6659DA97938031F091 /* APIKeySheet.swift */,
 				A0AECCBDE7DC2ACBF1AC42E0 /* LeavesSheet.swift */,
+				69A2F0D509173865A2D4DB02 /* GitHubHistorySheet.swift */,
 				17847617B752780E887A931C /* RawRootView.swift */,
 				4F0F08CB59E158F725037D65 /* Assets.xcassets */,
 				FFD687B4BBDB68D18C414E5E /* Info.plist */,
@@ -288,6 +291,7 @@
 				82227280F36DF70EA084692F /* BookChapterPickerSheet.swift */,
 				7CE2096166DE03C904A56F8F /* APIKeySheet.swift */,
 				5DD541FF37DC6EF4B3704147 /* LeavesSheet.swift */,
+				E80D47E1D08CCE42C93F76DC /* GitHubHistorySheet.swift */,
 				69BD4BC3AE4AE11F0A600CC9 /* RawRootView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

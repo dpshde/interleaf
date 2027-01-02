@@ -12,22 +12,18 @@ struct InterleafRawApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Format .leaf") { store.formatDocument() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("Sync with Interleaf") {
-                    if store.hasAPIKey {
-                        Task { await store.pushToInterleaf(allowShrink: false) }
-                    } else {
-                        store.apiSheetPresented = true
+                if store.isGitHubEnabled {
+                    Button("GitHub History…") {
+                        store.githubSheetPresented = true
+                    }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+                    if !store.remoteLeafIsReadOnly {
+                        Button("Push Commit to GitHub") {
+                            Task { await store.pushGitHubCommit() }
+                        }
+                        .keyboardShortcut("s", modifiers: [.command])
                     }
                 }
-                .keyboardShortcut("s", modifiers: [.command])
-                Button("Pull from Interleaf") {
-                    if store.hasAPIKey {
-                        Task { await store.pullFromInterleaf(silent: false) }
-                    } else {
-                        store.apiSheetPresented = true
-                    }
-                }
-                .keyboardShortcut("r", modifiers: [.command])
             }
             CommandMenu("View") {
                 Button("Cycle Reader / Split / Raw") { store.cycleViewMode() }

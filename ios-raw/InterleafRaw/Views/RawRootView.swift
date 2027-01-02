@@ -50,6 +50,9 @@ struct RawRootView: View {
         .sheet(isPresented: $store.leavesSheetPresented) {
             LeavesSheet(store: store, palette: palette)
         }
+        .sheet(isPresented: $store.githubSheetPresented) {
+            GitHubHistorySheet(store: store, palette: palette)
+        }
     }
 
     private var wideSplitShell: some View {
@@ -317,28 +320,65 @@ struct RawRootView: View {
         }
     }
 
+    @ViewBuilder
+    private var leavesSubmenu: some View {
+        Menu {
+            ForEach(store.leaves) { entry in
+                Button {
+                    store.selectLeaf(entry.id)
+                } label: {
+                    let prefix = entry.isReadOnly ? " (Read-only)" : ""
+                    if entry.id == store.activeLeafID {
+                        Label("\(entry.name)\(prefix)", systemImage: "checkmark")
+                    } else {
+                        Text("\(entry.name)\(prefix)")
+                    }
+                }
+            }
+            Divider()
+            Button {
+                store.duplicateActiveLeaf()
+            } label: {
+                Label("Duplicate Current Leaf", systemImage: "plus.square.on.square")
+            }
+            Button {
+                store.createLocalLeaf()
+            } label: {
+                Label("New Local Leaf", systemImage: "plus")
+            }
+            Button {
+                store.leavesSheetPresented = true
+            } label: {
+                Label("Manage Leaves…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            Label("Leaves", systemImage: store.isActiveReadOnly ? "lock.fill" : "leaf")
+        }
+    }
+
+    @ViewBuilder
+    private var githubMenuSection: some View {
+        if store.isGitHubEnabled {
+            Section("GitHub") {
+                Button {
+                    store.githubSheetPresented = true
+                } label: {
+                    Label("Commits & Restore…", systemImage: "clock.arrow.circlepath")
+                }
+                if !store.remoteLeafIsReadOnly {
+                    Button {
+                        Task { await store.pushGitHubCommit() }
+                    } label: {
+                        Label("Push Commit", systemImage: "arrow.up.circle")
+                    }
+                }
+            }
+        }
+    }
+
     @ToolbarContentBuilder
     private var wideTrailingToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if wideShowsRaw {
-                Menu {
-                    rawToolsMenuItems
-                } label: {
-                    Image(systemName: "text.alignleft")
-                        .foregroundStyle(palette.ink)
-                }
-                .accessibilityLabel("RAW tools")
-            }
-
-            Button {
-                store.leavesSheetPresented = true
-                RawHaptics.selection()
-            } label: {
-                Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
-                    .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
-            }
-            .accessibilityLabel("Switch or duplicate leaves")
-
             Menu {
                 Picker("View", selection: $store.viewMode) {
                     Label("Reader", systemImage: "book.closed").tag(RawViewMode.reader)
@@ -360,15 +400,16 @@ struct RawRootView: View {
             }
             .accessibilityLabel("Layout mode")
 
-            Button {
-                store.showAST.toggle()
-                if store.showAST && store.viewMode == .raw { store.viewMode = .split }
-                RawHaptics.selection()
-            } label: {
-                Image(systemName: "curlybraces")
-                    .foregroundStyle(store.showAST ? palette.accent : palette.inkSoft)
+            if store.isGitHubEnabled {
+                Button {
+                    store.githubSheetPresented = true
+                    RawHaptics.selection()
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(palette.ink)
+                }
+                .accessibilityLabel("GitHub commits and push")
             }
-            .accessibilityLabel(store.showAST ? "Show Reader" : "Inspect AST")
 
             Button {
                 store.apiSheetPresented = true
@@ -377,7 +418,7 @@ struct RawRootView: View {
                 Image(systemName: syncIconName)
                     .foregroundStyle(syncIconColor)
             }
-            .accessibilityLabel("Interleaf API sync")
+            .accessibilityLabel("Interleaf API")
 
             Button {
                 store.theme = (store.theme == .paper) ? .ink : .paper
@@ -387,23 +428,41 @@ struct RawRootView: View {
                     .foregroundStyle(palette.ink)
             }
             .accessibilityLabel(store.theme == .paper ? "Ink theme" : "Paper theme")
+
+            Menu {
+                if wideShowsRaw {
+                    Section("RAW") {
+                        rawToolsMenuItems
+                    }
+                }
+                githubMenuSection
+                Section {
+                    leavesSubmenu
+                    Button {
+                        store.showAST.toggle()
+                        if store.showAST && store.viewMode == .raw { store.viewMode = .split }
+                        RawHaptics.selection()
+                    } label: {
+                        Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.ink)
+            }
+            .accessibilityLabel("More options")
         }
     }
 
     @ToolbarContentBuilder
     private var compactReaderTrailingToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                store.leavesSheetPresented = true
-                RawHaptics.selection()
-            } label: {
-                Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
-                    .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
-            }
-            .accessibilityLabel("Switch or duplicate leaves")
-
+        ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                compactCommonMenuItems
+                githubMenuSection
+                Section {
+                    leavesSubmenu
+                    compactCommonMenuItems
+                }
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(palette.ink)
@@ -427,12 +486,9 @@ struct RawRootView: View {
                 Section("RAW") {
                     rawToolsMenuItems
                 }
+                githubMenuSection
                 Section {
-                    Button {
-                        store.leavesSheetPresented = true
-                    } label: {
-                        Label("Leaves", systemImage: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
-                    }
+                    leavesSubmenu
                     compactCommonMenuItems
                 }
             } label: {
@@ -460,21 +516,6 @@ struct RawRootView: View {
             store.theme = (store.theme == .paper) ? .ink : .paper
         } label: {
             Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
-        }
-        if store.hasAPIKey {
-            Divider()
-            Button {
-                Task { await store.pullFromInterleaf(silent: false, activateRemote: true) }
-            } label: {
-                Label("Pull from Interleaf", systemImage: "arrow.down")
-            }
-            if !store.isActiveReadOnly {
-                Button {
-                    Task { await store.pushToInterleaf(allowShrink: false) }
-                } label: {
-                    Label("Push to Interleaf", systemImage: "arrow.up")
-                }
-            }
         }
     }
 

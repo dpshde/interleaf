@@ -41,6 +41,7 @@ APP_SOURCES = [
     ("InterleafRaw/Views/BookChapterPickerSheet.swift", "BookChapterPickerSheet.swift"),
     ("InterleafRaw/Views/APIKeySheet.swift", "APIKeySheet.swift"),
     ("InterleafRaw/Views/LeavesSheet.swift", "LeavesSheet.swift"),
+    ("InterleafRaw/Views/GitHubHistorySheet.swift", "GitHubHistorySheet.swift"),
     ("InterleafRaw/Views/RawRootView.swift", "RawRootView.swift"),
 ]
 
