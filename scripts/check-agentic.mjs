@@ -357,9 +357,39 @@ assert(
   Array.isArray(docsPages.order) && docsPages.order.length >= 16 && Boolean(docsPages.pages?.["what-is-interleaf"]?.html),
   "docs/pages.json bundle incomplete",
 );
+{
+  const constHtml = readDist("docs/constitution/index.html");
+  const constMd = readDist("docs/constitution.md");
+  const constEntry = docsPages.pages?.constitution;
+  assert(
+    constEntry &&
+      constEntry.hidden === true &&
+      constEntry.sourcePath === "SPEC.md" &&
+      constEntry.prev === null &&
+      constEntry.next === null &&
+      !docsPages.order.includes("constitution"),
+    "docs/constitution must be hidden from reading order/pager and track sourcePath SPEC.md",
+  );
+  assert(
+    !docsHome.includes('data-nav-slug="constitution"') && !constHtml.includes('data-nav-slug="constitution"'),
+    "docs/constitution must stay hidden from sidebar navigation",
+  );
+  assert(
+    constHtml.includes("Principles") &&
+      constHtml.includes("Where a New Idea Goes") &&
+      constHtml.includes("Non-Goals") &&
+      constHtml.includes("blob/main/SPEC.md") &&
+      constHtml.includes('property="og:type" content="article"') &&
+      constMd.includes("canonical_url:") &&
+      constMd.includes("## Non-Goals") &&
+      !/agent[- ]+first/i.test(constHtml),
+    "docs/constitution HTML or Markdown mirror drifted from SPEC.md##Constitution",
+  );
+}
 const docsLlmsFull = readDist("docs/llms-full.txt");
 assert(
   docsLlmsFull.includes("# What's Interleaf") &&
+    docsLlmsFull.includes("# .leaf Constitution") &&
     docsLlmsFull.includes("# Query Language") &&
     docsLlmsFull.includes("/mcp") &&
     docsLlmsFull.includes("/openapi.json") &&
@@ -368,6 +398,10 @@ assert(
 );
 const docsSearch = JSON.parse(readDist("docs/search.json"));
 assert(Array.isArray(docsSearch) && docsSearch.length >= 25, "docs/search.json should index all doc sections");
+assert(
+  docsSearch.some((e) => e.path === "/docs/constitution" && e.hidden === true),
+  "docs/search.json must index /docs/constitution with hidden: true",
+);
 for (const slug of [
   "what-is-interleaf",
   "quickstart",

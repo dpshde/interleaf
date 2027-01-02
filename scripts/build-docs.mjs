@@ -105,6 +105,10 @@ function parseFrontmatter(raw) {
     let val = kv[2].trim();
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
+    } else if (val === "true") {
+      val = true;
+    } else if (val === "false") {
+      val = false;
     } else if (/^\d+(?:\.\d+)?$/.test(val)) {
       val = Number(val);
     }
@@ -534,13 +538,14 @@ function buildDocBreadcrumbJsonLd(page, canonicalUrl) {
   }).replace(/<\//g, "<\\/");
 }
 
-function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") {
+function renderDocPageHtml(page, visiblePages, groups, isIndex = false, assetVer = "") {
   const verQuery = assetVer ? `?v=${encodeURIComponent(assetVer)}` : "";
-  const idx = pages.findIndex((p) => p.slug === page.slug);
-  const prev = idx > 0 ? pages[idx - 1] : null;
-  const next = idx < pages.length - 1 ? pages[idx + 1] : null;
+  const idx = page.hidden ? -1 : visiblePages.findIndex((p) => p.slug === page.slug);
+  const prev = idx > 0 ? visiblePages[idx - 1] : null;
+  const next = idx >= 0 && idx < visiblePages.length - 1 ? visiblePages[idx + 1] : null;
   const canonicalUrl = `${SITE_ORIGIN}/docs/${page.slug}`;
   const mdHref = `/docs/${page.slug}.md`;
+  const editSourcePath = page.sourcePath || `docs/${page.slug}.md`;
   const fullTitle = formatFullDocTitle(page);
   const jsonLd = buildDocBreadcrumbJsonLd(page, canonicalUrl);
   const sidebarNavHtml = renderSidebarNav(groups, page, true);
@@ -670,7 +675,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
             <a href="/openapi.json">openapi.json</a>
             <a href="/docs/llms-full.txt">llms-full.txt</a>
             <a href="/skills/interleaf/SKILL.md">SKILL.md</a>
-            <a href="https://github.com/dpshde/interleaf/blob/main/docs/${page.slug}.md" target="_blank" rel="noopener noreferrer" data-doc-edit>Edit page</a>
+            <a href="https://github.com/dpshde/interleaf/blob/main/${editSourcePath}" target="_blank" rel="noopener noreferrer" data-doc-edit>Edit page</a>
           </div>
         </footer>
       </main>
@@ -695,6 +700,39 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
   </body>
 </html>
 `;
+}
+
+function extractSpecConstitutionPage(ssrCtx) {
+  const specPath = path.join(ROOT, "SPEC.md");
+  const specRaw = fs.readFileSync(specPath, "utf8");
+  const match = /(?:^|\r?\n)## Constitution\r?\n([\s\S]*?)(?=\r?\n#{1,2} |$)/.exec(specRaw);
+  if (!match || !match[1].trim()) {
+    throw new Error("SPEC.md must define a non-empty `## Constitution` section (single source for /docs/constitution)");
+  }
+  const inner = match[1]
+    .trim()
+    .replace(/^### /gm, "## ")
+    .replace(/\]\(\.\/STABILITY\.md\)/g, "](https://github.com/dpshde/interleaf/blob/main/STABILITY.md)");
+  const body =
+    `# .leaf Constitution\n\n${inner}\n\n` +
+    `> Source of truth: [\`SPEC.md\`](/SPEC.md) · [What's Interleaf](/docs/what-is-interleaf) · [Stability Policy](https://github.com/dpshde/interleaf/blob/main/STABILITY.md)`;
+  const parsed = parseMarkdown(body, "", ssrCtx);
+  return {
+    slug: "constitution",
+    title: ".leaf Constitution",
+    seoTitle: ".leaf Syntax Constitution | Design Principles & Non-Goals",
+    description:
+      "Natural-language constitution for the .leaf plain-text Bible study format: founding principles, Part I vs. Part II boundary rules, and explicit non-goals.",
+    section: "",
+    order: 999,
+    hidden: true,
+    sourcePath: "SPEC.md",
+    reference: "",
+    body,
+    html: parsed.html,
+    headings: parsed.headings,
+    sections: parsed.sections,
+  };
 }
 
 export async function buildDocs() {
@@ -731,6 +769,8 @@ export async function buildDocs() {
         description: String(meta.description || ""),
         section,
         order: typeof meta.order === "number" ? meta.order : 999,
+        hidden: meta.hidden === true,
+        sourcePath: "",
         reference: typeof meta.reference === "string" ? meta.reference : "",
         body,
         html: parsed.html,
@@ -740,7 +780,11 @@ export async function buildDocs() {
     })
     .sort((a, b) => a.order - b.order || a.slug.localeCompare(b.slug));
 
-  const groups = buildNavGroups(pages);
+  // Derive hidden /docs/constitution directly from SPEC.md (zero duplication)
+  pages.push(extractSpecConstitutionPage(ssrCtx));
+
+  const visiblePages = pages.filter((p) => !p.hidden);
+  const groups = buildNavGroups(visiblePages);
 
   // Write shared CSS & JS
   fs.writeFileSync(path.join(DOCS_OUT, "docs.css"), DOCS_CSS);
@@ -777,7 +821,7 @@ export async function buildDocs() {
   for (const page of pages) {
     const htmlDir = path.join(DOCS_OUT, page.slug);
     ensureDir(htmlDir);
-    fs.writeFileSync(path.join(htmlDir, "index.html"), renderDocPageHtml(page, pages, groups, false, assetVer));
+    fs.writeFileSync(path.join(htmlDir, "index.html"), renderDocPageHtml(page, visiblePages, groups, false, assetVer));
 
     const mdMirror = renderMarkdownMirror(page);
     const mdPath = path.join(DOCS_OUT, `${page.slug}.md`);
@@ -796,37 +840,46 @@ export async function buildDocs() {
         section: page.section,
         heading: sec.heading,
         text: sec.text,
+        ...(page.hidden ? { hidden: true } : {}),
       });
     }
   }
 
   // Emit /docs/index.html & /docs/index.md from the interactive landing page ("learn-in-y-minutes")
-  const landing = pages.find((p) => p.slug === "learn-in-y-minutes") || pages[0];
+  const landing = visiblePages.find((p) => p.slug === "learn-in-y-minutes") || visiblePages[0];
   if (landing) {
-    fs.writeFileSync(path.join(DOCS_OUT, "index.html"), renderDocPageHtml(landing, pages, groups, true, assetVer));
+    fs.writeFileSync(path.join(DOCS_OUT, "index.html"), renderDocPageHtml(landing, visiblePages, groups, true, assetVer));
     fs.writeFileSync(path.join(DOCS_OUT, "index.md"), renderMarkdownMirror(landing));
   }
 
   // Emit /docs/llms-full.txt, /docs/search.json, and /docs/pages.json (instant client router bundle)
+  const visibleIndexBySlug = new Map(visiblePages.map((p, i) => [p.slug, i]));
   const pagesBundle = {
-    defaultSlug: landing ? landing.slug : pages[0]?.slug || "learn-in-y-minutes",
-    order: pages.map((p) => p.slug),
+    defaultSlug: landing ? landing.slug : visiblePages[0]?.slug || "learn-in-y-minutes",
+    order: visiblePages.map((p) => p.slug),
     pages: Object.fromEntries(
-      pages.map((p, i) => [
-        p.slug,
-        {
-          slug: p.slug,
-          title: p.title,
-          seoTitle: p.seoTitle,
-          description: p.description,
-          section: p.section,
-          reference: p.reference,
-          html: p.html,
-          headings: p.headings,
-          prev: i > 0 ? { slug: pages[i - 1].slug, title: pages[i - 1].title } : null,
-          next: i < pages.length - 1 ? { slug: pages[i + 1].slug, title: pages[i + 1].title } : null,
-        },
-      ]),
+      pages.map((p) => {
+        const visIdx = visibleIndexBySlug.has(p.slug) ? visibleIndexBySlug.get(p.slug) : -1;
+        const prev = visIdx > 0 ? visiblePages[visIdx - 1] : null;
+        const next = visIdx >= 0 && visIdx < visiblePages.length - 1 ? visiblePages[visIdx + 1] : null;
+        return [
+          p.slug,
+          {
+            slug: p.slug,
+            title: p.title,
+            seoTitle: p.seoTitle,
+            description: p.description,
+            section: p.section,
+            reference: p.reference,
+            ...(p.hidden ? { hidden: true } : {}),
+            ...(p.sourcePath ? { sourcePath: p.sourcePath } : {}),
+            html: p.html,
+            headings: p.headings,
+            prev: prev ? { slug: prev.slug, title: prev.title } : null,
+            next: next ? { slug: next.slug, title: next.title } : null,
+          },
+        ];
+      }),
     ),
   };
 

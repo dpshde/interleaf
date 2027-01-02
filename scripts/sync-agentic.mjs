@@ -173,7 +173,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
-- [Formal Specification (Part I v1.0-rc1)](/SPEC.md): Complete Part I core grammar (85-book \`v11n: eng\`, strict \`by\`/\`via\`/\`verified\` provenance, \`W004\` forward-compatibility), Part II optional rules/queries/drafts, and all 25 diagnostic codes (\`E001\`–\`E019\`, \`W001\`–\`W007\`)
+- [Formal Specification (Part I v1.0-rc1)](/SPEC.md): Design constitution (also at [\`/docs/constitution\`](/docs/constitution)), complete Part I core grammar (85-book \`v11n: eng\`, strict \`by\`/\`via\`/\`verified\` provenance, \`W004\` forward-compatibility), Part II optional rules/queries/drafts, and all 25 diagnostic codes (\`E001\`–\`E019\`, \`W001\`–\`W007\`)
 - [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json): Machine-readable schema for \`/v1/leaf\`, Streamable HTTP \`/mcp\`, PATs, and stateless OAuth 2.1 discovery
 - [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md): Ready-to-install agent skill for authoring and validating .leaf files
 - [Agent Skills Discovery Index](/.well-known/agent-skills/index.json): Machine-readable skills index (agentskills.io 0.2.0) with SHA-256 digest

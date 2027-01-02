@@ -2,14 +2,41 @@
 
 Interleaf is an **open-source, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note:`), reading logs (`read`), ordered chains (`chain`), and optional declarative layers (`rule` + `where`) and authoring drafts (`:::`).
 
-It is designed around four durability rules:
+## Constitution
 
-1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
-2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`, `tool:*`) and optional mediation (`via <actor>` when a tool or AI placed/transcribed human-authored words). Illegal blame states are unrepresentable: any artifact authored `by ai:*` / `by tool:*` OR mediated `via ai:*` / `via tool:*` is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original authorship and mediation attribution forever.
-3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under Interleaf's single canonical wire versification (`v11n eng`, backed by the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Host readers displaying Hebrew, Septuagint, or Catholic verse numbering translate coordinates at the corpus display edge so `.leaf` files from different traditions compose and merge with zero coordinate drift. Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
-4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format — `v1.0-rc1` freeze candidate)** and **Part II (Optional Rules, Query & Authoring Extensions)**. Part I is the finishable storage contract—small enough to re-implement cleanly in any language. Part II (`rule`, `where`, and `:::` staging draft fences) is optional compute/authoring that may be omitted by archival or import/export clients without ever invalidating a `.leaf` file. Every client proves conformance against the self-contained `vectors/v0.1.json` suite.
+This constitution governs how `.leaf` is designed and what it refuses to become. It aligns contributors and agents on every syntax decision and gives readers and implementers a plain look inside why the format is built this way.
 
-### Minimal `.leaf` Core at a Glance (Part I `v1.0-rc1`)
+### Principles
+
+1. **Readable without software:** A `.leaf` file holding fifty years of Bible study must stay legible to human eyes in any plain-text editor decades from now and diff cleanly in Git. Indentation expresses ownership; `note:` bodies stay unescaped UTF-8 prose; no hidden binary or app-proprietary envelope is allowed.
+2. **Scripture coordinates, never translation locks:** Every durable artifact anchors to a canonical Book–Chapter–Verse coordinate (`@REF`) in one universal wire versification (`v11n eng`, covering Protestant and Deuterocanonical books offline) rather than to translation word offsets or a file-level translation lock. Alternate verse numbering maps at the reader display edge; local `[tr <CODE>]` tags degrade gracefully to verse-level across translations.
+3. **Structurally honest provenance:** Authorship (`by`) and mediation (`via`) are orthogonal and preserved forever. Trust is derived purely from `by`, `via`, and `verified`—never from a forgeable `status` flag. Anything authored or mediated by `ai:*` or `tool:*` remains `proposed` until a `human:*` explicitly verifies it, and handing a file down to another person never silently reassigns prior authorship.
+4. **One finishable core; optional layers stay isolated:** The format splits strictly by change rate. **Part I** is the small, self-contained storage contract any language or Bible app can re-implement with zero Bible text corpus, query engine, or server—and once frozen, evolves additively only (unknown `[...]` metadata warns and round-trips losslessly). **Part II** (`rule`, `where`, and `:::` staging drafts) adds optional compute and authoring ergonomics without ever invalidating archival Part I files or leaking nullable `@REF`s into Part I.
+5. **Forgiving to type, strict and canonical to store:** Humans may type natural shorthands and a small, fixed list of unambiguous aliases, which `fmt` normalizes idempotently (`fmt(fmt(x)) == fmt(x)`). Strict validation rejects stray tokens, invalid bounds, and ambiguous constructs so agents validate and repair rather than silently inventing syntax.
+6. **One small, composable vocabulary:** Reuse existing primitives before adding new keywords, delimiters, or metadata keys. `via` reuses the same actor namespaces as `by`; `:::` reuses `.leaf` indentation ownership while staying safe inside Markdown code fences; inline `[[REF]]` links carry backlinks without duplicate `xref` lines; `#tags` organize one file without module or include syntax.
+
+### Where a New Idea Goes
+
+Before adding syntax, metadata, or serialized state, test which layer owns it:
+
+| Layer | Belongs here when | Examples |
+| --- | --- | --- |
+| **Part I (Core Data)** | Durable study data anchored to Scripture that must stay legible, mergeable, and valid for decades without software | `@REF`, `mark`, `xref`, `note:`, `read`, `chain`, `#tags`, `[by/via/verified/rel/plan/date/tr]` |
+| **Part II (Optional Extensions)** | Deterministic compute, queries, or temporary authoring buffers that archival or import/export clients may ignore | `rule`, `where` queries, `::: ... :::` staging drafts |
+| **Outside `.leaf` (Host / Client)** | Mutable UI state, future plans, visual styling, display versifications, or third-party export quirks | Saved query views, unread reading schedules, theme/layout preferences, alternate `v11n` display maps, importers |
+
+### Non-Goals
+
+- **Not a Markdown replacement or general wiki:** Markdown (`.md`) is for sermons, essays, and synthesis; `.leaf` is the plain-text ledger anchored to Scripture.
+- **Not a schedule or task planner:** `read` records completed reading dates only—never unread future reading-plan rows or checkboxes.
+- **Not a rich-text or layout format:** Note bodies stay plain UTF-8 prose and `-` outlines—no tables, embeds, fonts, or layout directives inside `.leaf`.
+- **Not unanchored notes in Part I:** Every durable Part I artifact carries a canonical `@REF`; rough unanchored thoughts stay inside temporary `:::` staging fences until grounded.
+- **Not a translation-locked file or app database:** No top-level `translation` lock, no client workspace state, and no importer-driven schema churn inside the specification.
+- **Not silent AI authorship:** No forgeable `status` shortcut, no AI/tool self-verification, and no erasing `by` or `via` after verification.
+
+*Amendments to Part I syntax or these boundaries require an ADR in `adr/`, conformance vectors in `vectors/v0.1.json`, and a canonical migration path in `fmt` (see [`STABILITY.md`](./STABILITY.md)).*
+
+## Minimal `.leaf` Core at a Glance (Part I `v1.0-rc1`)
 
 | Construct | Canonical syntax | Role |
 | --- | --- | --- |

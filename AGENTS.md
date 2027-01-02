@@ -1,5 +1,9 @@
 # Interleaf Agent Guide
 
+## .leaf Syntax Constitution
+- Before proposing, adding, or changing anything stored in `.leaf` (grammar, headers, metadata, diagnostics, Part II queries/rules/drafts, or client features that serialize into `.leaf`), read the `.leaf` Constitution at the top of `SPEC.md` (`## Constitution`, also mirrored at `/docs/constitution`).
+- Apply its **Where a New Idea Goes** boundary test and **Non-Goals**: keep UI state, saved query views, unread schedules, display versifications, and importer quirks outside `.leaf`; never weaken human–AI provenance or Part I finishability without an ADR (`adr/`), conformance vectors (`vectors/v0.1.json`), and a canonical `fmt` migration path (`STABILITY.md`).
+
 ## Single-Source-of-Truth Core (Rust → WASM / C-FFI)
 - `crates/interleaf-core` (zero external dependencies in default Part I `.leaf` core; Part II `full` delegates Scripture search to zero-dep `urim-search`) and `crates/interleaf-import` are the **only** places permitted to implement `.leaf` language, canon, query, mutation, merge, or import/export logic:
   - Canonical 85-book catalog, aliases, sections, and Paratext `v11n` verse bounds

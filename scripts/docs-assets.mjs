@@ -2282,7 +2282,10 @@ export const DOCS_JS = `(() => {
     if (mdFooter) mdFooter.setAttribute("href", mdHref);
     const editFooter = document.querySelector("[data-doc-edit]");
     if (editFooter) {
-      editFooter.setAttribute("href", "https://github.com/dpshde/interleaf/blob/main/docs/" + page.slug + ".md");
+      editFooter.setAttribute(
+        "href",
+        "https://github.com/dpshde/interleaf/blob/main/" + (page.sourcePath || "docs/" + page.slug + ".md"),
+      );
     }
 
     // Sync sidebar + sub-TOC
@@ -2532,7 +2535,7 @@ export const DOCS_JS = `(() => {
   function paintResults(data, query) {
     const q = query.trim().toLowerCase();
     if (!q) {
-      rendered = data.filter((x) => !x.e.heading).slice(0, 8).map((x) => x.e);
+      rendered = data.filter((x) => !x.e.heading && !x.e.hidden).slice(0, 8).map((x) => x.e);
       activeIdx = 0;
       list.innerHTML = rendered
         .map((e, i) => {

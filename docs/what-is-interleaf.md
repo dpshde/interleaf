@@ -41,7 +41,7 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 | --- | --- |
 | **Extension & media type** | `.leaf` · `text/plain; charset=utf-8` (LF, 2-space indent) |
 | **Versification & scope** | Canonical USFM 3.0 `v11n: eng` (85 books offline), translation-agnostic |
-| **Specification & license** | **Part I** core (`v1.0-rc1`) + optional **Part II** queries/rules ([`/SPEC.md`](/SPEC.md)) · MIT |
+| **Specification & license** | **Part I** core (`v1.0-rc1`) + optional **Part II** queries/rules ([`/SPEC.md`](/SPEC.md) · [Constitution](/docs/constitution)) · MIT |
 | **Opening & editing** | Any text editor, VS Code, Obsidian, [Web Reader](/), [Overview](/landing), or `interleaf` CLI/TUI |
 
 ## Core Guarantees
