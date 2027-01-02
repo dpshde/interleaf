@@ -906,6 +906,8 @@ struct RootReaderView: View {
             store.layout = store.layout == .paragraph ? .vbv : .paragraph
         case .markRead:
             store.markReadToday(ref: store.currentChapter)
+        case .quickNote:
+            store.openBrainstorm()
         case .openDocs:
             handleOpenPanelCommand(.docs)
         }
@@ -950,6 +952,7 @@ enum ReaderBareKeyAction: Equatable {
     case toggleTheme
     case toggleLayout
     case markRead
+    case quickNote
     case openDocs
 }
 
@@ -1225,6 +1228,7 @@ private final class FastSheetAnchorController: UIViewController {
                 ("t", .shift, #selector(cmdBareTheme)),
                 ("v", [], #selector(cmdBareLayout)),
                 ("m", [], #selector(cmdBareMarkRead)),
+                ("n", [], #selector(cmdBareQuickNote)),
                 ("/", .shift, #selector(cmdBareDocs)),
                 (UIKeyCommand.inputDownArrow, [], #selector(cmdScrollLineDown)),
                 (UIKeyCommand.inputUpArrow, [], #selector(cmdScrollLineUp)),
@@ -1260,6 +1264,7 @@ private final class FastSheetAnchorController: UIViewController {
     @objc private func cmdBareTheme() { onBareKeyAction?(.toggleTheme) }
     @objc private func cmdBareLayout() { onBareKeyAction?(.toggleLayout) }
     @objc private func cmdBareMarkRead() { onBareKeyAction?(.markRead) }
+    @objc private func cmdBareQuickNote() { onBareKeyAction?(.quickNote) }
     @objc private func cmdBareDocs() { onBareKeyAction?(.openDocs) }
     @objc private func cmdScrollLineDown() { scrollActiveReader(deltaRatio: nil, fixedDelta: 88) }
     @objc private func cmdScrollLineUp() { scrollActiveReader(deltaRatio: nil, fixedDelta: -88) }

@@ -66,8 +66,8 @@ struct FloatingDockView: View {
 
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
                 let compact = store.canNavigateBack
-                let toolW: CGFloat = compact ? 30 : 34
-                let stepW: CGFloat = compact ? 22 : 26
+                let toolW: CGFloat = compact ? 28 : 32
+                let stepW: CGFloat = compact ? 20 : 24
                 let prevRef = store.previousChapterRef
                 let nextRef = store.nextChapterRef
                 let prevLabel = prevRef.map { BibleCanon.humanRefLabel($0) }
@@ -144,7 +144,7 @@ struct FloatingDockView: View {
                                 .opacity(store.isPrimarySolo ? 0 : 1)
                             InterleafBrandMark(size: 21)
                         }
-                        .frame(width: compact ? 32 : 34, height: 44)
+                        .frame(width: compact ? 30 : 32, height: 44)
                         .contentShape(Rectangle())
                     }
                     .menuActionDismissBehavior(.disabled)
@@ -217,6 +217,22 @@ struct FloatingDockView: View {
                         .frame(width: 1, height: 18)
                         .padding(.horizontal, compact ? 1 : 2)
                         .allowsHitTesting(false)
+
+                    // Quick note / capture button (`n`)
+                    Button {
+                        store.openBrainstorm()
+                    } label: {
+                        let captureActive = store.pendingConvert?.mode == .brainstorm
+                        Image(systemName: "pencil")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(captureActive ? p.accent : p.inkSoft)
+                            .frame(width: toolW, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Quick note (N)")
+                    .accessibilityLabel("Quick note")
 
                     // Omnibox Search button
                     Button {
