@@ -25,6 +25,20 @@ struct RawLineJump: Equatable, Sendable {
 struct RawRangeJump: Equatable, Sendable {
     let id: UUID
     let range: NSRange
+    let focusEditor: Bool
+
+    init(id: UUID = UUID(), range: NSRange, focusEditor: Bool = false) {
+        self.id = id
+        self.range = range
+        self.focusEditor = focusEditor
+    }
+}
+
+enum RawQuickCaptureKind: Equatable, Sendable {
+    case note
+    case mark(RawMarkStyle)
+    case xref
+    case draft
 }
 
 @MainActor
@@ -651,7 +665,6 @@ final class RawStore {
             compactPane = .raw
         }
         if scriptScope == .chapter {
-            // Switch cleanly to full file if jumping to a line outside the current chapter slice
             let slice = RawFFI.extractChapterScript(source: source, chapterRef: currentChapter)
             if let sliceIdx = slice.lineMap.firstIndex(where: { $0 == line }) {
                 pendingJump = RawLineJump(id: UUID(), line: sliceIdx + 1)
@@ -660,6 +673,140 @@ final class RawStore {
             scriptScope = .all
         }
         pendingJump = RawLineJump(id: UUID(), line: max(1, line))
+    }
+
+    /// Scroll-links RAW to the tapped Reader verse (or nearest block in its chapter).
+    /// In split view, scrolls RAW silently without stealing focus; in compact mode, opens RAW if an anchor exists.
+    func scrollRawToVerse(_ verseRef: String, isSplitActive: Bool) {
+        let targetLine = bestLineInDocument(forVerse: verseRef)
+        if let line = targetLine {
+            jumpToLine(line, openRawIfCompact: !isSplitActive)
+            RawHaptics.selection()
+        } else if isSplitActive {
+            flashToast("Hold \(RawFFI.humanRefLabel(verseRef)) to add")
+        } else {
+            flashToast("Hold \(RawFFI.humanRefLabel(verseRef)) to capture")
+        }
+    }
+
+    func bestLineInDocument(forVerse verseRef: String) -> Int? {
+        // 1. Exact verse or range touching this verse
+        for art in doc.artifacts {
+            let r = art.ref
+            if r == verseRef { return art.line }
+            if let parsed = RawFFI.parseRef(r), parsed.isVerseOrRange, RawFFI.refInScope(verseRef, scope: r) {
+                return art.line
+            }
+        }
+        // 2. Fallback to chapter block if present
+        if let chKey = OfflineBSB.shared.chapterKey(for: verseRef) {
+            for art in doc.artifacts where art.ref == chKey {
+                return art.line
+            }
+            for art in doc.artifacts where art.ref.hasPrefix(chKey + ".") {
+                return art.line
+            }
+        }
+        return nil
+    }
+
+    /// Instant quick-capture from holding any verse in Reader: inserts a canonical `.leaf` block/statement
+    /// for `verseRef`, scrolls RAW to it, and places the cursor ready to type immediately.
+    func startQuickCapture(_ kind: RawQuickCaptureKind, verseRef: String) {
+        guard !isActiveReadOnly else {
+            flashToast("Read-only — duplicate to edit")
+            return
+        }
+        let today = Self.todayIsoDate()
+        let (snippet, cursorOffsetInSnippet): (String, Int) = {
+            switch kind {
+            case .note:
+                let s = "  note: [date \(today)]\n    "
+                return (s, (s as NSString).length)
+            case .mark(let style):
+                let name = (style == .none) ? "gold" : style.rawValue
+                let prefix = "  mark \(name) \""
+                let s = "\(prefix)\" [date \(today)]"
+                return (s, (prefix as NSString).length)
+            case .xref:
+                let prefix = "  xref -> "
+                let s = "\(prefix)[date \(today)]"
+                return (s, (prefix as NSString).length)
+            case .draft:
+                let prefix = "  :::\n    "
+                let s = "\(prefix)\n  :::"
+                return (s, (prefix as NSString).length)
+            }
+        }()
+
+        // Work directly in the currently displayed buffer (`editorText`) and splice cleanly if chapter-scoped
+        let base = editorText
+        let anchorHeader = "@\(verseRef)"
+        let nextEditorText: String
+        let caretUTF16: Int
+
+        if let insertPos = Self.endOfBlockOffset(forAnchor: anchorHeader, in: base) {
+            let ns = base as NSString
+            let prefix = ns.substring(to: insertPos)
+            let suffix = ns.substring(from: insertPos)
+            let needsLeadingNewline = !prefix.isEmpty && !prefix.hasSuffix("\n")
+            let lead = needsLeadingNewline ? "\n" : ""
+            let trail = suffix.isEmpty || suffix.hasPrefix("\n") ? "" : "\n"
+            nextEditorText = prefix + lead + snippet + trail + suffix
+            caretUTF16 = (prefix as NSString).length + (lead as NSString).length + cursorOffsetInSnippet
+        } else {
+            let trimmedTail = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sep = trimmedTail.isEmpty ? "" : "\n\n"
+            let blockHeader = "\(anchorHeader)\n"
+            nextEditorText = trimmedTail + sep + blockHeader + snippet + "\n"
+            caretUTF16 = (trimmedTail as NSString).length + (sep as NSString).length + (blockHeader as NSString).length + cursorOffsetInSnippet
+        }
+
+        let nextFullSource: String
+        if scriptScope == .chapter {
+            nextFullSource = RawFFI.spliceChapterScript(source: source, chapterRef: currentChapter, editedText: nextEditorText)
+        } else {
+            nextFullSource = nextEditorText
+        }
+
+        // Ensure RAW pane is visible
+        if viewMode == .reader { viewMode = .split }
+        compactPane = .raw
+
+        commitFullSourceMutation(nextFullSource, fromUserTyping: false)
+        // Re-locate exact caret in the freshly updated `editorText`
+        let safeCaret = min(caretUTF16, (editorText as NSString).length)
+        pendingRangeJump = RawRangeJump(id: UUID(), range: NSRange(location: safeCaret, length: 0), focusEditor: true)
+        RawHaptics.light()
+    }
+
+    private static func endOfBlockOffset(forAnchor anchor: String, in text: String) -> Int? {
+        let ns = text as NSString
+        var offset = 0
+        var insideTarget = false
+        var lastContentEnd: Int?
+
+        while offset < ns.length {
+            let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
+            let line = ns.substring(with: lineRange)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !insideTarget {
+                if trimmed == anchor || trimmed.hasPrefix(anchor + " ") {
+                    insideTarget = true
+                    lastContentEnd = NSMaxRange(lineRange)
+                }
+            } else {
+                if trimmed.hasPrefix("@") || trimmed.hasPrefix("chain ") || trimmed.hasPrefix("rule ") {
+                    return lastContentEnd
+                }
+                if !trimmed.isEmpty {
+                    lastContentEnd = NSMaxRange(lineRange)
+                }
+            }
+            if lineRange.length == 0 { break }
+            offset = NSMaxRange(lineRange)
+        }
+        return insideTarget ? lastContentEnd : nil
     }
 
     func cycleNextDiagnostic() {

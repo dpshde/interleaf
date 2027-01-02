@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// Root container for Interleaf RAW on iOS — built to Apple's iOS 27.1 iPhone Duo HIG:
-/// - Native `NavigationStack` + `.toolbar` so system chrome automatically pivots into the
-///   iPhone Duo vertical edge toolbar without colliding with asymmetric safe areas.
-/// - Drives compact vs. split transitions from `@Environment(\.horizontalSizeClass)` + live
-///   container geometry (zero `UIScreen.main`, zero `userInterfaceIdiom`, zero orientation hacks).
-/// - On iOS 27.1 SDK (`-DIOS27_DUO_SDK`), aligns the Reader/RAW crease directly to physical
-///   `ReservedRegion(kind: .division)` fold boundaries so no text or controls cross the hinge.
+/// - Adaptive full-bleed Folded Crease Spread: Fold White (`#FDFCF9`) Reader beside warm paper
+///   stone (`#F4F2EC`) RAW in Paper mode, or Matte Sumi Ink (`#1B1A18`) in Ink mode — extending
+///   seamlessly under top/bottom/side safe areas with zero awkward margins or status-bar clash.
+/// - Unified `< Chapter >` pill stays together in `.topBarLeading` while trailing tools pivot cleanly
+///   into iPhone Duo's native vertical edge bar.
+/// - Drives split layout from `@Environment(\.horizontalSizeClass)` + iOS 27.1 physical `.division` fold.
 struct RawRootView: View {
     @Bindable var store: RawStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -20,10 +20,8 @@ struct RawRootView: View {
     var body: some View {
         NavigationStack {
             splitStage
-                .background(palette.bg.ignoresSafeArea())
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(palette.bg, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar {
                     leadingChapterToolbar
                     trailingControlsToolbar
@@ -55,10 +53,11 @@ struct RawRootView: View {
         }
     }
 
-    // MARK: - Native Adaptive Stage (Respects Asymmetric Safe Areas & Physical Fold Division)
+    // MARK: - Full-Bleed Edge-to-Edge Folded Crease Spread
 
     private var splitStage: some View {
         GeometryReader { proxy in
+            let safeInsets = proxy.safeAreaInsets
             let division = resolvePhysicalDivision(from: proxy)
             let layout = DuoSplitLayout.resolve(
                 mode: store.viewMode,
@@ -71,30 +70,78 @@ struct RawRootView: View {
             )
 
             ZStack(alignment: .topLeading) {
+                // Full-bleed edge-to-edge background layer: extends Paper & Matte Sumi Ink seamlessly
+                // under the top nav bar, bottom home indicator, and Duo right-edge vertical toolbar
+                // so Light/Paper mode has zero awkward white border framing the dark RAW pane.
+                fullBleedBackdrop(layout: layout, size: proxy.size, safeInsets: safeInsets)
+
                 if layout.showsReader {
-                    SimpleReaderView(store: store, palette: palette)
-                        .frame(width: layout.readerFrame.width, height: layout.readerFrame.height)
-                        .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
+                    SimpleReaderView(
+                        store: store,
+                        palette: palette,
+                        isSplitActive: layout.isSplitActive
+                    )
+                    .frame(width: layout.readerFrame.width, height: layout.readerFrame.height)
+                    .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
                 }
 
                 if layout.showsRaw {
-                    RawEditorPaneView(store: store)
+                    RawEditorPaneView(store: store, palette: palette)
                         .frame(width: layout.rawFrame.width, height: layout.rawFrame.height)
                         .offset(x: layout.rawFrame.minX, y: layout.rawFrame.minY)
                 }
 
                 if layout.isSplitActive, let seam = layout.dividerFrame {
-                    splitDivider(seam: seam, height: proxy.size.height, containerWidth: proxy.size.width)
+                    splitDivider(
+                        seam: seam,
+                        height: proxy.size.height,
+                        safeInsets: safeInsets,
+                        containerWidth: proxy.size.width
+                    )
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-            .clipped()
             .onAppear {
                 if stageCanSplit != layout.canSplit { stageCanSplit = layout.canSplit }
             }
             .onChange(of: layout.canSplit) { _, next in
                 if stageCanSplit != next { stageCanSplit = next }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func fullBleedBackdrop(
+        layout: DuoSplitLayout.Resolved,
+        size: CGSize,
+        safeInsets: EdgeInsets
+    ) -> some View {
+        let totalH = size.height + safeInsets.top + safeInsets.bottom
+        let rawBg: Color = palette.isDark ? RawPalette.sumiBg : palette.subtle
+        if layout.isSplitActive, let seam = layout.dividerFrame {
+            let leadingBg: Color = store.rawLeading ? rawBg : palette.bg
+            let trailingBg: Color = store.rawLeading ? palette.bg : rawBg
+            let leftTotalW = seam.minX + safeInsets.leading
+            let rightTotalW = max(0, size.width - seam.maxX) + safeInsets.trailing
+
+            ZStack(alignment: .topLeading) {
+                leadingBg
+                    .frame(width: leftTotalW, height: totalH)
+                    .offset(x: -safeInsets.leading, y: -safeInsets.top)
+                trailingBg
+                    .frame(width: rightTotalW + seam.width, height: totalH)
+                    .offset(x: seam.minX, y: -safeInsets.top)
+            }
+            .allowsHitTesting(false)
+        } else {
+            let fullBg: Color = layout.showsRaw ? rawBg : palette.bg
+            fullBg
+                .frame(
+                    width: size.width + safeInsets.leading + safeInsets.trailing,
+                    height: totalH
+                )
+                .offset(x: -safeInsets.leading, y: -safeInsets.top)
+                .allowsHitTesting(false)
         }
     }
 
@@ -111,36 +158,49 @@ struct RawRootView: View {
         return nil
     }
 
-    // MARK: - Native SwiftUI Toolbar (Auto-Pivots Vertically on iPhone Duo iOS 27.1+)
+    // MARK: - Native SwiftUI Toolbar (Unified Chapter Pill + Duo Vertical Edge Tools)
 
     @ToolbarContentBuilder
     private var leadingChapterToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
-            Button {
-                store.stepChapter(-1)
-            } label: {
-                Image(systemName: "chevron.left")
-            }
-            .accessibilityLabel("Previous chapter")
+        // Single unified `ToolbarItem` keeps `< Chapter >` together as one compact pill
+        // so iOS 27.1 never splits `<` and `>` away onto the opposite right-hand vertical bar.
+        ToolbarItem(placement: .topBarLeading) {
+            HStack(spacing: 2) {
+                Button {
+                    store.stepChapter(-1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 24, height: 28)
+                }
+                .accessibilityLabel("Previous chapter")
 
-            Button {
-                store.pickerPresented = true
-                RawHaptics.selection()
-            } label: {
-                Text(RawFFI.humanRefLabel(store.currentChapter))
-                    .font(RawFonts.ui(15, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-            }
-            .accessibilityLabel("Choose book and chapter")
+                Button {
+                    store.pickerPresented = true
+                    RawHaptics.selection()
+                } label: {
+                    Text(RawFFI.humanRefLabel(store.currentChapter))
+                        .font(RawFonts.ui(14.5, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 4)
+                }
+                .accessibilityLabel("Choose book and chapter")
 
-            Button {
-                store.stepChapter(1)
-            } label: {
-                Image(systemName: "chevron.right")
+                Button {
+                    store.stepChapter(1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 24, height: 28)
+                }
+                .accessibilityLabel("Next chapter")
             }
-            .accessibilityLabel("Next chapter")
+            .foregroundStyle(toolbarPrimaryTint)
         }
+    }
+
+    private var toolbarPrimaryTint: Color {
+        palette.ink
     }
 
     @ToolbarContentBuilder
@@ -213,15 +273,6 @@ struct RawRootView: View {
                         .foregroundStyle(palette.accent)
                 }
                 .accessibilityLabel(store.compactPane == .raw ? "Switch to Reader" : "Switch to Raw editor")
-
-                Button {
-                    store.leavesSheetPresented = true
-                    RawHaptics.selection()
-                } label: {
-                    Image(systemName: store.isActiveReadOnly ? "lock.doc" : "doc.on.doc")
-                        .foregroundStyle(store.isActiveReadOnly ? palette.guide : palette.inkSoft)
-                }
-                .accessibilityLabel("Switch or duplicate leaves")
 
                 Menu {
                     Button {
@@ -296,23 +347,24 @@ struct RawRootView: View {
         }
     }
 
-    // MARK: - Draggable Folded Crease Divider (24pt Touch Strip Over 1px Hairline / Physical Fold)
+    // MARK: - Full-Bleed Draggable Folded Crease Divider
 
-    private func splitDivider(seam: CGRect, height: CGFloat, containerWidth: CGFloat) -> some View {
+    private func splitDivider(
+        seam: CGRect,
+        height: CGFloat,
+        safeInsets: EdgeInsets,
+        containerWidth: CGFloat
+    ) -> some View {
         let hitW: CGFloat = max(24, seam.width)
+        let fullH = height + safeInsets.top + safeInsets.bottom
         return ZStack {
-            if seam.width > DuoSplitLayout.dividerWidth {
-                Rectangle()
-                    .fill(palette.bg)
-                    .frame(width: seam.width, height: height)
-            }
             Rectangle()
-                .fill(dragStartRatio != nil ? palette.accent : palette.borderStrong)
-                .frame(width: dragStartRatio != nil ? 2 : DuoSplitLayout.dividerWidth, height: height)
+                .fill(dragStartRatio != nil ? palette.accent : palette.border)
+                .frame(width: dragStartRatio != nil ? 2 : DuoSplitLayout.dividerWidth, height: fullH)
         }
-        .frame(width: hitW, height: height)
+        .frame(width: hitW, height: fullH)
         .contentShape(Rectangle())
-        .offset(x: seam.midX - hitW / 2, y: 0)
+        .offset(x: seam.midX - hitW / 2, y: -safeInsets.top)
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in

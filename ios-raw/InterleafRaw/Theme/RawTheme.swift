@@ -184,6 +184,15 @@ enum RawFonts {
         if let f = UIFont(name: name, size: size) { return f }
         return UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
     }
+
+    static func uiSerif(_ size: CGFloat, italic: Bool = false) -> UIFont {
+        let name = italic ? "Newsreader-Italic" : "Newsreader-Regular"
+        if let f = UIFont(name: name, size: size) { return f }
+        if let desc = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body).withDesign(.serif) {
+            return UIFont(descriptor: desc, size: size)
+        }
+        return UIFont.systemFont(ofSize: size)
+    }
 }
 
 @MainActor

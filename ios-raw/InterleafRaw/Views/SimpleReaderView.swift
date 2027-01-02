@@ -1,10 +1,15 @@
 import SwiftUI
+import UIKit
 
 /// Minimal, heirloom Scripture Reader live-rendered from `store.doc` (plus live AST view).
-/// Pure Scripture + inline phrase highlights + whisper-quiet unboxed interleaved notes & 1-line xrefs.
+/// - Pure flowing Scripture (`Newsreader`) + translucent inline phrase highlights + whisper-quiet
+///   unboxed interleaved notes & wrapped single-line cross-references.
+/// - Tap any verse to scroll-link RAW directly to that verse's `@REF` block in split view.
+/// - Hold (long-press) any verse for instant web-style quick capture: New Note, Highlight, Cross-Ref, or `:::` Draft.
 struct SimpleReaderView: View {
     @Bindable var store: RawStore
     let palette: RawPalette
+    var isSplitActive: Bool = false
 
     private var chapter: BsbChapter? {
         OfflineBSB.shared.chapter(store.currentChapter)
@@ -61,7 +66,7 @@ struct SimpleReaderView: View {
             }
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22)
-            .padding(.top, 24)
+            .padding(.top, 16)
             .padding(.bottom, 52)
             .frame(maxWidth: .infinity)
         }
@@ -92,64 +97,88 @@ struct SimpleReaderView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                store.jumpToLine(n.line)
+                store.jumpToLine(n.line, openRawIfCompact: !isSplitActive)
                 RawHaptics.light()
             }
         }
     }
 
     private func flowingParagraph(verseRefs: [String]) -> some View {
-        let composed = buildParagraphAttributedString(verseRefs: verseRefs)
-        let firstAnnotatedLine = firstLine(for: verseRefs)
-        return Text(composed)
-            .lineSpacing(7)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if let ln = firstAnnotatedLine {
-                    store.jumpToLine(ln)
-                    RawHaptics.light()
-                }
+        let nsAttr = buildParagraphNSAttributedString(verseRefs: verseRefs)
+        return FlowingVerseParagraphView(
+            attributedText: nsAttr,
+            isReadOnly: store.isActiveReadOnly,
+            onTapVerse: { vref in
+                store.scrollRawToVerse(vref, isSplitActive: isSplitActive)
+            },
+            onQuickCapture: { kind, vref in
+                store.startQuickCapture(kind, verseRef: vref)
+            },
+            onDuplicateReadOnly: {
+                store.duplicateActiveLeaf()
             }
+        )
     }
 
-    private func buildParagraphAttributedString(verseRefs: [String]) -> AttributedString {
-        var result = AttributedString()
+    private func buildParagraphNSAttributedString(verseRefs: [String]) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 7
+        para.lineBreakMode = .byWordWrapping
+
+        let serifFont = RawFonts.uiSerif(18.5)
+        let numFont = RawFonts.uiMono(10.5, bold: true)
+        let inkColor = UIColor(palette.ink)
+        let accentInk = UIColor(palette.accentInk)
+        let aiColor = UIColor(palette.ai)
+        let faintColor = UIColor(palette.inkFaint)
+        let accentColor = UIColor(palette.accent)
+
+        let result = NSMutableAttributedString()
+
         for (idx, vref) in verseRefs.enumerated() {
             guard let v = OfflineBSB.shared.verse(vref) else { continue }
             if idx > 0 {
-                result.append(AttributedString(" "))
+                result.append(NSAttributedString(string: " ", attributes: [
+                    .font: serifFont,
+                    .foregroundColor: inkColor,
+                    .paragraphStyle: para,
+                    .interleafVerseRef: v.ref,
+                ]))
             }
             let (marks, vState) = verseAnnotations(for: v)
+            let vNumColor = (vState == 1) ? accentInk : (vState == 2 ? aiColor : faintColor)
 
-            var numAttr = AttributedString("\(v.num) ")
-            numAttr.font = RawFonts.mono(10.5, bold: true)
-            numAttr.baselineOffset = 4
-            numAttr.foregroundColor = (vState == 1) ? palette.accentInk : (vState == 2 ? palette.ai : palette.inkFaint)
-            result.append(numAttr)
+            result.append(NSAttributedString(string: "\(v.num) ", attributes: [
+                .font: numFont,
+                .baselineOffset: 4,
+                .foregroundColor: vNumColor,
+                .paragraphStyle: para,
+                .interleafVerseRef: v.ref,
+            ]))
 
-            var textAttr = AttributedString(v.text)
-            textAttr.font = RawFonts.serif(18.5)
-            textAttr.foregroundColor = palette.ink
+            let verseAttr = NSMutableAttributedString(string: v.text, attributes: [
+                .font: serifFont,
+                .foregroundColor: inkColor,
+                .paragraphStyle: para,
+                .interleafVerseRef: v.ref,
+            ])
 
-            let ns = v.text as NSString
+            let nsLen = (v.text as NSString).length
             for m in marks {
-                let start = max(0, min(m.start, ns.length))
-                let end = max(start, min(m.end, ns.length))
-                guard end > start,
-                      let swiftRange = Range(NSRange(location: start, length: end - start), in: v.text),
-                      let attrStart = AttributedString.Index(swiftRange.lowerBound, within: textAttr),
-                      let attrEnd = AttributedString.Index(swiftRange.upperBound, within: textAttr)
-                else { continue }
-                let spanRange = attrStart..<attrEnd
+                let start = max(0, min(m.start, nsLen))
+                let end = max(start, min(m.end, nsLen))
+                guard end > start else { continue }
+                let r = NSRange(location: start, length: end - start)
                 if m.style == .underline {
-                    textAttr[spanRange].underlineStyle = .single
-                    textAttr[spanRange].underlineColor = UIColor(palette.accent)
+                    verseAttr.addAttributes([
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .underlineColor: accentColor,
+                    ], range: r)
                 } else if let wash = palette.uiWash(for: m.style) {
-                    textAttr[spanRange].backgroundColor = wash
+                    verseAttr.addAttribute(.backgroundColor, value: wash, range: r)
                 }
             }
-            result.append(textAttr)
+            result.append(verseAttr)
         }
         return result
     }
@@ -195,17 +224,6 @@ struct SimpleReaderView: View {
         return (spans, state)
     }
 
-    private func firstLine(for verseRefs: [String]) -> Int? {
-        let set = Set(verseRefs)
-        for art in store.doc.artifacts where isVerseScoped(art.ref) {
-            let expanded = RawFFI.expandRef(art.ref)
-            if expanded.contains(where: { set.contains($0) }) || set.contains(art.ref) {
-                return art.line
-            }
-        }
-        return nil
-    }
-
     @ViewBuilder
     private func paragraphMargin(for verseRefs: [String], chapterRef: String) -> some View {
         let set = Set(verseRefs)
@@ -241,7 +259,7 @@ struct SimpleReaderView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        store.jumpToLine(n.line)
+                        store.jumpToLine(n.line, openRawIfCompact: !isSplitActive)
                         RawHaptics.light()
                     }
                 }
@@ -330,7 +348,7 @@ struct SimpleReaderView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(store.doc.diagnostics) { d in
                             Button {
-                                store.jumpToLine(d.line)
+                                store.jumpToLine(d.line, openRawIfCompact: !isSplitActive)
                             } label: {
                                 HStack(spacing: 8) {
                                     Text("L\(d.line)")
@@ -384,6 +402,149 @@ struct SimpleReaderView: View {
             return String(rawRef.dropFirst(pfx.count))
         }
         return RawFFI.humanRefLabel(rawRef)
+    }
+}
+
+// MARK: - Flowing Verse Paragraph with Exact Character-Level Tap (Scroll Link) & Hold (Quick Capture)
+
+private extension NSAttributedString.Key {
+    static let interleafVerseRef = NSAttributedString.Key("bible.interleaf.verseRef")
+}
+
+private struct FlowingVerseParagraphView: UIViewRepresentable {
+    let attributedText: NSAttributedString
+    let isReadOnly: Bool
+    let onTapVerse: (String) -> Void
+    let onQuickCapture: (RawQuickCaptureKind, String) -> Void
+    let onDuplicateReadOnly: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView(usingTextLayoutManager: false)
+        tv.backgroundColor = .clear
+        tv.isEditable = false
+        tv.isSelectable = false
+        tv.isScrollEnabled = false
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.required, for: .vertical)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tv.addGestureRecognizer(tap)
+
+        let menu = UIContextMenuInteraction(delegate: context.coordinator)
+        tv.addInteraction(menu)
+
+        context.coordinator.textView = tv
+        tv.attributedText = attributedText
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if !tv.attributedText.isEqual(to: attributedText) {
+            tv.attributedText = attributedText
+            tv.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? tv.bounds.width
+        guard width > 0 else { return nil }
+        let fitted = tv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(fitted.height))
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
+        var parent: FlowingVerseParagraphView
+        weak var textView: UITextView?
+
+        init(parent: FlowingVerseParagraphView) {
+            self.parent = parent
+        }
+
+        private func verseRef(at point: CGPoint, in tv: UITextView) -> String? {
+            guard tv.attributedText.length > 0 else { return nil }
+            var pt = point
+            pt.x -= tv.textContainerInset.left
+            pt.y -= tv.textContainerInset.top
+            let idx = tv.layoutManager.characterIndex(
+                for: pt,
+                in: tv.textContainer,
+                fractionOfDistanceBetweenInsertionPoints: nil
+            )
+            let clamped = max(0, min(idx, tv.attributedText.length - 1))
+            return tv.attributedText.attribute(.interleafVerseRef, at: clamped, effectiveRange: nil) as? String
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let tv = textView else { return }
+            let pt = recognizer.location(in: tv)
+            if let vref = verseRef(at: pt, in: tv) {
+                parent.onTapVerse(vref)
+            }
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            configurationForMenuAtLocation location: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard let tv = textView, let vref = verseRef(at: location, in: tv) else { return nil }
+            let title = RawFFI.humanRefLabel(vref)
+            let isReadOnly = parent.isReadOnly
+
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self else { return UIMenu(title: title, children: []) }
+                if isReadOnly {
+                    return UIMenu(title: title, children: [
+                        UIAction(title: "Scroll to RAW", image: UIImage(systemName: "arrow.right.to.line")) { _ in
+                            self.parent.onTapVerse(vref)
+                        },
+                        UIAction(title: "Duplicate Leaf to Edit", image: UIImage(systemName: "doc.on.doc")) { _ in
+                            self.parent.onDuplicateReadOnly()
+                        },
+                    ])
+                }
+
+                let markStyles: [(String, RawMarkStyle)] = [
+                    ("Gold", .gold),
+                    ("Blue", .blue),
+                    ("Green", .green),
+                    ("Pink", .pink),
+                    ("Underline", .underline),
+                ]
+                let markMenu = UIMenu(
+                    title: "Highlight",
+                    image: UIImage(systemName: "highlighter"),
+                    children: markStyles.map { label, style in
+                        UIAction(title: label) { _ in
+                            self.parent.onQuickCapture(.mark(style), vref)
+                        }
+                    }
+                )
+
+                return UIMenu(title: title, children: [
+                    UIAction(title: "New Note", image: UIImage(systemName: "square.and.pencil")) { _ in
+                        self.parent.onQuickCapture(.note, vref)
+                    },
+                    markMenu,
+                    UIAction(title: "Cross-Ref", image: UIImage(systemName: "arrow.triangle.branch")) { _ in
+                        self.parent.onQuickCapture(.xref, vref)
+                    },
+                    UIAction(title: "Quick Capture (:::)", image: UIImage(systemName: "text.badge.plus")) { _ in
+                        self.parent.onQuickCapture(.draft, vref)
+                    },
+                    UIAction(title: "Scroll to RAW", image: UIImage(systemName: "arrow.right.to.line")) { _ in
+                        self.parent.onTapVerse(vref)
+                    },
+                ])
+            }
+        }
     }
 }
 

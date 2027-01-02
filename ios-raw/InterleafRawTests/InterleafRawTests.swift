@@ -301,4 +301,34 @@ final class InterleafRawTests: XCTestCase {
         XCTAssertLessThanOrEqual(maxDrift, 1.0, "Typing mid-document must not jolt scroll (drifted \(maxDrift)pt)")
         XCTAssertLessThan(perKeyMs, 8.0, "Per-keystroke highlight must stay under 8ms (got \(perKeyMs)ms)")
     }
+
+    func testReaderScrollLinkAndHoldQuickCapture() {
+        let root = makeTempLibraryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = RawStore(initialSource: RawStore.starterLeaf, libraryRoot: root)
+        store.scriptScope = .all
+
+        // Tap on verse inside range @ROM.8.1-2 finds exact block line
+        let lineForV1 = store.bestLineInDocument(forVerse: "ROM.8.1")
+        XCTAssertNotNil(lineForV1)
+        store.scrollRawToVerse("ROM.8.1", isSplitActive: true)
+        XCTAssertEqual(store.pendingJump?.line, lineForV1)
+
+        // Hold -> New Note on new verse @ROM.8.28 creates block and focuses RAW at caret
+        store.startQuickCapture(.note, verseRef: "ROM.8.28")
+        XCTAssertTrue(store.source.contains("@ROM.8.28\n  note: [date "))
+        XCTAssertEqual(store.pendingRangeJump?.focusEditor, true)
+
+        // Hold -> Highlight Gold on same @ROM.8.28 appends inside existing block without duplicating @ROM.8.28
+        store.startQuickCapture(.mark(.gold), verseRef: "ROM.8.28")
+        let occurrences = store.source.components(separatedBy: "@ROM.8.28").count - 1
+        XCTAssertEqual(occurrences, 1, "Must append inside existing @ROM.8.28 block")
+        XCTAssertTrue(store.source.contains("  mark gold \"\" [date "))
+        XCTAssertEqual(store.pendingRangeJump?.focusEditor, true)
+
+        // Hold -> Quick Capture (:::) inserts draft fence inside existing block
+        store.startQuickCapture(.draft, verseRef: "ROM.8.28")
+        XCTAssertTrue(store.source.contains("  :::\n    \n  :::"))
+    }
 }
