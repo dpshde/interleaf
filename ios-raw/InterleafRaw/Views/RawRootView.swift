@@ -1,50 +1,47 @@
 import SwiftUI
 
-/// Root split-view container for Interleaf RAW on iOS — built for Simplicity and Apple iPhone Duo.
-/// - Folded iPhone (`< 600pt`): single-pane Reader or Matte Sumi Ink RAW with instant 1-tap toggle.
-/// - Unfolded iPhone Duo / iPad / Mac (`>= 600pt`): live 50/50 Folded Crease Spread with draggable 1px divider.
+/// Root container for Interleaf RAW on iOS — built to Apple's iOS 27.1 iPhone Duo HIG:
+/// - Native `NavigationStack` + `.toolbar` so system chrome automatically pivots into the
+///   iPhone Duo vertical edge toolbar without colliding with asymmetric safe areas.
+/// - Drives compact vs. split transitions from `@Environment(\.horizontalSizeClass)` + live
+///   container geometry (zero `UIScreen.main`, zero `userInterfaceIdiom`, zero orientation hacks).
+/// - On iOS 27.1 SDK (`-DIOS27_DUO_SDK`), aligns the Reader/RAW crease directly to physical
+///   `ReservedRegion(kind: .division)` fold boundaries so no text or controls cross the hinge.
 struct RawRootView: View {
     @Bindable var store: RawStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var dragStartRatio: Double?
+    @State private var stageCanSplit: Bool = false
 
     private var palette: RawPalette { store.theme.palette }
+    private var isRegularHorizontal: Bool { horizontalSizeClass == .regular }
+    private var showWideToolbar: Bool { isRegularHorizontal || stageCanSplit }
 
     var body: some View {
-        GeometryReader { geo in
-            let stageSize = CGSize(width: geo.size.width, height: max(0, geo.size.height - 45))
-            let layout = DuoSplitLayout.resolve(
-                mode: store.viewMode,
-                compactPane: store.compactPane,
-                rawLeading: store.rawLeading,
-                readerRatio: store.splitRatio,
-                size: stageSize
-            )
-
-            VStack(spacing: 0) {
-                topBar(layout: layout)
-                Rectangle().fill(palette.border).frame(height: 1)
-
-                ZStack(alignment: .topLeading) {
-                    if layout.showsReader {
-                        SimpleReaderView(store: store, palette: palette)
-                            .frame(width: layout.readerFrame.width, height: layout.readerFrame.height)
-                            .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
-                    }
-
-                    if layout.showsRaw {
-                        RawEditorPaneView(store: store)
-                            .frame(width: layout.rawFrame.width, height: layout.rawFrame.height)
-                            .offset(x: layout.rawFrame.minX, y: layout.rawFrame.minY)
-                    }
-
-                    if layout.isSplitActive, let divX = layout.dividerX {
-                        splitDivider(x: divX, height: stageSize.height, containerWidth: stageSize.width)
+        NavigationStack {
+            splitStage
+                .background(palette.bg.ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(palette.bg, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar {
+                    leadingChapterToolbar
+                    trailingControlsToolbar
+                }
+                .duoVerticalToolbarSupport()
+                .overlay(alignment: .top) {
+                    if let toast = store.statusToast {
+                        Text(toast)
+                            .font(RawFonts.mono(11.5, bold: true))
+                            .foregroundStyle(palette.ok)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .padding(.top, 6)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
                     }
                 }
-                .frame(width: stageSize.width, height: stageSize.height, alignment: .topLeading)
-                .clipped()
-            }
-            .background(palette.bg)
         }
         .preferredColorScheme(store.theme.colorScheme)
         .sheet(isPresented: $store.pickerPresented) {
@@ -55,221 +52,216 @@ struct RawRootView: View {
         }
     }
 
-    // MARK: - Whisper-Quiet Top Bar (Single 44pt Architectural Row)
+    // MARK: - Native Adaptive Stage (Respects Asymmetric Safe Areas & Physical Fold Division)
 
-    private func topBar(layout: DuoSplitLayout.Resolved) -> some View {
-        HStack(spacing: 6) {
-            // Left: Chapter navigation
-            HStack(spacing: 2) {
-                Button {
-                    store.stepChapter(-1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.inkSoft)
-                        .frame(width: 28, height: 30)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Previous chapter")
+    private var splitStage: some View {
+        GeometryReader { proxy in
+            let division = resolvePhysicalDivision(from: proxy)
+            let layout = DuoSplitLayout.resolve(
+                mode: store.viewMode,
+                compactPane: store.compactPane,
+                rawLeading: store.rawLeading,
+                readerRatio: store.splitRatio,
+                size: proxy.size,
+                isRegularHorizontal: isRegularHorizontal,
+                division: division
+            )
 
-                Button {
-                    store.pickerPresented = true
-                    RawHaptics.selection()
-                } label: {
-                    Text(RawFFI.humanRefLabel(store.currentChapter))
-                        .font(RawFonts.ui(14, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .frame(height: 30)
+            ZStack(alignment: .topLeading) {
+                if layout.showsReader {
+                    SimpleReaderView(store: store, palette: palette)
+                        .frame(width: layout.readerFrame.width, height: layout.readerFrame.height)
+                        .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    store.stepChapter(1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.inkSoft)
-                        .frame(width: 28, height: 30)
+                if layout.showsRaw {
+                    RawEditorPaneView(store: store)
+                        .frame(width: layout.rawFrame.width, height: layout.rawFrame.height)
+                        .offset(x: layout.rawFrame.minX, y: layout.rawFrame.minY)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next chapter")
+
+                if layout.isSplitActive, let seam = layout.dividerFrame {
+                    splitDivider(seam: seam, height: proxy.size.height, containerWidth: proxy.size.width)
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .clipped()
+            .onAppear {
+                if stageCanSplit != layout.canSplit { stageCanSplit = layout.canSplit }
+            }
+            .onChange(of: layout.canSplit) { _, next in
+                if stageCanSplit != next { stageCanSplit = next }
+            }
+        }
+    }
 
-            if let toast = store.statusToast {
-                Text(toast)
-                    .font(RawFonts.mono(11))
-                    .foregroundStyle(palette.ok)
+    private func resolvePhysicalDivision(from proxy: GeometryProxy) -> DuoSplitLayout.DivisionZone? {
+        #if IOS27_DUO_SDK
+        if #available(iOS 27.1, *) {
+            let regions = proxy.reservedRegions(kind: .division, options: .includeInactive)
+            if let primary = regions.first(where: { $0.isActive }) ?? regions.first {
+                return DuoSplitLayout.DivisionZone(frame: primary.frame, isActive: primary.isActive)
+            }
+        }
+        #endif
+        _ = proxy
+        return nil
+    }
+
+    // MARK: - Native SwiftUI Toolbar (Auto-Pivots Vertically on iPhone Duo iOS 27.1+)
+
+    @ToolbarContentBuilder
+    private var leadingChapterToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Button {
+                store.stepChapter(-1)
+            } label: {
+                Image(systemName: "chevron.left")
+            }
+            .accessibilityLabel("Previous chapter")
+
+            Button {
+                store.pickerPresented = true
+                RawHaptics.selection()
+            } label: {
+                Text(RawFFI.humanRefLabel(store.currentChapter))
+                    .font(RawFonts.ui(15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
                     .lineLimit(1)
-                    .transition(.opacity)
             }
+            .accessibilityLabel("Choose book and chapter")
 
-            Spacer(minLength: 4)
-
-            // Right: Adaptive controls for unfolded iPhone Duo (>= 600pt) vs folded iPhone (< 600pt)
-            if layout.canSplit {
-                wideControls(layout: layout)
-            } else {
-                compactControls(layout: layout)
+            Button {
+                store.stepChapter(1)
+            } label: {
+                Image(systemName: "chevron.right")
             }
+            .accessibilityLabel("Next chapter")
         }
-        .padding(.horizontal, 10)
-        .frame(height: 44)
-        .background(palette.bg)
     }
 
-    private func wideControls(layout: DuoSplitLayout.Resolved) -> some View {
-        HStack(spacing: 4) {
-            modeButton("Reader", mode: .reader)
-            modeButton("Split", mode: .split)
-            modeButton("Raw", mode: .raw)
-
-            if layout.isSplitActive {
-                Button {
-                    store.rawLeading.toggle()
-                    RawHaptics.selection()
+    @ToolbarContentBuilder
+    private var trailingControlsToolbar: some ToolbarContent {
+        if showWideToolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Picker("View", selection: $store.viewMode) {
+                        Label("Reader", systemImage: "book.closed").tag(RawViewMode.reader)
+                        Label("Split", systemImage: "rectangle.split.2x1").tag(RawViewMode.split)
+                        Label("Raw", systemImage: "chevron.left.forwardslash.chevron.right").tag(RawViewMode.raw)
+                    }
+                    if store.viewMode == .split {
+                        Divider()
+                        Button {
+                            store.rawLeading.toggle()
+                            RawHaptics.selection()
+                        } label: {
+                            Label("Swap Sides", systemImage: "arrow.left.arrow.right")
+                        }
+                    }
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.inkSoft)
-                        .frame(width: 28, height: 28)
+                    Image(systemName: wideModeIcon)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Swap Reader and Raw sides")
-            }
+                .accessibilityLabel("Layout mode")
 
-            Button {
-                store.formatDocument()
-            } label: {
-                Text("Fmt")
-                    .font(RawFonts.mono(11.5, bold: true))
-                    .foregroundStyle(palette.inkSoft)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-            }
-            .buttonStyle(.plain)
+                Button {
+                    store.formatDocument()
+                } label: {
+                    Image(systemName: "text.alignleft")
+                }
+                .accessibilityLabel("Format .leaf")
 
-            Button {
-                store.showAST.toggle()
-                if store.showAST && store.viewMode == .raw { store.viewMode = .split }
-                RawHaptics.selection()
-            } label: {
-                Text("AST")
-                    .font(RawFonts.mono(11.5, bold: true))
-                    .foregroundStyle(store.showAST ? RawPalette.sumiText : palette.inkSoft)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(store.showAST ? RawPalette.sumiBg : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-            }
-            .buttonStyle(.plain)
-
-            apiKeyButton
-
-            Button {
-                store.theme = (store.theme == .paper) ? .ink : .paper
-                RawHaptics.selection()
-            } label: {
-                Image(systemName: store.theme == .paper ? "moon" : "sun.max")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.inkSoft)
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(store.theme == .paper ? "Switch to Ink theme" : "Switch to Paper theme")
-        }
-    }
-
-    private func compactControls(layout: DuoSplitLayout.Resolved) -> some View {
-        HStack(spacing: 4) {
-            Button {
-                store.toggleCompactPane()
-            } label: {
-                Text(layout.showsRaw ? "Reader" : "Raw")
-                    .font(RawFonts.ui(12.5, weight: .semibold))
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                store.formatDocument()
-            } label: {
-                Text("Fmt")
-                    .font(RawFonts.mono(11.5, bold: true))
-                    .foregroundStyle(palette.inkSoft)
-                    .padding(.horizontal, 7)
-                    .frame(height: 28)
-            }
-            .buttonStyle(.plain)
-
-            apiKeyButton
-
-            Menu {
                 Button {
                     store.showAST.toggle()
-                    if store.showAST { store.compactPane = .reader }
+                    if store.showAST && store.viewMode == .raw { store.viewMode = .split }
+                    RawHaptics.selection()
                 } label: {
-                    Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
+                    Image(systemName: "curlybraces")
+                        .foregroundStyle(store.showAST ? palette.accent : palette.inkSoft)
                 }
+                .accessibilityLabel(store.showAST ? "Show Reader" : "Inspect AST")
+
+                Button {
+                    store.apiSheetPresented = true
+                    RawHaptics.selection()
+                } label: {
+                    Image(systemName: syncIconName)
+                        .foregroundStyle(syncIconColor)
+                }
+                .accessibilityLabel("Interleaf API sync")
+
                 Button {
                     store.theme = (store.theme == .paper) ? .ink : .paper
+                    RawHaptics.selection()
                 } label: {
-                    Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
+                    Image(systemName: store.theme == .paper ? "moon" : "sun.max")
                 }
-                if store.hasAPIKey {
-                    Divider()
-                    Button {
-                        Task { await store.pullFromInterleaf(silent: false) }
-                    } label: {
-                        Label("Pull from Interleaf", systemImage: "arrow.down")
-                    }
-                    Button {
-                        Task { await store.pushToInterleaf(allowShrink: false) }
-                    } label: {
-                        Label("Push to Interleaf", systemImage: "arrow.up")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.inkSoft)
-                    .frame(width: 28, height: 28)
+                .accessibilityLabel(store.theme == .paper ? "Ink theme" : "Paper theme")
             }
-            .accessibilityLabel("More options")
+        } else {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    store.toggleCompactPane()
+                } label: {
+                    Text(store.compactPane == .raw ? "Reader" : "Raw")
+                        .font(RawFonts.ui(13, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .accessibilityLabel(store.compactPane == .raw ? "Switch to Reader" : "Switch to Raw editor")
+
+                Button {
+                    store.apiSheetPresented = true
+                    RawHaptics.selection()
+                } label: {
+                    Image(systemName: syncIconName)
+                        .foregroundStyle(syncIconColor)
+                }
+                .accessibilityLabel("Interleaf API sync")
+
+                Menu {
+                    Button {
+                        store.formatDocument()
+                    } label: {
+                        Label("Format .leaf", systemImage: "text.alignleft")
+                    }
+                    Button {
+                        store.showAST.toggle()
+                        if store.showAST { store.compactPane = .reader }
+                    } label: {
+                        Label(store.showAST ? "Show Reader" : "Inspect AST", systemImage: "curlybraces")
+                    }
+                    Button {
+                        store.theme = (store.theme == .paper) ? .ink : .paper
+                    } label: {
+                        Label(store.theme == .paper ? "Ink theme" : "Paper theme", systemImage: store.theme == .paper ? "moon" : "sun.max")
+                    }
+                    if store.hasAPIKey {
+                        Divider()
+                        Button {
+                            Task { await store.pullFromInterleaf(silent: false) }
+                        } label: {
+                            Label("Pull from Interleaf", systemImage: "arrow.down")
+                        }
+                        Button {
+                            Task { await store.pushToInterleaf(allowShrink: false) }
+                        } label: {
+                            Label("Push to Interleaf", systemImage: "arrow.up")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("More options")
+            }
         }
     }
 
-    private func modeButton(_ title: String, mode: RawViewMode) -> some View {
-        let active = store.viewMode == mode
-        return Button {
-            store.viewMode = mode
-            RawHaptics.selection()
-        } label: {
-            Text(title)
-                .font(RawFonts.ui(12, weight: .semibold))
-                .foregroundStyle(active ? palette.onAccent : palette.inkSoft)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(active ? palette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+    private var wideModeIcon: String {
+        switch store.viewMode {
+        case .reader: return "book.closed"
+        case .split: return "rectangle.split.2x1"
+        case .raw: return "chevron.left.forwardslash.chevron.right"
         }
-        .buttonStyle(.plain)
-    }
-
-    private var apiKeyButton: some View {
-        Button {
-            store.apiSheetPresented = true
-            RawHaptics.selection()
-        } label: {
-            Image(systemName: syncIconName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(syncIconColor)
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Interleaf API sync")
     }
 
     private var syncIconName: String {
@@ -291,18 +283,23 @@ struct RawRootView: View {
         }
     }
 
-    // MARK: - Draggable Folded Crease Divider (24pt Touch Strip Over 1px Hairline)
+    // MARK: - Draggable Folded Crease Divider (24pt Touch Strip Over 1px Hairline / Physical Fold)
 
-    private func splitDivider(x: CGFloat, height: CGFloat, containerWidth: CGFloat) -> some View {
-        let hitW: CGFloat = 24
+    private func splitDivider(seam: CGRect, height: CGFloat, containerWidth: CGFloat) -> some View {
+        let hitW: CGFloat = max(24, seam.width)
         return ZStack {
+            if seam.width > DuoSplitLayout.dividerWidth {
+                Rectangle()
+                    .fill(palette.bg)
+                    .frame(width: seam.width, height: height)
+            }
             Rectangle()
                 .fill(dragStartRatio != nil ? palette.accent : palette.borderStrong)
                 .frame(width: dragStartRatio != nil ? 2 : DuoSplitLayout.dividerWidth, height: height)
         }
         .frame(width: hitW, height: height)
         .contentShape(Rectangle())
-        .offset(x: x - (hitW - DuoSplitLayout.dividerWidth) / 2, y: 0)
+        .offset(x: seam.midX - hitW / 2, y: 0)
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
@@ -331,5 +328,20 @@ struct RawRootView: View {
             store.splitRatio = DuoSplitLayout.defaultRatio
             RawHaptics.light()
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func duoVerticalToolbarSupport() -> some View {
+        #if IOS27_DUO_SDK
+        if #available(iOS 27.1, *) {
+            self.toolbarVerticalCompressionBehavior(.prefersToolbarItems)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }

@@ -76,6 +76,24 @@ final class InterleafRawTests: XCTestCase {
         // Center hinge magnetic snap within 1.5%
         let snapped = DuoSplitLayout.ratio(forDividerX: 395, rawLeading: false, containerWidth: 780, snapToCenter: true)
         XCTAssertEqual(snapped, DuoSplitLayout.defaultRatio)
+
+        // iOS 27.1 physical `.division` hinge clearance (zero text/chrome crossing the fold)
+        let hinge = DuoSplitLayout.DivisionZone(frame: CGRect(x: 376, y: 0, width: 12, height: 844), isActive: true)
+        let hinged = DuoSplitLayout.resolve(
+            mode: .split,
+            compactPane: .reader,
+            rawLeading: false,
+            readerRatio: 0.5,
+            size: CGSize(width: 764, height: 844),
+            isRegularHorizontal: true,
+            division: hinge
+        )
+        XCTAssertTrue(hinged.isSplitActive)
+        XCTAssertEqual(hinged.readerFrame.maxX, 376)
+        XCTAssertEqual(hinged.rawFrame.minX, 388)
+        XCTAssertEqual(hinged.dividerFrame?.width, 12)
+        XCTAssertFalse(hinged.readerFrame.intersects(hinge.frame))
+        XCTAssertFalse(hinged.rawFrame.intersects(hinge.frame))
     }
 
     @MainActor

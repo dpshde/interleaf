@@ -1,0 +1,173 @@
+name: iOS RAW OTA (Xcode 27)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Optional monotonic CFBundleVersion override (defaults to git commit count)"
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: ios-raw-ota
+  cancel-in-progress: false
+
+jobs:
+  ota:
+    name: Archive & Export Interleaf RAW Ad-Hoc IPA (iOS 27.1 SDK)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository (full history for deterministic build number)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify Xcode & iOS SDK versions
+        run: |
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Setup Rust (iOS device + simulator targets)
+        id: rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Rust iOS FFI build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/target/aarch64-apple-ios/release/libinterleaf_ffi.a
+            crates/target/aarch64-apple-ios-sim/release/libinterleaf_ffi.a
+            crates/target/aarch64-apple-ios/release/deps
+            crates/target/aarch64-apple-ios-sim/release/deps
+          key: ios-ffi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('crates/Cargo.lock', 'crates/Cargo.toml', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-ffi/**') }}
+          restore-keys: |
+            ios-ffi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
+
+      - name: Build InterleafCore.xcframework & generate InterleafRaw Xcode project
+        run: |
+          ./scripts/build-ios-core.sh
+          python3 scripts/generate-ios-raw-xcodeproj.py
+
+      - name: Archive & cloud-sign Interleaf RAW Ad-Hoc OTA IPA (iOS 27.1 SDK)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+          BUILD_NUMBER_OVERRIDE: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          for req in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_B64 IOS_TEAM_ID IOS_BUNDLE_ID; do
+            if [ -z "${!req:-}" ]; then
+              echo "Error: missing required repository secret ${req}" >&2
+              exit 1
+            fi
+          done
+
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s' "$ASC_PRIVATE_KEY_B64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          RAW_BUNDLE_ID="${IOS_BUNDLE_ID}.raw"
+          VERSION="$(node scripts/version.mjs --semver)"
+          BUILD_NUM="${BUILD_NUMBER_OVERRIDE:-$(node scripts/version.mjs --build)}"
+          GIT_SHA="$(node scripts/version.mjs --sha)"
+          IOS_SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "==> Archiving Interleaf RAW (${RAW_BUNDLE_ID}) v${VERSION} (${BUILD_NUM}) [${GIT_SHA}] with iOS ${IOS_SDK_VER} SDK..."
+
+          ARCHIVE_PATH="${RUNNER_TEMP}/InterleafRaw.xcarchive"
+          OTA_DIR="${RUNNER_TEMP}/ota"
+          OTA_PLIST="${RUNNER_TEMP}/ExportOptions-ota.plist"
+          mkdir -p "$OTA_DIR"
+
+          SWIFT_CONDITIONS='$(inherited)'
+          if python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split(".")[:2]); sys.exit(0 if v >= (27, 1) else 1)' "$IOS_SDK_VER"; then
+            SWIFT_CONDITIONS='$(inherited) IOS27_DUO_SDK'
+          fi
+
+          xcodebuild archive \
+            -project ios-raw/InterleafRaw.xcodeproj \
+            -scheme InterleafRaw \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            PRODUCT_BUNDLE_IDENTIFIER="$RAW_BUNDLE_ID" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SWIFT_CONDITIONS" \
+            CODE_SIGN_STYLE=Automatic \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
+          cat > "$OTA_PLIST" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>release-testing</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          echo "==> Cloud-signing & exporting Interleaf RAW Ad-Hoc OTA IPA..."
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportPath "$OTA_DIR" \
+            -exportOptionsPlist "$OTA_PLIST" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          IPA_FILE="$(find "$OTA_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)"
+          if [ -z "$IPA_FILE" ] || [ ! -f "$IPA_FILE" ]; then
+            echo "Error: Ad-Hoc OTA export produced no .ipa" >&2
+            exit 1
+          fi
+          if [ "$IPA_FILE" != "${OTA_DIR}/InterleafRaw.ipa" ]; then
+            mv "$IPA_FILE" "${OTA_DIR}/InterleafRaw.ipa"
+          fi
+          SDK_NAME="$(unzip -p "${OTA_DIR}/InterleafRaw.ipa" "Payload/InterleafRaw.app/Info.plist" | plutil -extract DTSDKName raw -)"
+          echo "==> Verified Interleaf RAW Ad-Hoc OTA IPA: DTSDKName=${SDK_NAME}"
+          cat > "${OTA_DIR}/build-meta.json" <<EOF
+          {"version":"${VERSION}","build":${BUILD_NUM},"sha":"${GIT_SHA}","sdk":"${SDK_NAME}"}
+          EOF
+
+      - name: Upload Xcode 27 Interleaf RAW Ad-Hoc OTA IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interleaf-raw-ios-ota
+          path: |
+            ${{ runner.temp }}/ota/InterleafRaw.ipa
+            ${{ runner.temp }}/ota/build-meta.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Remove temporary ASC private key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}"/AuthKey_*.p8

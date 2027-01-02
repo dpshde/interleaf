@@ -67,7 +67,22 @@ GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha)"
 GIT_FULL_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 
 ensure_adhoc_profile() {
-  local profile_id
+  local device_ids profile_id existing_devices
+  device_ids="$(asc devices list --paginate --output json | python3 -c '
+import json, sys
+ids = sorted([
+    d["id"] for d in json.load(sys.stdin).get("data", [])
+    if d.get("attributes", {}).get("platform") == "IOS"
+    and d.get("attributes", {}).get("status") == "ENABLED"
+    and d.get("attributes", {}).get("deviceClass") in ("IPHONE", "IPAD")
+])
+print(",".join(ids))
+')"
+  if [[ -z "$device_ids" ]]; then
+    echo "Error: No enabled iOS devices found in ASC." >&2
+    exit 1
+  fi
+
   profile_id="$(asc profiles list --profile-type IOS_APP_ADHOC --paginate --output json | python3 -c '
 import json, sys
 target = sys.argv[1]
@@ -78,9 +93,22 @@ for p in json.load(sys.stdin).get("data", []):
         break
 ' "$PROFILE_NAME")"
 
+  if [[ -n "$profile_id" ]]; then
+    existing_devices="$(asc profiles links devices --id "$profile_id" --output json | python3 -c '
+import json, sys
+ids = sorted([d["id"] for d in json.load(sys.stdin).get("data", [])])
+print(",".join(ids))
+')"
+    if [[ "$existing_devices" != "$device_ids" ]]; then
+      echo "==> Regenerating '${PROFILE_NAME}' to include newly registered ASC iOS devices..."
+      asc profiles delete --id "$profile_id" --confirm >/dev/null
+      profile_id=""
+    fi
+  fi
+
   if [[ -z "$profile_id" ]]; then
     echo "==> Provisioning bundle ID '${BUNDLE_ID}' and Ad-Hoc profile '${PROFILE_NAME}' via asc..."
-    local bundle_asc_id cert_id device_ids
+    local bundle_asc_id cert_id
     bundle_asc_id="$(asc bundle-ids list --paginate --output json | python3 -c '
 import json, sys
 target = sys.argv[1]
@@ -98,18 +126,8 @@ data = json.load(sys.stdin).get("data", [])
 if data:
     print(data[0]["id"])
 ')"
-    device_ids="$(asc devices list --paginate --output json | python3 -c '
-import json, sys
-ids = [
-    d["id"] for d in json.load(sys.stdin).get("data", [])
-    if d.get("attributes", {}).get("platform") == "IOS"
-    and d.get("attributes", {}).get("status") == "ENABLED"
-    and d.get("attributes", {}).get("deviceClass") in ("IPHONE", "IPAD")
-]
-print(",".join(ids))
-')"
-    if [[ -z "$bundle_asc_id" || -z "$cert_id" || -z "$device_ids" ]]; then
-      echo "Error: Missing bundle ID, DISTRIBUTION certificate, or enabled iOS devices in ASC." >&2
+    if [[ -z "$bundle_asc_id" || -z "$cert_id" ]]; then
+      echo "Error: Missing bundle ID or DISTRIBUTION certificate in ASC." >&2
       exit 1
     fi
     profile_id="$(asc profiles create \
@@ -137,6 +155,15 @@ if [[ "$UPLOAD_ONLY" -eq 0 ]]; then
   python3 "$ROOT_DIR/scripts/generate-ios-raw-xcodeproj.py"
   ensure_adhoc_profile
 
+  IOS_SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo "0.0")"
+  DUO_SDK_FLAGS=()
+  if python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split(".")[:2]); sys.exit(0 if v >= (27, 1) else 1)' "$IOS_SDK_VER"; then
+    echo "==> Detected iPhoneOS ${IOS_SDK_VER} SDK: enabling native iOS 27.1 iPhone Duo edge-to-edge & ReservedRegion APIs."
+    DUO_SDK_FLAGS=(--xcodebuild-flag='SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) IOS27_DUO_SDK')
+  else
+    echo "WARN: Building with iPhoneOS ${IOS_SDK_VER} SDK (< 27.1). iPhone Duo inner screen will stay in letterbox compatibility mode until built with Xcode 27.1+ (iOS 27.1 SDK)." >&2
+  fi
+
   echo "==> Archiving Interleaf RAW v${DERIVED_VERSION} (${DERIVED_BUILD}) [${GIT_SHA}]..."
   asc xcode archive \
     --project "$PROJ" \
@@ -153,6 +180,7 @@ if [[ "$UPLOAD_ONLY" -eq 0 ]]; then
     --xcodebuild-flag=CODE_SIGN_STYLE=Manual \
     --xcodebuild-flag=CODE_SIGN_IDENTITY="Apple Distribution" \
     --xcodebuild-flag=PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+    "${DUO_SDK_FLAGS[@]}" \
     --output json >/dev/null
 
   cat > "$EXPORT_PLIST" <<EOF
@@ -196,8 +224,9 @@ if [[ ! -f "$IPA_PATH" ]]; then
 fi
 
 IPA_SIZE="$(du -h "$IPA_PATH" | awk '{print $1}')"
+IPA_SDK="$(unzip -p "$IPA_PATH" "Payload/InterleafRaw.app/Info.plist" 2>/dev/null | plutil -extract DTSDKName raw - 2>/dev/null || echo "unknown")"
 BUILD_TIMESTAMP="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-echo "==> Signed OTA IPA ready: ${IPA_PATH} (v${DERIVED_VERSION} (${DERIVED_BUILD}) · ${GIT_SHA} · ${IPA_SIZE})"
+echo "==> Signed OTA IPA ready: ${IPA_PATH} (v${DERIVED_VERSION} (${DERIVED_BUILD}) ${GIT_SHA} ${IPA_SIZE} sdk=${IPA_SDK})"
 
 if [[ -z "$BASE_URL" ]]; then
   echo "Error: IOS_OTA_CF_URL (or IOS_RAW_OTA_CF_URL) is required for OTA manifest generation." >&2
@@ -272,6 +301,7 @@ cat > "$OUT_DIR/version.json" <<EOF
   "build": ${DERIVED_BUILD},
   "sha": "${GIT_SHA}",
   "fullSha": "${GIT_FULL_SHA}",
+  "sdk": "${IPA_SDK}",
   "size": "${IPA_SIZE}",
   "updatedAt": "${BUILD_TIMESTAMP}",
   "ipaUrl": "${IPA_URL}",
