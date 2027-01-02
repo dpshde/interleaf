@@ -953,22 +953,38 @@ pub fn human_ref_label(ref_str: &str) -> String {
     }
 }
 
+/// Byte offset of the first doubled `c` (`[[` or `]]`) in `s`. Skipping ahead by single `char` is much cheaper than a two-byte string
+/// search when the WASM build runs in an interpreter, but dearer when lone brackets are dense, so after a few of those
+/// it falls back to the string search.
+fn find_doubled(s: &str, c: char) -> Option<usize> {
+    let mut from = 0;
+    for _ in 0..8 {
+        let i = from + s[from..].find(c)?;
+        if s[i + 1..].starts_with(c) {
+            return Some(i);
+        }
+        from = i + 1;
+    }
+    let pair = if c == '[' { "[[" } else { "]]" };
+    s[from..].find(pair).map(|i| from + i)
+}
+
 pub fn extract_inline_refs(text: &str) -> Vec<String> {
     if !text.as_bytes().contains(&b'[') {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(open) = rest.find("[[") {
+    while let Some(open) = find_doubled(rest, '[') {
         let after = &rest[open + 2..];
-        let Some(close) = after.find("]]") else {
+        let Some(close) = find_doubled(after, ']') else {
             break;
         };
         let raw = &after[..close];
         if let Some(canon) = parse_ref_canonical(raw) {
             out.push(canon);
             rest = &after[close + 2..];
-        } else if let Some(inner_open) = raw.find("[[") {
+        } else if let Some(inner_open) = find_doubled(raw, '[') {
             rest = &after[inner_open..];
         } else if raw.starts_with('[') {
             rest = &rest[open + 1..];

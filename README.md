@@ -167,7 +167,7 @@ Separated by change rate so the durable core stays small and finishable while br
 ### Prerequisites
 
 - **Rust core only:** Rust `>= 1.85` (Edition 2024)
-- **Web reader & full verification:** Rust `>= 1.85` with `rustup target add wasm32-unknown-unknown`, Bun, Node.js 22+, Go 1.21+, and `gzip` (optional: [`mise`](https://mise.jdx.dev/) for unified task orchestration)
+- **Web reader & full verification:** Rust `>= 1.85` with `rustup target add wasm32-unknown-unknown`, Bun, Node.js 22+, Go 1.22+, and `gzip` (optional: [`mise`](https://mise.jdx.dev/) for unified task orchestration)
 
 ```bash
 # Verify only the zero-dependency Rust core & conformance vectors (no JS/WASM/Go needed)

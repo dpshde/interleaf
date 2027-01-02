@@ -1477,7 +1477,8 @@ impl<'a> LineIter<'a> {
         }
         let start = self.pos;
         let rem = &bytes[start..];
-        match rem.iter().position(|&b| b == b'\n') {
+        // `str::find` with a char searches a word at a time, unlike a byte-by-byte `position`.
+        match self.src[start..].find('\n') {
             Some(rel) => {
                 self.pos = start + rel + 1;
                 let end = if rel > 0 && rem[rel - 1] == b'\r' {

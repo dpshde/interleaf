@@ -353,16 +353,9 @@ fn has_json_escape_u64(w: u64) -> bool {
 fn find_json_escape_byte(bytes: &[u8], mut i: usize) -> usize {
     let len = bytes.len();
     while i + 8 <= len {
-        let w = u64::from_ne_bytes([
-            bytes[i],
-            bytes[i + 1],
-            bytes[i + 2],
-            bytes[i + 3],
-            bytes[i + 4],
-            bytes[i + 5],
-            bytes[i + 6],
-            bytes[i + 7],
-        ]);
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&bytes[i..i + 8]);
+        let w = u64::from_ne_bytes(word);
         if has_json_escape_u64(w) {
             let end = i + 8;
             while i < end {
