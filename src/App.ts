@@ -43,7 +43,7 @@ import {
   VERSE_BY_REF,
 } from "./demo-provider";
 import { sanitizeLayerFilename } from "./core/github-sync";
-import { type NoteArtifact, type ReadArtifact } from "./core/parser";
+import { type NoteArtifact, type ReadArtifact, todayIsoDate } from "./core/parser";
 import { isUnverifiedAi } from "./core/omnibox-clauses";
 import { getStudyTools } from "./study-tools-loader";
 import {
@@ -968,7 +968,7 @@ export const App = AppDef.make({
 
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const readsByChapter = new Map<string, ReadArtifact[]>();
     for (const a of doc.artifacts) {
       if (a.kind !== "read" || isUnverifiedAi(a.blame)) continue;

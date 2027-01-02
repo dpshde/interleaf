@@ -191,7 +191,7 @@ export function userActorFromName(name: string | null | undefined, userId?: stri
   return idSlug ? `human:${idSlug}` : "human:reader";
 }
 
-export function createInitialUserLeaf(name: string, actor: string, isoDate: string): string {
+export function createInitialUserLeaf(name: string, actor: string, _isoDate?: string): string {
   const safeTitle = escapeLeafStr((name || "Personal").trim().slice(0, 80) || "Personal");
   const trimmedActor = (actor || "").trim();
   const formattedActor = trimmedActor ? formatActorWasm(trimmedActor) : "human:reader";
@@ -200,8 +200,7 @@ export function createInitialUserLeaf(name: string, actor: string, isoDate: stri
     /^(human|source|ai|group|tool):[a-zA-Z0-9._-]{1,48}$/.test(formattedActor)
       ? formattedActor
       : "human:reader";
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : new Date().toISOString().slice(0, 10);
-  return `title "${safeTitle}"\nv11n eng\nby ${safeActor}\ndate ${safeDate}\n`;
+  return `title "${safeTitle}"\nv11n eng\nby ${safeActor}\n`;
 }
 
 function escapeLeafStr(s: string): string {

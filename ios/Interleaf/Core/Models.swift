@@ -295,6 +295,7 @@ struct Diagnostic: Codable, Sendable, Hashable, Identifiable {
         case "E003": return "Remove illegal status"
         case "E007": return "Use v11n eng"
         case "E017": return message.localizedCaseInsensitiveContains("fenced draft block") ? "Close draft fence" : nil
+        case "E019": return message.contains("#") ? "Move #tag to [plan \"...\"]" : nil
         case "W005": return "Remove redundant status"
         case "W002": return "Remove file-level translation"
         case "W003": return "Normalize reference"

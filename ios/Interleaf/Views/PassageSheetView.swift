@@ -829,10 +829,6 @@ struct PassageSheetView: View {
                                 Text("Original language")
                                     .font(InterleafFonts.ui(12, weight: .semibold))
                                     .foregroundStyle(isExpanded ? p.inkSoft : p.inkFaint)
-                                Text("\(details.strongs.count)")
-                                    .font(InterleafFonts.mono(10.5, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(p.inkFaint)
                                 Spacer()
                                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))
@@ -1689,19 +1685,11 @@ struct PassageSheetView: View {
     // MARK: - Subcomponents
 
     @ViewBuilder
-    private func sectionEyebrow(_ title: String, count: Int?, palette p: ThemePalette) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(InterleafFonts.ui(12, weight: .semibold))
-                .foregroundStyle(p.inkFaint)
-            if let count, count > 1 {
-                Text("\(count)")
-                    .font(InterleafFonts.mono(10.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(p.inkFaint)
-            }
-        }
-        .padding(.leading, 4)
+    private func sectionEyebrow(_ title: String, count _: Int?, palette p: ThemePalette) -> some View {
+        Text(title)
+            .font(InterleafFonts.ui(12, weight: .semibold))
+            .foregroundStyle(p.inkFaint)
+            .padding(.leading, 4)
     }
 
     @ViewBuilder
@@ -2784,6 +2772,7 @@ struct PassageSheetView: View {
                         endLine: note.endLine,
                         sourceFile: note.sourceFile,
                         canMutate: canEdit,
+                        hideOwnHumanActors: [store.activeHumanActor, store.mergedDoc.header.by].compactMap { $0 },
                         palette: p,
                         onVerify: { store.verifyLine(note.line, sourceFile: note.sourceFile) },
                         onDelete: canEdit ? { store.deleteLines(startLine: note.line, endLine: note.endLine, sourceFile: note.sourceFile) } : nil
@@ -3228,6 +3217,7 @@ struct BlamePillView: View {
     let endLine: Int
     let sourceFile: String?
     var canMutate: Bool? = nil
+    var hideOwnHumanActors: [String] = []
     let palette: ThemePalette
     let onVerify: () -> Void
     let onDelete: (() -> Void)?
@@ -3235,6 +3225,11 @@ struct BlamePillView: View {
     var body: some View {
         let isFromExternalSpace = sourceFile != nil && sourceFile != "study.leaf" && sourceFile != "primary.leaf"
         let effectiveCanMutate = canMutate ?? !isFromExternalSpace
+        let isOwnHuman = !isFromExternalSpace
+            && !blame.isUnverifiedAi
+            && !blame.isVerifiedAi
+            && blame.actorKind == .human
+            && hideOwnHumanActors.contains(where: { $0.caseInsensitiveCompare(blame.by) == .orderedSame })
         HStack(spacing: 6) {
             if isFromExternalSpace, let sourceFile {
                 Text(sourceFile)
@@ -3280,9 +3275,9 @@ struct BlamePillView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
                 .background(palette.okSoft, in: Capsule())
-            } else {
+            } else if !isOwnHuman {
                 Text(BibleCanon.formatActorDisplay(blame.by))
-                    .font(InterleafFonts.mono(10.5, weight: .medium))
+                    .font(blame.actorKind == .human ? InterleafFonts.ui(11, weight: .medium) : InterleafFonts.mono(10.5, weight: .medium))
                     .foregroundStyle(palette.inkFaint)
             }
 

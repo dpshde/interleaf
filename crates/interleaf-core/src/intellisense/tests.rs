@@ -1560,3 +1560,75 @@ fn xref_intellisense_never_dumps_genesis_and_reranks_by_context() {
     assert!(!kw_labels.contains(&"MAT.6.25"), "self-scope search hit must be excluded: {kw_labels:?}");
     assert_eq!(kw_labels.first().copied(), Some("PHP.4.6"), "TSK parallel search hit PHP.4.6 must lift to #1: {kw_labels:?}");
 }
+
+#[test]
+fn intellisense_blocks_hash_tags_on_read_and_xref_lines() {
+    let provider = IntelliSenseProvider {
+        tags: vec![
+            ProviderTag { tag: "#mens-bstudy".into(), count: 5 },
+            ProviderTag { tag: "#grace".into(), count: 3 },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Script mode: `read` and `xref` must NOT suggest `#tags`
+    for bad_line in [
+        "@HAG.2\n  read 2027-01-01 #m",
+        "@HAG.2\n  xref -> MAT.6.33 #m",
+    ] {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: bad_line.into(),
+            cursor_utf16: bad_line.encode_utf16().count(),
+            provider: provider.clone(),
+            ..Default::default()
+        });
+        assert_ne!(
+            res.context, "tag",
+            "Script IntelliSense must not suggest #tags on `{bad_line}` (got {:?})",
+            res.items
+        );
+    }
+
+    // 2. Script mode: `mark`, `note:`, `tag`, and `where` STILL suggest `#tags`
+    for ok_line in [
+        "@HAG.2\n  mark gold #m",
+        "@HAG.2\n  note: #m",
+        "rule \"Study\"\n  where tag = #m",
+        "rule \"Study\"\n  where ref in HAG\n  tag #m",
+    ] {
+        let res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: ok_line.into(),
+            cursor_utf16: ok_line.encode_utf16().count(),
+            provider: provider.clone(),
+            ..Default::default()
+        });
+        assert_eq!(res.context, "tag", "Expected tag suggestions on `{ok_line}`");
+        assert!(res.items.iter().any(|i| i.label == "#mens-bstudy"));
+    }
+
+    // 3. Inline mode: `read 2027-01-01 #m` must NOT suggest `#tags`, while prose note DOES
+    let inline_read = "read 2027-01-01 #m";
+    let res_inline_read = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Inline,
+        text: inline_read.into(),
+        cursor_utf16: inline_read.encode_utf16().count(),
+        current_chapter: Some("HAG.2".into()),
+        provider: provider.clone(),
+        ..Default::default()
+    });
+    assert_ne!(res_inline_read.context, "tag", "Inline mode must not suggest #tags on `read`");
+
+    let inline_note = "Great study #m";
+    let res_inline_note = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Inline,
+        text: inline_note.into(),
+        cursor_utf16: inline_note.encode_utf16().count(),
+        current_chapter: Some("HAG.2".into()),
+        provider,
+        ..Default::default()
+    });
+    assert_eq!(res_inline_note.context, "tag");
+    assert!(res_inline_note.items.iter().any(|i| i.label == "#mens-bstudy"));
+}

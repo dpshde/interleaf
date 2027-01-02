@@ -47,6 +47,7 @@ import {
   sendArtifactToLeaf,
   setGuiXrefDirectionInSource,
   spliceRefScript,
+  todayIsoDate,
   updateNoteLinesInSource,
   type XrefArtifact,
   type XrefDirection,
@@ -815,7 +816,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   InlineInput: ($, { value, cursor }) => {
     const sel = activeSelection($.model);
     const tools = getStudyTools();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const res = sel
       ? computeInlineIntelliSense($.model, sel.canonical, value, cursor, false, todayIso, tools)
       : { context: "none", label: "", items: [] };
@@ -845,7 +846,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const sel = activeSelection($.model);
     if (!sel) return $.model;
     const tools = getStudyTools();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const res = computeInlineIntelliSense(
       $.model,
       sel.canonical,
@@ -869,7 +870,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const sel = activeSelection($.model);
     if (!sel) return $.model;
     const tools = getStudyTools();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const { items } = computeInlineIntelliSense(
       $.model,
       sel.canonical,
@@ -889,7 +890,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const sel = activeSelection($.model);
     if (!sel) return $.model;
     const tools = getStudyTools();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const { items } = computeInlineIntelliSense(
       $.model,
       sel.canonical,
@@ -1102,7 +1103,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   MarkReadToday: ($, { ref }) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIsoDate();
     const target = resolveGuiWriteTarget($.model);
     const nextSource = applyGuiReadToSource(target.source, ref, today, null, activeHumanActor($.model));
     const nextRev = $.model.syncEditRev + 1;
@@ -1843,6 +1844,7 @@ export function renderPassageModal(
                                             ln.note.endLine,
                                             ln.note.sourceFile,
                                             isEditableSourceFile(model.layers, ln.note.sourceFile),
+                                            [activeHumanActor(model), doc.header.by],
                                           ),
                                         ),
                                       ),
@@ -2047,9 +2049,6 @@ export function renderPassageModal(
                                   : []),
                               ];
                             })(),
-                            sel.verses.length > 1
-                              ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
-                              : null,
                             selTouches.length > 0 && !model.selectedPhrase
                               ? h.button
                                   .class("dock-touch-pill", model.touchHistoryOpen && "is-open")
@@ -2343,12 +2342,6 @@ export function renderPassageModal(
                                       );
                                       const dedupeSingleNoteTags = selNotes.length === 1;
                                       return h.div.class("dock-notes-section").children(
-                                        selNotes.length > 1
-                                          ? h.div.class("dock-section-head").children(
-                                              icon(h, I.note, 12),
-                                              `Notes (${selNotes.length})`,
-                                            )
-                                          : null,
                                         h.div
                                           .class("dock-notes-list", showNoteVerseBadges && "has-verse-refs")
                                           .children(
@@ -2504,6 +2497,7 @@ export function renderPassageModal(
                                                       n.endLine,
                                                       n.sourceFile,
                                                       isEditableSourceFile(model.layers, n.sourceFile),
+                                                      [activeHumanActor(model), doc.header.by],
                                                     ),
                                                   ),
                                                 ),
@@ -2590,12 +2584,7 @@ export function renderPassageModal(
                         .attr("rows", "1")
                         .attr("spellcheck", "false")
                         .attr("autocomplete", "off")
-                        .attr(
-                          "placeholder",
-                          selNotes.length > 0
-                            ? "Add another note, or / for commands…"
-                            : "Write a note, or type / for commands…",
-                        )
+                        .attr("placeholder", "Add a note…")
                         .value(model.inlineDraft)
                         .on("input", ({ value, selectionStart }) =>
                           Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
@@ -2629,10 +2618,17 @@ export function renderPassageModal(
                     ),
                     inlineIntent
                       ? h.button
-                          .class(`intent-pill intent-${inlineIntent}`)
+                          .class(
+                            `intent-pill intent-${inlineIntent}`,
+                            inlineIntent === "note" && "is-icon-only",
+                          )
                           .attr("type", "submit")
+                          .attr("aria-label", `Save ${inlineIntent}`)
                           .attr("title", `Save ${inlineIntent} (Enter)`)
-                          .children(icon(h, I.check, 11), inlineIntent)
+                          .children(
+                            icon(h, I.check, inlineIntent === "note" ? 12 : 11),
+                            inlineIntent === "note" ? null : inlineIntent,
+                          )
                       : h.button
                           .class("slash-btn")
                           .attr("type", "button")
@@ -2914,6 +2910,7 @@ export function renderPassageModal(
                                     isInlineBacklink ? undefined : x.endLine,
                                     x.sourceFile,
                                     isEditableSourceFile(model.layers, x.sourceFile),
+                                    [activeHumanActor(model), doc.header.by],
                                   ),
                                 ),
                               ),
@@ -3051,11 +3048,8 @@ export function renderPassageModal(
                               .attr("aria-expanded", isExpanded ? "true" : "false")
                               .on("click", Msg.ToggleStrongsExpand({ ref: sel.canonical }))
                               .children(
-                                h.span.class("strongs-disclosure-label").children(
-                                  isExpanded ? "Show fewer" : `Original language (${orderedSelStrongs.length})`,
-                                ),
+                                h.span.class("strongs-disclosure-label").children("Original language"),
                                 h.span.class("strongs-disclosure-meta").children(
-                                  isExpanded ? `${orderedSelStrongs.length}` : null,
                                   icon(h, isExpanded ? I.caret : I.chevRight, 12),
                                 ),
                               ),

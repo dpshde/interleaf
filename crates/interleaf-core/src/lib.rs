@@ -3519,4 +3519,52 @@ chain "Creation to New Creation" [rel parallel]
         assert!(parse_ref("I 4:8").is_none());
         assert_eq!(parse_ref("Is 53:5").unwrap().canonical, "ISA.53.5");
     }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn read_tag_e019_fix_and_header_date_stamp_guard() {
+        // 1. E019 quick-fix moves trailing `#tag` on `read` line into `[plan "..."]`
+        let bad_read = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy\n";
+        let doc = parse_document(bad_read);
+        assert!(doc.diagnostics.iter().any(|d| d.code == "E019"));
+        let fixed = apply_diagnostic_fix(bad_read, "E019", 4, "human:dylan");
+        assert_eq!(fixed, "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"mens-bstudy\"]\n");
+        assert!(parse_document(&fixed).diagnostics.is_empty(), "fixed read must parse cleanly");
+
+        // Merges cleanly with existing `[tr ESV]` and strips `#tag` if `[plan "..."]` already exists
+        let bad_with_tr = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy [tr ESV]\n";
+        assert_eq!(
+            apply_diagnostic_fix(bad_with_tr, "E019", 4, "human:dylan"),
+            "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"mens-bstudy\", tr ESV]\n"
+        );
+        let bad_with_plan = "by human:dylan\n\n@HAG.2\n  read 2027-01-01 #mens-bstudy [plan \"Church 2027\"]\n";
+        assert_eq!(
+            apply_diagnostic_fix(bad_with_plan, "E019", 4, "human:dylan"),
+            "by human:dylan\n\n@HAG.2\n  read 2027-01-01 [plan \"Church 2027\"]\n"
+        );
+
+        // 2. Stamping a line with the exact `header.date` is a no-op (prevents redundant stamp/elide churn)
+        let with_hdr_date = "by human:dylan\ndate 2027-01-01\n\n@HAG.1.1\n  mark gold \"on the first day\" [by human:dylanshade]\n";
+        assert_eq!(
+            stamp_statement_line_date(with_hdr_date, 5, "2027-01-01"),
+            with_hdr_date,
+            "stamp_statement_line_date must not redundantly stamp header.date"
+        );
+
+        // 3. Bootstrapping a blank study via apply_structured_ops omits a file-level `date` header
+        let ops_json = parse_json(r#"[{"op":"mark.set","refs":["HAG.1.1"],"style":"gold","date":"2027-01-01"}]"#).unwrap();
+        let ops = ops_json.as_arr().unwrap();
+        let res = apply_structured_ops("", ops, "human:dylan", "2027-01-01");
+        assert!(res.error.is_none(), "unexpected error: {:?}", res.error);
+        assert!(
+            !res.source.lines().any(|l| l.starts_with("date ")),
+            "fresh personal study must not emit top-level date header:\n{}",
+            res.source
+        );
+        assert!(
+            res.source.contains("mark gold [date 2027-01-01]"),
+            "explicit statement date must remain visible:\n{}",
+            res.source
+        );
+    }
 }

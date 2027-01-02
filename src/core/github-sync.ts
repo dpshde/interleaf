@@ -21,8 +21,7 @@ export function sanitizeLayerFilename(raw: string): string {
 
 export function makeBlankLeafSource(login: string | null): string {
   const clean = sanitizeAuthorSlug(login ?? "") || "reader";
-  const today = new Date().toISOString().slice(0, 10);
-  return `title "Bible Study"\nv11n eng\nby ${formatActor(`human:${clean}`)}\ndate ${today}\n`;
+  return `title "Bible Study"\nv11n eng\nby ${formatActor(`human:${clean}`)}\n`;
 }
 
 export interface GitHubOAuthServerConfig {

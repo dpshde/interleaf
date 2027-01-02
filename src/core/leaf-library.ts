@@ -579,10 +579,10 @@ export function uniqueSpaceFilename(rawName: string, existingNames: readonly str
   return `${baseStem}-${Date.now()}.leaf`;
 }
 
-export function makeCustomSpaceLeafSource(title: string, authorActor: string, todayIso: string): string {
+export function makeCustomSpaceLeafSource(title: string, authorActor: string, _todayIso?: string): string {
   const cleanTitle = title.replace(/[\r\n]+/g, " ").trim() || "Untitled Space";
   const escaped = cleanTitle.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `title "${escaped}"\nv11n eng\nby ${authorActor}\ndate ${todayIso}\n\n`;
+  return `title "${escaped}"\nv11n eng\nby ${authorActor}\n\n`;
 }
 
 function formatSpaceTitle(filename: string): string {

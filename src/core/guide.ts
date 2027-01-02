@@ -147,7 +147,7 @@ function pad2(n: number): string {
 
 function defaultTodayIso(): string {
   try {
-    return new Date().toISOString().slice(0, 10);
+    return todayIsoDate();
   } catch {
     return "2026-12-16";
   }
@@ -1734,7 +1734,66 @@ export function guideDocumentDiagnostics(
       case "E019": {
         const dtM = /date '([^']+)'/.exec(d.message);
         const badDt = dtM?.[1] ?? "";
-        const resolved = badDt ? resolveNaturalDate(badDt, todayIso) : todayIso;
+        const { core: rawCore, bracket: existingBracket } = splitTrailingTagsAndBracket(
+          rawLine.trim().replace(/^read\s+/i, ""),
+        );
+        const rawReadTail = rawLine.trim().replace(/^read\s+/i, "");
+        const bracketIdx = existingBracket ? rawReadTail.lastIndexOf(existingBracket) : -1;
+        const preBracket = bracketIdx >= 0 ? rawReadTail.slice(0, bracketIdx).trim() : rawReadTail;
+        const hashTags = (preBracket.match(/(?:^|\s)(#[^\s,\[\]]+)/g) ?? []).map((t) => t.trim());
+        const cleanedDateParts = preBracket
+          .split(",")
+          .map((seg) =>
+            seg
+              .split(/\s+/)
+              .filter((tok) => tok && !tok.startsWith("#"))
+              .join(" "),
+          )
+          .filter(Boolean);
+        const resolvedParts = cleanedDateParts.map((p) => resolveNaturalDate(p, todayIso));
+        if (hashTags.length > 0 && cleanedDateParts.length > 0 && resolvedParts.every((r): r is string => r !== null)) {
+          const cleanDatesStr = resolvedParts.join(", ");
+          const planName = hashTags
+            .map((t) => t.replace(/^#+/, ""))
+            .filter(Boolean)
+            .join(" ");
+          const escapedPlan = planName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const innerMeta = existingBracket ? existingBracket.slice(1, -1).trim() : "";
+          const hasPlan = /(?:^|,)\s*plan\s+/i.test(innerMeta);
+          const fixes: GuideFix[] = [];
+          if (!hasPlan && planName) {
+            const nextBracket = innerMeta
+              ? `[plan "${escapedPlan}", ${innerMeta}]`
+              : `[plan "${escapedPlan}"]`;
+            const planLine = `${indent}read ${cleanDatesStr} ${nextBracket}`;
+            fixes.push({
+              id: `fix:E019:plan:${d.line}`,
+              label: `Use [plan "${planName}"]`,
+              preview: planLine.trim(),
+              startLine: d.line,
+              endLine: d.line,
+              replacement: [planLine],
+            });
+          }
+          const stripLine = `${indent}read ${cleanDatesStr}${existingBracket ? ` ${existingBracket}` : ""}`;
+          fixes.push({
+            id: `fix:E019:strip:${d.line}`,
+            label: `Remove ${hashTags.join(" ")}`,
+            preview: stripLine.trim(),
+            startLine: d.line,
+            endLine: d.line,
+            replacement: [stripLine],
+          });
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message: `Reading logs don't take #tags (${hashTags.join(" ")}) — use [plan "${planName || "Reading Plan"}"] for a plan or group, or remove the tag.`,
+            fixes,
+          });
+          break;
+        }
+        const resolved = badDt ? resolveNaturalDate(badDt, todayIso) : (rawCore ? resolveNaturalDate(rawCore, todayIso) : todayIso);
         const fixes: GuideFix[] = [];
         if (resolved) {
           const nextLine = badDt && rawLine.includes(badDt)

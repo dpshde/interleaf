@@ -1995,6 +1995,13 @@
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
+.intent-pill.is-icon-only {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+}
+
 .intent-pill:hover {
   background: var(--accent);
   color: var(--bg);
@@ -2007,19 +2014,25 @@
 
 .dock-touch-pill {
   border: none;
-  background: var(--ok-soft);
-  color: var(--ok);
+  background: transparent;
+  color: var(--ink-faint);
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
   padding: 2px 6px;
   border-radius: 4px;
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.dock-touch-pill:hover {
+  background: var(--hover);
+  color: var(--ink-soft);
 }
 
 .dock-touch-pill.is-open {
-  background: var(--ok);
-  color: var(--bg);
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .touch-list {
@@ -2156,17 +2169,6 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-}
-
-.dock-section-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ink-faint);
-  font-variant-numeric: tabular-nums;
 }
 
 .dock-notes-list {
@@ -2601,6 +2603,8 @@
 }
 
 .blame-pill.is-quiet {
+  font-family: var(--font-ui);
+  font-size: 11px;
   color: var(--ink-faint);
   padding: 0;
 }

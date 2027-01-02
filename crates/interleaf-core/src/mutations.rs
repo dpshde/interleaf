@@ -121,6 +121,105 @@ fn split_meta_csv(inner: &str) -> Vec<&str> {
     parts
 }
 
+fn source_header_date(source: &str) -> Option<&str> {
+    for raw in source.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('@')
+            || crate::parser::draft_fence_open_col0(line).is_some()
+            || line.starts_with("chain ")
+            || line.starts_with("rule ")
+        {
+            break;
+        }
+        if !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && trimmed.len() > 5
+            && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"date ")
+        {
+            let rest = trimmed[5..].trim();
+            if is_valid_iso_date(rest) {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+fn fix_read_line_trailing_tags(line: &str) -> Option<String> {
+    let (indent, body, bracket, comment_suffix) = split_statement_parts(line);
+    if body.len() < 5 || !body.as_bytes()[..5].eq_ignore_ascii_case(b"read ") {
+        return None;
+    }
+    let after_read = body[5..].trim();
+    let mut tags: Vec<&str> = Vec::new();
+    let mut kept_parts: Vec<&str> = Vec::new();
+    for seg in after_read.split(',') {
+        let mut date_tokens: Vec<&str> = Vec::new();
+        for tok in seg.split_whitespace() {
+            if let Some(tag_body) = tok.strip_prefix('#') {
+                if !tag_body.is_empty() {
+                    tags.push(tag_body);
+                }
+            } else {
+                date_tokens.push(tok);
+            }
+        }
+        let cleaned = date_tokens.join(" ");
+        if !cleaned.is_empty() {
+            if !is_valid_iso_date(&cleaned) {
+                return None;
+            }
+            kept_parts.push(seg);
+        }
+    }
+    if tags.is_empty() || kept_parts.is_empty() {
+        return None;
+    }
+    let clean_dates: Vec<String> = after_read
+        .split(',')
+        .filter_map(|seg| {
+            let dt: String = seg
+                .split_whitespace()
+                .filter(|t| !t.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if dt.is_empty() { None } else { Some(dt) }
+        })
+        .collect();
+    if clean_dates.is_empty() || !clean_dates.iter().all(|d| is_valid_iso_date(d)) {
+        return None;
+    }
+    let inner = if bracket.len() >= 2 {
+        bracket[1..bracket.len() - 1].trim()
+    } else {
+        ""
+    };
+    let mut meta_parts: Vec<String> = split_meta_csv(inner)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let has_plan = meta_parts
+        .iter()
+        .any(|p| p.to_ascii_lowercase().starts_with("plan "));
+    if !has_plan {
+        let plan_name = escape_leaf_quoted(&tags.join(" "));
+        meta_parts.insert(0, format!("plan \"{plan_name}\""));
+    }
+    let bracket_out = if meta_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", meta_parts.join(", "))
+    };
+    Some(format!(
+        "{indent}read {}{bracket_out}{comment_suffix}",
+        clean_dates.join(", ")
+    ))
+}
+
 /// Normalizes a user-entered human author name into a `.leaf`-valid human actor ID
 /// while preserving real-name spacing, casing, apostrophes, periods, `&`, `,`, and Unicode letters.
 ///
@@ -1409,6 +1508,9 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         }
         return source.to_string();
     }
+    if source_header_date(source) == Some(clean_date) {
+        return source.to_string();
+    }
 
     let (body, bracket) = split_trailing_bracket(&effective_trimmed);
     let stamped = if bracket.is_empty() {
@@ -2634,6 +2736,15 @@ pub fn apply_diagnostic_fix_dated(
                 let trimmed = lines[idx].trim();
                 if trimmed.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"v11n")) {
                     lines[idx] = "v11n eng".to_string();
+                    return lines.join("\n");
+                }
+            }
+            source.to_string()
+        }
+        "E019" => {
+            if idx < lines.len() {
+                if let Some(rebuilt) = fix_read_line_trailing_tags(&lines[idx]) {
+                    lines[idx] = rebuilt;
                     return lines.join("\n");
                 }
             }
@@ -5294,15 +5405,10 @@ fn update_header_title_in_place(source: &str, raw_name: &str) -> String {
     lines.join("\n")
 }
 
-fn ensure_header_by_line(source: &str, actor: &str, today_iso: &str) -> String {
+fn ensure_header_by_line(source: &str, actor: &str, _today_iso: &str) -> String {
     let wire_actor = format_actor(actor);
     if source.trim().is_empty() {
-        let date_str = if is_valid_iso_date(today_iso) {
-            today_iso
-        } else {
-            "2026-01-01"
-        };
-        return format!("title \"Personal\"\nv11n eng\nby {wire_actor}\ndate {date_str}\n");
+        return format!("title \"Personal\"\nv11n eng\nby {wire_actor}\n");
     }
     let parsed = parse_document(source);
     if parsed.header.by.is_some() {

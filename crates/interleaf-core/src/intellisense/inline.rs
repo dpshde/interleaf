@@ -134,9 +134,15 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
         };
     }
 
-    // 2. `#tag` anywhere in the inline note
+    // 2. `#tag` anywhere in taggable inline statements (never on `read`, `xref`, or `chain`)
+    let inline_first_tok = before.trim_start().split_whitespace().next().unwrap_or("");
+    let inline_blocks_tags = inline_first_tok.eq_ignore_ascii_case("read")
+        || inline_first_tok.eq_ignore_ascii_case("xref")
+        || inline_first_tok.eq_ignore_ascii_case("chain")
+        || inline_first_tok.starts_with("->")
+        || inline_first_tok.starts_with("<->");
     let (partial_word, word_start_u16, _) = partial_word_bounds(before, 0, cursor_u16);
-    if partial_word.starts_with('#') {
+    if partial_word.starts_with('#') && !inline_blocks_tags {
         let items = suggest_tags(
             partial_word,
             word_start_u16,

@@ -265,6 +265,7 @@ let cachedStampText = "";
 let cachedStampLinesKey = "";
 let cachedStampActor = "";
 let cachedStampToday = "";
+let cachedStampHeaderDate = "";
 let cachedCanStampToday = false;
 
 function computeCanStampToday(
@@ -272,27 +273,42 @@ function computeCanStampToday(
   lines: readonly number[],
   actor: string,
   todayIso: string,
+  headerDate: string | null = null,
 ): boolean {
   if (!activeText || lines.length === 0 || !isWasmReady()) return false;
+  const hdrDate = headerDate ?? "";
   const linesKey = lines.join(",");
   if (
     activeText === cachedStampText &&
     linesKey === cachedStampLinesKey &&
     actor === cachedStampActor &&
-    todayIso === cachedStampToday
+    todayIso === cachedStampToday &&
+    hdrDate === cachedStampHeaderDate
   ) {
     return cachedCanStampToday;
   }
+  const effectiveLines = hdrDate
+    ? (() => {
+        const rawLines = activeText.split("\n");
+        return lines.filter((ln) => {
+          const raw = rawLines[ln - 1];
+          return raw !== undefined && raw.trimStart().startsWith(":::");
+        });
+      })()
+    : lines;
   let stampable = false;
-  try {
-    stampable = batchApplyLinesInSource(activeText, lines, "stampDate", todayIso, actor, todayIso) !== activeText;
-  } catch {
-    stampable = false;
+  if (effectiveLines.length > 0) {
+    try {
+      stampable = batchApplyLinesInSource(activeText, effectiveLines, "stampDate", todayIso, actor, todayIso) !== activeText;
+    } catch {
+      stampable = false;
+    }
   }
   cachedStampText = activeText;
   cachedStampLinesKey = linesKey;
   cachedStampActor = actor;
   cachedStampToday = todayIso;
+  cachedStampHeaderDate = hdrDate;
   cachedCanStampToday = stampable;
   return stampable;
 }
@@ -1755,7 +1771,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.primaryEnabled,
       $.model.visibleChapters,
     );
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const state = computeScriptDrawerState($.model, ws, todayIso, tools);
     const origToSliceLine =
       state.chapterLineMap !== null
@@ -3484,7 +3500,7 @@ export function computeScriptDrawerState(
         : activeSliceLine !== undefined
           ? [activeSliceLine]
           : [];
-    return computeCanStampToday(activeEditorText, stampLines, meActor, todayIso);
+    return computeCanStampToday(activeEditorText, stampLines, meActor, todayIso, targetDoc.header.date);
   })();
   return {
     isScriptSourceOpen,

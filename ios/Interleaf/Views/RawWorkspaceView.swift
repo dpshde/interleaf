@@ -1444,6 +1444,7 @@ struct RawWorkspaceView: View {
         let xrefsSnap = xrefRowsSnap
         let firstVerseTextSnap = firstVerseSnap
         let activeSliceLine = prefix.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+        let headerDateSnap = store.activeRawDocument.header.date
 
         intelliSenseTask = Task {
             if !immediate && !isBlankActiveLine {
@@ -1490,6 +1491,14 @@ struct RawWorkspaceView: View {
                     guard !activeText.isEmpty,
                           !res.items.contains(where: { $0.label == "today" }) else {
                         return false
+                    }
+                    if let hd = headerDateSnap, !hd.isEmpty {
+                        let rawLines = activeText.split(separator: "\n", omittingEmptySubsequences: false)
+                        let idx = activeSliceLine - 1
+                        guard idx >= 0 && idx < rawLines.count,
+                              rawLines[idx].trimmingCharacters(in: .whitespaces).hasPrefix(":::") else {
+                            return false
+                        }
                     }
                     return LeafMutations.batchApplyLines(
                         source: activeText,

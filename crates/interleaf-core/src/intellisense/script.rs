@@ -815,8 +815,13 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         }
     }
 
-    // 8. `#tag` completion on statement lines (never inside `# comment` lines)
-    if !trimmed.starts_with('#') && partial_word.starts_with('#') {
+    // 8. `#tag` completion on taggable statement lines (never on `read`, `xref`, `chain`, headers, or `# comment` lines)
+    let first_tok_low = tokens.first().map(|t| t.to_ascii_lowercase());
+    let tag_allowed_here = matches!(
+        first_tok_low.as_deref(),
+        Some("mark" | "hl" | "highlight" | "note" | "note:" | "tag" | "where")
+    );
+    if !trimmed.starts_with('#') && partial_word.starts_with('#') && tag_allowed_here {
         let items = suggest_tags(
             partial_word,
             word_start_u16,

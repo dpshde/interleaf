@@ -3009,6 +3009,7 @@ export function blamePill(
   endLine?: number,
   sourceFile?: string,
   canMutateLayer = false,
+  hideOwnHumanActors?: readonly (string | null | undefined)[],
 ) {
   const fromLayer = !isPrimaryFile(sourceFile);
   const canMutate = !fromLayer || canMutateLayer;
@@ -3024,23 +3025,36 @@ export function blamePill(
     : pending
       ? `${tipBase} (${blame.status})`
       : tipBase;
+  const blameByLow = blame.by.trim().toLowerCase();
+  const isOwnHuman =
+    !pending &&
+    !blame.verifiedBy &&
+    !fromLayer &&
+    blame.actorKind === "human" &&
+    Boolean(
+      hideOwnHumanActors?.some(
+        (actor) => typeof actor === "string" && actor.trim().toLowerCase() === blameByLow,
+      ),
+    );
 
   return h.span.class("blame-row").children(
     fromLayer && sourceFile
       ? h.span.class("blame-pill is-layer").attr("title", `Space: ${sourceFile}`).children(sourceFile)
       : null,
-    h.span
-      .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
-      .attr("title", tip)
-      .children(
-        h.span.children(label),
-        pending && viaCompact ? h.span.class("blame-pill-sub").children(`via ${viaCompact}`) : null,
-        blame.verifiedBy
-          ? icon(h, I.check, 10)
-          : pending
-            ? h.span.class("blame-pill-sub").children("proposed")
-            : null,
-      ),
+    isOwnHuman
+      ? null
+      : h.span
+          .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
+          .attr("title", tip)
+          .children(
+            h.span.children(label),
+            pending && viaCompact ? h.span.class("blame-pill-sub").children(`via ${viaCompact}`) : null,
+            blame.verifiedBy
+              ? icon(h, I.check, 10)
+              : pending
+                ? h.span.class("blame-pill-sub").children("proposed")
+                : null,
+          ),
     pending && effectiveLine !== undefined
       ? h.button
           .class("verify-btn")

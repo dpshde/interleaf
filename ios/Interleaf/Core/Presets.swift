@@ -15,7 +15,6 @@ enum StudyPresets {
     static func makeSpaceSource(title: String, authorSlug: String) -> String {
         let slug = authorSlug.isEmpty ? "reader" : authorSlug
         let actorWire = LeafMutations.formatActor("human:\(slug)")
-        let today = LeafMutations.todayISO()
         let cleanTitle = title
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -28,7 +27,6 @@ enum StudyPresets {
 title "\(escapedTitle)"
 v11n eng
 by \(actorWire)
-date \(today)
 
 """
     }

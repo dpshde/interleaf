@@ -1,5 +1,6 @@
 import { expandRefToVerses, parseRef, resolveBookCode, type Translation } from "./bible";
 import { normalizeInlineInput } from "./guide";
+import { todayIsoDate } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
 import { searchStrongsLexicon, searchVersesDeterministic } from "./query";
 import {
@@ -62,7 +63,7 @@ export function detectInlineIntent(input: string): InlineIntent {
 }
 
 function defaultTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayIsoDate();
 }
 
 /**

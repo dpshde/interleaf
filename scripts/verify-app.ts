@@ -2053,9 +2053,10 @@ const jonah310 = step(step(booted.model, { _tag: "SelectChapter", chapter: "JON.
 const jonah310CollapsedHtml = JSON.stringify(App.view(jonah310, {}));
 assert(
   jonah310CollapsedHtml.includes(`"ds:more"`) &&
-    jonah310CollapsedHtml.includes("Original language (9)") &&
+    jonah310CollapsedHtml.includes("Original language") &&
+    !jonah310CollapsedHtml.includes("Original language (9)") &&
     !jonah310CollapsedHtml.includes(`"ds:H430"`),
-  "Single-verse dock must collapse Strong's chips behind the quiet Original language disclosure by default",
+  "Single-verse dock must collapse Strong's chips behind the quiet Original language disclosure without count noise",
 );
 const jonah310Expanded = step(jonah310, { _tag: "ToggleStrongsExpand", ref: "JON.3.10" }).model;
 const jonah310Html = JSON.stringify(App.view(jonah310Expanded, {}));
@@ -2090,12 +2091,15 @@ assert(
 // Multi-verse selection with >12 Strong's codes collapses to 12 + explicit +N more toggle, then expands on ToggleStrongsExpand
 const multiJonah = step(jonah310, { _tag: "VersePointerDown", ref: "JON.3.8", shift: true }).model;
 const multiCollapsedHtml = JSON.stringify(App.view(multiJonah, {}));
-assert(multiCollapsedHtml.includes(`"ds:more"`), "Multi-verse selection with >12 Strong's must render +N more toggle");
+assert(
+  multiCollapsedHtml.includes(`"ds:more"`) && !multiCollapsedHtml.includes("3 verses"),
+  "Multi-verse selection must render Original language disclosure without redundant verse count badge",
+);
 const multiExpanded = step(multiJonah, { _tag: "ToggleStrongsExpand", ref: "JON.3.8-10" }).model;
 const multiExpandedHtml = JSON.stringify(App.view(multiExpanded, {}));
 assert(
-  multiExpandedHtml.includes("Show fewer") && multiExpandedHtml.includes(`"ds:H6213"`),
-  "ToggleStrongsExpand must reveal all remaining Strong's chips and switch to Show fewer",
+  multiExpandedHtml.includes(`"strongs-disclosure-btn is-open"`) && multiExpandedHtml.includes(`"ds:H6213"`),
+  "ToggleStrongsExpand must reveal all remaining Strong's chips and keep stable Original language disclosure label",
 );
 
 // Study Controls & Omnibox YouVersion OAuth discovery + state transitions
@@ -3029,6 +3033,44 @@ assert(
   assert(
     /  note: #compassion \[date \d{4}-\d{2}-\d{2}\]/.test(afterStampProse.source),
     `EditorStampToday on note body prose must stamp its note: header (got ${JSON.stringify(afterStampProse.source)})`,
+  );
+
+  // Scoped Chapter view must NOT light up canStampToday when the document already sets header `date`
+  const hdrDatedSrc =
+    "title \"Study\"\nv11n eng\nby human:dylan\ndate 2026-12-20\n\n@ROM.8.1\n  mark gold \"no condemnation\" [by human:dylanshade]\n";
+  const hdrDatedModel = {
+    ...rawShortBase,
+    source: hdrDatedSrc,
+    currentChapter: "ROM.8",
+    scriptScope: "chapter" as const,
+    editorCursor: 20,
+  };
+  const hdrDatedWs = getDerivedWorkspace(
+    hdrDatedModel.source,
+    hdrDatedModel.layers,
+    hdrDatedModel.translation,
+    hdrDatedModel.primaryEnabled,
+  );
+  const hdrDatedState = computeScriptDrawerState(hdrDatedModel, hdrDatedWs, "2027-01-01", null);
+  assert(
+    hdrDatedState.canStampToday === false,
+    "canStampToday must be false in Chapter scope when document header.date already dates statements",
+  );
+
+  // E019 guidance on `read <date> #tag` explains tags aren't valid on read and offers [plan "..."] + remove fixes
+  const readTagSrc = "by human:dylan\n\n@ROM.8\n  read 2027-01-01 #mens-bstudy\n";
+  const readTagDoc = parseDocument(readTagSrc);
+  const readTagGuided = guideDocumentDiagnostics(readTagSrc, readTagDoc.diagnostics, {
+    todayIso: "2027-01-01",
+  });
+  const readTagE019 = readTagGuided.find((g) => g.code === "E019");
+  assert(
+    Boolean(readTagE019) &&
+      readTagE019!.message.includes("#tags") &&
+      readTagE019!.message.includes('[plan "mens-bstudy"]') &&
+      readTagE019!.fixes.some((f) => f.replacement[0]?.trim() === 'read 2027-01-01 [plan "mens-bstudy"]') &&
+      readTagE019!.fixes.some((f) => f.replacement[0]?.trim() === "read 2027-01-01"),
+    `E019 guidance for read #tag must offer plan and strip fixes (got ${JSON.stringify(readTagE019)})`,
   );
 
   // EditorSelectAll clears active multi-cursors cleanly
@@ -4874,14 +4916,16 @@ date 2026-12-18
   const secModalJson = JSON.stringify(App.view(openSecModal, {}));
   assert(
     secModalJson.includes("Romans 8:1–11") &&
-      secModalJson.includes("Notes (6)") &&
+      !secModalJson.includes("Notes (6)") &&
+      !secModalJson.includes("11 verses") &&
       secModalJson.includes("has-verse-refs") &&
       secModalJson.includes("dock-note-ref") &&
       secModalJson.includes('"v. 1"') &&
       secModalJson.includes('"v. 4"') &&
       secModalJson.includes('"v. 9"') &&
-      secModalJson.includes('"v. 10"'),
-    "Opening a USFM section range in Passage Modal lists all section notes labeled by verse",
+      secModalJson.includes('"v. 10"') &&
+      secModalJson.includes("Sixth note on v. 10"),
+    "Opening a USFM section range in Passage Modal lists all section notes labeled by verse without redundant count headers",
   );
 
   // Focusing a single verse omits redundant verse badges when all notes match that verse
